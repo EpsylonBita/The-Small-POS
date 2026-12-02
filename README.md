@@ -1,6 +1,18 @@
-# The Small POS (Tauri Desktop)
+# The Small POS for Windows
 
-Tauri desktop runtime for The Small POS.
+**An offline-first Windows till for restaurants, cafes, and shops.** Take orders at the counter or at a table. Work is saved locally when the internet drops and syncs when the connection returns.
+
+[Download the latest Windows installer](https://github.com/EpsylonBita/The-Small-POS/releases/latest) | [Product website](https://www.the-small.ai/)
+
+![The Small pickup order example showing the menu and order total](docs/media/pickup-order-demo.png)
+
+*Example pickup order in The Small.*
+
+## Download and setup
+
+Open the latest release, choose the signed Windows x64 `.exe` installer under **Assets**, and connect the app to your shop. For help, see [Support](SUPPORT.md).
+
+## Developer documentation
 
 `pos-tauri/` is the desktop source of truth for local development, packaging, updater artifacts, and support operations.
 
