@@ -9,6 +9,118 @@ use tauri::{Emitter, Manager};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RepairShiftActorInput {
+    pub(crate) staff_id: String,
+}
+
+fn canonical_staff_uuid(value: &str) -> Option<String> {
+    uuid::Uuid::parse_str(value.trim())
+        .ok()
+        .map(|id| id.to_string())
+}
+
+/// Repair simulation #141 (03/12/2026). The desktop login is a pseudo user, so
+/// the repair actor is the staff member on shift on this till: an active shift
+/// here and a usable hosted session from their server check-in, the same guard
+/// supplier invoice actions use (`api_bridge.rs`). Publishes that person as the
+/// repair session and returns it in the secure-session shape the renderer's
+/// repair readers use. A till signed in as a real staff member keeps its own
+/// session (`published: false`). The hosted session id reaches the renderer
+/// here, as Android's staff session id does (and as the waiter request flow
+/// already does on desktop): Repairs sends it with every request.
+/// Reads the shift actor under the database lock; publishing happens after the
+/// lock is released (the generation lock is never taken while holding `conn`).
+/// `None`: the till is signed in as a real staff member and keeps its session.
+pub(crate) fn prepare_repair_shift_actor_in(
+    conn: &rusqlite::Connection,
+    staff_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<serde_json::Value>, String> {
+    let staff_id = canonical_staff_uuid(staff_id).ok_or("REPAIR_SHIFT_ACTOR_INVALID")?;
+    let login = crate::storage::session_get_strict()?.ok_or("REPAIR_STAFF_SESSION_REQUIRED")?;
+    let login_staff = serde_json::from_str::<serde_json::Value>(&login)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("staffId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if canonical_staff_uuid(&login_staff).is_some() {
+        return Ok(None);
+    }
+    let terminal = crate::terminal_helpers::resolve_canonical_terminal_identity_in_connection(conn)
+        .ok_or("REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
+    let (active, staff_name): (bool, String) = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND status = 'active'),
+                    COALESCE((SELECT staff_name FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2
+                              AND status = 'active' ORDER BY check_in_time DESC LIMIT 1), '')",
+            rusqlite::params![staff_id, terminal],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| "REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
+    let hosted = crate::hosted_staff_sessions::usable(&staff_id, now)
+        .filter(|session| {
+            active
+                && session.staff_id == staff_id
+                && session.terminal_id == terminal
+                && session.checked_in_at <= now
+        })
+        .ok_or("REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
+    let organization_id = crate::storage::get_credential("organization_id")
+        .and_then(|value| canonical_staff_uuid(&value))
+        .ok_or("REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
+    let branch_id = crate::storage::get_credential("branch_id")
+        .and_then(|value| canonical_staff_uuid(&value))
+        .ok_or("REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
+    let session = serde_json::json!({
+        "sessionId": hosted.session_id,
+        "staffId": staff_id,
+        "staffName": staff_name.trim(),
+        "organizationId": organization_id,
+        "branchId": branch_id,
+        "terminalId": terminal,
+        "expiresAt": hosted.expires_at.to_rfc3339(),
+    });
+    Ok(Some(session))
+}
+
+/// Publishes a prepared shift actor as the repair session (#141).
+pub(crate) fn publish_prepared_repair_shift_actor(
+    prepared: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let Some(session) = prepared else {
+        return Ok(serde_json::json!({ "published": false }));
+    };
+    crate::storage::repair_shift_session_set(&session.to_string())?;
+    Ok(serde_json::json!({ "published": true, "session": session }))
+}
+
+#[tauri::command]
+pub(crate) async fn repairs_publish_shift_actor(
+    app: tauri::AppHandle,
+    input: RepairShiftActorInput,
+) -> Result<serde_json::Value, String> {
+    // The database lock is taken on the blocking pool, never on a Tokio runtime worker
+    // (`main_thread_command_audit`, which caught the first version of this command).
+    run_blocking_command("repairs_publish_shift_actor", move || {
+        let db = app.state::<crate::db::DbState>();
+        let prepared = {
+            let conn = db
+                .conn
+                .lock()
+                .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
+            prepare_repair_shift_actor_in(&conn, &input.staff_id, chrono::Utc::now())?
+        };
+        publish_prepared_repair_shift_actor(prepared)
+    })
+    .await
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RepairListInput {
     pub(crate) staff_session_id: String,
     pub(crate) status: Option<String>,
@@ -47,6 +159,8 @@ pub(crate) struct RepairListItemSnapshot {
     pub(crate) id: String,
     pub(crate) display_number: String,
     pub(crate) aliases: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) assigned_staff_id: Option<Option<String>>,
     pub(crate) status: String,
     pub(crate) priority: String,
     pub(crate) intake_mode: String,
@@ -352,8 +466,11 @@ pub(crate) struct RepairWorkspaceSnapshot {
     pub(crate) needs_refetch: bool,
 }
 
+// The renderer sends estimate lines in snake_case, like the rest of the command
+// payload (`contracts.ts` RepairEstimateLineCommandInput). A camelCase rename
+// refused every estimate (repair simulation #152, 03/12/2026).
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RepairEstimateLineCommandInput {
     pub(crate) id: String,
     pub(crate) repair_line_id: Option<String>,
@@ -477,8 +594,15 @@ pub(crate) struct RepairConflictSnapshot {
     pub(crate) created_at: String,
 }
 
+// The renderer reads camelCase fields (`scopeToken`, `repairId`, ...). On an
+// enum `rename_all` renames only the variants, so the fields need
+// `rename_all_fields` (repair simulation #148, 03/12/2026).
 #[derive(Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum RepairCommandSnapshot {
     Applied {
         scope_token: String,
@@ -1028,12 +1152,20 @@ fn sync_state(row: &crate::repairs::RepairCachedListRow) -> &'static str {
     }
 }
 
-fn project_list_row(row: crate::repairs::RepairCachedListRow) -> RepairListItemSnapshot {
+fn project_list_row(
+    row: crate::repairs::RepairCachedListRow,
+    authoritative: &std::collections::HashMap<(&str, u64), Option<&str>>,
+) -> RepairListItemSnapshot {
     let row_sync_state = sync_state(&row);
+    let assigned_staff_id = (!row.dirty)
+        .then(|| authoritative.get(&(row.repair_id.as_str(), row.authoritative_version)))
+        .flatten()
+        .map(|staff_id| staff_id.map(str::to_owned));
     RepairListItemSnapshot {
         id: row.repair_id,
         display_number: row.display_number,
         aliases: row.aliases,
+        assigned_staff_id,
         status: row.status,
         priority: row.priority,
         intake_mode: row.intake_mode,
@@ -1046,6 +1178,23 @@ fn project_list_row(row: crate::repairs::RepairCachedListRow) -> RepairListItemS
         created_at: row.created_at,
         updated_at: row.updated_at,
     }
+}
+
+fn list_assignments(
+    response: &serde_json::Value,
+) -> std::collections::HashMap<(&str, u64), Option<&str>> {
+    response["repairs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let staff_id = row.get("assigned_staff_id")?;
+            Some((
+                (row["id"].as_str()?, row["version"].as_u64()?),
+                staff_id.as_str(),
+            ))
+        })
+        .collect()
 }
 
 fn project_conflict_record(
@@ -1989,7 +2138,7 @@ pub(crate) async fn repairs_list(
     input: RepairListInput,
 ) -> Result<RepairListSnapshot, String> {
     let access = acquire_access(&db, &input.staff_session_id, "repairs.read")?;
-    let source = match read_disposition(
+    let authoritative = match read_disposition(
         db.clone(),
         input.staff_session_id.clone(),
         crate::repair_transport::RepairJsonRequest::List {
@@ -2008,9 +2157,9 @@ pub(crate) async fn repairs_list(
                 .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
             crate::repairs::cache_authoritative_list(&connection, &access, &value)?;
             emit_cache_changed(&app, access.scope_token(), None, "authoritative_list");
-            "authoritative_cache"
+            Some(value)
         }
-        ReadDisposition::LocalFallback => "local_cache",
+        ReadDisposition::LocalFallback => None,
     };
     let (rows, count) = {
         let connection = db
@@ -2026,10 +2175,21 @@ pub(crate) async fn repairs_list(
             input.offset,
         )?
     };
+    let assignments = authoritative
+        .as_ref()
+        .map(list_assignments)
+        .unwrap_or_default();
     Ok(RepairListSnapshot {
         scope_token: access.scope_token().to_string(),
-        source,
-        repairs: rows.into_iter().map(project_list_row).collect(),
+        source: if authoritative.is_some() {
+            "authoritative_cache"
+        } else {
+            "local_cache"
+        },
+        repairs: rows
+            .into_iter()
+            .map(|row| project_list_row(row, &assignments))
+            .collect(),
         pagination: RepairPaginationSnapshot {
             count,
             limit: input.limit,
@@ -2689,11 +2849,7 @@ pub(crate) async fn repairs_enqueue_print(
         })
         .ok_or_else(|| "REPAIR_PRINT_QUEUE_FAILED".to_string())?;
     if let Ok(data_dir) = app.path().app_data_dir() {
-        crate::print::spawn_pending_job_processing(
-            app.clone(),
-            data_dir,
-            format!("repair print job {job_id}"),
-        );
+        crate::print::spawn_pending_job_processing(data_dir, format!("repair print job {job_id}"));
     }
     Ok(RepairEnqueuePrintSnapshot {
         scope_token: access.scope_token().to_string(),
@@ -2758,6 +2914,36 @@ mod tests {
             authoritative,
             pending_operations,
         }
+    }
+
+    #[test]
+    fn queue_projects_the_assignment_only_from_the_matching_authoritative_version() {
+        let response = serde_json::json!({
+            "repairs": [{
+                "id": TEST_REPAIR_ID,
+                "version": 11,
+                "assigned_staff_id": TEST_STAFF_ID
+            }]
+        });
+        let assignments = list_assignments(&response);
+        let mut row = cached_workspace(None, vec![], false).row.clone();
+        row.authoritative_version = 11;
+        let serialized = serde_json::to_value(project_list_row(row, &assignments)).unwrap();
+        assert_eq!(serialized["assignedStaffId"], TEST_STAFF_ID);
+
+        let mut newer = cached_workspace(None, vec![], false).row.clone();
+        newer.authoritative_version = 12;
+        let serialized = serde_json::to_value(project_list_row(newer, &assignments)).unwrap();
+        assert!(serialized.get("assignedStaffId").is_none());
+
+        let unassigned = serde_json::json!({
+            "repairs": [{ "id": TEST_REPAIR_ID, "version": 12, "assigned_staff_id": null }]
+        });
+        let mut row = cached_workspace(None, vec![], false).row.clone();
+        row.authoritative_version = 12;
+        let serialized =
+            serde_json::to_value(project_list_row(row, &list_assignments(&unassigned))).unwrap();
+        assert!(serialized.get("assignedStaffId").unwrap().is_null());
     }
 
     fn complete_pending_sequence() -> Vec<serde_json::Value> {
@@ -3260,5 +3446,297 @@ mod tests {
             cached_workspace(None, operations, false)
         )
         .is_err());
+    }
+}
+
+// Repair simulation #141 (03/12/2026): a desktop till signs in as a pseudo user, so Repairs never opened
+// («Δεν ήταν δυνατή η φόρτωση των επισκευών»). The repair actor is the staff member on shift on this till, with the
+// hosted session of their server check-in.
+#[cfg(test)]
+mod shift_actor_tests {
+    use super::{prepare_repair_shift_actor_in, publish_prepared_repair_shift_actor};
+    use crate::tests::fake_keyring;
+    use crate::tests::harness::TestDb;
+
+    const ORG: &str = "4a2f7a26-5233-4232-8853-6c7ccdcacc68";
+    const BRANCH: &str = "19bcc0de-af7f-43ff-a726-92816039761a";
+    const TERMINAL: &str = "terminal-e01ba178";
+    const DANAI: &str = "9c8b5321-71a2-4c41-b2a7-099781e253df";
+    const MYRTO: &str = "09b2e611-3d55-40e7-a99b-ed50507beec6";
+    const HOSTED: &str = "e202edd3-8b87-4cee-bac8-4f6e288cef7d";
+    const LOGIN_SESSION: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn login_blob(staff_id: &str) -> String {
+        serde_json::json!({
+            "sessionId": LOGIN_SESSION, "staffId": staff_id, "staffName": "Administrator",
+            "organizationId": ORG, "branchId": BRANCH, "terminalId": TERMINAL,
+        })
+        .to_string()
+    }
+
+    fn keyring(login_staff: &str) -> fake_keyring::Guard {
+        fake_keyring::install_seeded([
+            ("pos_session", login_blob(login_staff)),
+            ("organization_id", ORG.to_string()),
+            ("branch_id", BRANCH.to_string()),
+            ("terminal_id", TERMINAL.to_string()),
+        ])
+    }
+
+    fn shift(db: &TestDb, staff_id: &str, status: &str) {
+        let conn = db.state.conn.lock().unwrap();
+        // `created_at` and `updated_at` are NOT NULL (the first run on 03/12 failed on them, not on the behaviour).
+        let at = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        conn.execute(
+            "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id, role_type, check_in_time, status, created_at, updated_at)
+             VALUES (?1, ?2, 'Δανάη Πάγκου', ?3, ?4, 'cashier', ?5, ?6, ?5, ?5)",
+            rusqlite::params![format!("shift-{staff_id}"), staff_id, BRANCH, TERMINAL, at, status],
+        )
+        .unwrap();
+    }
+
+    fn checked_in(staff_id: &str) {
+        let body = serde_json::json!({
+            "success": true, "staff_id": staff_id, "session_id": HOSTED, "role_name": "cashier",
+            "permissions": ["pos.access"],
+            "session": {
+                "id": HOSTED, "staff_id": staff_id, "terminal_id": TERMINAL,
+                "expires_at": (chrono::Utc::now() + chrono::Duration::hours(8)).to_rfc3339(),
+            },
+        });
+        crate::hosted_staff_sessions::record_check_in(
+            &body,
+            staff_id,
+            chrono::Utc::now() - chrono::Duration::minutes(1),
+        );
+    }
+
+    fn repair_session_staff() -> Option<String> {
+        let (_, session) = crate::storage::repair_session_snapshot().unwrap();
+        session.and_then(|blob| {
+            serde_json::from_str::<serde_json::Value>(&blob)
+                .ok()
+                .and_then(|value| value["staffId"].as_str().map(str::to_string))
+        })
+    }
+
+    #[test]
+    fn a_pseudo_login_acts_in_repairs_as_the_staff_member_on_shift() {
+        let _keys = keyring("admin-user");
+        let db = TestDb::open();
+        shift(&db, DANAI, "active");
+        checked_in(DANAI);
+        // Before: the repair session is the till login, which names no person.
+        assert_eq!(repair_session_staff().as_deref(), Some("admin-user"));
+
+        let prepared = {
+            let conn = db.state.conn.lock().unwrap();
+            prepare_repair_shift_actor_in(&conn, DANAI, chrono::Utc::now()).unwrap()
+        };
+        let answer = publish_prepared_repair_shift_actor(prepared).unwrap();
+        assert_eq!(answer["published"], true);
+        assert_eq!(answer["session"]["sessionId"], HOSTED);
+        assert_eq!(answer["session"]["staffId"], DANAI);
+        assert_eq!(answer["session"]["terminalId"], TERMINAL);
+        assert_eq!(repair_session_staff().as_deref(), Some(DANAI));
+        // The till login itself is untouched.
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&crate::storage::session_get().unwrap())
+                .unwrap()["staffId"],
+            "admin-user"
+        );
+    }
+
+    #[test]
+    fn a_till_signed_in_as_a_person_keeps_its_own_session() {
+        let _keys = keyring(DANAI);
+        let db = TestDb::open();
+        shift(&db, DANAI, "active");
+        checked_in(DANAI);
+        let conn = db.state.conn.lock().unwrap();
+        assert!(
+            prepare_repair_shift_actor_in(&conn, DANAI, chrono::Utc::now())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn no_shift_or_no_check_in_session_publishes_nobody() {
+        let _keys = keyring("admin-user");
+        let db = TestDb::open();
+        shift(&db, DANAI, "active");
+        // On shift, but the check-in session is gone (e.g. the till's sign-out forgot it).
+        {
+            let conn = db.state.conn.lock().unwrap();
+            assert_eq!(
+                prepare_repair_shift_actor_in(&conn, DANAI, chrono::Utc::now()).unwrap_err(),
+                "REPAIR_SHIFT_SESSION_UNAVAILABLE"
+            );
+        }
+        // A check-in session but no active shift on this till.
+        checked_in(MYRTO);
+        let conn = db.state.conn.lock().unwrap();
+        assert_eq!(
+            prepare_repair_shift_actor_in(&conn, MYRTO, chrono::Utc::now()).unwrap_err(),
+            "REPAIR_SHIFT_SESSION_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn check_out_and_sign_out_withdraw_the_shift_actor() {
+        let _keys = keyring("admin-user");
+        let db = TestDb::open();
+        shift(&db, DANAI, "active");
+        checked_in(DANAI);
+        let prepared = {
+            let conn = db.state.conn.lock().unwrap();
+            prepare_repair_shift_actor_in(&conn, DANAI, chrono::Utc::now()).unwrap()
+        };
+        publish_prepared_repair_shift_actor(prepared.clone()).unwrap();
+        // Someone else's check-out changes nothing.
+        crate::storage::repair_shift_session_clear(Some(MYRTO)).unwrap();
+        assert_eq!(repair_session_staff().as_deref(), Some(DANAI));
+        // Their own check-out withdraws them: back to the till login.
+        crate::storage::repair_shift_session_clear(Some(DANAI)).unwrap();
+        assert_eq!(repair_session_staff().as_deref(), Some("admin-user"));
+        // Signing out of the till withdraws them too.
+        publish_prepared_repair_shift_actor(prepared).unwrap();
+        crate::storage::session_clear().unwrap();
+        assert_eq!(repair_session_staff(), None);
+    }
+
+    #[test]
+    fn a_login_renewal_keeps_the_published_shift_actor() {
+        let _keys = keyring("admin-user");
+        let db = TestDb::open();
+        shift(&db, DANAI, "active");
+        checked_in(DANAI);
+        let prepared = {
+            let conn = db.state.conn.lock().unwrap();
+            prepare_repair_shift_actor_in(&conn, DANAI, chrono::Utc::now()).unwrap()
+        };
+        publish_prepared_repair_shift_actor(prepared).unwrap();
+        // The renderer rewrites its session on a renewal (new expiry): the repair actor stays.
+        let renewed = login_blob("admin-user").replace("Administrator", "Administrator ");
+        crate::storage::session_set(&renewed).unwrap();
+        assert_eq!(repair_session_staff().as_deref(), Some(DANAI));
+    }
+}
+
+#[cfg(test)]
+mod command_snapshot_wire_tests {
+    use super::*;
+
+    fn keys(value: &serde_json::Value) -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("snapshot serializes to an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    // Repair simulation #148: the renderer (`RepairCommandSnapshot` in
+    // features/repairs/contracts.ts) reads camelCase fields. With snake_case
+    // fields every applied command looked failed on screen and a second press
+    // created a second repair.
+    #[test]
+    fn applied_snapshot_uses_the_renderer_field_names() {
+        let value = serde_json::to_value(RepairCommandSnapshot::Applied {
+            scope_token: "scope".to_string(),
+            repair_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+            display_number: Some("R-1".to_string()),
+            status: "received".to_string(),
+            version: 1,
+            queued_for_sync: false,
+            customer_notification_state: "not_requested",
+        })
+        .unwrap();
+        assert_eq!(value["kind"], "applied");
+        assert_eq!(value["scopeToken"], "scope");
+        assert_eq!(
+            keys(&value),
+            vec![
+                "customerNotificationState",
+                "displayNumber",
+                "kind",
+                "queuedForSync",
+                "repairId",
+                "scopeToken",
+                "status",
+                "version",
+            ]
+        );
+    }
+
+    #[test]
+    fn conflict_snapshot_uses_the_renderer_field_names() {
+        let value = serde_json::to_value(RepairCommandSnapshot::Conflict {
+            scope_token: "scope".to_string(),
+            conflict: RepairConflictSnapshot {
+                conflict_id: "c".to_string(),
+                repair_id: "r".to_string(),
+                expected_version: 1,
+                current_version: 2,
+                display_number: None,
+                status: "received".to_string(),
+                updated_at: "2026-12-03T05:00:00Z".to_string(),
+                allowed_transitions: vec![],
+                created_at: "2026-12-03T05:00:00Z".to_string(),
+            },
+        })
+        .unwrap();
+        assert_eq!(value["kind"], "conflict");
+        assert_eq!(keys(&value), vec!["conflict", "kind", "scopeToken"]);
+        assert_eq!(value["conflict"]["repairId"], "r");
+    }
+
+    // Repair simulation #152: the estimate exactly as RepairWorkspaceActions
+    // builds it (snake_case lines) was refused with «unknown field
+    // `display_order`», so no estimate ever left a Windows till.
+    #[test]
+    fn reads_an_estimate_command_as_the_renderer_sends_it() {
+        let input: RepairExecuteCommandInput = serde_json::from_value(serde_json::json!({
+            "staffSessionId": "11111111-1111-4111-8111-111111111111",
+            "operationId": "22222222-2222-4222-8222-222222222222",
+            "repairId": "33333333-3333-4333-8333-333333333333",
+            "expectedVersion": 5,
+            "occurredAt": "2026-12-03T05:50:00.000Z",
+            "command": {
+                "command": "create_estimate",
+                "payload": {
+                    "estimate_id": "44444444-4444-4444-8444-444444444444",
+                    "currency": "EUR",
+                    "discount_amount": "0.00",
+                    "valid_until": null,
+                    "note": "Αλλαγή οθόνης",
+                    "lines": [{
+                        "id": "55555555-5555-4555-8555-555555555555",
+                        "repair_line_id": "66666666-6666-4666-8666-666666666666",
+                        "line_type": "part",
+                        "description": "Οθόνη Samsung Galaxy A54",
+                        "quantity": "1",
+                        "unit_price": "129",
+                        "tax_rate": "24",
+                        "display_order": 0
+                    }]
+                }
+            }
+        }))
+        .expect("the renderer's estimate command is accepted");
+        let RepairCommand::CreateEstimate { lines, .. } = input.command else {
+            panic!("expected create_estimate");
+        };
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].repair_line_id.as_deref(),
+            Some("66666666-6666-4666-8666-666666666666")
+        );
+        assert_eq!(lines[0].unit_price, "129");
+        assert_eq!(lines[0].tax_rate, "24");
+        assert_eq!(lines[0].display_order, 0);
     }
 }

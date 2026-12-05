@@ -67,3 +67,14 @@ describe('StaffShiftModal busy-elsewhere refusal', () => {
     }
   });
 });
+
+describe('StaffShiftModal busy-elsewhere role words (restaurant simulation, issue 8)', () => {
+  it('never puts a raw role key into «…ως {{role}}»', () => {
+    // The refusal message after a PIN and the busy card in the staff list both name the role.
+    const branchStart = MODAL_SOURCE.indexOf("case 'staff_busy_elsewhere':");
+    const branch = MODAL_SOURCE.slice(branchStart, branchStart + 1200);
+    expect(branch).toContain('staffShiftRoleLabel(selectedStaff, result.busyRole.trim())');
+    expect(MODAL_SOURCE).toMatch(/const busyRole = busyInfo\.role\s*\?\s*staffShiftRoleLabel\(staffMember, busyInfo\.role\)/);
+    expect(MODAL_SOURCE).not.toMatch(/busyInfo\.role \|\| t\('shift\.labels\.active'/);
+  });
+});

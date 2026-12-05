@@ -13,11 +13,13 @@ import TableOrderIcon from '../icons/TableOrderIcon';
 import { DeliveryScooterIcon, PickupHandBagIcon } from '../icons/OrderTypeGlyphs';
 import { CashHandIcon } from '../icons/PaymentMethodIcons';
 import type { Order, OrderStatus } from '../../types/orders';
+import { driverReturnTime, type DriverReturnMetadata } from '../../types/driverReturn';
 import toast from 'react-hot-toast';
 import { PluginIcon, isExternalPlatform } from '../../utils/plugin-icons';
 import { OrderRoutingBadge } from './OrderRoutingBadge';
 import { getOrderStatusBadgeClasses } from '../../utils/orderStatus';
 import {
+  localizeKioskContextName,
   normalizeOrderCustomerName,
   normalizeOrderTypeForDisplay,
 } from '../../utils/orderDisplay';
@@ -36,6 +38,7 @@ import type { LocalPreparationPhase } from '../../services/KdsLocalPhaseStore';
 import { KitchenStageBadge } from './KitchenStageBadge';
 import './OrderCard.css';
 import { OrderSyncMark } from '../recovery/OrderSyncNotice';
+import { DriverAcceptanceLine } from '../../features/delivery-dispatch/DriverAcceptanceLine';
 
 interface OrderCardProps {
   order: Order | any;
@@ -233,7 +236,11 @@ export const OrderCard = memo<OrderCardProps>(({
     (order.order_type || order.orderType || '').toString(),
   );
   const rawCustomerName = order.customer_name || order.customerName || '';
-  const customerNameNormalized = normalizeOrderCustomerName(rawCustomerName) || '';
+  // Hotel simulation #43: the kiosk's «Room 101» reads as the screen's «Δωμάτιο 101».
+  const customerNameNormalized = localizeKioskContextName(
+    normalizeOrderCustomerName(rawCustomerName) || '',
+    (number) => String(t('roomsView.roomTitle', { number, defaultValue: `Room ${number}` })),
+  );
   const customerPhoneNormalized = order.customer_phone || order.customerPhone || '';
   const deliveryAddressNormalized = order.delivery_address || order.address || (order as any).deliveryAddress || '';
   const paymentMethodNormalized = (order.payment_method || order.paymentMethod || '').toString().trim().toLowerCase();
@@ -316,6 +323,9 @@ export const OrderCard = memo<OrderCardProps>(({
 
   // Normalize driver info for display
   const driverIdNormalized = order.driver_id || order.driverId || '';
+  const returned: DriverReturnMetadata | undefined = order.driver_return;
+  const showReturn = returned && !driverIdNormalized &&
+    ['pending', 'confirmed', 'preparing', 'ready', 'out_for_delivery'].includes(order.status);
   const driverNameNormalized = order.driverName || order.driver_name || '';
   const orderStatusNormalized = (order.status || '').toLowerCase();
   const isDeliveredOrCompleted = orderStatusNormalized === 'completed' || orderStatusNormalized === 'delivered';
@@ -525,6 +535,15 @@ export const OrderCard = memo<OrderCardProps>(({
                         )}
                     </div>
                   </div>
+                {showReturn && (
+                  <div className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                    {t('driverReturn.card', {
+                      driver: returned.driver,
+                      reason: t(`driverReturn.reasons.${returned.reason}`),
+                      time: driverReturnTime(returned.returnedAt),
+                    })}
+                  </div>
+                )}
                 {/* Customer name & phone - same line, smaller text */}
                 {(customerNameNormalized || customerPhoneNormalized) && (
                   <div className={`text-xs ${resolvedTheme === 'light' ? 'text-gray-600' : 'text-white/70'}`}>
@@ -543,6 +562,7 @@ export const OrderCard = memo<OrderCardProps>(({
                     </span>
                   </div>
                 )}
+                {driverIdNormalized && <DriverAcceptanceLine order={order} />}
               </>
             ) : (
               <>

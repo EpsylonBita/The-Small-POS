@@ -112,6 +112,11 @@ function reconcileRepairList(
       : null
     reconciled.set(item.id, {
       ...item,
+      assignedStaffId: item.assignedStaffId !== undefined
+        ? item.assignedStaffId
+        : prior?.authoritativeVersion === item.authoritativeVersion && item.syncState === 'synced'
+          ? prior.assignedStaffId
+          : undefined,
       aliases: unionAliases(prior?.aliases ?? [], item.aliases, [changedDisplayNumber]),
     })
   }

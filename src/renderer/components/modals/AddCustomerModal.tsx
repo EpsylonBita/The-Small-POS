@@ -87,6 +87,12 @@ interface AddCustomerModalProps {
    * - 'editAddress': Editing an existing address (only address fields editable)
    */
   mode?: 'new' | 'edit' | 'addAddress' | 'editAddress';
+  /**
+   * A new customer without a delivery address (repair intake, service sale):
+   * street, floor and name on the bell become optional. Default true, as on
+   * Android (`requireDeliveryAddress`). Repair simulation #146, 03/12/2026.
+   */
+  requireDeliveryAddress?: boolean;
   /** Caller ID keeps this form mounted while its floating panel is minimized. */
   callerIdWorkspace?: {
     suspended: boolean;
@@ -696,6 +702,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
   initialPhone,
   initialCustomer,
   mode = 'new',
+  requireDeliveryAddress = true,
   callerIdWorkspace,
 }) => {
   const { t } = useTranslation();
@@ -727,6 +734,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
   const isAddAddressMode = mode === 'addAddress';
   const isEditAddressMode = mode === 'editAddress';
   const isAddressOnlyMode = isAddAddressMode || isEditAddressMode;
+  const deliveryAddressOptional = mode === 'new' && !requireDeliveryAddress;
 
   useEffect(() => {
     const loadBid = async () => {
@@ -1331,15 +1339,15 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
       newErrors.name = t('modals.addCustomer.nameRequired');
     }
 
-    if (!normalizedStreetAddress) {
+    if (!deliveryAddressOptional && !normalizedStreetAddress) {
       newErrors.address = t('modals.addCustomer.streetRequired');
     }
 
-    if (!formData.floorNumber.trim()) {
+    if (!deliveryAddressOptional && !formData.floorNumber.trim()) {
       newErrors.floorNumber = t('modals.addCustomer.floorRequired');
     }
 
-    if (!formData.nameOnRinger.trim()) {
+    if (!deliveryAddressOptional && !formData.nameOnRinger.trim()) {
       newErrors.nameOnRinger = t('modals.addCustomer.nameOnRingerRequired');
     }
 
@@ -1400,7 +1408,9 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
       // Delivery instructions do not change the destination or its saved proof.
       // A legacy address without a point remains unchecked; never geocode its
       // text silently while saving a floor or bell edit.
-      if (hasDeliveryPro && !keepsStoredDestination) {
+      // An optional, empty address has no destination to check.
+      const skipsEmptyOptionalAddress = deliveryAddressOptional && !normalizedStreetAddress;
+      if (hasDeliveryPro && !keepsStoredDestination && !skipsEmptyOptionalAddress) {
         validationForSubmit = await ensureAddressValidationForSubmit();
         if (addressGeneration !== addressGenerationRef.current) return;
         const validationDecisionError = evaluateValidationDecision(validationForSubmit);
@@ -1772,7 +1782,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
         phone_country_code: submittedPhoneCountryCode,
         name: formData.name.trim(),
         email: formData.email ? formData.email.trim() : undefined,
-        address: normalizedStreetAddress,
+        address: normalizedStreetAddress || undefined,
         city: formData.city ? formData.city.trim() : undefined,
         postal_code: formData.postalCode ? formData.postalCode.trim() : undefined,
         floor_number: formData.floorNumber ? formData.floorNumber.trim() : undefined,
@@ -2078,7 +2088,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
         {/* Address with Simple Input + Delivery Validation */}
         <div>
           <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
-            {t('modals.addCustomer.addressLabel').replace(' *', '')} <span className="text-red-500">*</span>
+            {t('modals.addCustomer.addressLabel').replace(' *', '')}{!deliveryAddressOptional && <> <span className="text-red-500">*</span></>}
           </label>
           <div className="relative">
             <AddressAutocomplete
@@ -2315,7 +2325,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
             placeholder={t('modals.addCustomer.floorPlaceholder')}
             inputClassName="liquid-glass-modal-input pos-glass-field min-h-touch w-full"
             maxLength={100}
-            required
+            required={!deliveryAddressOptional}
           />
           {(formData.floorNumber?.length ?? 0) >= 100 && (
             <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
@@ -2331,7 +2341,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
         {/* Name on Ringer */}
         <div>
           <label htmlFor="add-customer-ringer" className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
-            {t('modals.addCustomer.nameOnRingerLabel').replace(' *', '')} <span className="text-red-500">*</span>
+            {t('modals.addCustomer.nameOnRingerLabel').replace(' *', '')}{!deliveryAddressOptional && <> <span className="text-red-500">*</span></>}
           </label>
           <div className="relative">
             <Users className="liquid-glass-modal-field-icon absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5" />
@@ -2340,8 +2350,8 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
               id="add-customer-ringer"
               value={formData.nameOnRinger}
               onChange={(e) => handleInputChange('nameOnRinger', e.target.value)}
-              required
-              aria-required="true"
+              required={!deliveryAddressOptional}
+              aria-required={!deliveryAddressOptional}
               className={`liquid-glass-modal-input pos-glass-field min-h-touch w-full pl-10 pr-4`}
             />
           </div>

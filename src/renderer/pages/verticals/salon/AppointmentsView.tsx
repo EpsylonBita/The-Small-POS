@@ -21,7 +21,8 @@ import { useModules } from '../../../contexts/module-context';
 import { useAppointments } from '../../../hooks/useAppointments';
 import { formatDate } from '../../../utils/format';
 import { parseLocalDateString } from '../../../utils/date';
-import { Calendar, Clock, User, Scissors, Search, ChevronLeft, ChevronRight, ChevronDown, RefreshCw, CheckCircle, Check, Play, XCircle, X, Plus, Ban } from 'lucide-react';
+import { Calendar, CalendarClock, Clock, User, Scissors, Search, ChevronLeft, ChevronRight, ChevronDown, RefreshCw, CheckCircle, Check, Play, XCircle, X, Plus, Ban } from 'lucide-react';
+import { AppointmentCancelModal, AppointmentRescheduleModal, appointmentCanCancel, appointmentCanReschedule } from './AppointmentRescheduleCancel';
 import { FloatingActionButton } from '../../../components/ui/FloatingActionButton';
 import { CustomerSearchModal } from '../../../components/modals/CustomerSearchModal';
 import { getBridge, isBrowser, offEvent, onEvent } from '../../../../lib';
@@ -31,7 +32,10 @@ import {
   refreshTerminalCredentialCache,
 } from '../../../services/terminal-credentials';
 import { posApiGet } from '../../../utils/api-helpers';
+import { useOptionalShift } from '../../../contexts/shift-context';
+import { SCHEDULE_REASON_CODES, scheduleConfirmerId, scheduleWarningText, type ScheduleWarningView } from '../../../utils/scheduleWarningText';
 import { appointmentClaimRefusalMessage } from './appointment-claim-message';
+import { appointmentUnavailableMessage, keepEligibleSelection, serviceOptionsFor, staffOptionsFor, type AppointmentFormService } from './appointment-form-options';
 import {
   APPOINTMENT_CLAIM_RENEW_MS,
   claimAllowsCheckout,
@@ -91,18 +95,27 @@ interface AppointmentsViewProps {
    * screen cannot show it (no time zone): the hub stops holding its backdrop.
    */
   onCreateRequestSettled?: () => void;
+  /**
+   * A service sale is open on this screen (salon simulation #75): the hub keeps the screen mounted through
+   * order refreshes, so the sale and its split window are never unmounted mid-payment.
+   */
+  onSaleOpenChange?: (open: boolean) => void;
 }
 
 export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
   embedded = false,
   openCreateSignal = 0,
   onCreateRequestSettled,
+  onSaleOpenChange,
 }) => {
   const bridge = getBridge();
   const { t } = useTranslation();
   const { resolvedTheme } = useTheme();
   const { organizationId } = useModules();
   const { getSetting } = useTerminalSettings();
+  // Salon #84: the staff member on shift at this till confirms a booking outside the schedule.
+  const shift = useOptionalShift();
+  const scheduleConfirmer = scheduleConfirmerId(shift?.staff?.staffId ?? shift?.activeShift?.staff_id);
   
   const [branchId, setBranchId] = useState<string | null>(null);
   const [localOrgId, setLocalOrgId] = useState<string | null>(null);
@@ -147,6 +160,12 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
   const [zoneError, setZoneError] = useState(false);
   const [timeZone, setTimeZone] = useState<string | null>(null);
   const [sale, setSale] = useState<SalonSale | null>(null);
+  const saleOpen = sale !== null;
+  useEffect(() => {
+    onSaleOpenChange?.(saleOpen);
+  }, [saleOpen, onSaleOpenChange]);
+  // Leaving the screen ends the sale for the hub too.
+  useEffect(() => () => onSaleOpenChange?.(false), [onSaleOpenChange]);
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
@@ -155,6 +174,9 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
   
   // Create appointment modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
+  // Reschedule and cancel at the reception (salon simulation #71).
+  const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Appointment | null>(null);
   // Round 236: the Orders hub opens Create Appointment by bumping openCreateSignal. The
   // existing staff/service/day/time availability check inside handleCreateAppointment is
   // unchanged — this only opens the same modal.
@@ -177,12 +199,12 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
     if (zoneError && showCreateModal) onCreateRequestSettledRef.current?.();
   }, [zoneError, showCreateModal]);
   const [staffList, setStaffList] = useState<{ id: string; name: string }[]>([]);
-  const [servicesList, setServicesList] = useState<{ id: string; name: string; duration: number }[]>([]);
+  const [servicesList, setServicesList] = useState<AppointmentFormService[]>([]);
   const createRequestId = useRef<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showCustomerSearch, setShowCustomerSearch] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<{ id: string; name: string; phone: string; email?: string; is_banned?: boolean; ban_reason?: string } | null>(null);
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<AppointmentFormData>({
     customerId: '',
     customerName: '',
     customerPhone: '',
@@ -192,6 +214,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
     date: (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; })(),
     startTime: '',
     notes: '',
+    scheduleWarning: null,
   });
 
   const isDark = resolvedTheme === 'dark';
@@ -313,8 +336,11 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
                       service?.durationMinutes ??
                       30,
                   ) || 30,
+                // Who performs it (salon simulation #68); empty = everyone.
+                staffIds: Array.isArray(service?.staff_ids) ? service.staff_ids.map(String)
+                  : Array.isArray(service?.staffIds) ? service.staffIds.map(String) : [],
               }))
-              .filter((service: { id: string; name: string; duration: number }) => !!service.id)
+              .filter((service: AppointmentFormService) => !!service.id)
           : [];
 
         setServicesList(resolvedServices);
@@ -420,6 +446,8 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
 
   // Handle create appointment
   const handleCreateAppointment = async () => {
+    // Salon #84: the server records who confirmed a time outside the schedule; with nobody on shift it cannot.
+    if (formData.scheduleWarning && !scheduleConfirmer) return;
     if (!formData.staffId || !formData.serviceId) {
       toast.error(t('appointments.selectStaffService', { defaultValue: 'Please select staff and service' }));
       return;
@@ -436,7 +464,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
         ? await posApiGet<{
             success?: boolean;
             available?: Array<{ staffId?: string; isAvailable?: boolean }>;
-            unavailable?: Array<{ staffId?: string; reason?: string }>;
+            unavailable?: Array<{ staffId?: string; reason?: string; reasonCode?: string }>;
             error?: string;
           }>(
             `/api/pos/staff-schedule/check?start_time=${encodeURIComponent(startTime)}&end_time=${encodeURIComponent(endTime)}&staff_id=${encodeURIComponent(formData.staffId)}&service_id=${encodeURIComponent(formData.serviceId)}`,
@@ -456,7 +484,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
       const availabilityPayload = (availabilityResult.data ?? {}) as {
         success?: boolean;
         available?: Array<{ staffId?: string; isAvailable?: boolean }>;
-        unavailable?: Array<{ staffId?: string; reason?: string }>;
+        unavailable?: Array<{ staffId?: string; reason?: string; reasonCode?: string }>;
         error?: string;
       };
 
@@ -469,16 +497,15 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
         (entry) => entry?.staffId === formData.staffId && entry?.isAvailable !== false,
       );
       if (!matchedAvailable) {
-        const unavailableReason =
-          (availabilityPayload.unavailable || []).find(
-            (entry) => entry?.staffId === formData.staffId,
-          )?.reason || 'Staff is not available for the selected slot';
-        toast.error(unavailableReason === 'Not scheduled to work'
-          ? t('appointments.workflow.notScheduled', 'No synced work shift covers this time. Add or adjust the staff schedule and wait for it to sync.')
-          : unavailableReason === 'Time slot is in the past'
-            ? t('appointments.workflow.pastSlot', 'Choose a future time.')
-            : t('appointments.workflow.unavailable', 'Unavailable'));
-        return;
+        // The reason by its code, never by the server's English text (salon simulation #68).
+        const reasonCode = (availabilityPayload.unavailable || []).find(
+          (entry) => entry?.staffId === formData.staffId,
+        )?.reasonCode;
+        // Salon #84: outside the schedule passes once the staff member confirmed its warning on the slot.
+        if (!(formData.scheduleWarning && SCHEDULE_REASON_CODES.has(reasonCode ?? ''))) {
+          toast.error(appointmentUnavailableMessage(reasonCode, (key, fallback) => t(key, fallback ?? key)));
+          return;
+        }
       }
 
       createRequestId.current ??= `local-appointment-${crypto.randomUUID()}`;
@@ -492,6 +519,11 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
         startTime: startTime,
         endTime: endTime,
         notes: formData.notes || undefined,
+        staffName: filterStaffOptions.find(member => member.id === formData.staffId)?.name,
+        serviceName: servicesList.find(service => service.id === formData.serviceId)?.name,
+        ...(formData.scheduleWarning
+          ? { scheduleOverride: { confirmedByStaffId: scheduleConfirmer } }
+          : {}),
       });
 
       if (!created) return;
@@ -507,6 +539,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
         date: timeZone ? branchWallClock(new Date(), timeZone).slice(0, 10) : '',
         startTime: '',
         notes: '',
+        scheduleWarning: null,
       });
       setSelectedCustomer(null);
       createRequestId.current = null;
@@ -601,6 +634,22 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
         action: () => { void startAppointmentCheckout(appointment); },
         variant: 'success',
         icon: CheckCircle,
+      });
+    }
+    if (appointmentCanReschedule(appointment)) {
+      actions.push({
+        label: t('appointments.actions.reschedule', 'Move'),
+        action: () => setRescheduleTarget(appointment),
+        variant: 'secondary',
+        icon: CalendarClock,
+      });
+    }
+    if (appointmentCanCancel(appointment)) {
+      actions.push({
+        label: t('appointments.actions.cancel', 'Cancel'),
+        action: () => setCancelTarget(appointment),
+        variant: 'danger',
+        icon: Ban,
       });
     }
     if (['scheduled', 'confirmed'].includes(appointment.status)) {
@@ -763,8 +812,9 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
                               <div className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
                                 {apt.serviceName || t('appointments.service', { defaultValue: 'Service' })} <span aria-hidden="true">&middot;</span> {apt.staffName || t('appointments.staff', { defaultValue: 'Staff' })} <span aria-hidden="true">&middot;</span> {apt.duration}{t('common.minutes', 'min')}
                               </div>
-                              <div className="flex gap-1 mt-2">
-                                {getQuickActions(apt).slice(0, 2).map((action, idx) => {
+                              {/* Every action, wrapped: Move and Cancel must reach the reception's default view (#71). */}
+                              <div className="flex flex-wrap gap-1 mt-2">
+                                {getQuickActions(apt).map((action, idx) => {
                                   const Icon = action.icon;
                                   return (
                                     <button
@@ -874,6 +924,28 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
 
       {sale && <OrderFlow salonSale={sale} showFab={false} restoreDraftOnMount={false} onSalonClose={() => { setSale(null); void finishClaimedCheckout(); void refetch(); }} />}
 
+      {rescheduleTarget && (
+        <AppointmentRescheduleModal
+          appointment={rescheduleTarget}
+          timeZone={timeZone}
+          isDark={isDark}
+          onClose={() => setRescheduleTarget(null)}
+          onDone={() => { setRescheduleTarget(null); void refetch(); }}
+          onToast={(kind, message) => (kind === 'success' ? toast.success(message) : toast.error(message))}
+        />
+      )}
+      {cancelTarget && (
+        <AppointmentCancelModal
+          appointment={cancelTarget}
+          isDark={isDark}
+          onClose={() => setCancelTarget(null)}
+          onConfirm={async reason => {
+            const done = await updateStatus(cancelTarget.id, 'cancelled', reason);
+            if (done) setCancelTarget(null);
+          }}
+        />
+      )}
+
       {/* Create Appointment Modal */}
       {showCreateModal && (
         <CreateAppointmentModalContent
@@ -940,6 +1012,8 @@ interface AppointmentFormData {
   date: string;
   startTime: string;
   notes: string;
+  /** Salon #84: the chosen time is outside the schedule; this is the server's warning the staff member confirms. */
+  scheduleWarning?: ScheduleWarningView | null;
 }
 
 interface CreateAppointmentModalContentProps {
@@ -948,7 +1022,7 @@ interface CreateAppointmentModalContentProps {
   formData: AppointmentFormData;
   setFormData: React.Dispatch<React.SetStateAction<AppointmentFormData>>;
   staffList: { id: string; name: string }[];
-  servicesList: { id: string; name: string; duration: number }[];
+  servicesList: AppointmentFormService[];
   selectedCustomer: { id: string; name: string; phone: string; email?: string; is_banned?: boolean; ban_reason?: string } | null;
   isSubmitting: boolean;
   onSearchCustomer: () => void;
@@ -1086,6 +1160,9 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
 }) => {
   const { t, i18n } = useTranslation();
   const bridge = getBridge();
+  // Salon #84: a time outside the schedule is confirmed by the staff member on shift; without one, no «Yes».
+  const modalShift = useOptionalShift();
+  const canConfirmSchedule = Boolean(scheduleConfirmerId(modalShift?.staff?.staffId ?? modalShift?.activeShift?.staff_id));
   // The modal remounts on each open, so seed its visible date state from the parent's
   // formData.date (the open-time default, today). This makes the calendar, the time-slot
   // grid (gated on selectedDay) and the summary visible with the default startTime ('09:00')
@@ -1099,6 +1176,8 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
   const [selectedDay, setSelectedDay] = useState<Date | null>(resolveInitialModalDate);
   const [timePeriod, setTimePeriod] = useState<'morning' | 'afternoon' | 'evening'>('morning');
   const [availableSlots, setAvailableSlots] = useState<string[]>([]);
+  // Salon #84: free of other bookings but outside the schedule, by store wall clock, with the server's warning.
+  const [scheduleSlots, setScheduleSlots] = useState<Record<string, ScheduleWarningView>>({});
   const [availabilityError, setAvailabilityError] = useState(false);
   const [availabilityRefresh, setAvailabilityRefresh] = useState(0);
   const [loadingSlots, setLoadingSlots] = useState(false);
@@ -1182,8 +1261,9 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
   useEffect(() => {
     let disposed = false;
     setAvailableSlots([]);
+    setScheduleSlots({});
     setAvailabilityError(false);
-    setFormData(prev => ({ ...prev, startTime: '' }));
+    setFormData(prev => ({ ...prev, startTime: '', scheduleWarning: null }));
     const service = servicesList.find(item => item.id === formData.serviceId);
     if (!selectedDay || !branchId || !formData.staffId || !service) {
       setLoadingSlots(false);
@@ -1193,12 +1273,14 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
     const { start, end } = appointmentWallTimes(formData.date, '00:00', 1440);
     const query = new URLSearchParams({ start_time: start, end_time: end,
       staff_id: formData.staffId, service_id: service.id, slot_duration_minutes: String(service.duration) });
-    void posApiGet<{ success?: boolean; availableSlots?: string[] }>(`/api/pos/staff-schedule/check?${query}`)
+    void posApiGet<{ success?: boolean; availableSlots?: string[]; scheduleSlots?: Array<{ start: string; warning: ScheduleWarningView }> }>(`/api/pos/staff-schedule/check?${query}`)
       .then(result => {
         if (disposed) return;
         if (!result.success || result.data?.success === false || !Array.isArray(result.data?.availableSlots)) throw new Error('Availability unavailable');
         if (!timeZone) throw new Error('Store timezone unavailable');
         setAvailableSlots(result.data.availableSlots.map(instant => branchWallClock(instant, timeZone)));
+        setScheduleSlots(Object.fromEntries((result.data.scheduleSlots ?? [])
+          .map(slot => [branchWallClock(slot.start, timeZone), slot.warning] as const)));
       })
       .catch(() => { if (!disposed) setAvailabilityError(true); })
       .finally(() => { if (!disposed) setLoadingSlots(false); });
@@ -1207,20 +1289,23 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
 
   const isTimeSlotBooked = (time: string): boolean => {
     if (!selectedDay || !formData.staffId || loadingSlots || availabilityError) return true;
-    return !timeZone || !availableSlots.includes(`${formData.date}T${time}`);
+    const key = `${formData.date}T${time}`;
+    return !timeZone || (!availableSlots.includes(key) && !scheduleSlots[key]);
   };
+  /** Salon #84: the warning of a slot outside the schedule (selectable, confirmed on create). */
+  const scheduleWarningAt = (time: string): ScheduleWarningView | null => scheduleSlots[`${formData.date}T${time}`] ?? null;
 
   const handleDateSelect = (day: Date) => {
     setSelectedDay(day);
     const dateStr = `${day.getFullYear()}-${(day.getMonth() + 1).toString().padStart(2, '0')}-${day.getDate().toString().padStart(2, '0')}`;
-    setFormData((prev: AppointmentFormData) => ({ ...prev, date: dateStr, startTime: '' }));
+    setFormData((prev: AppointmentFormData) => ({ ...prev, date: dateStr, startTime: '', scheduleWarning: null }));
   };
 
   const handleTimeSelect = (time: string) => {
     // Round 285 follow-up: hard guard -- a slot can only be picked once staff + service exist (and it is
     // not booked), so the yellow selected state can never appear before there is real availability context.
     if (!formData.staffId || !formData.serviceId || isTimeSlotBooked(time)) return;
-    setFormData((prev: AppointmentFormData) => ({ ...prev, startTime: time }));
+    setFormData((prev: AppointmentFormData) => ({ ...prev, startTime: time, scheduleWarning: scheduleWarningAt(time) }));
   };
 
   const selectedService = servicesList.find(s => s.id === formData.serviceId);
@@ -1379,8 +1464,8 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
                 </label>
                 <GlassSelect
                   value={formData.staffId}
-                  onChange={(value) => setFormData(prev => ({ ...prev, staffId: value, startTime: '' }))}
-                  options={staffList.map(s => ({ value: s.id, label: s.name }))}
+                  onChange={(value) => setFormData(prev => keepEligibleSelection(servicesList, { ...prev, staffId: value, startTime: '' }))}
+                  options={staffOptionsFor(staffList, servicesList, formData.serviceId).map(s => ({ value: s.id, label: s.name }))}
                   placeholder={t('appointments.modal.selectPlaceholder', 'Select...')}
                   ariaLabel={t('appointments.modal.staffLabel', 'Staff *')}
                   isDark={isDark}
@@ -1393,7 +1478,7 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
                 <GlassSelect
                   value={formData.serviceId}
                   onChange={(value) => setFormData(prev => ({ ...prev, serviceId: value, startTime: '' }))}
-                  options={servicesList.map(s => ({ value: s.id, label: `${s.name} (${s.duration}${t('common.minutes', 'min')})` }))}
+                  options={serviceOptionsFor(servicesList, formData.staffId).map(s => ({ value: s.id, label: `${s.name} (${s.duration}${t('common.minutes', 'min')})` }))}
                   placeholder={t('appointments.modal.selectPlaceholder', 'Select...')}
                   ariaLabel={t('appointments.modal.serviceLabel', 'Service *')}
                   isDark={isDark}
@@ -1534,11 +1619,12 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
                           </div>
 
                           {availabilityError && <div role="alert" className="text-sm text-red-600 dark:text-red-300"><p>{t('appointments.workflow.availabilityUnavailable', 'Availability could not be checked. Check the connection and try again.')}</p><button type="button" className="pos-glass-field mt-2 min-h-touch rounded-xl border px-3 active:scale-95" onClick={() => setAvailabilityRefresh(value => value + 1)}>{t('common.actions.retry', 'Try again')}</button></div>}
-                          {!loadingSlots && !availabilityError && availableSlots.length === 0 && <p className="text-sm">{t('appointments.workflow.noSlots', 'No available times for this staff member and service. Check the synced schedule or choose another day.')}</p>}
+                          {!loadingSlots && !availabilityError && availableSlots.length === 0 && Object.keys(scheduleSlots).length === 0 && <p className="text-sm">{t('appointments.workflow.noSlots', 'No available times for this staff member and service. Check the synced schedule or choose another day.')}</p>}
 
                           <motion.div key={`${formData.date}-${timePeriod}`} initial={false} className="grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-2 overflow-y-auto p-1 scrollbar-hide max-md:max-h-64">
                             {timeSlots.map((slot, index) => {
                               const booked = isTimeSlotBooked(slot);
+                              const outsideSchedule = !booked && Boolean(scheduleWarningAt(slot));
                               // While availability is being checked nothing is known yet: the slot waits,
                               // dimmed and not tappable, instead of flashing red as "booked".
                               const checking = loadingSlots;
@@ -1560,11 +1646,14 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
                                         ? 'pos-glass-field cursor-wait opacity-45'
                                         : booked
                                           ? 'border-transparent bg-transparent text-red-700 dark:text-red-300 line-through cursor-not-allowed opacity-70'
-                                          : 'pos-glass-field active:scale-95'}
+                                          : outsideSchedule
+                                            ? 'pos-glass-field border-amber-500 text-amber-700 dark:text-amber-300 active:scale-95'
+                                            : 'pos-glass-field active:scale-95'}
                       `}
                                 >
                                   {slot}
                                   {booked && !checking && <span className="absolute -top-1 -right-1 w-2 h-2 bg-red-500 rounded-full" />}
+                                  {outsideSchedule && !checking && <span className="absolute -top-1 -right-1 w-2 h-2 bg-amber-500 rounded-full" data-testid="appointment-slot-outside-schedule" />}
                                 </motion.button>
                               );
                             })}
@@ -1573,6 +1662,7 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
                           <div className="flex shrink-0 items-center gap-3 text-[11px] leading-none liquid-glass-modal-text-muted">
                             <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full border border-(--field-glass-border) bg-(--field-glass)" /> {t('appointments.modal.availability.available', 'Available')}</span>
                             <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-red-500" /> {t('appointments.workflow.unavailable', 'Unavailable')}</span>
+                            {Object.keys(scheduleSlots).length > 0 && <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> {t('appointments.scheduleWarning.slotsTitle')}</span>}
                           </div>
                         </div>
                       )}
@@ -1601,6 +1691,16 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
                           </span>
                           <span className={isDark ? 'text-zinc-500' : 'text-gray-600'}>({selectedService.duration}{t('common.minutes', 'min')})</span>
                         </div>
+                      </div>
+                    )}
+                    {formData.scheduleWarning && (
+                      <div role="alert" data-testid="appointment-schedule-warning"
+                        className="rounded-xl border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                        <p className="font-semibold">{t('appointments.scheduleWarning.title')}</p>
+                        <p className="mt-1">{scheduleWarningText((key, options) => String(t(key, options as never)), formData.scheduleWarning)}</p>
+                        <p className="mt-1" data-testid={canConfirmSchedule ? undefined : 'appointment-schedule-needs-staff'}>
+                          {canConfirmSchedule ? t('appointments.scheduleWarning.question') : t('appointments.scheduleWarning.needsStaff')}
+                        </p>
                       </div>
                     )}
                     <div className={`relative z-10 pos-glass-form-card`}>
@@ -1634,10 +1734,11 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
             {/* Create = solid yellow primary, with a clear disabled state */}
             <button
               onClick={handleCreateAppointment}
-              disabled={isSubmitting || !formData.staffId || !formData.serviceId || !formData.startTime}
+              disabled={isSubmitting || !formData.staffId || !formData.serviceId || !formData.startTime || Boolean(formData.scheduleWarning && !canConfirmSchedule)}
               className="pos-raised pos-raised--yellow min-h-touch px-5 py-2.5 rounded-xl font-semibold bg-(--pos-s-yellow) text-black border border-(--pos-s-yellow) shadow-xs transition-transform duration-150 active:scale-95 active:bg-yellow-500 disabled:bg-(--pos-s-surface-2) disabled:text-(--pos-s-muted) disabled:border-(--pos-s-border) disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100"
             >
-              {isSubmitting ? t('appointments.modal.creating', 'Creating...') : t('appointments.modal.create', 'Create')}
+              {isSubmitting ? t('appointments.modal.creating', 'Creating...')
+                : formData.scheduleWarning ? t('appointments.scheduleWarning.confirm') : t('appointments.modal.create', 'Create')}
             </button>
           </div>
         </div>

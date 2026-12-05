@@ -1,4 +1,85 @@
 {
+  "driverAcceptance": {
+    "cardWaiting": "Wartet auf Annahme · {{elapsed}}",
+    "cardAccepted": "<state>Angenommen</state> um {{time}}",
+    "cardOverdue": "<state>Nicht angenommen</state> · {{elapsed}}",
+    "detailWaiting": "{{number}} · wartet seit {{time}} auf Annahme",
+    "detailAccepted": "{{number}} · angenommen um {{time}}",
+    "detailOverdue": "{{number}} · seit {{time}} <state>nicht angenommen</state>",
+    "notice": "{{driver}} hat {{number}} nach 2 Minuten noch nicht angenommen. Rufen Sie an oder geben Sie die Bestellung einem anderen Fahrer.",
+    "changeDriver": "Fahrer wechseln",
+    "dismiss": "OK"
+  },
+  "driverReturn": {
+    "notice": "{{driver}} hat #{{number}} zurückgegeben · {{reason}}. Die Bestellung ist wieder aktiv.",
+    "card": "Zurückgegeben · {{driver}} · {{reason}} · {{time}}",
+    "dismiss": "OK",
+    "reasons": {
+      "wrong_assignment": "Falsche Zuweisung",
+      "cannot_deliver": "Ich kann die Bestellung nicht liefern",
+      "customer_unreachable": "Der Kunde antwortet nicht",
+      "other": "Anderer Grund"
+    }
+  },
+  "deliveryDispatch": {
+    "title": "Fahrerhandys",
+    "functionOn": "Funktion: An",
+    "functionOff": "Funktion: Aus",
+    "confirmOff": "Funktion ausschalten? Die Fahrerhandys senden dann keinen Standort mehr.",
+    "turnOff": "Ausschalten",
+    "cancel": "Abbrechen",
+    "cardTerminalYes": "Mobile Kartenterminals: Ja",
+    "cardTerminalNo": "Mobile Kartenterminals: Nein",
+    "modeLabel": "Art der Zuweisung",
+    "manual": "Manuell",
+    "suggest": "Vorschläge",
+    "auto": "Automatisch",
+    "modeHelp": "„Vorschläge“ und „Automatisch“ sind noch nicht verfügbar.",
+    "lastRefresh": "Zuletzt aktualisiert um {{time}}",
+    "drivers": "Fahrer im Dienst",
+    "since": "seit {{time}} Uhr",
+    "lastSignal": "letztes Signal vor {{n}} Min.",
+    "noSignal": "noch kein Signal",
+    "correct": "Status korrigieren",
+    "pair": "Handy koppeln",
+    "correctAtStore": "Ist im Laden",
+    "correctAway": "Ist unterwegs",
+    "noDrivers": "Kein Fahrer hat gerade Schicht.",
+    "phones": "Gekoppelte Handys",
+    "phoneLine": "{{label}} · gekoppelt am {{date}}",
+    "revoke": "Kopplung aufheben",
+    "confirmRevoke": "Kopplung für das Handy von {{name}} aufheben?",
+    "confirmRevokeUnnamed": "Kopplung für dieses Handy aufheben?",
+    "unlabeledPhone": "Handy",
+    "noPhones": "Es ist kein Handy gekoppelt.",
+    "pickDriver": "Wählen Sie einen Fahrer, um einen Code zu erhalten.",
+    "everyonePaired": "Alle Fahrer in der Schicht haben ein gekoppeltes Handy.",
+    "expires": "Läuft in {{time}} ab",
+    "newCode": "Neuer Code",
+    "expired": "Der Code ist abgelaufen.",
+    "qrLabel": "QR-Code zum Koppeln",
+    "offline": "Offline. Die Daten sind von {{time}} Uhr.",
+    "offlineNoTime": "Offline.",
+    "mainTillOnly": "Diese Ansicht ist an der Hauptkasse des Geschäfts verfügbar.",
+    "driverNotFound": "Der Fahrer wurde nicht gefunden. Starten Sie seine Schicht und versuchen Sie es erneut.",
+    "generalError": "Etwas ist schiefgegangen. Versuchen Sie es erneut.",
+    "retry": "Erneut versuchen",
+    "staffRequired": "Melden Sie sich mit Ihrer eigenen PIN an.",
+    "states": {
+      "atStore": "Im Laden",
+      "away": "Auf Lieferung",
+      "onDuty": "Im Dienst",
+      "uncertain": "Standort unklar",
+      "onBreak": "In Pause",
+      "offDuty": "Außer Dienst",
+      "noPhone": "Ohne Handy"
+    },
+    "steps": {
+      "open": "Der Fahrer öffnet The Small Driver.",
+      "scan": "Er scannt den Code oder gibt ihn ein.",
+      "pin": "Er gibt seine eigene PIN ein."
+    }
+  },
   "checkoutRecovery": {
     "editRefused": "Die Änderung wurde nicht übernommen, weil sich die Bestellung inzwischen geändert hat. Öffne sie erneut und nimm die Änderung von Anfang an vor.",
     "editConflict": "Die gespeicherte Änderung muss geprüft werden. Öffne die Bestellung erneut, bevor du fortfährst.",
@@ -142,6 +223,11 @@
       "urgent": "Dringend"
     },
     "intake": {
+      "newCustomer": "Neuer Kunde",
+      "noCustomerFound": "Kein Kunde mit diesem Namen gefunden.",
+      "customerSavedOffline": "Der Kunde wurde an dieser Kasse gespeichert und wird gesendet, sobald die Verbindung zurück ist. Suchen Sie ihn dann, um die Reparatur zu erfassen.",
+      "defaultDeviceType": "Handy",
+      "dueDefault": "Ohne Datum ist die Reparatur in {{hours}} Stunden fällig.",
       "standard": "Standardreparatur",
       "quickService": "Schnellservice",
       "anonymous": "Anonymer Schnellservice",
@@ -252,7 +338,8 @@
       "catalogSearch": "Katalogsuche",
       "printIntake": "Annahme drucken",
       "printLabel": "Etikett drucken",
-      "searchCatalog": "Katalog durchsuchen"
+      "searchCatalog": "Katalog durchsuchen",
+      "recordRejection": "Ablehnung vor Ort erfassen"
     },
     "panels": {
       "partsEmpty": "Noch keine geplanten Teile, Arbeiten oder Gebühren.",
@@ -263,12 +350,14 @@
       "conflictsEmpty": "Keine Reparaturkonflikte zu prüfen."
     },
     "messages": {
+      "lineAmountsRequired": "Geben Sie einen Stückpreis und einen MwSt.-Satz ein, um die Zeile hinzuzufügen.",
+      "quickServiceOff": "Der Schnellservice ist in den Reparatureinstellungen ausgeschaltet.",
       "readyQueued": "Der Status „Abholbereit“ ist zur Synchronisierung vorgemerkt.",
       "noNotificationSent": "Es wurde noch keine Kundenbenachrichtigung gesendet.",
       "offline": "Offline-Änderungen bleiben bis zur erneuten Verbindung dieses Terminals vorgemerkt.",
       "onlineActionRequired": "Diese Aktion erfordert eine Online-Serverprüfung.",
       "activeShiftRequired": "Starten Sie eine Mitarbeiterschicht, um Reparaturdaten und Aktionen zu laden.",
-      "selectorOnline": "Die Kunden- und Gerätesuche erfordert eine native Online-Verbindung. Bereits ausgewählte kanonische Kunden und Geräte können weiterhin offline übermittelt werden.",
+      "selectorOnline": "Ohne Verbindung können Sie keinen Kunden suchen oder anlegen. Wenn Kunde und Gerät schon gewählt waren, wird die Reparatur gespeichert und gesendet, sobald die Verbindung zurück ist.",
       "createUnavailable": "Zum Erstellen von Reparaturen sind eine aktive Schicht und die Berechtigung zum Erstellen erforderlich.",
       "conflictResolutionUnavailable": "Die Konfliktlösung erfordert eine aktive Schicht, eine native Online-Verbindung und die Berechtigung zum Aktualisieren.",
       "submitInProgress": "Die Reparatur wird gespeichert. Schließen ist vorübergehend deaktiviert.",
@@ -293,14 +382,19 @@
       "secureIdUnavailable": "Sichere Gerätekennungen sind nicht verfügbar. Starten Sie die Anwendung neu, bevor Sie eine Reparatur erstellen.",
       "catalogNoMatch": "Keine sichere Katalogübereinstimmung gefunden.",
       "catalogUnavailable": "Die Katalogsuche ist nicht verfügbar.",
-      "printFailed": "Das Reparaturdokument konnte nicht sicher in die Warteschlange gestellt werden."
+      "printFailed": "Das Reparaturdokument konnte nicht sicher in die Warteschlange gestellt werden.",
+      "approvalNeedsWaiting": "Um die Entscheidung des Kunden zu erfassen, tippen Sie zuerst in der Übersicht auf „Wartet auf Kundenfreigabe“.",
+      "estimateAccepted": "Der Kunde hat den Kostenvoranschlag v{{version}} angenommen.",
+      "estimateRejected": "Der Kunde hat den Kostenvoranschlag v{{version}} abgelehnt.",
+      "partOutOfStock": "Für dieses Ersatzteil ist kein Bestand vorhanden. Bestellen Sie es und setzen Sie die Reparatur auf „Wartet auf Teile“.",
+      "invalidState": "Diese Aktion ist im aktuellen Status der Reparatur nicht möglich."
     },
     "locked": {
       "communication": "Customer Messaging ist in diesem Private-Beta-Build nicht aktiviert.",
       "money": "Reparaturzahlungen, Erstattungen, Fiskalisierung und Auslieferung bleiben gesperrt, bis der typisierte native Geldtransport verfügbar ist.",
       "approvalTransition": "Der Status Freigegeben wird nur über die protokollierte Freigabeaktion unter Kostenvoranschlag & Freigabe erreicht.",
       "assignment": "Zuweisungsänderungen bleiben gesperrt, bis eine bereichsgebundene, reparatursichere Personalprojektion verfügbar ist.",
-      "stockReversal": "Die Bestandsrücknahme bleibt gesperrt, weil der native Arbeitsbereich die ursprüngliche Bewegungsreferenz nicht bereitstellt.",
+      "stockReversal": "Die Rückbuchung ins Lager ist noch nicht verfügbar. Tippen Sie auf „Reparaturen aktualisieren“ und versuchen Sie es erneut.",
       "catalog": "Produkt- und Dienstleistungssuche bleibt gesperrt, bis eine reparatursichere native Nur-Lese-Projektion verfügbar ist.",
       "attachmentOpen": "Vorhandene Anhänge können erst mit signiertem nativen Abruf geöffnet werden.",
       "printing": "Reparaturdruck bleibt gesperrt, bis die typisierte native Druckwarteschlange verfügbar ist."
@@ -338,16 +432,31 @@
       "refundMethod": "Erstattungsart",
       "refundReason": "Erstattungsgrund",
       "providerReference": "Anbieterreferenz",
-      "depositUnsupported": "Teilanzahlungen für Reparaturen werden von diesem Fiskalprofil nicht unterstützt."
+      "depositUnsupported": "Teilanzahlungen für Reparaturen werden von diesem Fiskalprofil nicht unterstützt.",
+      "terminalNotProvisioned": "Diese Kasse ist nicht für Reparaturzahlungen eingerichtet. Fragen Sie die Leitung: admin → POS → Terminals → Terminal-Einstellungen → „Reparaturzahlungen an dieser Kasse“.",
+      "balanceDue": "Die Reparatur hat noch einen offenen Betrag. Kassieren Sie ihn vor der Übergabe.",
+      "loadFailed": "Die Zahlungen der Reparatur konnten nicht geladen werden. Versuchen Sie es erneut.",
+      "actionFailed": "Die Zahlung wurde nicht abgeschlossen. Prüfen Sie den offenen Betrag, bevor Sie es erneut versuchen."
     },
     "a11y": {
       "resultsUpdated": "{{count}} Reparaturergebnisse verfügbar.",
       "currentRepair": "Aktuelle Reparatur: {{number}}",
       "tabHint": "Wechseln Sie mit der linken und rechten Pfeiltaste zwischen den Tabs.",
       "statusLabel": "Reparaturstatus: {{status}}"
+    },
+    "shiftActor": {
+      "title": "Reparaturen: mit PIN bestätigen",
+      "description": "{{name}}, geben Sie Ihre PIN ein, um die Reparaturen an dieser Kasse zu öffnen.",
+      "pinLabel": "PIN",
+      "continue": "Weiter",
+      "checking": "Wird geprüft…",
+      "refused": "Diese PIN ist nicht richtig. Bitte erneut versuchen.",
+      "offline": "Reparaturen brauchen eine Internetverbindung. Versuchen Sie es erneut, sobald die Verbindung zurück ist.",
+      "staffFallback": "Mitarbeiter im Dienst"
     }
   },
   "common": {
+    "done": "Fertig",
     "datePicker": {
       "selectDate": "Datum wählen",
       "selectTime": "Uhrzeit wählen",
@@ -528,6 +637,21 @@
     "saving": "Wird gespeichert..."
   },
   "dashboard": {
+    "retailDashboard": "Übersicht Einzelhandel",
+    "scanProduct": "Produkt scannen",
+    "activeOrders": "Aktive Bestellungen",
+    "pendingOrders": "Offen und in Bearbeitung",
+    "productsInStock": "Produkte auf Lager",
+    "totalProducts": "Produkte gesamt",
+    "deliveredToday": "Heute geliefert",
+    "ordersCompleted": "Abgeschlossene Bestellungen",
+    "canceledToday": "Heute storniert",
+    "ordersCanceled": "Stornierte Bestellungen",
+    "inventoryHealthy": "Bestand in Ordnung",
+    "allStockLevelsGood": "Jedes Produkt liegt über seinem Mindestbestand.",
+    "lowStockWarning": "Niedriger Bestand",
+    "lowStockItems": "{{count}} Produkte liegen unter ihrem Mindestbestand.",
+    "recentTransactions": "Letzte Verkäufe",
     "tabs": {
       "orders": "Bestellungen",
       "delivered": "Geliefert",
@@ -686,6 +810,7 @@
   "navigation": {
     "menu": {
       "rooms": "Zimmer",
+      "guest_billing": "Gastabrechnung",
       "tables": "Tische",
       "appointments": "Termine",
       "housekeeping": "Reinigung",
@@ -705,7 +830,23 @@
       "sync": "Synchronisation",
       "expenses": "Ausgaben",
       "shift": "Schicht",
-      "logout": "Abmelden"
+      "logout": "Abmelden",
+      "ai_assistant": "KI-Assistent",
+      "analytics": "Analysen",
+      "booking": "Online-Buchung",
+      "branches": "Filialen",
+      "caller_id": "Anruferkennung",
+      "compliance": "Compliance",
+      "coupons": "Gutscheine",
+      "customer_display": "Kundenanzeige",
+      "delivery": "Lieferung",
+      "delivery_zones": "Lieferzonen",
+      "drive_through": "Drive-through",
+      "gift_cards": "Geschenkkarten",
+      "kiosk": "Kiosk",
+      "kitchen_display": "Küchenanzeige",
+      "product_catalog": "Produktkatalog",
+      "repairs": "Reparaturen"
     },
     "breadcrumbs": {
       "home": "Startseite",
@@ -735,6 +876,7 @@
     "currentPage": "{{label}} — Aktuelle Seite",
     "plugin_integrations": "Plugins",
     "integrations": "Plugins",
+    "delivery_dispatch": "Fahrerhandys",
     "efood_partner": "efood"
   },
   "orders": {
@@ -783,7 +925,8 @@
       "pickup": "Abholung",
       "delivery": "Lieferung",
       "online": "Online",
-      "roomService": "Zimmerservice"
+      "roomService": "Zimmerservice",
+      "service": "Dienstleistungen"
     },
     "actions": {
       "create": "Bestellung erstellen",
@@ -4431,6 +4574,8 @@
       "title": "Bestellart wählen",
       "subtitle": "Abholung oder Lieferung auswählen",
       "pickupDescription": "Kunde holt die Bestellung im Restaurant ab",
+      "retailSale": "Produktverkauf",
+      "retailSaleDescription": "Produkte an der Kasse scannen oder auswählen",
       "deliveryDescription": "Bestellung an die Kundenadresse liefern"
     },
     "confirm": {
@@ -4513,6 +4658,8 @@
       "editNoDrawerOwnerOnShift": "An dieser Kasse ist kein Kassierer oder Manager im Dienst. Melden Sie einen Kassierer an und versuchen Sie es erneut. Es wurde kein Geld eingenommen.",
       "editHeldClosedRetry": "Die ausstehende Korrektur wurde ohne Geldbuchung geschlossen. Sie können Ihre Änderung erneut speichern.",
       "editPaymentMismatch": "Der bestätigte Differenzbetrag passt nicht zur Änderung. Behalten Sie den Warenkorb und lassen Sie die Zahlung unter Systemzustand abgleichen. Kassieren Sie nicht erneut.",
+      "editTableSeparateAdditions": "Speichern Sie neue Artikel getrennt von Änderungen an bestehenden Artikeln.",
+      "editTableAskWaiter": "Bitten Sie die Bedienung, die den Tisch geöffnet hat, die Artikel zu ändern.",
       "editLocalOperationFailed": "Die Kasse konnte die Änderung lokal nicht lesen oder speichern. Behalten Sie den Warenkorb und versuchen Sie es erneut. Exportieren Sie bei erneutem Fehler die Supportdaten unter Systemzustand. Kassieren Sie nicht erneut.",
       "editStorageBusy": "Die Kasse war beschäftigt. Versuchen Sie die gespeicherte Korrektur erneut. Behalten Sie den Warenkorb und kassieren Sie nicht erneut.",
       "editStorageConstraint": "Die Korrektur widerspricht den lokalen Datensätzen. Behalten Sie den Warenkorb und bitten Sie eine Führungskraft, die Korrektur unter Systemzustand zu prüfen. Kassieren Sie nicht erneut.",
@@ -4566,6 +4713,7 @@
     "payment": {
       "refusals": {
         "invalidRequest": "Die Zahlungsangaben sind ungültig. Prüfen Sie Betrag und Zahlungsart und versuchen Sie erneut zu speichern. Kassieren Sie bereits erhaltenes Geld nicht erneut.",
+        "roomChargeUnconfirmed": "Die Kasse weiß nicht, ob diese Bestellung auf das Zimmer gebucht wurde, und kann sie deshalb weder kassieren noch stornieren. Prüfen Sie die Zimmerrechnung unter Gastabrechnung und rufen Sie den Support an. Nicht erneut kassieren.",
         "orderNotFound": "Die Bestellung ist auf dieser Kasse nicht mehr verfügbar. Aktualisieren Sie die Liste und öffnen Sie die Bestellung vor dem Speichern der Zahlung erneut. Kassieren Sie nicht erneut.",
         "ghostOrder": "Für eine Vorschaubestellung können keine Zahlungen erfasst werden. Öffnen Sie die reguläre Bestellung, bevor Sie eine Zahlung erfassen.",
         "collectorShiftRequired": "Für diese Zahlung ist eine Kassiererschicht erforderlich. Melden Sie einen Kassierer oder eine Führungskraft an und versuchen Sie erneut zu speichern. Kassieren Sie nicht erneut.",
@@ -5267,6 +5415,8 @@
       "reconciliationUnclassifiedSources": "Die Beträge aus unbekannten Bestellquellen sind in den Summen oben enthalten.",
       "reconciliationUnclassifiedSource": "Unbekannte Bestellquelle",
       "reconciliationExplainedByRefunds": "{{amount}} durch Erstattungen erklärt",
+      "reconciliationChargedToRooms": "{{amount}} auf Zimmer gebucht",
+      "reconciliationRoomChargesCollected": "{{amount}} aus Zimmerrechnungen kassiert",
       "reconciliationReason": {
         "missing_local_payment_row": "Als bezahlt markierte Bestellung ohne erfasste Zahlung",
         "no_persisted_payment": "Abgeschlossene Bestellung ohne erfasste Zahlung",
@@ -5375,6 +5525,8 @@
       "openingTotal": "Anfangsbestand gesamt",
       "driverCashGiven": "Fahrer-Bar ausgegeben",
       "driverCashReturned": "Fahrer-Bar zurückgegeben",
+      "driverCheckoutTitle": "Schichtabschluss der Fahrer",
+      "driverCheckoutNeeded": "Schließen Sie die offenen Fahrerschichten ab und zählen Sie das Bargeld der Fahrer.",
       "driverCashBreakdown": "Fahrer-Bar-Aufschlüsselung",
       "driverName": "Fahrername",
       "unknownDriver": "Unbekannter Fahrer",
@@ -5423,7 +5575,8 @@
         "takeaway": "Zum Mitnehmen",
         "driveThrough": "Drive-in",
         "roomService": "Zimmerservice",
-        "unknown": "Unbekannt"
+        "unknown": "Unbekannt",
+        "services": "Dienstleistungen"
       },
       "paymentLabels": {
         "cash": "Bar",
@@ -6575,6 +6728,7 @@
     "cancelOrderFailed": "Bestellung {{orderNumber}} konnte nicht storniert werden",
     "cancelRefusedPaid": "Bestellung {{orderNumber}} wurde nicht storniert: Darauf wurde bereits Geld kassiert. Stornieren oder erstatten Sie zuerst die Zahlung in der Bestellung, oder kassieren Sie den Rest.",
     "cancelRefusedNotRecorded": "Bestellung {{orderNumber}} wurde nicht storniert: Sie ist als bezahlt markiert, aber ihre Zahlung ist an dieser Kasse nicht erfasst. Stellen Sie sie mit „Jetzt synchronisieren“ vom Server wieder her oder erfassen Sie die Zahlung im Z-Report, und stornieren Sie dann.",
+    "cancelRefusedRoomCharge": "Bestellung {{orderNumber}} wurde nicht storniert: Die Kasse weiß nicht, ob sie auf das Zimmer gebucht wurde. Prüfen Sie die Zimmerrechnung unter Gastabrechnung und rufen Sie den Support an.",
     "ordersCancelled": "{{count}} Bestellung(en) erfolgreich storniert",
     "cancelFailed": "Stornierung fehlgeschlagen",
     "customerInfoUpdated": "Kundeninformationen für {{count}} Bestellung(en) aktualisiert",
@@ -6731,6 +6885,8 @@
     "declineFailed": "Bestellung konnte nicht abgelehnt werden",
     "reviewOrder": "Eingehende Bestellung prüfen",
     "orderNumber": "Bestellung #{{number}}",
+    "kioskOrderNumber": "Bestellung {{number}}",
+    "paymentRoomChargeDescription": "Mit der Bestätigung kommt sie auf die Zimmerrechnung. Nicht an der Tür kassieren.",
     "receivedAt": "Empfangen {{time}}",
     "pendingApproval": "Genehmigung ausstehend",
     "customerInfo": "Kundeninformationen",
@@ -7680,7 +7836,15 @@
       "previous": "Vorheriger Tag",
       "next": "Nächster Tag"
     },
-    "selectTable": "Tisch auswählen"
+    "selectTable": "Tisch auswählen",
+    "confirmEnding": {
+      "cancelTitle": "Diese Buchung stornieren?",
+      "cancelMessage": "Die Buchung von {{name}} wird storniert. Das lässt sich nicht rückgängig machen.",
+      "noShowTitle": "Als nicht erschienen markieren?",
+      "noShowMessage": "{{name}} wird als nicht erschienen markiert. Das lässt sich nicht rückgängig machen."
+    },
+    "guestCount_one": "{{count}} Person",
+    "guestCount_other": "{{count}} Personen"
   },
   "onboarding": {
     "connectionString": "Verbindungscode",
@@ -7693,6 +7857,14 @@
     "connect": "Verbinden & Synchronisieren"
   },
   "productCatalog": {
+    "discountUpTo": "Rabatt (bis {{max}} %)",
+    "allProducts": "Alle Produkte",
+    "customer": "Kunde",
+    "discountLabel": "Rabatt",
+    "inStock": "auf Lager",
+    "lowStock": "Wenig Bestand",
+    "outOfStock": "Ausverkauft",
+    "processing": "Wird verarbeitet…",
     "retailReadiness": {
       "chooseVariant": "Variante auswählen — {{name}}",
       "stock": "Bestand: {{quantity}}",
@@ -7710,7 +7882,7 @@
     "addToCart": "In den Warenkorb",
     "cart": "Warenkorb",
     "emptyCart": "Warenkorb ist leer",
-    "checkout": "Zur Kasse",
+    "checkout": "Abschließen",
     "total": "Gesamt",
     "subtotal": "Zwischensumme",
     "discount": "Rabatt",
@@ -9040,6 +9212,22 @@
       "searchCustomer": "Kunde suchen",
       "walkInName": "Name (Laufkundschaft)",
       "walkInPhone": "Telefon"
+    },
+    "scheduleWarning": {
+      "title": "Außerhalb des Dienstplans",
+      "question": "Trotzdem buchen?",
+      "confirm": "Ja, buchen",
+      "change": "Andere Zeit",
+      "slotsTitle": "Außerhalb des Dienstplans (Bestätigung nötig)",
+      "needsStaff": "Für eine Buchung außerhalb des Dienstplans muss an dieser Kasse jemand im Dienst sein.",
+      "kinds": {
+        "on_break": "{{staff}}: Pause {{from}}–{{to}}",
+        "outside_shift": "{{staff}}: arbeitet an diesem Tag {{from}}–{{to}}",
+        "no_shift": "{{staff}}: keine Schicht am {{date}}",
+        "shift_cancelled": "{{staff}}: die Schicht am {{date}} ist abgesagt",
+        "outside_opening_hours": "Das Geschäft ist an diesem Tag {{from}}–{{to}} geöffnet",
+        "store_closed": "Das Geschäft ist am {{date}} geschlossen"
+      }
     }
   },
   "integrations": {
@@ -9638,6 +9826,10 @@
       },
       "openOrders": {
         "label": "Bestellungen"
+      },
+      "confirmAppointmentScheduleAndResend": {
+        "label": "Bestätigen und senden",
+        "description": "Die Person im Dienst bestätigt die Uhrzeit außerhalb des Plans, und derselbe Termin wird erneut gesendet."
       }
     },
     "context": {
@@ -10001,6 +10193,12 @@
         "title": "Bargeldprüfung der Fahrer unvollständig",
         "summary": "Nicht alle relevanten Einträge konnten geprüft werden.",
         "guidance": "Status aktualisieren und bei anhaltendem Problem Diagnosedaten an den Support senden."
+      },
+      "appointmentScheduleConfirmation": {
+        "title": "Ein Termin außerhalb des Plans wurde nicht gesendet",
+        "summary": "Der Termin für {{customer}} um {{time}} wurde ohne Verbindung zu einer Uhrzeit außerhalb des Plans gebucht. Er bleibt hier und wird erst gesendet, wenn die Person im Dienst ihn bestätigt.",
+        "summaryUnnamed": "Ein Termin wurde ohne Verbindung zu einer Uhrzeit außerhalb des Plans gebucht. Er bleibt hier und wird erst gesendet, wenn die Person im Dienst ihn bestätigt.",
+        "guidance": "Bleibt die Uhrzeit wie gebucht, tippen Sie auf «Bestätigen und senden». Dafür braucht es eine Person im Dienst an dieser Kasse. Ist die Uhrzeit nicht mehr frei, bleibt er abgelehnt: buchen Sie eine andere Uhrzeit."
       }
     }
   },
@@ -10696,6 +10894,9 @@
     "checking": "Kassierer-Schicht wird geprüft…",
     "recheck": "Erneut prüfen"
   },
+  "zReportSyncBlocked": {
+    "refusal": "Der Tag kann noch nicht geschlossen werden: Einige Datensätze dieser Kasse haben den Server nicht erreicht. Tippen Sie auf Jetzt synchronisieren und schließen Sie den Tag erneut. Wenn er sich weiterhin nicht schließen lässt, öffnen Sie Sync-Zustand, um zu sehen, welche Datensätze warten."
+  },
   "zReportOffline": {
     "refusal": "Ohne Verbindung lässt sich der Tag nicht abschließen. Verkaufen Sie weiter: Der Tag bleibt offen, und Sie schließen ihn, sobald die Verbindung zurück ist. Um die Kasse jetzt zu zählen, nutzen Sie den Kassiererabschluss, der auch ohne Internet druckt, und die Vorschau auf diesem Bildschirm.",
     "status": "Keine Verbindung: Der Z-Bericht schließt den Tag an dieser Kasse und wird später gesendet",
@@ -10718,9 +10919,12 @@
     "title": "Dienstleistungsverkauf",
     "search": "Dienstleistungen und Produkte suchen…",
     "pendingSync": "Warte vor dem Kassieren, bis dieser Termin synchronisiert ist.",
-    "unavailable": "Die Leistungsdetails sind nicht verfügbar. Aktualisiere und versuche es erneut."
+    "unavailable": "Die Leistungsdetails sind nicht verfügbar. Aktualisiere und versuche es erneut.",
+    "complete": "Verkauf abschließen"
   },
-  "hotelDeskArrival": { "guestCount": "Anzahl der Gäste" },
+  "hotelDeskArrival": {
+    "guestCount": "Anzahl der Gäste"
+  },
   "hotelDeskService": {
     "title": "Dienstleistung bezahlen",
     "room": "Auf ein belegtes Zimmer buchen",
@@ -10782,8 +10986,7 @@
     "attention": "Arbeitskarte: {{count}} Buchungen erfordern eine Aktion. Siehe Admin → Personalplanung → ERGANI-Protokoll.",
     "zHint": "Jede Person soll sich mit ihrer eigenen PIN abmelden, damit das Ende der Arbeitskarte gesendet werden kann.",
     "dismiss": "Für 1 Stunde ausblenden"
-  }
-,
+  },
   "orderSyncNotice": {
     "sessionExpired": "Die Anmeldung an der Kasse ist abgelaufen. Geben Sie die Kassen-PIN erneut ein.",
     "signInAgain": "Melden Sie sich erneut an der Kasse an.",

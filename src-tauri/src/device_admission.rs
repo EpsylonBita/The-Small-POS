@@ -294,18 +294,12 @@ pub(crate) fn card_event(admission: &Admission) -> Value {
 }
 
 /// Refresh both answers and dispatch the card update off the heartbeat loop.
-pub(crate) async fn refresh_and_publish(
-    app: &tauri::AppHandle,
-    db: &db::DbState,
-) -> Result<(), String> {
+pub(crate) async fn refresh_and_publish(db: &db::DbState) -> Result<(), String> {
     if let Some(card) = refresh_storing(db).await? {
         let view = card_event(&card);
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = app.emit(UPDATED_EVENT, view) {
-                tracing::warn!(error = %error, "ECR device admission publish failed");
-            }
-        });
+        if let Err(error) = crate::main_thread::emit(UPDATED_EVENT, view) {
+            tracing::warn!(error = %error, "ECR device admission publish failed");
+        }
     }
     Ok(())
 }

@@ -1625,7 +1625,6 @@ pub async fn payment_print_split_receipt(
             .app_data_dir()
             .map_err(|e| format!("app data dir: {e}"))?;
         crate::print::spawn_pending_job_processing(
-            app.clone(),
             data_dir,
             format!("split receipt for payment {payment_id}"),
         );

@@ -467,8 +467,11 @@ for (const [label, segments] of [
       'latest persisted reconciliation must win over the modal completion snapshot',
     );
 
-    const recoveryStart = closeHandler.indexOf('if (splitCloseRecoveryRef.current)');
-    assert.notEqual(recoveryStart, -1, 'new-order recovery guard must be present');
+    assert.notEqual(closeHandler.indexOf('if (splitCloseRecoveryRef.current)'), -1, 'new-order recovery guard must be present');
+    // Measured from where the reconciliation starts: before it, OrderFlow closes a split on a cart that has no
+    // order yet (nothing paid, nothing saved: back to the payment window, founder 01/11/2026).
+    const recoveryStart = closeHandler.indexOf('splitCloseRecoveryRef.current = true');
+    assert.notEqual(recoveryStart, -1, 'the reconciliation must mark itself in progress');
     const guardedRecovery = closeHandler.slice(recoveryStart);
     const loadIndex = guardedRecovery.indexOf('await loadPersistedSplitDismissal(');
     const clearIndex = guardedRecovery.indexOf('setSplitPaymentData(null)');

@@ -34,6 +34,21 @@ import type {
 } from '../contracts'
 import { RepairIntakeDialog } from '../RepairIntakeDialog'
 
+// The till's customer form is exercised by its own tests; here it only reports the customer it saved.
+const addCustomerMock = vi.hoisted(() => ({ saved: { id: '66666666-6666-4666-8666-666666666666', name: 'Nikos New' } as Record<string, unknown> }))
+vi.mock('../../../components/modals/AddCustomerModal', () => ({
+  AddCustomerModal: ({ isOpen, onCustomerAdded, requireDeliveryAddress, mode }: {
+    isOpen: boolean
+    onCustomerAdded: (customer: unknown) => void
+    requireDeliveryAddress?: boolean
+    mode?: string
+  }) => isOpen ? (
+    <div data-testid="add-customer-form" data-require-address={String(requireDeliveryAddress)} data-mode={mode}>
+      <button type="button" onClick={() => onCustomerAdded(addCustomerMock.saved)}>Save new customer</button>
+    </div>
+  ) : null,
+}))
+
 vi.mock('../../../components/ui/pos-glass-components', () => ({
   LiquidGlassModal: ({ isOpen, children, title }: {
     isOpen: boolean
@@ -315,7 +330,7 @@ describe('RepairIntakeDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
 
     rerender({ ...props, connectivity: 'offline' })
-    expect(screen.getByRole('status')).toHaveTextContent(/lookup requires an online native connection/i)
+    expect(screen.getByRole('status')).toHaveTextContent(/Without a connection you cannot search for or add a customer/i)
     expect(screen.getByRole('searchbox', { name: 'Customer search' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'No automated updates' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
@@ -328,5 +343,85 @@ describe('RepairIntakeDialog', () => {
         }),
       }),
     })))
+  })
+
+  // Repair simulation #146 (03/12/2026): a first-time customer could not be written at the counter.
+  it('offers a new customer after an empty search and selects the one the server knows', async () => {
+    const created: RepairCustomerSnapshot = { id: '66666666-6666-4666-8666-666666666666', displayName: 'Nikos New' }
+    addCustomerMock.saved = { id: created.id, name: 'Nikos New', phone: '6944000199' }
+    const onSearchCustomers = vi.fn().mockResolvedValue([])
+    const onLoadDevices = vi.fn().mockResolvedValue([])
+    renderDialog({ onSearchCustomers, onLoadDevices })
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Nikos' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    expect(await screen.findByText(en.repairs.intake.noCustomerFound)).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: en.repairs.intake.newCustomer }))
+    const form = screen.getByTestId('add-customer-form')
+    expect(form).toHaveAttribute('data-require-address', 'false')
+    expect(form).toHaveAttribute('data-mode', 'new')
+    fireEvent.click(screen.getByRole('button', { name: 'Save new customer' }))
+
+    await waitFor(() => expect(onLoadDevices).toHaveBeenCalledWith(created.id))
+    expect(onSearchCustomers).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: /Nikos New/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('add-customer-form')).not.toBeInTheDocument()
+  })
+
+  it('does not select a customer that only this till has saved', async () => {
+    addCustomerMock.saved = { id: '77777777-7777-4777-8777-777777777777', name: 'Offline Person' }
+    // The server answers 404 CUSTOMER_NOT_FOUND for a customer only this till holds.
+    const onLoadDevices = vi.fn().mockRejectedValue(new Error('CUSTOMER_NOT_FOUND'))
+    renderDialog({ onSearchCustomers: vi.fn().mockResolvedValue([]), onLoadDevices })
+
+    fireEvent.click(screen.getByRole('button', { name: en.repairs.intake.newCustomer }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save new customer' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.repairs.intake.customerSavedOffline)
+    expect(screen.queryByRole('button', { name: /Offline Person/ })).not.toBeInTheDocument()
+  })
+
+  // #149: the device type started as the English word «phone» on every till language.
+  it('starts the device type with the till language word', async () => {
+    renderDialog()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /New device/ }))
+
+    const typeField = screen.getByLabelText(en.repairs.intake.deviceType) as HTMLInputElement
+    expect(typeField.value).toBe(en.repairs.intake.defaultDeviceType)
+    expect(typeField.value).not.toBe('phone')
+  })
+
+  // #150: Windows left the due date empty; Android uses the store SLA.
+  it('falls back to the store SLA when no due date is chosen', async () => {
+    const { props } = renderDialog()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
+    expect(screen.getByText(en.repairs.intake.dueDefault.replace('{{hours}}', '48'))).toBeVisible()
+
+    const before = Date.now()
+    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(1))
+    const dueAt = Date.parse((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls[0][0].command.payload.due_at)
+    expect(dueAt).toBeGreaterThanOrEqual(before + 48 * 3_600_000)
+    expect(dueAt).toBeLessThanOrEqual(Date.now() + 48 * 3_600_000)
+  })
+
+  // #151: an empty card stayed under the device when the messaging plugin did not answer.
+  it('shows no empty messaging card when the messaging plugin does not answer', async () => {
+    messagingMocks.history.mockRejectedValue(new Error('plugin inactive'))
+    renderDialog()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    await waitFor(() => expect(messagingMocks.history).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
+
+    expect(screen.queryByRole('region', { name: en.customerMessaging.preferenceTitle })).not.toBeInTheDocument()
   })
 })

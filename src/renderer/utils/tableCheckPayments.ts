@@ -139,8 +139,8 @@ const activeAllocationStatus = (allocation: TableCheckAllocationLike): boolean =
 };
 
 const itemLineUnitPrice = (item: TableCheckDiscountableItem, quantity: number): number => {
-  const total = moneyNumber(item.total_price ?? item.totalPrice);
-  if (total > 0 && quantity > 0) {
+  const total = positiveMoneyNumber(item.total_price ?? item.totalPrice);
+  if (total !== null && quantity > 0) {
     return total / quantity;
   }
   return Math.max(0, moneyNumber(item.unit_price ?? item.unitPrice ?? item.price));
@@ -179,11 +179,14 @@ function applyAllocationPricing(
   item: TableCheckMergeableItem,
   allocation: TableCheckAllocationLike,
   quantity: number,
+  canonicalCents: number | null,
 ): TableCheckMergeableItem {
   const metadata = asRecord(allocation.metadata);
   const boundedQuantity = quantity > 0 ? quantity : Math.max(1, moneyNumber(item.quantity) || 1);
-  const unitPrice = Number(allocationUnitPrice(allocation, item, boundedQuantity).toFixed(2));
-  const totalPrice = Number((unitPrice * boundedQuantity).toFixed(2));
+  const unitPrice = Number((canonicalCents !== null
+    ? canonicalCents / (100 * boundedQuantity)
+    : allocationUnitPrice(allocation, item, boundedQuantity)).toFixed(2));
+  const totalPrice = canonicalCents !== null ? canonicalCents / 100 : Number((unitPrice * boundedQuantity).toFixed(2));
   const originalUnitPrice = positiveMoneyNumber(
     metadata.original_unit_price ??
       metadata.originalUnitPrice ??
@@ -192,6 +195,7 @@ function applyAllocationPricing(
   );
   const discountAmount = positiveMoneyNumber(metadata.discount_amount ?? metadata.discountAmount) ?? 0;
   const isPriceOverridden =
+    item.is_price_overridden === true || item.isPriceOverridden === true ||
     metadata.is_price_overridden === true ||
     metadata.isPriceOverridden === true ||
     discountAmount > 0.009 ||
@@ -225,7 +229,7 @@ export function scopeTableCheckItemsToActiveAllocations(
     return itemList.map(item => ({ ...item }));
   }
 
-  const allocationsByItemId = new Map<string, { quantity: number; allocation: TableCheckAllocationLike }>();
+  const allocationsByItemId = new Map<string, { quantity: number; allocation: TableCheckAllocationLike; canonicalCents: number | null }>();
   for (const allocation of allocationList) {
     if (!activeAllocationStatus(allocation) || !allocation.order_item_id) {
       continue;
@@ -237,9 +241,13 @@ export function scopeTableCheckItemsToActiveAllocations(
 
     const quantity = Math.max(0, moneyNumber(allocation.quantity));
     const existing = allocationsByItemId.get(orderItemId);
+    const cents = allocation.item_total_cents;
+    const canonicalCents = cents !== undefined && Number.isSafeInteger(cents) && cents >= 0
+      && existing?.canonicalCents !== null ? (existing?.canonicalCents ?? 0) + cents : null;
     allocationsByItemId.set(orderItemId, {
       quantity: Number(((existing?.quantity || 0) + quantity).toFixed(3)),
       allocation: existing?.allocation || allocation,
+      canonicalCents,
     });
   }
 
@@ -255,7 +263,7 @@ export function scopeTableCheckItemsToActiveAllocations(
     .map(item => {
       const allocationGroup = allocationsByItemId.get(itemOrderItemId(item));
       return allocationGroup
-        ? applyAllocationPricing(item, allocationGroup.allocation, allocationGroup.quantity)
+        ? applyAllocationPricing(item, allocationGroup.allocation, allocationGroup.quantity, allocationGroup.canonicalCents)
         : { ...item };
     });
 }
@@ -370,8 +378,8 @@ export function sumTableCheckLineTotals(items: TableCheckDiscountableItem[]): nu
   return Number(
     items.reduce((sum, item) => {
       const quantity = Math.max(1, moneyNumber(item.quantity) || 1);
-      const lineTotal = moneyNumber(item.total_price ?? item.totalPrice);
-      if (lineTotal > 0) {
+      const lineTotal = positiveMoneyNumber(item.total_price ?? item.totalPrice);
+      if (lineTotal !== null) {
         return sum + lineTotal;
       }
       return sum + itemLineUnitPrice(item, quantity) * quantity;

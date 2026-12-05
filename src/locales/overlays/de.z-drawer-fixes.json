@@ -1,0 +1,10 @@
+{
+  "modals": {
+    "zReport": {
+      "repairSettlements": "Reparaturabrechnungen",
+      "repairCash": "Barzahlungen für Reparaturen",
+      "cashRefunds": "Barrückerstattungen",
+      "salesDiscounts": "Rabatte"
+    }
+  }
+}

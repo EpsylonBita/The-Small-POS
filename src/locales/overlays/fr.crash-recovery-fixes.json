@@ -1,0 +1,10 @@
+{
+  "tillHealth": {
+    "families": {
+      "recoveryBackupsPaused": {
+        "title": "Les sauvegardes sont en pause",
+        "detail": "Cette caisse contient des dossiers de réparation que ses sauvegardes automatiques ne peuvent pas protéger de façon sûre. Demandez à votre responsable de contacter l’assistance pour sauvegarder cette caisse."
+      }
+    }
+  }
+}

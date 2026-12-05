@@ -104,6 +104,26 @@ export function classifyReceiveFailure(result: {
   return { type: 'transport' };
 }
 
+const STAFF_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Repair simulation #165 (03/12/2026): with the owner signed in by admin PIN the staff identity is `admin-user`,
+ * which the server refuses («Invalid GUID»), so no delivery could ever be received — and an offline receipt
+ * would have replayed to the same refusal forever. As in the Z report, a till signed in without a staff record
+ * records the receipt for the staff member whose shift is open on it; with neither, staff sign in with a PIN.
+ */
+export function resolveReceiptStaffId(
+  staff: { databaseStaffId?: string | null; staffId?: string | null } | null | undefined,
+  activeShift: { staff_id?: string | null; status?: string | null } | null | undefined,
+): string | null {
+  const candidates = [
+    staff?.databaseStaffId,
+    staff?.staffId,
+    activeShift?.status === 'active' ? activeShift.staff_id : null,
+  ];
+  return candidates.find((value): value is string => typeof value === 'string' && STAFF_UUID.test(value)) ?? null;
+}
+
 function toQuantity(value: string): number {
   const parsed = Number((value || '').replace(',', '.'));
   return Number.isFinite(parsed) ? parsed : 0;
@@ -129,7 +149,7 @@ const PurchaseOrdersTab: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { resolvedTheme } = useTheme();
   const { isModuleEnabled } = useModules();
-  const { staff } = useShift();
+  const { staff, activeShift } = useShift();
   const isDark = resolvedTheme === 'dark';
 
   const [snapshot, setSnapshot] = useState<PurchaseOrderSnapshot>(() =>
@@ -224,7 +244,7 @@ const PurchaseOrdersTab: React.FC = () => {
     [selectedPo, queuedReceipts],
   );
 
-  const staffId = staff?.databaseStaffId || staff?.staffId || null;
+  const staffId = resolveReceiptStaffId(staff, activeShift);
 
   const panelClass = isDark
     ? 'bg-zinc-950 border-zinc-800 text-white'
@@ -433,9 +453,8 @@ const PurchaseOrdersTab: React.FC = () => {
         );
         return;
       }
-      setDialogError(
-        outcome.message || t('procurement.receive.failed', 'Failed to record the receipt.'),
-      );
+      // #165: the server's own words (validation detail, ids) never reach staff.
+      setDialogError(t('procurement.receive.failed', 'Failed to record the receipt.'));
     } catch (error) {
       console.error('Failed to record purchase order receipt:', error);
       setDialogError(t('procurement.receive.failed', 'Failed to record the receipt.'));

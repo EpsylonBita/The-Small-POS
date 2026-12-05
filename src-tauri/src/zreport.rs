@@ -3611,7 +3611,7 @@ fn load_drawer_rows_for_period(
                     COALESCE(cds.driver_cash_returned_cents, CAST(ROUND(cds.driver_cash_returned * 100) AS INTEGER), 0),
                     COALESCE(cds.cash_drops_cents, CAST(ROUND(cds.cash_drops * 100) AS INTEGER), 0),
                     COALESCE(cds.total_staff_payments_cents, CAST(ROUND(cds.total_staff_payments * 100) AS INTEGER), 0),
-                    cds.opened_at, cds.closed_at, cds.reconciled, cds.terminal_id
+                    cds.opened_at, cds.closed_at, cds.reconciled, cds.terminal_id, COALESCE(ss.repair_cash_sales, 0)
              FROM cash_drawer_sessions cds
              LEFT JOIN staff_shifts ss ON ss.id = cds.staff_shift_id
              WHERE {opened_at_predicate}
@@ -3623,23 +3623,28 @@ fn load_drawer_rows_for_period(
 
     let rows = stmt
         .query_map(params![period_start, cutoff_at, branch_id], |row| {
+            let closed_at = row.get::<_, Option<String>>(14)?;
+            let reconciled = row.get::<_, i64>(15).unwrap_or(0) != 0;
+            let repair_cents = Cents::round_half_even(row.get::<_, f64>(17)?).as_i64();
+            let open_repair_cents = if closed_at.is_none() && !reconciled { repair_cents } else { 0 };
             Ok(serde_json::json!({
                 "id": row.get::<_, String>(0)?,
                 "staffShiftId": row.get::<_, String>(1)?,
                 "staffName": row.get::<_, Option<String>>(2)?,
                 "opening": Cents::new(row.get::<_, i64>(3).unwrap_or(0)).to_f64_dp2(),
-                "expected": row.get::<_, Option<i64>>(4)?.map(|c| Cents::new(c).to_f64_dp2()),
+                "expected": row.get::<_, Option<i64>>(4)?.map(|c| Cents::new(c + open_repair_cents).to_f64_dp2()),
                 "closing": row.get::<_, Option<i64>>(5)?.map(|c| Cents::new(c).to_f64_dp2()),
                 "variance": row.get::<_, Option<i64>>(6)?.map(|c| Cents::new(c).to_f64_dp2()),
-                "cashSales": Cents::new(row.get::<_, i64>(7).unwrap_or(0)).to_f64_dp2(),
+                "cashSales": Cents::new(row.get::<_, i64>(7).unwrap_or(0) + open_repair_cents).to_f64_dp2(),
+                "repairCash": Cents::new(repair_cents).to_f64_dp2(),
                 "cardSales": Cents::new(row.get::<_, i64>(8).unwrap_or(0)).to_f64_dp2(),
                 "driverCashGiven": Cents::new(row.get::<_, i64>(9).unwrap_or(0)).to_f64_dp2(),
                 "driverCashReturned": Cents::new(row.get::<_, i64>(10).unwrap_or(0)).to_f64_dp2(),
                 "drops": Cents::new(row.get::<_, i64>(11).unwrap_or(0)).to_f64_dp2(),
                 "staffPayments": Cents::new(row.get::<_, i64>(12).unwrap_or(0)).to_f64_dp2(),
                 "openedAt": row.get::<_, Option<String>>(13)?,
-                "closedAt": row.get::<_, Option<String>>(14)?,
-                "reconciled": row.get::<_, i64>(15).unwrap_or(0) != 0,
+                "closedAt": closed_at,
+                "reconciled": reconciled,
                 "terminalId": row.get::<_, Option<String>>(16)?,
             }))
         })
@@ -4376,9 +4381,11 @@ fn load_driver_unsettled_counts_for_period(
         .prepare(&format!(
             "SELECT de.driver_id, COUNT(*)
              FROM driver_earnings de
+             JOIN staff_shifts ss ON ss.id = de.staff_shift_id
              LEFT JOIN orders o ON o.id = de.order_id
              WHERE {created_at_predicate}
                AND (?2 IS NULL OR julianday(de.created_at) <= julianday(?2))
+               AND ss.status = 'active' AND ss.check_out_time IS NULL
                AND COALESCE(de.settled, 0) = 0
                AND (o.id IS NULL OR COALESCE(o.is_ghost, 0) = 0)
                AND (o.id IS NULL OR o.status NOT IN ('cancelled', 'canceled', 'refunded'))
@@ -4407,8 +4414,10 @@ fn load_driver_unsettled_counts_for_shift(
         .query_row(
             "SELECT COUNT(*)
              FROM driver_earnings de
+             JOIN staff_shifts ss ON ss.id = de.staff_shift_id
              LEFT JOIN orders o ON o.id = de.order_id
              WHERE de.staff_shift_id = ?1
+               AND ss.status = 'active' AND ss.check_out_time IS NULL
                AND COALESCE(de.settled, 0) = 0
                AND (o.id IS NULL OR COALESCE(o.is_ghost, 0) = 0)
                AND (o.id IS NULL OR o.status NOT IN ('cancelled', 'canceled', 'refunded'))",
@@ -4866,9 +4875,117 @@ fn load_server_repair_projection(
     }))
 }
 
-/// The order columns the Z's VAT reads, in the order [`order_vat_cents`]
+/// Line discounts in the Z (founder, 28/11/2026: «Ναι να μετρούν και αυτές
+/// στο Ζ»). Mirror of shared/reports/z-line-discounts.ts, pinned by
+/// `shared/reports/__fixtures__/z-line-discount-vectors.json`.
+///
+/// A line the staff sold below its own price (the table check's «Έκπτωση»,
+/// a cart line discount, a lower price set by hand) is stored as a price
+/// override: `original_unit_price` kept, lower `unit_price`/`total_price`,
+/// `is_price_overridden` true, and the order's own `discount_amount` 0. Each
+/// overridden, non-voided line whose unit price is below its original adds
+/// `original_unit_price × quantity − total_price`, never below zero (a price
+/// raised by hand, or a scale/barcode line priced by its label, is no
+/// discount).
+/// The Z adds the sum to its discounts AND its gross, so net sales, sales
+/// after discounts, VAT and every tender stay as they were.
+fn z_line_discount_cents(items: &Value) -> i64 {
+    let parsed;
+    let lines = match items {
+        Value::String(raw) => {
+            parsed = match serde_json::from_str::<Value>(raw) {
+                Ok(value) => value,
+                Err(_) => return 0,
+            };
+            &parsed
+        }
+        other => other,
+    };
+    lines
+        .as_array()
+        .map(|lines| lines.iter().map(z_line_discount_cents_of_line).sum())
+        .unwrap_or(0)
+}
+
+fn z_line_discount_cents_of_line(line: &Value) -> i64 {
+    let Some(line) = line.as_object() else {
+        return 0;
+    };
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| line.get(*key).filter(|value| !value.is_null()))
+    };
+    let flag = |value: Option<&Value>| match value {
+        Some(Value::Bool(set)) => *set,
+        Some(Value::Number(number)) => number.as_f64() == Some(1.0),
+        Some(Value::String(text)) => text == "true",
+        _ => false,
+    };
+    let num = |value: Option<&Value>| -> Option<f64> {
+        match value {
+            Some(Value::Number(number)) => number.as_f64(),
+            Some(Value::String(text)) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
+            _ => None,
+        }
+        .filter(|number| number.is_finite())
+    };
+    if !flag(pick(&["is_price_overridden", "isPriceOverridden"]))
+        || flag(pick(&["is_voided", "isVoided"]))
+    {
+        return 0;
+    }
+    let Some(original) = num(pick(&["original_unit_price", "originalUnitPrice"])) else {
+        return 0;
+    };
+    let quantity = num(pick(&["quantity"])).unwrap_or(1.0);
+    if quantity <= 0.0 {
+        return 0;
+    }
+    let unit = num(pick(&["unit_price", "unitPrice", "price"]));
+    // A line whose own price is not below its original carries no discount,
+    // whatever its total: an Android scale/barcode line keeps the override
+    // flag with unit = original and the label's total, and a rounded
+    // unit × quantity can exceed that total by a cent.
+    if unit.is_some_and(|unit| unit >= original) {
+        return 0;
+    }
+    let line_total = match num(pick(&["total_price", "totalPrice"])) {
+        Some(total) => total,
+        None => match unit {
+            Some(unit) => unit * quantity,
+            None => return 0,
+        },
+    };
+    let cents = (original * quantity * 100.0).round() as i64 - (line_total * 100.0).round() as i64;
+    cents.max(0)
+}
+
+/// The line discounts of precisely the orders `orders_from` counts, in cents.
+fn load_line_discount_cents<P: rusqlite::Params>(
+    conn: &Connection,
+    orders_from: &str,
+    params: P,
+) -> Result<i64, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT o.items {orders_from}"))
+        .map_err(|e| format!("prepare Z line discounts: {e}"))?;
+    let rows = stmt
+        .query_map(params, |row| {
+            Ok(row.get::<_, Option<String>>(0).ok().flatten())
+        })
+        .map_err(|e| format!("query Z line discounts: {e}"))?;
+    let mut total = 0i64;
+    for items in rows {
+        if let Some(raw) = items.map_err(|e| format!("read Z line discounts: {e}"))? {
+            total += z_line_discount_cents(&Value::String(raw));
+        }
+    }
+    Ok(total)
+}
+
+/// The order columns the Z's VAT reads, in the order [`read_order_vat_rows`]
 /// reads them: the order's stored (computed) VAT, its cents column first.
-const ORDER_VAT_COLUMNS: &str = "SELECT o.tax_amount_cents, COALESCE(o.tax_amount, 0), o.order_type, o.plugin, COALESCE(o.total_amount_cents, CAST(ROUND(o.total_amount * 100) AS INTEGER), 0), COALESCE(o.tip_amount_cents, CAST(ROUND(o.tip_amount * 100) AS INTEGER), 0), o.tax_breakdown";
+const ORDER_VAT_COLUMNS: &str = "SELECT o.tax_amount_cents, COALESCE(o.tax_amount, 0), o.order_type, o.plugin, COALESCE(o.total_amount_cents, CAST(ROUND(o.total_amount * 100) AS INTEGER), 0), COALESCE(o.tip_amount_cents, CAST(ROUND(o.tip_amount * 100) AS INTEGER), 0), o.tax_breakdown, o.order_context, o.items";
 
 /// Read the VAT total and table together over precisely the same counted orders.
 fn order_vat_cents(
@@ -4876,19 +4993,34 @@ fn order_vat_cents(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<(i64, Value), String> {
+    let breakdown = build_z_vat_breakdown(&read_order_vat_rows(conn, sql, params)?);
+    Ok((breakdown["vatCents"].as_i64().unwrap_or(0), breakdown))
+}
+
+fn read_order_vat_rows(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(sql)
         .map_err(|e| format!("prepare order VAT query: {e}"))?;
     let rows = stmt.query_map(params, |row| {
         let vat = row.get::<_, Option<i64>>(0)?.map(|v| v.max(0)).unwrap_or_else(|| crate::fiscal::receipt_vat::resolve_z_order_vat_cents(row.get::<_, f64>(1).ok()));
         let breakdown = row.get::<_, Option<String>>(6)?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).filter(Value::is_array);
-        Ok(serde_json::json!({"vatCents":vat, "orderType":row.get::<_, Option<String>>(2)?, "platform":row.get::<_, Option<String>>(3)?, "totalCents":row.get::<_, i64>(4)?, "tipCents":row.get::<_, i64>(5)?, "taxBreakdown":breakdown}))
+        let order_context = row.get::<_, Option<String>>(7)?;
+        let transfer_cents = if order_context.as_deref() == Some("folio_settlement") {
+            let items = row.get::<_, Option<String>>(8)?.unwrap_or_else(|| "[]".into());
+            let lines = serde_json::from_str::<Vec<Value>>(&items)
+                .map_err(|err| rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(err)))?;
+            lines.iter().filter(|line| line["folio_line_kind"] == "transfer").map(folio_line_cents).sum()
+        } else {
+            0
+        };
+        Ok(serde_json::json!({"vatCents":vat, "orderType":row.get::<_, Option<String>>(2)?, "platform":row.get::<_, Option<String>>(3)?, "totalCents":row.get::<_, i64>(4)? - transfer_cents, "tipCents":row.get::<_, i64>(5)?, "taxBreakdown":breakdown}))
     }).map_err(|e| format!("query order VAT: {e}"))?;
-    let orders = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("read order VAT: {e}"))?;
-    let breakdown = build_z_vat_breakdown(&orders);
-    Ok((breakdown["vatCents"].as_i64().unwrap_or(0), breakdown))
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read order VAT: {e}"))
 }
 
 /// Mirror shared/reports/z-vat-breakdown.ts. Stored VAT wins; missing rates stay unknown.
@@ -5034,7 +5166,16 @@ fn build_z_vat_breakdown(orders: &[Value]) -> Value {
     serde_json::json!({"version":1,"vatCents":vat_total,"tipsCents":tips_total,"byRate":by_rate,"byChannel":by_channel})
 }
 
-/// Folio transfers were recognised by their source order. Never sell them twice.
+fn folio_line_cents(line: &Value) -> i64 {
+    let amount = line
+        .get("total_price")
+        .or_else(|| line.get("line_total_gross"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    Cents::round_half_even(amount).as_i64()
+}
+
+/// Folio transfers were recognised by their source order.
 fn hotel_report_totals(
     conn: &Connection,
     from: &str,
@@ -5061,12 +5202,7 @@ fn hotel_report_totals(
                 .map_err(|e| format!("Invalid folio settlement lines: {e}"))?;
             let mut order_transfers = 0i64;
             for line in lines {
-                let amount = line
-                    .get("total_price")
-                    .or_else(|| line.get("line_total_gross"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let cents = Cents::round_half_even(amount).as_i64();
+                let cents = folio_line_cents(&line);
                 if line.get("folio_line_kind").and_then(Value::as_str) == Some("transfer") {
                     order_transfers += cents;
                 } else if line
@@ -5568,7 +5704,16 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
         })
         .unwrap_or((0, 0.0, 0.0, 0.0));
 
-    let (ordinary_total_orders, ordinary_gross_sales, discounts_total, tips_total) = order_agg;
+    let (ordinary_total_orders, order_gross_sales, order_discounts_total, tips_total) = order_agg;
+    // Line discounts (founder, 28/11/2026) join the discounts and the gross alike.
+    let line_discounts_total = Cents::new(load_line_discount_cents(
+        &conn,
+        &single_shift_orders_from,
+        params![shift_id],
+    )?)
+    .to_f64_dp2();
+    let ordinary_gross_sales = order_gross_sales + line_discounts_total;
+    let discounts_total = order_discounts_total + line_discounts_total;
     let staff_tips = load_staff_tips(&conn, &single_shift_orders_from, params![shift_id])?;
     let (tax_total_cents, vat_breakdown) = order_vat_cents(
         &conn,
@@ -5817,6 +5962,24 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
         )
         .ok();
 
+    if let Some(drawer) = drawer.as_mut() {
+        drawer["repairCash"] = serde_json::json!(repair_cash_sales);
+        if check_out_time.is_none() && matches!(role_type.as_str(), "cashier" | "manager") {
+            let amount =
+                |key: &str| Cents::round_half_even(drawer[key].as_f64().unwrap_or_default());
+            let cash = amount("cashSales") + Cents::round_half_even(repair_cash_sales);
+            let expected = amount("openingTotal") + cash
+                - amount("totalRefunds")
+                - amount("totalExpenses")
+                - amount("staffPaymentsTotal")
+                - amount("totalCashDrops")
+                - amount("driverCashGiven")
+                + amount("driverCashReturned");
+            drawer["cashSales"] = serde_json::json!(cash.to_f64_dp2());
+            drawer["expected"] = serde_json::json!(expected.to_f64_dp2());
+        }
+    }
+
     let (driver_cash_breakdown, waiter_cash_breakdown) = match role_type.as_str() {
         "cashier" | "manager" => {
             let staff_rows = crate::shifts::build_cashier_staff_checkout_rows(
@@ -5945,6 +6108,9 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
 
     let mut room_service_orders = 0_i64;
     let mut room_service_sales = 0.0_f64;
+    // «Υπηρεσίες» (founder 29/11/2026): sales of services, their own Z line.
+    let mut service_orders = 0_i64;
+    let mut service_sales = 0.0_f64;
     let mut drive_through_orders = 0_i64;
     let mut drive_through_sales = 0.0_f64;
     let mut dine_in_orders = 0_i64;
@@ -5980,6 +6146,10 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
             "room_service" | "room-service" => {
                 room_service_orders += count;
                 room_service_sales += total;
+            }
+            "service" => {
+                service_orders += count;
+                service_sales += total;
             }
             "drive_through" | "drive-through" | "drive_thru" => {
                 drive_through_orders += count;
@@ -6249,6 +6419,14 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
         },
         "staffReports": staff_reports,
     });
+    // «Υπηρεσίες» (founder 29/11/2026): its figures are written only on a day with service sales, so a Z without
+    // them reads exactly as released (the frozen no-waiter baseline), as the hotel figures of #59.
+    if service_orders != 0 || service_sales != 0.0 {
+        report_json["sales"]["serviceOrders"] = serde_json::json!(service_orders);
+        report_json["sales"]["serviceSales"] = serde_json::json!(service_sales);
+        report_json["sales"]["serviceSales_cents"] =
+            serde_json::json!(Cents::round_half_even(service_sales).as_i64());
+    }
     if !gift_close.is_empty() {
         if let Some(obj) = report_json.as_object_mut() {
             obj.insert(
@@ -6902,6 +7080,7 @@ fn build_z_integrity_block(
     carried_over: &Value,
     unclassified_platforms: &[Value],
     refunded_orders: (i64, i64),
+    charged_to_room: (i64, i64, i64),
     blockers: &[UnsettledPaymentBlocker],
 ) -> Value {
     let mut uncovered_cents = 0_i64;
@@ -6949,15 +7128,41 @@ fn build_z_integrity_block(
     // Returned receipts leave coverage; later payments of older sales add
     // coverage without adding turnover. Only the residual is a real break.
     let (refunded_order_count, refunded_order_cents) = refunded_orders;
-    let explained_cents = refunded_order_cents - older_payment_cents;
+    // Hotel simulation #59 (28/11/2026): orders a guest folio holds (`folio_charged`, so a
+    // charge that failed is not among them) are turnover with no till payment by design; they
+    // are paid at checkout. They read as a red «difference» before; they are explained here.
+    // And the reverse at checkout: a folio settlement collects room charges of earlier days. That
+    // money is coverage with no turnover of the day (`transferGross` leaves the order side).
+    let (charged_to_room_count, charged_to_room_cents, room_charges_collected_cents) =
+        charged_to_room;
+    let explained_cents = refunded_order_cents - older_payment_cents + charged_to_room_cents
+        - room_charges_collected_cents;
     let unexplained_cents = difference_cents - explained_cents;
     // `reconciled` is the single flag the UI colours on and the operator
     // reads. It must mean "nothing here is wrong", not "the arithmetic is
     // zero" — a legitimate refund must not paint the panel red, and a real
     // gap must not be excused by one.
     let reconciled = blocking == 0 && unexplained_cents == 0;
+    // Hotel lines only when a room charge took part, so a store without rooms reports exactly
+    // as before (the no-waiter baseline is shared by both tills).
+    let hotel_lines = (charged_to_room_count != 0
+        || charged_to_room_cents != 0
+        || room_charges_collected_cents != 0)
+        .then(|| {
+            serde_json::json!({
+                "chargedToRoom": {
+                    "orders": charged_to_room_count,
+                    "amount": Cents::new(charged_to_room_cents).to_f64_dp2(),
+                    "amount_cents": charged_to_room_cents,
+                },
+                "roomChargesCollected": {
+                    "amount": Cents::new(room_charges_collected_cents).to_f64_dp2(),
+                    "amount_cents": room_charges_collected_cents,
+                },
+            })
+        });
 
-    serde_json::json!({
+    let mut integrity = serde_json::json!({
         // Order side vs ledger side. Shown side by side in the Z; never added.
         "orderTurnover": Cents::new(turnover_cents).to_f64_dp2(),
         "orderTurnover_cents": turnover_cents,
@@ -6997,7 +7202,15 @@ fn build_z_integrity_block(
         // named here so the slug can be classified.
         "unclassifiedPlatforms": unclassified_platforms.to_vec(),
         "reconciled": reconciled,
-    })
+    });
+    if let (Some(lines), Some(target)) = (hotel_lines, integrity.as_object_mut()) {
+        if let Some(lines) = lines.as_object() {
+            for (key, value) in lines {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    integrity
 }
 
 fn reconciliation_tender(method: &str, platform_ref: &str) -> &'static str {
@@ -7353,7 +7566,19 @@ fn build_z_report_for_window(
         )
         .unwrap_or((0, 0.0, 0.0, 0.0));
 
-    let (ordinary_orders, ordinary_gross_sales, discounts_total, tips_total) = order_agg;
+    let (ordinary_orders, order_gross_sales, order_discounts_total, tips_total) = order_agg;
+    // Line discounts (founder, 28/11/2026) join the discounts and the gross alike.
+    let line_discount_cents = load_line_discount_cents(
+        &conn,
+        &reportable_orders_from,
+        params![period_start, cutoff_param, branch_id, last_z_anchor],
+    )?;
+    let ordinary_gross_sales =
+        Cents::new(Cents::round_half_even(order_gross_sales).as_i64() + line_discount_cents)
+            .to_f64_dp2();
+    let discounts_total =
+        Cents::new(Cents::round_half_even(order_discounts_total).as_i64() + line_discount_cents)
+            .to_f64_dp2();
     let staff_tips = load_staff_tips(
         &conn,
         &reportable_orders_from,
@@ -7952,6 +8177,9 @@ fn build_z_report_for_window(
 
     let mut room_service_orders = 0_i64;
     let mut room_service_sales = 0.0_f64;
+    // «Υπηρεσίες» (founder 29/11/2026): sales of services, their own Z line.
+    let mut service_orders = 0_i64;
+    let mut service_sales = 0.0_f64;
     let mut drive_through_orders = 0_i64;
     let mut drive_through_sales = 0.0_f64;
     let mut dine_in_orders = 0_i64;
@@ -7985,6 +8213,10 @@ fn build_z_report_for_window(
             "room_service" | "room-service" => {
                 room_service_orders += count;
                 room_service_sales += total;
+            }
+            "service" => {
+                service_orders += count;
+                service_sales += total;
             }
             "drive_through" | "drive-through" | "drive_thru" => {
                 drive_through_orders += count;
@@ -8161,6 +8393,22 @@ fn build_z_report_for_window(
             }));
         gift_close
     };
+    if let Some(drawer) = drawer_agg.as_mut() {
+        let cash_cents: i64 = drawer_rows
+            .iter()
+            .map(|row| {
+                Cents::round_half_even(row["cashSales"].as_f64().unwrap_or_default()).as_i64()
+            })
+            .sum();
+        let repair_cents: i64 = drawer_rows
+            .iter()
+            .map(|row| {
+                Cents::round_half_even(row["repairCash"].as_f64().unwrap_or_default()).as_i64()
+            })
+            .sum();
+        drawer["cashSales"] = serde_json::json!(Cents::new(cash_cents).to_f64_dp2());
+        drawer["repairCash"] = serde_json::json!(Cents::new(repair_cents).to_f64_dp2());
+    }
     let mut money_in_drawer = if drawer_rows.is_empty() {
         if include_active_shifts {
             total_expected + total_variance
@@ -8345,6 +8593,11 @@ fn build_z_report_for_window(
         &carried_over,
         &unclassified_platforms,
         refunded_orders,
+        (
+            hotel["chargedToRoomCount"].as_i64().unwrap_or(0),
+            hotel["chargedToRoom_cents"].as_i64().unwrap_or(0),
+            hotel["roomChargesCollected_cents"].as_i64().unwrap_or(0),
+        ),
         &integrity_blockers,
     );
 
@@ -8492,6 +8745,14 @@ fn build_z_report_for_window(
         // refuses to close when the proof fails.
         "integrity": integrity,
     });
+    // «Υπηρεσίες» (founder 29/11/2026): its figures are written only on a day with service sales, so a Z without
+    // them reads exactly as released (the frozen no-waiter baseline), as the hotel figures of #59.
+    if service_orders != 0 || service_sales != 0.0 {
+        report_json["sales"]["serviceOrders"] = serde_json::json!(service_orders);
+        report_json["sales"]["serviceSales"] = serde_json::json!(service_sales);
+        report_json["sales"]["serviceSales_cents"] =
+            serde_json::json!(Cents::round_half_even(service_sales).as_i64());
+    }
     if !gift_close.is_empty() {
         if let Some(obj) = report_json.as_object_mut() {
             obj.insert(
@@ -11931,6 +12192,52 @@ mod tests {
         ).expect("seed original CHF report");
     }
 
+    /// «Υπηρεσίες» (founder 29/11/2026): a sale of services has its own Z line next to the pickups, in both
+    /// builders, and the type lines still add up to the day.
+    #[test]
+    fn service_sales_have_their_own_z_line_next_to_pickups() {
+        let db = test_db();
+        seed_original_currency_report(&db);
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO orders(id,order_number,items,total_amount,total_amount_cents,status,order_type,payment_status,
+                   staff_shift_id,branch_id,currency,created_at,updated_at)
+                 VALUES ('service-order','S1','[{\"service_id\":\"svc-1\",\"quantity\":1,\"unit_price\":25,\"total_price\":25}]',
+                   25,2500,'completed','service','paid','currency-shift','branch-1','CHF','2026-02-16T13:00:00Z','2026-02-16T13:00:00Z');
+                 INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,staff_shift_id,currency,created_at,updated_at)
+                 VALUES ('service-payment','service-order','cash',25,2500,'completed','currency-shift','CHF',
+                   '2026-02-16T13:00:00Z','2026-02-16T13:00:00Z');",
+            )
+            .expect("seed a service sale");
+        }
+        let day = build_z_report_for_date(
+            &db,
+            &serde_json::json!({ "branchId": "branch-1", "date": "2026-02-16" }),
+            false,
+        )
+        .unwrap();
+        let shift =
+            generate_z_report(&db, &serde_json::json!({ "shiftId": "currency-shift" })).unwrap();
+        for sales in [
+            &day.report_json["sales"],
+            &shift["report"]["reportJson"]["sales"],
+        ] {
+            assert_eq!(sales["serviceOrders"], 1, "{sales}");
+            assert_eq!(sales["serviceSales"].as_f64(), Some(25.0), "{sales}");
+            assert_eq!(sales["serviceSales_cents"], 2500, "{sales}");
+            assert_eq!(
+                sales["takeawayOrders"], 1,
+                "the pickup stays a pickup: {sales}"
+            );
+            assert_eq!(
+                sales["takeawaySales"].as_f64().unwrap() + sales["serviceSales"].as_f64().unwrap(),
+                35.0,
+                "{sales}"
+            );
+        }
+    }
+
     #[test]
     fn staff_tips_use_completed_ledger_rows_names_and_the_report_scope() {
         let _keyring = crate::tests::fake_keyring::install_seeded([
@@ -14608,6 +14915,139 @@ mod tests {
         assert_eq!(sales["discountsTotal_cents"], 500);
     }
 
+    #[test]
+    fn z_line_discount_matches_every_shared_vector() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../shared/reports/__fixtures__/z-line-discount-vectors.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            assert_eq!(
+                super::z_line_discount_cents(&case["items"]),
+                case["expectedCents"].as_i64().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    /// The seeded day's lines as the till stores them. `discounted` gives
+    /// order 1 a table-check «Έκπτωση» (server shape, 11.00 → 10.00) and
+    /// order 3 a cart line discount (camelCase, 2 × 10.50 → 17.00); without
+    /// it the same money is stored as plain lines. Totals stay 25 / 40.
+    fn seed_line_items(db: &DbState, discounted: bool) {
+        let conn = db.conn.lock().unwrap();
+        let order_1 = serde_json::json!([
+            { "menu_item_name": "Μουσακάς", "quantity": "1.000", "unit_price": "10.00", "total_price": "10",
+              "original_unit_price": if discounted { "11.00" } else { "10.00" },
+              "is_price_overridden": discounted, "is_voided": false },
+            { "menu_item_name": "Κρασί", "quantity": "1.000", "unit_price": "15.00", "total_price": "15",
+              "original_unit_price": "15.00", "is_price_overridden": false, "is_voided": false }
+        ]);
+        let order_3 = serde_json::json!([
+            { "name": "Σουβλάκι", "quantity": 2, "unitPrice": 8.5, "totalPrice": 17.0,
+              "originalUnitPrice": if discounted { 10.5 } else { 8.5 }, "isPriceOverridden": discounted },
+            { "name": "Σαλάτα", "quantity": 1, "unitPrice": 23.0, "totalPrice": 23.0,
+              "originalUnitPrice": 23.0, "isPriceOverridden": false }
+        ]);
+        for (id, items) in [("ord-1", order_1), ("ord-3", order_3)] {
+            conn.execute(
+                "UPDATE orders SET items = ?1 WHERE id = ?2",
+                params![items.to_string(), id],
+            )
+            .expect("seed order lines");
+        }
+    }
+
+    /// The sales of a Z without the two figures a line discount moves.
+    fn sales_without_gross_and_discounts(sales: &Value) -> Value {
+        let mut rest = sales.clone();
+        let object = rest.as_object_mut().expect("sales object");
+        for key in [
+            "grossSales",
+            "grossSales_cents",
+            "discountsTotal",
+            "discountsTotal_cents",
+        ] {
+            object.remove(key);
+        }
+        rest
+    }
+
+    /// Founder, 28/11/2026 («Ναι να μετρούν και αυτές στο Ζ»): the stored day
+    /// Z counts the line discounts under «Εκπτώσεις», and only the gross and
+    /// the discounts move.
+    #[test]
+    fn day_z_counts_line_discounts_and_moves_only_gross_and_discounts() {
+        let build = |discounted: bool| {
+            let db = test_db();
+            seed_closed_shift(&db);
+            seed_second_closed_shift(&db);
+            seed_line_items(&db, discounted);
+            generate_z_report_for_date(
+                &db,
+                &serde_json::json!({ "branchId": "branch-1", "date": "2026-02-16" }),
+            )
+            .expect("multi-shift generate")
+        };
+        let plain = build(false);
+        let discounted = build(true);
+        let sales = &discounted["report"]["reportJson"]["sales"];
+        // 1.00 on order 1 and 2 × 2.00 on order 3.
+        assert_eq!(sales["discountsTotal_cents"], 500);
+        assert_eq!(sales["grossSales_cents"], 22_500);
+        assert_eq!(sales["totalSales_cents"], 22_000);
+        assert_eq!(discounted["report"]["discountsTotal"], 5.0);
+        assert_eq!(discounted["report"]["grossSales"], 225.0);
+        let plain_sales = &plain["report"]["reportJson"]["sales"];
+        assert_eq!(plain_sales["discountsTotal_cents"], 0);
+        assert_eq!(plain_sales["grossSales_cents"], 22_000);
+        assert_eq!(
+            sales_without_gross_and_discounts(sales),
+            sales_without_gross_and_discounts(plain_sales)
+        );
+        for key in [
+            "netSales",
+            "cashSales",
+            "cardSales",
+            "refundsTotal",
+            "voidsTotal",
+            "totalOrders",
+        ] {
+            assert_eq!(discounted["report"][key], plain["report"][key], "{key}");
+        }
+        assert_eq!(
+            discounted["report"]["reportJson"]["vatBreakdown"],
+            plain["report"]["reportJson"]["vatBreakdown"]
+        );
+    }
+
+    #[test]
+    fn shift_z_counts_line_discounts_and_moves_only_gross_and_discounts() {
+        let build = |discounted: bool| {
+            let db = test_db();
+            let shift_id = seed_closed_shift(&db);
+            seed_line_items(&db, discounted);
+            let result = generate_z_report(&db, &serde_json::json!({ "shiftId": shift_id }))
+                .expect("single-shift generate");
+            let z_report_id = result["zReportId"]
+                .as_str()
+                .expect("persisted Z id")
+                .to_string();
+            assert_server_copy_carries_the_row_totals(&db, &z_report_id)
+        };
+        let plain = build(false);
+        let discounted = build(true);
+        assert_eq!(discounted["sales"]["discountsTotal_cents"], 500);
+        assert_eq!(discounted["sales"]["grossSales_cents"], 10_500);
+        assert_eq!(discounted["sales"]["totalSales_cents"], 10_000);
+        assert_eq!(plain["sales"]["discountsTotal_cents"], 0);
+        assert_eq!(
+            sales_without_gross_and_discounts(&discounted["sales"]),
+            sales_without_gross_and_discounts(&plain["sales"])
+        );
+    }
+
     /// Both stored-Z builders freeze the store's modules in `presentation`,
     /// including the tables flag the printed Z reads for dine-in (#359).
     #[test]
@@ -15598,6 +16038,80 @@ mod tests {
         assert_eq!(driver["drawer"]["variance"], -0.25);
         assert!(driver["driver"].get("keptTips").is_none());
         assert!(driver["driver"].get("drawerPayout").is_none());
+    }
+
+    #[test]
+    fn driver_earnings_are_outstanding_only_on_their_open_shift() {
+        let db = test_db();
+        seed_cashier_driver_zreport_day(&db);
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO staff_shifts (
+                id, staff_id, branch_id, terminal_id, role_type, status,
+                check_in_time, created_at, updated_at
+             ) VALUES (
+                'driver-open', 'driver-11', 'branch-1', 'term-1', 'driver', 'active',
+                '2026-03-06T19:10:00Z', '2026-03-06T19:10:00Z', '2026-03-06T19:10:00Z'
+             );
+             UPDATE driver_earnings SET staff_shift_id = 'driver-open', created_at = '2026-03-06T19:20:00Z'
+             WHERE id = 'de-2';",
+        )
+        .unwrap();
+
+        let period_counts = || {
+            load_driver_unsettled_counts_for_period(
+                &conn,
+                "2026-03-06T00:00:00Z",
+                Some("2026-03-06T23:00:00Z"),
+                LowerBoundMode::Inclusive,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            period_counts(),
+            HashMap::from([("driver-11".to_string(), 1)])
+        );
+
+        let closed = ReportStaffShift {
+            id: "driver-zr-day".to_string(),
+            staff_id: "driver-11".to_string(),
+            staff_name: None,
+            role_type: "driver".to_string(),
+            status: "closed".to_string(),
+            opening_cash: 0.0,
+            closing_cash: None,
+            expected_cash: None,
+            cash_variance: None,
+            check_in_time: None,
+            check_out_time: Some("2026-03-06T19:05:40Z".to_string()),
+        };
+        let open = ReportStaffShift {
+            id: "driver-open".to_string(),
+            status: "active".to_string(),
+            check_out_time: None,
+            ..closed.clone()
+        };
+        let shift_count = |shift: &ReportStaffShift| {
+            load_driver_unsettled_counts_for_shift(&conn, shift).unwrap()["driver-11"]
+        };
+        assert_eq!(shift_count(&closed), 0);
+        assert_eq!(shift_count(&open), 1);
+
+        conn.execute(
+            "UPDATE orders SET is_ghost = 1 WHERE id = 'delivery-order-2'",
+            [],
+        )
+        .unwrap();
+        assert!(period_counts().is_empty());
+        assert_eq!(shift_count(&open), 0);
+
+        conn.execute(
+            "UPDATE orders SET is_ghost = 0, status = 'cancelled' WHERE id = 'delivery-order-2'",
+            [],
+        )
+        .unwrap();
+        assert!(period_counts().is_empty());
+        assert_eq!(shift_count(&open), 0);
     }
 
     #[test]
@@ -20714,6 +21228,98 @@ mod money_closeout_tests {
 mod hotel_z_tests {
     use super::*;
     #[test]
+    fn room_charges_explain_the_reconciliation_difference() {
+        // Hotel simulation #59: 39,50 € of orders on guest folios, paid at checkout, read as a red
+        // «difference». They are explained now; anything beyond them still is not.
+        let integrity = build_z_integrity_block(
+            272.90,
+            233.40,
+            0,
+            &serde_json::json!({}),
+            &[],
+            (0, 0),
+            (4, 3950, 0),
+            &[],
+        );
+        assert_eq!(integrity["difference_cents"], 3950);
+        assert_eq!(integrity["unexplainedDifference_cents"], 0);
+        assert_eq!(integrity["chargedToRoom"]["orders"], 4);
+        assert_eq!(integrity["chargedToRoom"]["amount_cents"], 3950);
+        assert_eq!(integrity["reconciled"], true);
+        let short = build_z_integrity_block(
+            283.90,
+            233.40,
+            0,
+            &serde_json::json!({}),
+            &[],
+            (0, 0),
+            (4, 3950, 0),
+            &[],
+        );
+        assert_eq!(
+            short["unexplainedDifference_cents"], 1100,
+            "a failed room charge still shows"
+        );
+        // 28/11, day 2: 22,00 € charged to rooms today, and Carter's checkout collected 9,00 € charged
+        // to his room the day before: turnover 214,00, payments 201,00, nothing unexplained.
+        let day2 = build_z_integrity_block(
+            214.00,
+            201.00,
+            0,
+            &serde_json::json!({}),
+            &[],
+            (0, 0),
+            (3, 2200, 900),
+            &[],
+        );
+        assert_eq!(day2["difference_cents"], 1300);
+        assert_eq!(day2["unexplainedDifference_cents"], 0);
+        assert_eq!(day2["roomChargesCollected"]["amount_cents"], 900);
+    }
+
+    #[test]
+    fn open_drawer_projects_repair_cash_and_closed_drawer_keeps_it_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::run_migrations_for_test(&conn);
+        let start = "2026-12-03T08:00:00Z";
+        conn.execute(
+            "INSERT INTO staff_shifts(id, staff_id, branch_id, terminal_id, role_type,
+                check_in_time, repair_cash_sales, created_at, updated_at)
+             VALUES('repair-shift','staff','branch','terminal','cashier',?1,209.56,?1,?1)",
+            [start],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cash_drawer_sessions(id, staff_shift_id, cashier_id, branch_id, terminal_id,
+                opening_amount, total_cash_sales, opened_at, created_at, updated_at)
+             VALUES('drawer','repair-shift','staff','branch','terminal',100,22.80,?1,?1,?1)",
+            [start],
+        ).unwrap();
+
+        for closed in [false, true] {
+            if closed {
+                conn.execute(
+                    "UPDATE cash_drawer_sessions SET total_cash_sales_cents=23236,
+                       expected_amount_cents=33236, closed_at=?1, reconciled=1 WHERE id='drawer'",
+                    [start],
+                )
+                .unwrap();
+            }
+            let rows = load_drawer_rows_for_period(
+                &conn,
+                "2026-12-03T07:00:00Z",
+                None,
+                LowerBoundMode::Inclusive,
+                "branch",
+            )
+            .unwrap();
+            assert_eq!(rows[0]["repairCash"], 209.56);
+            assert_eq!(rows[0]["cashSales"], 232.36);
+            assert_eq!(rows[0]["expected"], 332.36);
+        }
+    }
+
+    #[test]
     fn hotel_z_separates_transfer_tax_and_room_receivable() {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::run_migrations_for_test(&conn);
@@ -20721,8 +21327,11 @@ mod hotel_z_tests {
           [serde_json::json!([{"folio_line_kind":"revenue","total_price":100},{"folio_line_kind":"revenue","total_price":5,"customizations":{"folio":{"charge_type":"accommodation_tax"}}},{"folio_line_kind":"transfer","total_price":50}]).to_string()]).unwrap();
         conn.execute("INSERT INTO orders(id,items,total_amount,total_amount_cents,folio_charged,created_at,updated_at) VALUES('food','[]',50,5000,1,'now','now')",[]).unwrap();
         conn.execute(
-            "UPDATE orders SET tax_amount_cents=1300 WHERE id='settle'",
-            [],
+            "UPDATE orders SET tax_amount_cents=1300, tax_breakdown=?1 WHERE id='settle'",
+            [serde_json::json!([
+                {"vatCategoryCode":"reduced", "vatRate":13, "grossAmount":100, "vatAmount":13},
+                {"vatCategoryCode":"lodging_out_of_scope", "vatRate":0, "grossAmount":5, "vatAmount":0},
+            ]).to_string()],
         )
         .unwrap();
         crate::db::set_setting(&conn, "tax", "default_tax_rate", "24").unwrap();
@@ -20736,6 +21345,9 @@ mod hotel_z_tests {
             vat.0, 1300,
             "Never apply the owner's default VAT to transfers or accommodation tax"
         );
+        assert_eq!(vat.1["byRate"][0]["grossCents"], 10_000);
+        assert_eq!(vat.1["byRate"][0]["netCents"], 8_700);
+        assert_eq!(vat.1["byChannel"][0]["grossCents"], 10_500);
         let hotel = hotel_report_totals(&conn, "FROM orders o", []).unwrap();
         assert_eq!(hotel["roomChargesCollected_cents"], 5000);
         assert_eq!(hotel["accommodationTax_cents"], 500);

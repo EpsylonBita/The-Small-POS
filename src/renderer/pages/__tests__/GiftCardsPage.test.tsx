@@ -21,7 +21,7 @@ interface ShiftFixture {
     terminalId: string;
     organizationId?: string;
   } | null;
-  activeShift: { id: string; status: 'active' } | null;
+  activeShift: { id: string; status: 'active'; staff_id?: string; staff_name?: string } | null;
   isShiftActive: boolean;
 }
 
@@ -530,6 +530,31 @@ describe('GiftCardsPage', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Back' }));
     expect(screen.queryByRole('button', { name: 'Check status' })).not.toBeInTheDocument();
+  });
+
+  /**
+   * Salon simulation #83 (29/11/2026): after the till was unlocked with its own PIN the page worked as
+   * «Administrator» (the unlock user) on the cashier's open shift: the server answered INVALID_STAFF_ID and the
+   * renewal with the cashier's PIN found «no confirmed opening». The shift's own cashier is the funding actor.
+   */
+  it('works as the open shift cashier when the till was unlocked by another user', async () => {
+    mocks.shift = {
+      staff: { staffId: 'admin-user', name: 'Administrator', role: 'admin', branchId: 'branch-1', terminalId: 'term-1', organizationId: 'org-1' },
+      activeShift: { id: 'shift-1', status: 'active', staff_id: 'staff-1', staff_name: 'Ana' },
+      isShiftActive: true,
+    };
+    mocks.funding.availability.mockImplementation(async (staffId: string, authority: GiftFundingAvailabilityAuthority) =>
+      ok.availability(availabilityOf(staffId, authority, { operator: { ready: false, reason: 'CASHIER_AUTHORIZATION_EXPIRED', returnPayments: false } })));
+    mocks.funding.cashierOpening.mockResolvedValueOnce(ok.opening(OPENING));
+    mocks.funding.renewCashier.mockResolvedValueOnce(ok.renewed(OPENING));
+    render(<GiftCardsPage />);
+    const renew = await enabledButton('Renew authorization');
+    expect(mocks.funding.availability).toHaveBeenCalledWith('staff-1', expect.anything());
+    expect(mocks.funding.availability).not.toHaveBeenCalledWith('admin-user', expect.anything());
+    fireEvent.change(screen.getByLabelText('Your PIN'), { target: { value: '4321' } });
+    fireEvent.click(renew);
+    await waitFor(() => expect(mocks.funding.cashierOpening).toHaveBeenCalledWith(ACTOR, 'shift-1'));
+    expect(screen.queryByText(/Administrator/)).toBeNull();
   });
 
   it('keeps same-shift cashier renewal reachable when the POS authorization expired', async () => {

@@ -1,4 +1,5 @@
 import type { KeptTips } from '../utils/kept-tips';
+import type { ZVatBreakdown } from '../../../../shared/reports/z-vat-breakdown';
 // Report-related types for the POS renderer
 
 import type { ZReportIntegrity } from '../../lib/ipc-contracts';
@@ -248,6 +249,7 @@ export interface ZReportGiftCloseReadiness {
 }
 
 export interface ZReportData {
+  vatBreakdown?: ZVatBreakdown;
   discardedCorrections?: Array<{ orderNumber: string | null; action: string; method: string | null; amountCents: number; actorName: string | null; at: string }>;
   /** Immutable aggregate unit; missing or mixed historical evidence stays null. */
   currency?: string | null;
@@ -269,6 +271,10 @@ export interface ZReportData {
     twintSales?: number;
     twintPaymentCount?: number;
     retainedTwintSales?: number;
+    discountsTotal?: number;
+    discountsTotal_cents?: number;
+    repairSales?: number;
+    repairOrders?: number;
     /** THE-437: platform-held money — prepaid online platform orders. */
     platformOnlineSales?: number;
     /** THE-437: COD collected by the platform's own rider (banks it to us). */
@@ -277,6 +283,7 @@ export interface ZReportData {
     cardPercent?: number;
     counts?: { cashOrders: number; cardOrders: number };
     byType?: {
+      repair?: { count?: number; total?: number };
       instore?: { cash?: { count: number; total: number }; card?: { count: number; total: number } };
       delivery?: { cash?: { count: number; total: number }; card?: { count: number; total: number } };
     };
@@ -291,6 +298,9 @@ export interface ZReportData {
     /** Gross receipts and cash refunds collected by these drawers, before staff returns. */
     cashSales?: number;
     totalRefunds?: number;
+    repairCash?: number;
+    totalExpenses?: number;
+    staffPaymentsTotal?: number;
     /** Canonical expected drawer cash; with a gift close it already includes gift card cash once. */
     expected?: number;
     expected_cents?: number;

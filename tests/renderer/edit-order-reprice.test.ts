@@ -220,8 +220,10 @@ test('MenuModal edit hydration honors the caller-supplied source order type (con
   // reopens; only the caller knows the tier the line prices reflect.
   assert.match(
     menuModalSource,
-    /const sourceOrderType = editSourceOrderType \?\? editSourceOrderTypeRef\.current;/,
+    /const storedSourceType = editSourceOrderType \?\? editSourceOrderTypeRef\.current;/,
   );
+  // «Υπηρεσίες» (`service`) is priced as a pickup, so editing one in a pickup cart is no type change (salon sim).
+  assert.match(menuModalSource, /const sourceOrderType = storedSourceType === 'service' \? 'pickup' : storedSourceType;/);
   // OrderDashboard threads the pre-conversion type through the prop.
   assert.match(orderDashboardSource, /editSourceOrderType=\{currentEditSourceOrderType\}/);
   assert.match(orderDashboardSource, /setCurrentEditSourceOrderType\(currentType\);/);

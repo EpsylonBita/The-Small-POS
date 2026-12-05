@@ -789,6 +789,8 @@ interface OrderStore {
   pendingExternalOrders: Order[];
   selectedOrder: Order | null;
   isLoading: boolean;
+  /** The orders have been loaded at least once in this session (salon simulation #75): a later refresh is not a first load. */
+  hasLoadedOrders: boolean;
   error: POSError | null;
   loadingOperations: Set<string>;
   filter: {
@@ -1087,6 +1089,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
     pendingExternalOrders: [],
     selectedOrder: null,
     isLoading: false,
+    hasLoadedOrders: false,
     error: null,
     loadingOperations: new Set<string>(),
     filter: {
@@ -1508,7 +1511,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
           );
         }, RETRY.MAX_RETRY_ATTEMPTS, RETRY.RETRY_DELAY_MS);
 
-        set(splitOrdersForState(orders));
+        set({ ...splitOrdersForState(orders), hasLoadedOrders: true });
         get()._invalidateCache();
         get()._setLoading(operation, false);
       } catch (error) {

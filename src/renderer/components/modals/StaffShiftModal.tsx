@@ -1,3 +1,4 @@
+import { translateStaffDirectoryRoleName } from '../../utils/role-labels';
 import { isWaiterRole, phoneDrawerPayout, readKeptTips, type KeptTips } from '../../utils/kept-tips';
 import { shiftSummaryCurrency } from '../../utils/shift-currency';
 import { CashierRecovery } from '../../contexts/cashier-gate-context';
@@ -79,6 +80,7 @@ import {
   giftCardOrdinaryOpeningMessage,
 } from '../../services/offlineCheckIn';
 import { getCachedTerminalCredentials } from '../../services/terminal-credentials';
+import { giftCardFunding, isFundingPin } from '../../lib/gift-card-funding';
 import { financialOpening, openingMatchesScope, parseOpeningCents, type FinancialOpeningScope } from '../../lib/financial-opening';
 import type {
   ShiftFinancialClosingRecoveryView,
@@ -97,6 +99,7 @@ import {
   buildGiftClosingRequest,
   giftCloseCodeText,
   giftCloseText,
+  GIFT_CLOSE_AUTH_CODES,
   isGiftBoundCheckoutState,
   readCloseBlocker,
   readDrawer,
@@ -117,6 +120,7 @@ import {
   formatRecordPaymentFailure,
   extractPaymentIntegrityPayload,
 } from '../../../lib/payment-integrity';
+import { FINANCIAL_OPENING_CONFIRM_POLL_MS, FINANCIAL_OPENING_CONFIRM_WAIT_MS } from './financialOpeningTiming';
 
 // IPC result shapes from bridge calls
 interface SettingsResult {
@@ -167,6 +171,7 @@ interface StaffRole {
   role_id: string;
   role_name: string;
   role_display_name: string;
+  role_is_custom?: boolean | null;
   role_color: string;
   is_primary: boolean;
 }
@@ -180,6 +185,7 @@ interface StaffMember {
   role_id: string;
   role_name: string;
   role_display_name: string;
+  role_is_custom?: boolean | null;
   roles: StaffRole[]; // All roles for this staff member
   can_login_pos: boolean;
   is_active: boolean;
@@ -376,6 +382,8 @@ function normalizeLegacyProbeError(error: string): string {
 }
 
 function mapScheduledStaffToMember(member: any): StaffMember {
+  const directoryRoleId = member?.roleId ?? member?.role_id;
+  const directoryRoleIsCustom = member?.roleIsCustom !== undefined ? member.roleIsCustom : member?.role_is_custom;
   // Map all roles from the API's roles array (new multi-role response)
   const apiRoles: StaffRole[] = Array.isArray(member?.roles)
     ? member.roles
@@ -383,8 +391,13 @@ function mapScheduledStaffToMember(member: any): StaffMember {
           role_id: String(r?.id ?? r?.role_id ?? ''),
           role_name: String(r?.name ?? r?.role_name ?? 'staff'),
           role_display_name: String(
-            r?.displayName ?? r?.display_name ?? r?.role_display_name ?? 'Staff',
+            r?.displayName ?? r?.display_name ?? r?.role_display_name ??
+              (directoryRoleId && (r?.id ?? r?.role_id) === directoryRoleId ? member?.roleDisplayName : undefined) ?? '',
           ),
+          role_is_custom: r?.isCustom !== undefined ? r.isCustom
+            : r?.is_custom !== undefined ? r.is_custom
+            : r?.role_is_custom !== undefined ? r.role_is_custom
+            : directoryRoleId && (r?.id ?? r?.role_id) === directoryRoleId ? directoryRoleIsCustom : undefined,
           role_color: String(r?.color ?? r?.role_color ?? '#6B7280'),
           is_primary: Boolean(r?.isPrimary ?? r?.is_primary ?? false),
         }))
@@ -396,14 +409,16 @@ function mapScheduledStaffToMember(member: any): StaffMember {
     const roleRecord = member?.role || null;
     if (roleRecord) {
       apiRoles.push({
-        role_id: String(roleRecord.id ?? roleRecord.role_id ?? member?.role_id ?? ''),
-        role_name: String(roleRecord.name ?? roleRecord.role_name ?? member?.role_name ?? 'staff'),
+        role_id: String(roleRecord.id ?? roleRecord.role_id ?? member?.roleId ?? member?.role_id ?? ''),
+        role_name: String(roleRecord.name ?? roleRecord.role_name ?? member?.roleName ?? member?.role_name ?? 'staff'),
         role_display_name: String(
           roleRecord.displayName ??
             roleRecord.display_name ??
+            member?.roleDisplayName ??
             member?.role_display_name ??
             'Staff',
         ),
+        role_is_custom: roleRecord.isCustom !== undefined ? roleRecord.isCustom : roleRecord.is_custom,
         role_color: String(roleRecord.color ?? roleRecord.role_color ?? member?.role_color ?? '#6B7280'),
         is_primary: true,
       });
@@ -421,9 +436,12 @@ function mapScheduledStaffToMember(member: any): StaffMember {
     first_name: String(member?.firstName ?? member?.first_name ?? ''),
     last_name: String(member?.lastName ?? member?.last_name ?? ''),
     email: String(member?.email ?? ''),
-    role_id: primaryRole?.role_id ?? '',
-    role_name: primaryRole?.role_name ?? 'staff',
-    role_display_name: primaryRole?.role_display_name ?? 'Staff',
+    role_id: primaryRole?.role_id ?? String(directoryRoleId ?? ''),
+    role_name: primaryRole?.role_name ?? String(member?.roleName ?? member?.role_name ?? 'staff'),
+    role_display_name: primaryRole?.role_display_name ?? String(member?.roleDisplayName ?? member?.role_display_name ?? ''),
+    role_is_custom: primaryRole?.role_is_custom === undefined
+      ? directoryRoleIsCustom
+      : primaryRole.role_is_custom,
     roles: apiRoles,
     can_login_pos: parseBoolean(member?.can_login_pos ?? member?.canLoginPos ?? member?.canLoginPOS, true),
     is_active: parseBoolean(member?.is_active ?? member?.isActive, true),
@@ -528,11 +546,22 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       {
         role_id: member.role_id || member.role_name || 'role',
         role_name: member.role_name || 'staff',
-        role_display_name: member.role_display_name || member.role_name || 'Staff',
+        role_display_name: member.role_display_name || '',
+        role_is_custom: member.role_is_custom,
         role_color: '#6B7280',
         is_primary: true,
       },
     ];
+  };
+
+  const staffShiftRoleLabel = (member: StaffMember | null | undefined, roleName: string) => {
+    const roles = getStaffRoles(member);
+    const baseRole = normalizeShiftRole(roleName);
+    const role = roles.find(candidate => candidate.role_name === roleName)
+      ?? (baseRole ? roles.find(candidate => normalizeShiftRole(candidate.role_name) === baseRole) : undefined);
+    return role
+      ? translateStaffDirectoryRoleName(t, role.role_name, role.role_display_name, role.role_is_custom)
+      : translateRoleName(roleName);
   };
 
   const getCheckInRoleHelper = (roleName: string): string => {
@@ -566,6 +595,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   const [resolvingStaffQr, setResolvingStaffQr] = useState(false);
   const [hasActiveErganiPlugin, setHasActiveErganiPlugin] = useState(false);
   const [roleType, setRoleType] = useState<StaffShiftRole>('cashier');
+  const [selectedRoleId, setSelectedRoleId] = useState<string>();
   const [staffAuthMetadataStatus, setStaffAuthMetadataStatus] = useState<'available' | 'missing'>('available');
   const [financialEntry, setFinancialEntry] = useState<{
     status: 'checking' | 'ordinary' | 'ready' | 'blocked';
@@ -1131,6 +1161,14 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  // A refusal shows where it was asked for. The close button sits in the sticky footer while the error renders at
+  // the top of the scrolling body, so a press on «Λήξη» with the body scrolled down showed nothing (restaurant
+  // simulation 27/11/2026, issue 21). Bring the message into view whenever it appears.
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!error) return;
+    errorAlertRef.current?.scrollIntoView?.({ block: 'nearest', behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+  }, [error, prefersReducedMotion]);
   const [showDetailedView, setShowDetailedView] = useState(false);
   const [showOrderDetailsTable, setShowOrderDetailsTable] = useState(true);
 
@@ -1159,7 +1197,6 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     [sortedAvailableStaff, staffActiveShifts, satelliteShiftsByStaffId],
   );
   const selectedStaffRoles = React.useMemo(() => getStaffRoles(selectedStaff), [selectedStaff]);
-  const selectedPrimaryRole = selectedStaffRoles[0];
   const cashierFirstGateActive = Boolean(checkInEligibility?.requiresCashierFirst);
   const selectedStaffHasCashierRole = React.useMemo(
     () =>
@@ -1250,6 +1287,10 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   const giftMounted = useRef(true);
   const giftDiscoveryToken = useRef(0);
   const giftCloseToken = useRef(0);
+  const giftRenewal = useRef<symbol | null>(null);
+  const [giftRenewalPin, setGiftRenewalPin] = useState('');
+  const [giftRenewing, setGiftRenewing] = useState(false);
+  const [giftRenewalFailed, setGiftRenewalFailed] = useState(false);
   const giftPendingToken = useRef(0);
   const giftShiftId = useRef<string | null>(null);
   giftShiftId.current = effectiveShift?.id ? String(effectiveShift.id) : null;
@@ -1272,6 +1313,32 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     return () => giftMounted.current && epoch === giftEpoch.current;
   };
   const rediscoverGiftClose = () => setGiftDiscoveryNonce((value) => value + 1);
+  const renewGiftCloseAuthorization = async () => {
+    if (giftRenewal.current || giftCheckout.kind !== 'blocked' ||
+        !GIFT_CLOSE_AUTH_CODES.has(giftCheckout.code) || !isFundingPin(giftRenewalPin)) return;
+    const { opening, shiftId } = giftCheckout;
+    if (giftShiftId.current !== shiftId) return;
+    const pin = giftRenewalPin;
+    const operation = Symbol();
+    const discovery = giftDiscoveryToken.current;
+    const guard = captureGiftGuard();
+    const isCurrent = () => guard() && discovery === giftDiscoveryToken.current && giftShiftId.current === shiftId;
+    giftRenewal.current = operation;
+    setGiftRenewalPin('');
+    setGiftRenewalFailed(false);
+    setGiftRenewing(true);
+    try {
+      const result = await giftCardFunding.renewCashier(opening, pin);
+      if (!isCurrent()) return;
+      if (result.kind === 'ok') rediscoverGiftClose();
+      else setGiftRenewalFailed(true);
+    } finally {
+      if (giftRenewal.current === operation) {
+        giftRenewal.current = null;
+        if (isCurrent()) setGiftRenewing(false);
+      }
+    }
+  };
 
   // Phone-shift readiness reads (coordinator review 14/10/2026): every read is
   // remembered per terminal when good; a failed one keeps the last good read.
@@ -1361,6 +1428,13 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     setGiftRecoveryTarget(null);
     setGiftPending(null);
   }, [giftOpenKey]);
+
+  useEffect(() => {
+    giftRenewal.current = null;
+    setGiftRenewalPin('');
+    setGiftRenewing(false);
+    setGiftRenewalFailed(false);
+  }, [giftOpenKey, effectiveShift?.id]);
 
   useEffect(() => {
     setGiftApproval(null);
@@ -1459,7 +1533,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         drawer = { ok: false, code: 'GIFT_CLOSING_DRAWER_UNAVAILABLE' };
       }
       if (!valid()) return;
-      if (!drawer.ok) return block('GIFT_CLOSING_DRAWER_UNAVAILABLE');
+      if (!drawer.ok) return block(GIFT_CLOSE_AUTH_CODES.has(drawer.code) ? drawer.code : 'GIFT_CLOSING_DRAWER_UNAVAILABLE');
 
       let summary: any = null;
       try {
@@ -1658,6 +1732,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       setResolvingStaffQr(false);
       setHasActiveErganiPlugin(false);
       setRoleType('cashier');
+      setSelectedRoleId(undefined);
       setOpeningCash('');
       setDriverStartingAmount(''); // Reset driver starting amount
       setCheckInEligibility(null);
@@ -1950,133 +2025,95 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       const today = new Date();
       const dateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
-      // Kick off the cross-terminal directory refresh in parallel with the
-      // staff schedule fetch. The two calls are independent — directory
-      // returns cross-terminal "busy" state, while schedule returns who is
-      // assigned to today. Awaiting them sequentially used to add ~1s of
-      // unnecessary latency to the modal cold-open. We attach the catch
-      // here so an early-firing rejection doesn't surface as an unhandled
-      // promise rejection while the await chain is still building.
-      const refreshDirectoryPromise: Promise<any> = bridge.staffAuth
-        .refreshDirectory()
-        .catch((directoryErr) => {
-          console.warn('[StaffShiftModal] refreshDirectory failed (non-fatal):', directoryErr);
-          return null;
-        });
-
-      const result = await bridge.staffSchedule.list({
-        start_date: dateStr,
-        end_date: dateStr,
-        branch_id: branchId,
-      });
-      if (!isCurrent()) return;
-
-      if (!result?.success) {
-        throw new Error(result?.error || 'Failed to fetch staff schedule');
-      }
-
-      const payload = (result.data ?? {}) as {
-        success?: boolean;
-        staff?: any[];
-        error?: string;
-      };
-
-      if (payload.success === false) {
-        throw new Error(payload.error || 'Failed to fetch staff schedule');
-      }
-
-      const rawStaffList = Array.isArray(payload.staff) ? payload.staff : [];
-      const authMetadataAvailable = includesStaffAuthMetadata(rawStaffList);
-
-      let cachedStaffAuthById = new Map<string, StaffMember>();
-      if (!authMetadataAvailable) {
-        setStaffAuthMetadataStatus('missing');
-        cachedStaffAuthById = new Map(cachedStaff.map((member) => [member.id, member]));
-      }
-
-      const normalizedStaffList: StaffMember[] = rawStaffList
-        .map(mapScheduledStaffToMember)
-        .map((member) => {
-          if (authMetadataAvailable) {
-            return member;
-          }
-
-          const cachedMember = cachedStaffAuthById.get(member.id);
-          if (!cachedMember) {
-            return member;
-          }
-
-          return {
-            ...member,
-            can_login_pos: cachedMember.can_login_pos,
-            has_pin: typeof cachedMember.has_pin === 'boolean' ? cachedMember.has_pin : member.has_pin,
-          };
-        })
-        .filter((staff) => !!staff.id);
-
-      if (!authMetadataAvailable) {
-        console.warn('[StaffShiftModal] Admin staff-schedule response is missing POS auth metadata; preserving existing local auth cache');
-      }
-      if (!isCurrent()) return;
-      console.log('[loadStaff] Final staff list:', normalizedStaffList.map(s => ({ name: s.name, rolesCount: s.roles?.length })));
-
-      // Create a new array reference to trigger React re-render
-      setAvailableStaff([...normalizedStaffList]);
-
-      // Reuse the already-running local snapshot; the network staff refresh
-      // does not change local shifts and must not repeat the same DB work.
-      await Promise.all([
-        activeShiftsPromise,
-        // Fetch cross-terminal busy state so the "Ready to check in" list
-        // can gray out staff who are already on a shift on another terminal.
-        // Non-fatal — if the endpoint is unreachable (offline, old admin
-        // build without the staff-directory route) we just show the list
-        // without busy markers and rely on the server-side unique index to
-        // reject duplicate check-ins. The promise was started above in
-        // parallel with the staff-schedule fetch.
-        refreshDirectoryPromise.then((directoryResult: any) => {
-          if (!isCurrent()) return;
-          if (directoryResult?.success && Array.isArray(directoryResult.staff)) {
-            const myTerminalId = (directoryResult.currentTerminalId ?? '').trim();
-            const busy = new Map<string, { terminalName: string; role: string }>();
-            const satellites = new Map<string, any>();
-            for (const entry of directoryResult.staff) {
-              const cs = entry?.currentShift;
-              if (!cs) continue;
-              const shiftTerminal = (cs.terminalId ?? '').trim();
-              if (!shiftTerminal) continue;
-              // If we don't know our own terminal id, be conservative and
-              // treat every open shift as "elsewhere" — mirrors the Rust
-              // verify path's same-sided safe default.
-              if (myTerminalId && shiftTerminal === myTerminalId) continue;
-              const parentOfShiftTerminal = (cs.parentTerminalId ?? '').trim();
-              if (myTerminalId && parentOfShiftTerminal === myTerminalId) {
-                // One of OUR satellites: checked in on this unit, not "elsewhere".
-                satellites.set(entry.id, {
-                  id: cs.shiftId,
-                  staff_id: entry.id,
-                  status: 'active',
-                  role_type: (cs.role ?? '').trim(),
-                  terminal_id: shiftTerminal,
-                  remote_terminal_name: (cs.terminalName ?? '').trim() || shiftTerminal,
-                  remote: true,
-                  check_in_time: cs.checkedInAt ?? null,
-                  total_orders_count: cs.totalOrdersCount ?? null,
-                  total_sales_amount: cs.totalSalesAmount ?? null,
-                  opening_cash_amount: cs.openingCashAmount ?? null,
-                });
-                continue;
-              }
-              busy.set(entry.id, {
-                terminalName: (cs.terminalName ?? '').trim(),
-                role: (cs.role ?? '').trim(),
-              });
-            }
-            setBusyElsewhereByStaffId(busy);
-            setSatelliteShiftsByStaffId(satellites);
-          }
-        }),
+      // The fresh directory owns membership and POS access; the schedule can
+      // supply richer roles for people still present in that directory.
+      const [directory, schedule] = await Promise.all([
+        bridge.staffAuth.refreshDirectory().catch(() => null),
+        bridge.staffSchedule.list({ start_date: dateStr, end_date: dateStr, branch_id: branchId })
+          .catch(() => null),
       ]);
+      if (!isCurrent()) return;
+      const schedulePayload = schedule?.data as { success?: boolean; staff?: unknown[] } | undefined;
+      const scheduleStaff = schedule?.success && schedulePayload?.success !== false &&
+        Array.isArray(schedulePayload?.staff) ? schedulePayload.staff : null;
+      const directoryStaff = directory?.success && directory.branchId === branchId &&
+        Array.isArray(directory.staff) ? directory.staff : null;
+      const source = directoryStaff ?? scheduleStaff;
+      if (!source) throw new Error(t('modals.staffShift.failedToLoad'));
+
+      const authMetadataAvailable = includesStaffAuthMetadata(source);
+      if (!authMetadataAvailable) setStaffAuthMetadataStatus('missing');
+      const cacheById = new Map(cachedStaff.map(member => [member.id, member]));
+      const scheduleById = new Map((scheduleStaff ?? []).map(entry => {
+        const member = mapScheduledStaffToMember(entry);
+        return [member.id, member] as const;
+      }));
+      setAvailableStaff(source.map(entry => {
+        const member = mapScheduledStaffToMember(entry);
+        const cached = cacheById.get(member.id);
+        const scheduled = scheduleById.get(member.id);
+        const directoryRoles = getStaffRoles(member);
+        const supplementaryRoles = scheduled && scheduled.roles.length > member.roles.length
+          ? scheduled.roles.map(role => {
+              const directoryRole = directoryRoles.find(candidate => candidate.role_id === role.role_id);
+              return directoryRole ? { ...role, ...directoryRole, is_primary: role.is_primary } : role;
+            })
+          : null;
+        const primaryRole = supplementaryRoles?.find(role => role.is_primary) ?? supplementaryRoles?.[0];
+        return {
+          ...member,
+          ...(supplementaryRoles && primaryRole ? {
+            roles: supplementaryRoles,
+            role_id: primaryRole.role_id,
+            role_name: primaryRole.role_name,
+            role_display_name: primaryRole.role_display_name,
+            role_is_custom: primaryRole.role_is_custom,
+          } : {}),
+          can_login_pos: !authMetadataAvailable && cached ? cached.can_login_pos : member.can_login_pos,
+          has_pin: member.has_pin ?? cached?.has_pin,
+        };
+      }).filter(member => member.id));
+
+      if (directoryStaff && directory) {
+        const myTerminalId = (directory.currentTerminalId ?? '').trim();
+        const busy = new Map<string, { terminalName: string; role: string }>();
+        const satellites = new Map<string, any>();
+        for (const entry of directoryStaff) {
+          const cs = entry?.currentShift;
+          if (!cs) continue;
+          const shiftTerminal = (cs.terminalId ?? '').trim();
+          if (!shiftTerminal) continue;
+          // If we don't know our own terminal id, be conservative and
+          // treat every open shift as "elsewhere" — mirrors the Rust
+          // verify path's same-sided safe default.
+          if (myTerminalId && shiftTerminal === myTerminalId) continue;
+          const parentOfShiftTerminal = (cs.parentTerminalId ?? '').trim();
+          if (myTerminalId && parentOfShiftTerminal === myTerminalId) {
+            // One of OUR satellites: checked in on this unit, not "elsewhere".
+            satellites.set(entry.id, {
+              id: cs.shiftId,
+              staff_id: entry.id,
+              status: 'active',
+              role_type: (cs.role ?? '').trim(),
+              terminal_id: shiftTerminal,
+              remote_terminal_name: (cs.terminalName ?? '').trim() || shiftTerminal,
+              remote: true,
+              check_in_time: cs.checkedInAt ?? null,
+              total_orders_count: cs.totalOrdersCount ?? null,
+              total_sales_amount: cs.totalSalesAmount ?? null,
+              opening_cash_amount: cs.openingCashAmount ?? null,
+            });
+            continue;
+          }
+          busy.set(entry.id, {
+            terminalName: (cs.terminalName ?? '').trim(),
+            role: (cs.role ?? '').trim(),
+          });
+        }
+        setBusyElsewhereByStaffId(busy);
+        setSatelliteShiftsByStaffId(satellites);
+      }
+      await activeShiftsPromise;
     } catch (err) {
       if (!isCurrent()) return;
       console.error('Failed to load staff:', err);
@@ -2097,7 +2134,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         await activeShiftsPromise;
         return;
       }
-      setError(err instanceof Error ? err.message : t('modals.staffShift.failedToLoad'));
+      setError(t('modals.staffShift.failedToLoad'));
     } finally {
       releaseLoading();
     }
@@ -2452,6 +2489,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     setGiftApproval(null);
     clearFinancialAuthorization();
     setSelectedStaff(staffMember);
+    setSelectedRoleId(undefined);
     offlineCheckInStaffId.current = null;
     setEnteredPin('');
     setError('');
@@ -2648,7 +2686,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             : t('modals.staffShift.busyTerminalFallback', 'another terminal');
         const role =
           typeof result?.busyRole === 'string' && result.busyRole.trim()
-            ? result.busyRole.trim()
+            ? staffShiftRoleLabel(selectedStaff, result.busyRole.trim())
             : '';
         // Say WHEN. `busyCheckedInAt` has always been on the payload
         // (auth.rs check_in_busy_elsewhere_failure) and this message threw it
@@ -2941,8 +2979,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     }
   };
 
-  const handleRoleSelect = async (roleName: string) => {
-    const role = normalizeShiftRole(roleName);
+  const handleRoleSelect = async (staffRole: StaffRole) => {
+    const role = normalizeShiftRole(staffRole.role_name);
     if (!role) {
       setError(t('modals.staffShift.unsupportedShiftRole', { defaultValue: 'This role cannot open a POS shift. Ask your manager to assign a supported POS role.' }));
       return;
@@ -2955,6 +2993,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     }
 
     setRoleType(role);
+    setSelectedRoleId(staffRole.role_id);
     setError('');
     setSuccess('');
     setShowZeroCashConfirm(false);
@@ -3082,6 +3121,20 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         original = response.opening;
         validateOriginal(original);
       }
+      // Salon #90 (30/11/2026): native begin records the original as pending and schedules the sync that confirms it
+      // with the server a moment later. The window called that moment an error («Εκκρεμεί η επιβεβαίωση») and every
+      // opening needed a second press. An authorized pending original is now given FINANCIAL_OPENING_CONFIRM_WAIT_MS
+      // to be confirmed; still pending after that, it says so as before.
+      const confirmBy = Date.now() + FINANCIAL_OPENING_CONFIRM_WAIT_MS;
+      while (original.state === 'pending' && original.hostedAuthorization.state === 'authorized' && Date.now() < confirmBy) {
+        await guarded(() => new Promise<void>((resolve) => setTimeout(resolve, FINANCIAL_OPENING_CONFIRM_POLL_MS)));
+        const key: string = original.openingKey;
+        const polled = (await guarded(() => financialOpening.status(key))).openings
+          .find((entry) => entry.openingKey === key && openingMatchesScope(entry, scope));
+        if (!polled) break;
+        validateOriginal(polled);
+        original = polled;
+      }
       if (original.state !== 'confirmed_usable' || !original.usable || original.hostedAuthorization.state !== 'authorized') {
         setError(t(original.state === 'confirmed_unusable' ? 'modals.staffShift.financialOpeningUnusable' : 'modals.staffShift.financialOpeningPending'));
         return;
@@ -3099,6 +3152,10 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       // Publish the actual matching native row, never an optimistic view/stub.
       financialCompleted.current = true;
       financialTouched.current = false;
+      // Salon #90 (29/11/2026): the key is kept only for a reply that may have been lost. Once its shift is
+      // open the opening is used up: a later check-in in this same session must start fresh, not resume it.
+      // (A keyed status returns that opening whatever its state; a keyless one lists only open openings.)
+      financialAttempts.current.delete(holder);
       setEnteredPin('');
       setStaff({ staffId: cashier.id, name: cashier.name, role: 'cashier', branchId, terminalId, organizationId });
       setActiveShiftImmediate(shift);
@@ -4171,6 +4228,9 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         return t('modals.staffShift.auditOrderTypes.delivery');
       case 'pickup':
         return t('modals.staffShift.auditOrderTypes.pickup');
+      // «Υπηρεσίες»: a sale of services.
+      case 'service':
+        return t('orders.type.service');
       case 'takeaway':
       case 'take_away':
         return t('modals.staffShift.auditOrderTypes.takeaway');
@@ -4261,7 +4321,9 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
     const headerMetrics = getShiftHeaderMetrics(shiftSummary, effectiveShift);
     const openingAmount = getEffectiveOpeningAmount(effectiveShift, shiftSummary);
-    const roleLabel = translateRoleName(effectiveShift.role_type);
+    const checkoutStaff = availableStaff.find(member => member.id === effectiveShift.staff_id)
+      ?? (selectedStaff?.id === effectiveShift.staff_id ? selectedStaff : null);
+    const roleLabel = staffShiftRoleLabel(checkoutStaff, effectiveShift.role_type);
     const shiftWindow = formatShiftWindow(effectiveShift);
 
     let primaryLabel = shiftSummary?.netCollections
@@ -4528,7 +4590,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         shifts: readiness.openShifts.map(shift => t('modals.staffShift.phoneShifts.shiftEntry', {
           defaultValue: '{{name}} ({{role}}, {{phone}})',
           name: unitShiftStaffLabel(shift),
-          role: translateRoleName(shift.role_type || 'staff'),
+          role: staffShiftRoleLabel(availableStaff.find(member => member.id === shift.staff_id), shift.role_type || 'staff'),
           phone: phoneShiftPhoneText(shift),
         })).join(', '),
       }));
@@ -4813,7 +4875,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   <WorkCardLine status={workCard} staffId={shift.staff_id} />
                   <span className="mt-2 flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold liquid-glass-modal-text">
-                      {translateRoleName(shift.role_type || 'staff')}
+                      {staffShiftRoleLabel(availableStaff.find(member => member.id === shift.staff_id), shift.role_type || 'staff')}
                     </span>
                     <span className={`text-sm font-semibold ${unitShiftPhoneState(shift) === 'active' ? 'liquid-glass-modal-text-muted' : 'text-(--pos-s-warn)'}`}>
                       {t('modals.staffShift.satelliteTerminalChip', { defaultValue: 'on {{terminal}}', terminal: phoneShiftPhoneText(shift) })}
@@ -5691,7 +5753,28 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
               <p data-testid="gift-close-blocked" data-code={state.code} className="text-sm font-semibold text-red-700 dark:text-red-300">
                 {giftText(giftCloseCodeText(state.code, state.count))}
               </p>
-              <button type="button" data-testid="gift-close-refresh" onClick={rediscoverGiftClose} className={secondaryButtonClass}>
+              {GIFT_CLOSE_AUTH_CODES.has(state.code) && (
+                <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void renewGiftCloseAuthorization(); }}>
+                  <label className="block text-sm">
+                    {giftText(giftCloseText('pinLabel', 'Original cashier PIN'))}
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      data-testid="gift-close-preview-pin"
+                      className="liquid-glass-modal-input mt-1 block w-full"
+                      value={giftRenewalPin}
+                      disabled={giftRenewing}
+                      onChange={(event) => setGiftRenewalPin(event.target.value.replace(/\D/g, '').slice(0, 12))}
+                    />
+                  </label>
+                  {giftRenewalFailed && <p role="alert">{t('modals.staffShift.giftClose.previewRenewFailed')}</p>}
+                  <button type="submit" data-testid="gift-close-preview-authorize" disabled={giftRenewing || !isFundingPin(giftRenewalPin)} className={secondaryButtonClass}>
+                    {giftText(giftCloseText('authorize', 'Renew authorization and retry'))}
+                  </button>
+                </form>
+              )}
+              <button type="button" data-testid="gift-close-refresh" disabled={giftRenewing} onClick={rediscoverGiftClose} className={secondaryButtonClass}>
                 {giftText(giftCloseText('checkAgain', 'Check again'))}
               </button>
             </ShiftRevealContent></motion.div>
@@ -6761,7 +6844,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     {t('modals.staffShift.roleStepLabel', 'Role')}
                   </div>
                   <div className="mt-2 text-lg font-black liquid-glass-modal-text">
-                    {translateRoleName(effectiveShift.role_type)}
+                    {staffShiftRoleLabel(selectedStaff, effectiveShift.role_type)}
                   </div>
                 </div>
                 <div>
@@ -6834,7 +6917,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     return (
       <span key={role.role_id} className="inline-flex items-center gap-1 text-sm font-semibold liquid-glass-modal-text">
         {(options.highlighted || role.is_primary) && <Star className="h-3.5 w-3.5" />}
-        <span>{translateRoleName(role.role_name)}</span>
+        <span>{translateStaffDirectoryRoleName(t, role.role_name, role.role_display_name, role.role_is_custom)}</span>
       </span>
     );
   };
@@ -6860,20 +6943,21 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   // The step's own title and help appear once, in the step, never repeated here.
   const renderSelectedStaffSummary = ({
     statusLabel,
-    highlightedRoleName,
+    highlightedRoleId,
   }: {
     statusLabel?: string;
-    highlightedRoleName?: string;
+    highlightedRoleId?: string;
   } = {}) => {
     if (!selectedStaff) {
       return null;
     }
 
-    const roleNames = highlightedRoleName
-      ? [highlightedRoleName]
-      : selectedStaffRoles.length > 0
-        ? selectedStaffRoles.map((role) => role.role_name)
-        : [selectedPrimaryRole?.role_name || selectedStaff.role_name];
+    const roles = getStaffRoles(selectedStaff);
+    const highlighted = roles.find(role => role.role_id === highlightedRoleId);
+    const visibleRoles = highlighted ? [highlighted] : roles;
+    const roleLabels = visibleRoles.map(role =>
+      translateStaffDirectoryRoleName(t, role.role_name, role.role_display_name, role.role_is_custom),
+    );
 
     return (
       <div className="pos-glass-form-card flex items-center gap-3 px-4! py-3!" data-testid="checkin-selected-staff">
@@ -6882,7 +6966,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           <div className="truncate text-lg font-semibold liquid-glass-modal-text">{selectedStaff.name}</div>
           <div className={`truncate ${checkInMutedTextClass}`}>
             <span className="sr-only">{t('modals.staffShift.currentRoleLabel')}: </span>
-            {roleNames.map((roleName) => translateRoleName(roleName)).join(' · ')}
+            {roleLabels.join(' · ')}
           </div>
         </div>
         {statusLabel && <span className="shrink-0 text-sm font-semibold liquid-glass-modal-text">{statusLabel}</span>}
@@ -7001,7 +7085,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                             <span className="liquid-glass-modal-text-muted flex flex-wrap items-center gap-x-2 gap-y-1">
                               <span className="inline-flex items-center gap-1 font-semibold text-(--pos-s-ok)">
                                 <CheckCircle className="h-4 w-4 shrink-0" />
-                                {translateRoleName(activeRoleName)}
+                                {staffShiftRoleLabel(staffMember, activeRoleName)}
                               </span>
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="h-4 w-4 shrink-0" />
@@ -7059,8 +7143,10 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                         const busyTerminal =
                           busyInfo.terminalName ||
                           t('modals.staffShift.busyTerminalFallback', 'another terminal');
-                        const busyRole =
-                          busyInfo.role || t('shift.labels.active', 'Active');
+                        // Staff never see a raw role key (founder rule): «…ως Οδηγός», never «…ως driver».
+                        const busyRole = busyInfo.role
+                          ? staffShiftRoleLabel(staffMember, busyInfo.role)
+                          : t('shift.labels.active', 'Active');
                         return (
                           <div
                             key={staffMember.id}
@@ -7267,7 +7353,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     key={role.role_id}
                     disabled={isRoleLockedByCashierFirstGate}
                     onClick={() => {
-                      void handleRoleSelect(role.role_name);
+                      void handleRoleSelect(role);
                     }}
                     className="pos-glass-tap-card flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3"
                     {...getInteractiveMotion('card')}
@@ -7277,7 +7363,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="text-base font-semibold liquid-glass-modal-text">
-                          {translateRoleName(role.role_name)}
+                          {translateStaffDirectoryRoleName(t, role.role_name, role.role_display_name, role.role_is_custom)}
                         </span>
                         <span className="text-sm liquid-glass-modal-text-muted">
                           {role.is_primary
@@ -7324,7 +7410,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
       return (
         <div className={checkInStepColumnClass} data-testid="staff-cash-section">
-          {renderSelectedStaffSummary({ highlightedRoleName: roleType })}
+          {renderSelectedStaffSummary({ highlightedRoleId: selectedRoleId })}
 
           <div className={checkInSurfaceClass}>
             <h3 className="pos-pane-title">{cashTitle}</h3>
@@ -7631,7 +7717,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
           {/* Error/Success Messages */}
           <AnimatePresence initial={false}>
-          {error && <motion.div key="reveal-38" {...revealMotion}><ShiftRevealContent><ErrorAlert title={t('modals.error.title', 'Error')} message={error} onClose={() => setError('')} className="mb-4" /></ShiftRevealContent></motion.div>}
+          {error && <motion.div key="reveal-38" ref={errorAlertRef} data-testid="staff-shift-error" className="scroll-mt-2" {...revealMotion}><ShiftRevealContent><ErrorAlert title={t('modals.error.title', 'Error')} message={error} onClose={() => setError('')} className="mb-4" /></ShiftRevealContent></motion.div>}
           </AnimatePresence>
           <AnimatePresence initial={false}>
           {success && <motion.div key="reveal-39" {...revealMotion}><ShiftRevealContent><ErrorAlert title={t('modals.success.title', 'Success')} message={success} severity="success" onClose={() => setSuccess('')} className="mb-4" /></ShiftRevealContent></motion.div>}
@@ -7826,6 +7912,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     cashierCheckoutExpenseTotal
                   );
 
+                  const repairCash = Number(shiftSummary.cashierCash?.repairCash || 0);
                   return (
                   <div className="space-y-3">
                   {/* Header */}
@@ -7845,8 +7932,14 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     {/* Plus Cash Orders */}
                     <div className="pos-glass-form-card flex justify-between items-center p-3!">
                       <span className="text-sm text-green-800 dark:text-green-200">{t('modals.staffShift.cashOrdersLabel')}</span>
-                      <span className="font-bold text-green-800 dark:text-green-300">{formatCurrency(cashierBreakdown.sales)}</span>
+                      <span className="font-bold text-green-800 dark:text-green-300">{formatCurrency(cashierBreakdown.sales - repairCash)}</span>
                     </div>
+                    {repairCash !== 0 && (
+                      <div className="pos-glass-form-card flex justify-between items-center p-3!">
+                        <span className="text-sm liquid-glass-modal-text-muted">{t('modals.zReport.repairCash')}</span>
+                        <span className="font-bold">{formatCurrency(repairCash)}</span>
+                      </div>
+                    )}
 
                     {/* Minus Canceled */}
                     {shiftSummary.canceledOrders?.cashTotal > 0 && (
@@ -9370,7 +9463,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           {effectiveMode === 'checkout' && checkoutFooterData && (
             <div
               data-testid="staff-checkout-footer"
-              className="absolute inset-x-0 bottom-0 z-20"
+              className="pos-checkout-foot absolute inset-x-0 bottom-0 z-20"
             >
               <div className="flex flex-col gap-3 px-6 pb-5 pt-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">

@@ -523,12 +523,29 @@ fn rehydrate_downloaded_bytes(
     Ok(bytes)
 }
 
+async fn shared_updater() -> Result<&'static tauri_plugin_updater::Updater, String> {
+    // The plugin clones the app into its exit hook. Build it on the event
+    // loop and retain the hook there while workers use the update descriptors.
+    static UPDATER: std::sync::OnceLock<tauri_plugin_updater::Updater> = std::sync::OnceLock::new();
+    if let Some(updater) = UPDATER.get() {
+        return Ok(updater);
+    }
+    crate::main_thread::call(|app| {
+        if UPDATER.get().is_none() {
+            let _ = UPDATER.set(app.updater().map_err(|error| error.to_string())?);
+        }
+        UPDATER
+            .get()
+            .ok_or_else(|| "Updater state unavailable".into())
+    })
+    .await
+}
+
 async fn fetch_matching_remote_update(
-    app: &AppHandle,
     target_version: &str,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
-    let updater = app
-        .updater()
+    let updater = shared_updater()
+        .await
         .map_err(|error| format!("Failed to initialize updater: {error}"))?;
 
     match updater.check().await {
@@ -553,7 +570,7 @@ async fn ensure_pending_update_loaded(
         }
     }
 
-    let update = fetch_matching_remote_update(app, target_version).await?;
+    let update = fetch_matching_remote_update(target_version).await?;
 
     if let Some(remote_update) = update.as_ref() {
         let updater_runtime = app.state::<UpdaterRuntimeState>();
@@ -567,7 +584,8 @@ async fn ensure_pending_update_loaded(
     Ok(update)
 }
 
-pub async fn reconcile_update_state_on_startup(app: AppHandle) {
+pub async fn reconcile_update_state_on_startup() {
+    let app = crate::main_thread::shared();
     let mut state = {
         let db = app.state::<db::DbState>();
         match reconcile_persisted_update_state(&db) {
@@ -591,7 +609,7 @@ pub async fn reconcile_update_state_on_startup(app: AppHandle) {
         return;
     }
 
-    let matching_update = match ensure_pending_update_loaded(&app, &version).await {
+    let matching_update = match ensure_pending_update_loaded(app, &version).await {
         Ok(update) => update,
         Err(error) => {
             eprintln!("[updates] Failed to rehydrate updater session: {error}");
@@ -629,7 +647,10 @@ pub async fn reconcile_update_state_on_startup(app: AppHandle) {
                     );
                     set_state_value(&mut state, "error", serde_json::json!(message.clone()));
                     let _ = crate::write_update_state(&db, &state);
-                    let _ = app.emit("update_error", serde_json::json!({ "message": message }));
+                    let _ = crate::main_thread::emit(
+                        "update_error",
+                        serde_json::json!({ "message": message }),
+                    );
                 }
             } else {
                 set_download_ready_state(&mut state, update_info, &version, &artifact_path);
@@ -698,7 +719,7 @@ pub async fn update_check(
         }
     }
 
-    let updater = match app.updater() {
+    let updater = match shared_updater().await {
         Ok(updater) => updater,
         Err(error) => {
             let message = format!("Failed to initialize updater: {error}");
@@ -808,7 +829,6 @@ pub async fn update_download(
 
     let transferred = std::sync::Arc::new(AtomicU64::new(0));
     let transferred_for_event = transferred.clone();
-    let app_for_event = app.clone();
 
     match update
         .download(
@@ -822,7 +842,7 @@ pub async fn update_download(
                 } else {
                     0.0
                 };
-                let _ = app_for_event.emit(
+                let _ = crate::main_thread::emit(
                     "download_progress",
                     serde_json::json!({
                         "percent": percent,

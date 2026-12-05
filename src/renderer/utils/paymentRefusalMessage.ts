@@ -12,6 +12,8 @@ const PAYMENT_REFUSALS: Record<string, string> = {
   EDIT_LOCAL_STORAGE_CONSTRAINT: 'storageConstraint',
   EDIT_LOCAL_STORAGE_IO: 'storageIo',
   EDIT_LOCAL_STORAGE_OTHER: 'storageOther',
+  // Hotel simulation #48: shown as a sentence, not as the raw code.
+  FOLIO_CHARGE_RECONCILIATION_REQUIRED: 'roomChargeUnconfirmed',
 };
 
 /** General payment guidance; null leaves the caller's existing fallback intact. */

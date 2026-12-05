@@ -201,7 +201,8 @@ export function useTillHealthActions({
       const verificationStatus = result?.verification?.status ?? null;
       const succeeded = result?.success === true && verificationStatus !== 'failed';
       const changedIds = result?.changedIds ?? [];
-      const expectedRow = action.id === 'retryParityItem' ? request.params?.sampleItemId
+      const expectedRow = action.id === 'retryParityItem' || action.id === 'confirmAppointmentScheduleAndResend'
+        ? request.params?.sampleItemId
         : correction ? request.params?.queueId ?? request.entityId
         : action.id === 'restoreLastKnownPrinterBrand' ? request.entityId : null;
       const verifiedChange = succeeded && verificationStatus === 'passed' && (
@@ -277,6 +278,8 @@ export function useTillHealthActions({
         CONCURRENT_OPERATION: 'busy',
         NOTICE_DATABASE_BUSY: 'busy',
         AUTH_SHIFT_REQUIRED: 'shift',
+        // Salon #95: confirming a booking outside the schedule needs a staff member on shift at this till.
+        SCHEDULE_CONFIRMATION_NEEDS_STAFF: 'shift',
         AUTH_PIN_WRONG: 'pin',
         AUTH_PERMISSION_REQUIRED: 'permission',
         UNAUTHORIZED: 'permission',

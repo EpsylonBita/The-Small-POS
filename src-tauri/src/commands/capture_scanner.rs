@@ -223,22 +223,19 @@ pub async fn capture_scanner_acquire(
             (pages.len(), None)
         }
     };
-    let callback_app = app.clone();
     let callback_dir = app_data_dir.clone();
     let callback_id = capture_id.clone();
     let observer: std::sync::Arc<wia::PageObserver> = std::sync::Arc::new(move |guard, receipt| {
-        let db = callback_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let conn = db.conn.lock().map_err(|_| "database lock poisoned")?;
         store::apply_scan_receipt(&conn, guard, &callback_dir, &callback_id, receipt)?;
-        use tauri::Emitter;
-        let _ = callback_app.emit("capture:pages-changed", json!({ "captureId": callback_id }));
+        let _ =
+            crate::main_thread::emit("capture:pages-changed", json!({ "captureId": callback_id }));
         Ok(())
     });
-    let finish_app = app.clone();
     let finish_id = capture_id.clone();
     let finish: std::sync::Arc<wia::FinishObserver> = std::sync::Arc::new(move |result| {
-        use tauri::Emitter;
-        let db = finish_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let conn = db.conn.lock().map_err(|_| "database lock poisoned")?;
         let reason = match result {
             Ok(outcome) if outcome.reached_page_cap => Some("CAPTURE_TOO_MANY_PAGES"),
@@ -262,7 +259,8 @@ pub async fn capture_scanner_acquire(
                 &json!({ "reason": reason, "detail": match result { Ok(outcome) => outcome.failure.as_ref().map(|e| e.detail.as_str()), Err(error) => Some(error.detail.as_str()) } }),
             ),
         )?;
-        let _ = finish_app.emit("capture:pages-changed", json!({ "captureId": finish_id }));
+        let _ =
+            crate::main_thread::emit("capture:pages-changed", json!({ "captureId": finish_id }));
         Ok(())
     });
     let context = std::sync::Arc::new(wia::AcquisitionContext {

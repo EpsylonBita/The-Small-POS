@@ -157,7 +157,10 @@ test('new checkout requires readable tax settings and canonical edits preserve s
     'a fulfilled IPC without committed success cannot clear the correction');
 
   const api = readFileSync(path.join(process.cwd(), '..', 'admin-dashboard', 'src', 'services', 'pos', 'pos-orders-api-service.ts'), 'utf8');
-  assert.match(api, /const branchComplianceSettings = await this\.getBranchComplianceSettings\(terminal\.branch_id\)\s+(?:const|let) computed = this\.computeOrderTotals\(/);
+  // The edited lines are priced by one helper over the branch's compliance settings, so a second pass (a line
+  // whose price changed meanwhile) is priced the same way (simulation fixes 04/12).
+  assert.match(api, /const branchComplianceSettings = await this\.getBranchComplianceSettings\(terminal\.branch_id\)\s+const computeEditedItems = \(lines: typeof items\) => this\.computeOrderTotals\(/);
+  assert.match(api, /branchComplianceSettings\s*\)\s+let computed = computeEditedItems\(items\)/);
   for (const [field, result] of [
     ['subtotal', 'computedSubtotal'], ['tax_amount', 'taxAmount'],
     ['discount_amount', 'discountAmount'], ['total_amount', 'computedTotal'],

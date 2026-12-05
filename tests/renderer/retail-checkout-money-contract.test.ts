@@ -42,14 +42,15 @@ test('ProductCatalogModal hands OrderFlow the fee-exclusive discounted subtotal'
   // The payload total must be the DELIVERY-fee-exclusive discounted subtotal
   // (OrderFlow re-adds orderData.deliveryFee itself). Deposits are a
   // post-discount pass-through and DO ride in this total.
+  // Retail simulation (02/12): the sums are kept in whole cents and turned into money once.
   assert.match(
     paymentHandler,
-    /total: subtotalAfterDiscount \+ depositTotal,/,
+    /total: fromCents\(netGoodsCents \+ depositCents\),/,
     'onOrderComplete payload must pass the delivery-fee-exclusive subtotal (+ deposits) as total',
   );
   assert.doesNotMatch(
     paymentHandler,
-    /^\s*total: subtotalAfterDiscount \+ deliveryFee/m,
+    /^\s*total: [^\n]*deliveryFee/m,
     'the payload total must not include the delivery fee (OrderFlow adds it once)',
   );
 
@@ -86,9 +87,10 @@ test('returnable-container deposits ride as itemised manual lines, post-discount
   // Deposits are summed from cart lines, excluding reward lines.
   assert.match(
     source,
-    /const depositTotal = cartItems\.reduce\(/,
+    /const depositCents = cartItems\.reduce\(/,
     'deposit total must be derived from cart lines',
   );
+  assert.match(source, /const depositTotal = fromCents\(depositCents\);/);
 
   const paymentHandler = sliceBetween(
     source,
@@ -105,7 +107,7 @@ test('returnable-container deposits ride as itemised manual lines, post-discount
 
   // Deposits are added to the fee-exclusive total post-discount (a pass-through
   // charge, never discounted), so the customer is charged for them.
-  assert.match(paymentHandler, /total: subtotalAfterDiscount \+ depositTotal,/);
+  assert.match(paymentHandler, /total: fromCents\(netGoodsCents \+ depositCents\),/);
 });
 
 test('offer-reward cart lines reach checkout under the granted product UUID', () => {

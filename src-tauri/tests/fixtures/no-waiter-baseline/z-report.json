@@ -72,6 +72,7 @@
         "moneyInDrawer_cents": 14525,
         "openingTotal": 100.0,
         "openingTotal_cents": 10000,
+        "repairCash": 0.0,
         "staffPaymentsTotal": 0.0,
         "totalCashDrops": 0.0,
         "totalExpenses": 0.0,
@@ -262,6 +263,7 @@
           "openedAt": "@time",
           "opening": 100.0,
           "reconciled": true,
+          "repairCash": 0.0,
           "staffName": "C",
           "staffPayments": 0.0,
           "staffShiftId": "C-shift",
@@ -280,7 +282,7 @@
             "earnings": 1.75,
             "name": "D",
             "tips": 1.75,
-            "unsettled": true
+            "unsettled": false
           }
         ],
         "cancelledDeliveries": 0,
@@ -291,7 +293,7 @@
         "totalDeliveries": 2,
         "totalEarnings": 1.75,
         "totalTips": 1.75,
-        "unsettledCount": 2
+        "unsettledCount": 0
       },
       "expenses": {
         "items": [],

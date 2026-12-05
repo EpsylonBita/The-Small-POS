@@ -10316,6 +10316,17 @@ mod tests {
     }
 
     #[test]
+    fn all_migrations_after_native_repairs_allow_atomic_upgrade() {
+        assert!(native_repair_atomic_only_allowed(75, &[56, 75]));
+        for version in 76..=CURRENT_SCHEMA_VERSION {
+            assert!(
+                native_repair_atomic_only_allowed(version - 1, &[version]),
+                "review v{version} for repair safety and add it to NATIVE_REPAIR_ATOMIC_MIGRATION_ALLOWLIST"
+            );
+        }
+    }
+
+    #[test]
     fn migration_v79_native_repair_atomic_only_policy_uses_computed_explicit_allowlist() {
         assert_eq!(
             computed_pending_migrations(75, true, false, false, false),

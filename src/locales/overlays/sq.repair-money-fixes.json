@@ -1,0 +1,14 @@
+{
+  "repairs": {
+    "money": {
+      "estimateDecisionPending": "Po pritet vendimi i klientit për ofertën v{{version}}.",
+      "openEstimateDecision": "Hap vendimin për ofertën",
+      "estimateRequiredForDelivery": "Bëj një ofertë të re dhe shëno pranimin e klientit para se t’ia dorëzosh pajisjen.",
+      "settleAcceptedEstimate": "Te Pagesat, regjistro ose përditëso shumën për ofertën e pranuar. Nëse ka mbetur diçka për të paguar, merre para dorëzimit.",
+      "reissueAfterTransfer": "Bëje ofertën përsëri në këtë dyqan dhe shëno vendimin e klientit.",
+      "quoteChangeRefused": "Kontrollo ofertën. Nëse ka tashmë një regjistrim te Pagesat, mbaj totalin dhe TVSH-në që shfaqen aty.",
+      "quoteAcceptanceRefused": "Kontrollo ofertën. Nëse ndryshon nga regjistrimi te Pagesat, refuzoje këtë ofertë që të mbetet në fuqi ajo që klienti pranoi më parë.",
+      "checkQuoteAndPayment": "Hap ofertën dhe shëno vendimin e klientit. Te Pagesat, kontrollo që pagesa e regjistruar të përputhet me ofertën e pranuar."
+    }
+  }
+}

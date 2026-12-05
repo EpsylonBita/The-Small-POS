@@ -496,6 +496,8 @@ interface MenuModalProps {
    * The host passes it for counter orders only; a table order is saved to its table and paid later.
    */
   onSplitCheckout?: (session: MenuSplitCheckoutSession) => void;
+  /** Service sale (salon #76): find or create a saved customer, so the sale earns and redeems points. */
+  onPickSavedCustomer?: () => void;
   // Edit mode props
   editMode?: boolean;
   editOrderId?: string;
@@ -532,6 +534,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   roomChargeContext = null,
   onOrderComplete,
   onSplitCheckout,
+  onPickSavedCustomer,
   // Edit mode props
   editMode = false,
   editOrderId,
@@ -1564,7 +1567,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
               // row's type: the pickup->delivery conversion stamps the row
               // 'delivery' BEFORE reopening this modal, so only the caller
               // knows the tier the line prices actually reflect.
-              const sourceOrderType = editSourceOrderType ?? editSourceOrderTypeRef.current;
+              const storedSourceType = editSourceOrderType ?? editSourceOrderTypeRef.current;
+              // «Υπηρεσίες» (`service`) is priced as a pickup: editing one in a pickup cart is not a type change.
+              const sourceOrderType = storedSourceType === 'service' ? 'pickup' : storedSourceType;
               repricedForOrderTypeRef.current = sourceOrderType && sourceOrderType !== orderType ? null : orderType;
               setCartItems(transformedItems);
             }
@@ -3809,6 +3814,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
             <div className="flex h-full min-h-0 flex-col overflow-visible bg-transparent">
               <MenuCart
               cartItems={cartItems}
+              completeLabel={salonMode ? t('salonSale.complete') : undefined}
               onCheckout={handleCheckout}
               onUpdateCart={setCartItems}
               onEditItem={handleEditCartItem}
@@ -3996,6 +4002,18 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
             {/* Body */}
             <div className="space-y-3">
+              {onPickSavedCustomer && (
+                <div className="mx-5">
+                  <button
+                    type="button"
+                    data-testid="menu-pick-saved-customer"
+                    onClick={() => { setShowCustomerPopover(false); onPickSavedCustomer(); }}
+                    className="pos-glass-button min-h-11 w-full rounded-xl px-4 text-sm font-semibold"
+                  >
+                    {t('modals.menu.findOrCreateCustomer', { defaultValue: 'Find or add a customer' })}
+                  </button>
+                </div>
+              )}
               <div className="pos-glass-form-card mx-5 space-y-3">
                 <input
                   type="text"

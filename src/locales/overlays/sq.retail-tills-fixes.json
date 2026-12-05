@@ -1,0 +1,17 @@
+{
+  "modals": {
+    "staffShift": {
+      "giftClose": {
+        "authRequired": "Për të mbyllur turnin, vendosni PIN-in e arkëtarit që e hapi.",
+        "previewRenewFailed": "PIN-i nuk u verifikua. Provoni përsëri.",
+        "refusedWithoutCode": "Mbyllja për kartat dhuratë nuk u konfirmua."
+      }
+    }
+  },
+  "giftCards": {
+    "funding": {
+      "hostedRenewalRequired": "Rinovoni autorizimin me PIN-in e arkëtarit.",
+      "accountingRequired": "Mbushja me para në dorë kërkon lidhje me sistemin e kontabilitetit."
+    }
+  }
+}

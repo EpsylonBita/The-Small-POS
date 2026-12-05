@@ -2584,6 +2584,7 @@ pub fn get_shift_sync_state(db: &DbState, shift_id: &str) -> Result<Value, Strin
 
 struct CashierCashTotals {
     collections_cents: i64,
+    repair_cash_cents: i64,
     refunds_cents: i64,
     currency: Option<String>,
 }
@@ -2593,11 +2594,24 @@ impl CashierCashTotals {
         serde_json::json!({
             "cashCollections": Cents::new(self.collections_cents).to_f64_dp2(),
             "cashCollectionsCents": self.collections_cents,
+            "repairCash": Cents::new(self.repair_cash_cents).to_f64_dp2(),
             "cashRefunds": Cents::new(self.refunds_cents).to_f64_dp2(),
             "cashRefundsCents": self.refunds_cents,
             "currency": self.currency,
         })
     }
+}
+
+/// Net cash in the server's repair projection belongs to this drawer.
+pub(crate) fn repair_drawer_cash_cents(conn: &Connection, shift_id: &str) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COALESCE(repair_cash_sales, 0) FROM staff_shifts WHERE id = ?1",
+        [shift_id],
+        |row| row.get::<_, f64>(0),
+    )
+    .optional()
+    .map(|amount| Cents::round_half_even(amount.unwrap_or_default()).as_i64())
+    .map_err(|error| format!("read repair drawer cash: {error}"))
 }
 
 /// Drawer custody is independent of recognized sales. Cancellation cannot erase
@@ -2620,6 +2634,7 @@ fn cashier_cash_totals(
            AND op.method='cash' AND op.status IN ('completed','refunded')
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id,''))='')
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0
+           AND COALESCE(o.order_context,'') <> 'repair_settlement'
            AND op.created_at>=?2 AND (?3 IS NULL OR op.created_at<=?3)",
         params![shift_id,window_start,window_end,unit], |row|Ok((row.get(0)?,row.get(1)?))
     ).map_err(|error|format!("read cashier cash collections: {error}"))?;
@@ -2632,6 +2647,7 @@ fn cashier_cash_totals(
          LEFT JOIN order_payments op ON op.id=pa.payment_id AND op.order_id=o.id
          WHERE pa.adjustment_type='refund' AND {refund_is_cash} AND {refund_paid_by_drawer}
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0
+           AND COALESCE(o.order_context,'') <> 'repair_settlement'
            AND ((LOWER(TRIM(COALESCE(pa.cash_handler,'')))='cashier_drawer' AND pa.staff_shift_id=?1)
                 OR (TRIM(COALESCE(pa.cash_handler,''))='' AND COALESCE(pa.staff_shift_id,op.staff_shift_id,o.staff_shift_id)=?1))
            AND pa.created_at>=?2 AND (?3 IS NULL OR pa.created_at<=?3)"),
@@ -2651,8 +2667,10 @@ fn cashier_cash_totals(
           ) WHERE currency IS NULL OR currency<>?2)",
         params![shift_id,unit], |row|row.get(0)
     ).map_err(|error|format!("read cashier drawer currency: {error}"))?;
+    let repair_cash_cents = repair_drawer_cash_cents(conn, shift_id)?;
     Ok(CashierCashTotals {
-        collections_cents,
+        collections_cents: collections_cents + repair_cash_cents,
+        repair_cash_cents,
         refunds_cents,
         currency: if unknown_collection || unknown_refund || other_unknown {
             None
@@ -2811,7 +2829,8 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
         .filter_map(|r| r.ok())
         .collect();
 
-    let instore_types = ["dine-in", "takeaway", "pickup"];
+    // «Υπηρεσίες» (`service`) is in-store money, like a pickup.
+    let instore_types = ["dine-in", "takeaway", "pickup", "service"];
     let is_instore = |t: &str| instore_types.contains(&t);
 
     #[allow(clippy::type_complexity)]
@@ -4732,10 +4751,97 @@ pub(crate) fn calculate_driver_return(
     expenses: f64,
     tips_received: f64,
 ) -> f64 {
-    (Cents::round_half_even(opening_amount) + Cents::round_half_even(cash_collected)
-        - Cents::round_half_even(expenses)
-        - Cents::round_half_even(tips_received))
+    Cents::new(
+        driver_handin_amounts(opening_amount, cash_collected, expenses, tips_received).total_cents,
+    )
     .to_f64_dp2()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DriverHandinAmounts {
+    opening_float_cents: i64,
+    cash_from_orders_cents: i64,
+    expenses_cents: i64,
+    kept_tips_cents: i64,
+    pub(crate) total_cents: i64,
+}
+
+fn driver_handin_amounts(opening: f64, cash: f64, expenses: f64, tips: f64) -> DriverHandinAmounts {
+    let [opening, cash, expenses, tips] =
+        [opening, cash, expenses, tips].map(Cents::round_half_even);
+    DriverHandinAmounts {
+        opening_float_cents: opening.as_i64(),
+        cash_from_orders_cents: cash.as_i64(),
+        expenses_cents: expenses.as_i64(),
+        kept_tips_cents: tips.as_i64(),
+        total_cents: (opening + cash - expenses - tips).as_i64(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DriverHandin {
+    pub(crate) staff_shift_id: String,
+    currency: String,
+    #[serde(flatten)]
+    amounts: DriverHandinAmounts,
+}
+
+/// Use the same read-only inputs as driver CLOSE, including its expense window.
+/// The shift summary also builds display detail and can backfill legacy earnings.
+pub(crate) fn open_driver_handins(
+    conn: &Connection,
+    branch_id: &str,
+    terminal_id: &str,
+    now: &str,
+) -> Result<Vec<DriverHandin>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT id, check_in_time,
+                COALESCE(opening_cash_amount_cents, CAST(ROUND(opening_cash_amount * 100) AS INTEGER), 0)
+         FROM staff_shifts
+         WHERE branch_id = ?1 AND terminal_id = ?2
+           AND role_type = 'driver' AND status = 'active'
+           AND NULLIF(TRIM(check_out_time), '') IS NULL",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![branch_id, terminal_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut handins = Vec::new();
+    for row in rows {
+        let (staff_shift_id, check_in, opening_cents) = row.map_err(|e| e.to_string())?;
+        let Some(currency) = shift_summary_currency(conn, &staff_shift_id)? else {
+            continue;
+        };
+        let cash = compute_shift_cash_collected(conn, &staff_shift_id, "driver")?;
+        let expenses = compute_shift_expenses_total_in_window(
+            conn,
+            &staff_shift_id,
+            Some(&check_in),
+            Some(now),
+        );
+        let tips = compute_driver_shift_kept_tips_in_window(
+            conn,
+            &staff_shift_id,
+            Some(&check_in),
+            Some(now),
+        )?;
+        handins.push(DriverHandin {
+            staff_shift_id,
+            currency,
+            amounts: driver_handin_amounts(
+                Cents::new(opening_cents).to_f64_dp2(),
+                cash,
+                expenses,
+                tips.total,
+            ),
+        });
+    }
+    Ok(handins)
 }
 
 // Z-17/08 forensics, defect 3: the founder decided on 21/11/2026
@@ -7350,6 +7456,77 @@ mod tests {
 
     fn open_driver_with_card_tip(db: &DbState, float: f64) -> String {
         open_driver_with_tip(db, float, "card")
+    }
+
+    #[test]
+    fn handin_amounts_round_the_four_terms_in_cents_and_keep_a_negative_total() {
+        let amounts = driver_handin_amounts(0.0, 1.15, 0.40, 2.0);
+        assert_eq!(
+            amounts,
+            DriverHandinAmounts {
+                opening_float_cents: 0,
+                cash_from_orders_cents: 115,
+                expenses_cents: 40,
+                kept_tips_cents: 200,
+                total_cents: -125,
+            }
+        );
+    }
+
+    #[test]
+    fn published_driver_handin_matches_summary_and_close_uses_its_expense_window() {
+        let _fake = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let shift = open_driver_with_tip(&db, 20.0, "cash");
+        let read_handin = || {
+            let conn = db.conn.lock().unwrap();
+            let (branch, terminal): (String, String) = conn
+                .query_row(
+                    "SELECT branch_id,terminal_id FROM staff_shifts WHERE id=?1",
+                    [&shift],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            open_driver_handins(&conn, &branch, &terminal, &Utc::now().to_rfc3339())
+                .unwrap()
+                .into_iter()
+                .find(|item| item.staff_shift_id == shift)
+                .unwrap()
+                .amounts
+        };
+        let expense =
+            |id: &str, cents: i64, time: &str| {
+                db.conn.lock().unwrap().execute(
+                "INSERT INTO shift_expenses(id,staff_shift_id,staff_id,branch_id,expense_type,
+                     amount,amount_cents,description,currency,created_at,updated_at)
+                 SELECT ?1,id,staff_id,branch_id,'other',?2/100.0,?2,'test expense',currency,
+                     COALESCE(?3,check_in_time),COALESCE(?3,check_in_time)
+                 FROM staff_shifts WHERE id=?4",
+                params![id, cents, (!time.is_empty()).then_some(time), shift],
+            ).unwrap();
+            };
+        expense("inside", 250, "");
+        let amounts = read_handin();
+        assert_eq!(amounts, driver_handin_amounts(20.0, 15.0, 2.50, 1.0));
+        let summary = get_shift_summary(&db, &shift).unwrap();
+        assert_eq!(summary["amountToReturn"], 31.50);
+        expense("before", 500, "2000-01-01T00:00:00Z");
+        expense("after", 750, "2999-01-01T00:00:00Z");
+        assert_eq!(
+            get_shift_summary(&db, &shift).unwrap()["amountToReturn"],
+            19.0
+        );
+        assert_eq!(read_handin(), amounts);
+        let close = close_shift(
+            &db,
+            &json!({
+                "shiftId": shift, "closingCash": 31.50,
+                "expectedDriverKeptTips": 1.0, "expectedDriverPayout": 0.0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(close["success"], true);
+        assert_eq!(close["expected"], 31.50);
     }
 
     #[test]
@@ -10134,7 +10311,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cashier_close_marks_drawer_reconciled() {
+    fn test_cashier_close_marks_drawer_reconciled_with_repair_cash() {
         let db = test_db();
 
         {
@@ -10165,13 +10342,22 @@ mod tests {
                 [],
             )
             .unwrap();
+            conn.execute(
+                "UPDATE staff_shifts
+                    SET repair_cash_sales=209.56, repair_tender_sales=209.56,
+                        repair_orders_count=1, repair_projection_version=1,
+                        repair_projection_synced_at='2026-03-18T09:00:00Z'
+                  WHERE id='cashier-reconcile'",
+                [],
+            )
+            .unwrap();
         }
 
         let result = close_shift(
             &db,
             &serde_json::json!({
                 "shiftId": "cashier-reconcile",
-                "closingCash": 100.0,
+                "closingCash": 309.56,
                 "closedBy": TEST_MANAGER_UUID,
             }),
         )
@@ -10179,6 +10365,15 @@ mod tests {
         assert_eq!(result["success"], true);
 
         let conn = db.conn.lock().unwrap();
+        let cash: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT total_cash_sales_cents, expected_amount_cents, variance_amount_cents
+               FROM cash_drawer_sessions WHERE id='drawer-reconcile'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(cash, (20_956, 30_956, 0));
         let (reconciled, reconciled_at, reconciled_by, closed_at): (
             i64,
             Option<String>,

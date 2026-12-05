@@ -62,7 +62,7 @@ import {
   sumTableCheckItemDiscounts,
 } from '../../utils/tableCheckPayments';
 import { formatCurrency } from '../../utils/format';
-import { formatTableDisplayNumber } from '../../utils/table-display';
+import { compareTablesByNumber, formatTableDisplayNumber } from '../../utils/table-display';
 import { formatCompactOrderNumberForDisplay, getVisibleOrderNumber } from '../../utils/orderNumberUtils';
 import { shiftBelongsToCurrentBusinessDay } from '../../utils/business-day-shift';
 import { translateRoleName } from '../../utils/role-labels';
@@ -1224,19 +1224,20 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
     return applyTableCheckOrderLevelDiscount(items, target) as TableSessionOrderItem[];
   }, [session?.order?.order_items, session?.balance?.order_total, session?.order?.total_amount]);
   const discountTotal = useMemo(() => sumTableCheckItemDiscounts(orderItems), [orderItems]);
+  // Destination pickers list tables in number order (1, 2 … 10), like the floor (issue 30; the grid was issue 19).
   const availableTables = useMemo(
-    () => tables.filter(candidate => candidate.id !== table?.id && candidate.status === 'available'),
+    () => tables.filter(candidate => candidate.id !== table?.id && candidate.status === 'available').sort(compareTablesByNumber),
     [table?.id, tables],
   );
   const itemTransferTables = useMemo(() => tables.filter(candidate =>
     candidate.id !== table?.id && candidate.tableSessionId !== session?.id &&
     (candidate.status === 'available' || candidate.status === 'occupied'),
-  ), [table?.id, tables, session?.id]);
+  ).sort(compareTablesByNumber), [table?.id, tables, session?.id]);
   const mergeTables = useMemo(() => tables.filter(candidate =>
     candidate.id !== table?.id && candidate.tableSessionId !== session?.id &&
     (candidate.status === 'available' ||
       (candidate.status === 'occupied' && !!session?.active_order_id && candidate.currentOrderId === session.active_order_id)),
-  ), [table?.id, tables, session?.id, session?.active_order_id]);
+  ).sort(compareTablesByNumber), [table?.id, tables, session?.id, session?.active_order_id]);
   const sessionMetadata = useMemo<Record<string, unknown>>(
     () => (session?.metadata && typeof session.metadata === 'object' ? session.metadata : {}),
     [session?.metadata],

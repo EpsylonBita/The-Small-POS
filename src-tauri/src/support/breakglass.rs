@@ -19,7 +19,7 @@ use std::{
     sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 pub fn handles(kind: &str) -> bool {
     [
@@ -39,8 +39,8 @@ pub fn scope(app: &tauri::AppHandle) -> Result<Scope, String> {
 pub(super) fn scope_from_connection(conn: &Connection) -> Result<Scope, String> {
     super::identity::local(conn).map_err(|_| "POLICY_REFUSED".into())
 }
-fn current(app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<Context, String> {
-    if !rt.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible(app) {
+fn current(_app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<Context, String> {
+    if !rt.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible() {
         return Err("TILL_PAUSED".into());
     }
     let core = rt.core.lock().map_err(|_| "INTERNAL_ERROR")?;
@@ -126,8 +126,7 @@ fn onsite(
             Instant::now(),
         )?;
     let _clear = Clear(c.command_id.clone());
-    app.emit("support://onsite-request", payload)
-        .map_err(|_| "INTERNAL_ERROR")?;
+    crate::main_thread::emit("support://onsite-request", payload).map_err(|_| "INTERNAL_ERROR")?;
     loop {
         current(app, rt, c)?;
         if let Some(answer) = super::onsite::global()

@@ -389,6 +389,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
         last_zreport,
         pending_orders,
         db_size,
+        recovery_backups_paused,
     ) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
 
@@ -432,6 +433,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
             last_zreport,
             pending_orders,
             db_size,
+            crate::recovery::pre_migration_contains_native_repair_data(&conn),
         )
     }; // lock released here
 
@@ -555,6 +557,12 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
             Value::Null
         });
 
+    let recovery_backups_paused = recovery_backups_paused
+        .map_err(|error| {
+            warn!(%error, "Failed to check whether scheduled recovery backups can run");
+            read_failures.push("recoveryBackupsPaused");
+        })
+        .ok();
     let observation = json!({
         "remoteSupport": crate::support::db::startup_health(db.db_path.parent().unwrap_or_else(|| Path::new(""))),
         "schemaVersion": schema_version,
@@ -569,6 +577,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
         "lastZReport": last_zreport,
         "pendingOrders": pending_orders.unwrap_or(0),
         "dbSizeBytes": db_size,
+        "recoveryBackupsPaused": recovery_backups_paused,
         "panicCount": crate::panic_hook::crash_count(),
         "parityQueueStatus": parity_queue_status,
         "orderNotices": order_notices,

@@ -832,9 +832,9 @@ pub fn normalize_vat_sale_channel(
     }
     match normalized_order_type(order_type).as_str() {
         "dine_in" | "dinein" | "eat_in" | "table" => Some("dine_in"),
-        "pickup" | "takeaway" | "take_away" | "takeout" | "take_out" | "drive_through" => {
-            Some("takeaway")
-        }
+        // «Υπηρεσίες» (`service`) behaves as a pickup for VAT.
+        "pickup" | "service" | "takeaway" | "take_away" | "takeout" | "take_out"
+        | "drive_through" => Some("takeaway"),
         "delivery" | "own_delivery" => Some("own_delivery"),
         _ => None,
     }
@@ -2020,6 +2020,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// «Υπηρεσίες» (`service`, founder 29/11/2026) is taxed as the pickup it behaves as.
+    #[test]
+    fn service_sales_take_the_pickup_vat_channel() {
+        assert_eq!(
+            normalize_vat_sale_channel(Some("service"), None),
+            normalize_vat_sale_channel(Some("pickup"), None)
+        );
+        assert_eq!(
+            normalize_vat_sale_channel(Some("service"), None),
+            Some("takeaway")
+        );
     }
 
     #[test]

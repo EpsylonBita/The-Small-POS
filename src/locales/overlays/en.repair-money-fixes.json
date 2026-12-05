@@ -1,0 +1,14 @@
+{
+  "repairs": {
+    "money": {
+      "estimateDecisionPending": "Waiting for the customer’s decision on estimate v{{version}}.",
+      "openEstimateDecision": "Open estimate decision",
+      "estimateRequiredForDelivery": "Issue a new quote and record the customer’s acceptance before handover.",
+      "settleAcceptedEstimate": "In Payments, create or update the payment record for the accepted quote. Collect any balance before handover.",
+      "reissueAfterTransfer": "Issue the quote again at this branch, then record the customer’s decision.",
+      "quoteChangeRefused": "Check the quote. If a payment record already exists, keep its total and VAT.",
+      "quoteAcceptanceRefused": "Check the quote. If it conflicts with the payment record, reject this revision to keep the earlier accepted quote.",
+      "checkQuoteAndPayment": "Open the quote and record the customer’s decision. In Payments, check that the payment record matches the accepted quote."
+    }
+  }
+}

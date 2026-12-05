@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useCashierPortalProps } from '../../contexts/cashier-gate-context';
 import { X, Gift, Award, Star, Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { loyaltyTierLabel } from '../../utils/role-labels';
 import { formatCurrency } from '../../utils/format';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 
@@ -188,7 +189,7 @@ export function LoyaltyRedeemModal({
                 className={`flex items-center gap-1 rounded-2xl border liquid-glass-modal-border px-2 py-0.5 text-xs font-medium ${getTierColor(tier)}`}
               >
                 <Star className="w-3 h-3 fill-current" />
-                {tier}
+                {loyaltyTierLabel(t, tier)}
               </span>
             )}
           </div>

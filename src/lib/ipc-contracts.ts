@@ -440,6 +440,10 @@ export interface ZReportIntegrity {
   unexplainedDifference?: number;
   /** Orders excluded from the payment side by their `refunded` status. */
   refundedOrders?: { orders: number; amount: number };
+  /** Hotel simulation #59: orders guest folios hold, paid at checkout (explained, not missing). */
+  chargedToRoom?: { orders: number; amount: number };
+  /** Hotel simulation #59: room charges of earlier days collected at checkout (coverage, no turnover). */
+  roomChargesCollected?: { amount: number };
   /** Money missing because a paid order has no ledger coverage. */
   uncoveredAmount: number;
   /** Money the ledger holds beyond the orders' worth. */

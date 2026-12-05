@@ -204,6 +204,7 @@ function localizeZReportOrderType(
     takeaway: 'takeaway',
     drive_through: 'driveThrough',
     room_service: 'roomService',
+    service: 'services',
   } as Record<string, string>)[normalizeZReportSlug(value)];
   if (!key) {
     return t('modals.zReport.orderTypes.unknown', { defaultValue: 'Unknown' });
@@ -366,7 +367,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     return () => { statusScopeRef.current += 1; };
   }, [branchId, isOpen, selectedDate]);
 
-  const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'delivery' | 'dine-in' | 'pickup'>('all');
+  const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'delivery' | 'dine-in' | 'pickup' | 'service'>('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'all' | 'cash' | 'card' | 'twint' | 'platform'>('all');
 
   const filterOrders = (orders: any[] | null | undefined): any[] => {
@@ -1272,6 +1273,10 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     ...(reportSections.delivery ? [{ value: 'delivery' as const, label: t('modals.zReport.filters.delivery') }] : []),
     { value: 'dine-in' as const, label: t('modals.zReport.filters.dineIn') },
     { value: 'pickup' as const, label: t('modals.zReport.filters.pickup') },
+    // «Υπηρεσίες»: its own chip, shown only on a day with service sales (like its Z line), so other Zs look unchanged.
+    ...(dayOrderDetails.some((order) => order?.orderType === 'service')
+      ? [{ value: 'service' as const, label: t('modals.zReport.orderTypes.services') }]
+      : []),
   ];
 
   const paymentMethodFilterOptions = [
@@ -1629,7 +1634,10 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const closeoutDrawerVariance = summaryCashDrawer.totalVariance ?? 0;
   const closeoutUnreconciledDrawers = summaryCashDrawer.unreconciledCount ?? 0;
   const closeoutPendingExpenses = summaryExpenses.pendingCount ?? 0;
-  const closeoutUnsettledDrivers = zReport?.driverEarnings?.unsettledCount ?? 0;
+  const needsDriverCheckout = (zReport?.driverEarnings?.unsettledCount ?? 0) > 0;
+  const unsettledDriverNames = (zReport?.driverEarnings?.breakdown ?? [])
+    .filter((driver) => driver.unsettled && driver.name && driver.name !== driver.driverId)
+    .map((driver) => driver.name);
   const closeoutHasVariance = Math.abs(closeoutDrawerVariance) >= 0.01;
   const activeShiftCount = staffReportsSorted.filter((staff) => !staff.checkOut && staff.shiftStatus !== 'closed').length;
   const closedShiftCount = staffReportsSorted.filter((staff) => Boolean(staff.checkOut) || staff.shiftStatus === 'closed').length;
@@ -1695,7 +1703,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     (hasActiveStaffShifts ? 1 : 0) +
     (cashDrawerBlocksCloseout ? closeoutUnreconciledDrawers : 0) +
     closeoutPendingExpenses +
-    closeoutUnsettledDrivers +
+    (needsDriverCheckout ? 1 : 0) +
     (cashDrawerBlocksCloseout && closeoutHasVariance ? 1 : 0) +
     (showMainTerminalWarning ? 1 : 0) +
     (giftCloseBlocksFinal ? 1 : 0) +
@@ -1723,7 +1731,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     !phoneShiftsBlockCloseout &&
     pendingPhoneReturns.length === 0 &&
     closeoutPendingExpenses === 0 &&
-    closeoutUnsettledDrivers === 0 &&
+    !needsDriverCheckout &&
     !showMainTerminalWarning &&
     !giftCloseBlocksFinal &&
     !error;
@@ -1737,7 +1745,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     !phoneShiftsBlockCloseout &&
     pendingPhoneReturns.length === 0 &&
     closeoutPendingExpenses === 0 &&
-    closeoutUnsettledDrivers === 0 &&
+    !needsDriverCheckout &&
     !showMainTerminalWarning &&
     !giftCloseBlocksFinal &&
     !error;
@@ -1908,6 +1916,13 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         : t('modals.zReport.expensesReady'),
       state: closeoutPendingExpenses > 0 ? 'warning' : 'ready',
     },
+    ...(needsDriverCheckout ? [{
+      key: 'driver-checkout',
+      label: t('modals.zReport.driverCheckoutTitle'),
+      description: t('modals.zReport.driverCheckoutNeeded'),
+      state: 'warning' as const,
+      details: unsettledDriverNames,
+    }] : []),
     {
       key: 'staff',
       label: t('modals.zReport.staff'),
@@ -1961,6 +1976,10 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const platformOnlineCollected = summarySales.platformOnlineSales ?? 0;
   const platformCodCollected = summarySales.platformCodSales ?? 0;
   const totalSales = summarySales.totalSales ?? 0;
+  const repairSales = zReport?.sales?.byType?.repair?.total ?? zReport?.sales?.repairSales;
+  const hasRepairs = Boolean(repairSales || zReport?.sales?.byType?.repair?.count || zReport?.sales?.repairOrders);
+  const discountTotal = typeof zReport?.sales?.discountsTotal_cents === 'number'
+    ? zReport.sales.discountsTotal_cents / 100 : zReport?.sales?.discountsTotal;
   // Founder (06/09/2026): «θέλω να δείχνει όλα τα κέρδη — και αυτά πραγματικά έσοδα
   // είναι». The headline is the whole day's revenue — store AND platform orders —
   // never the staff shifts' collected subset: on the 05/09 close the staff sum read
@@ -1975,10 +1994,10 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const otherTenderCollected = zReport?.paymentsBreakdown?.other?.total ?? 0;
   const collectedTotal = zReport?.daySummary?.total
     ?? (cashCollected + cardCollected + twintCollected + platformCollected + otherTenderCollected);
-  const expensesTotal = summaryExpenses.total ?? 0;
+  const expensesTotal = summaryCashDrawer.totalExpenses ?? summaryExpenses.total ?? 0;
   const drawerOpening = summaryCashDrawer.openingTotal ?? 0;
   const drawerDrops = summaryCashDrawer.totalCashDrops ?? 0;
-  const staffPaymentsTotal = summaryExpenses.staffPaymentsTotal ?? 0;
+  const staffPaymentsTotal = summaryCashDrawer.staffPaymentsTotal ?? summaryExpenses.staffPaymentsTotal ?? 0;
   const driverCashGiven = summaryCashDrawer.driverCashGiven ?? 0;
   const driverCashReturned = summaryCashDrawer.driverCashReturned ?? 0;
   // Branch revenue already includes waiter receipts. Adding their handover to
@@ -1989,10 +2008,10 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     ? summaryCashDrawer.expected_cents / 100
     : typeof summaryCashDrawer.expected === 'number' && Number.isFinite(summaryCashDrawer.expected)
       ? summaryCashDrawer.expected : null;
-  const drawerCashNet = typeof summaryCashDrawer.cashSales === 'number'
-    && Number.isFinite(summaryCashDrawer.cashSales)
-    && typeof summaryCashDrawer.totalRefunds === 'number' && Number.isFinite(summaryCashDrawer.totalRefunds)
-    ? summaryCashDrawer.cashSales - summaryCashDrawer.totalRefunds : cashCollected;
+  const drawerRefunds = summaryCashDrawer.totalRefunds ?? 0;
+  const drawerRepairCash = summaryCashDrawer.repairCash ?? 0;
+  const drawerReceipts = summaryCashDrawer.cashSales ?? cashCollected;
+  const drawerCashNet = drawerReceipts - drawerRefunds;
   const expectedCash = giftCloseDrawer
     ? giftCloseDrawer.expectedCents / 100
     : recordedDrawerExpected ?? (drawerOpening +
@@ -2008,14 +2027,16 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const moneyInTone = 'text-emerald-600 dark:text-emerald-300';
   const moneyOutTone = 'text-rose-600 dark:text-rose-300';
   const payoutTone = 'text-yellow-700 dark:text-yellow-300';
+  const zeroMoneyTone = 'text-gray-600 dark:text-gray-300';
+  const amountTone = (amount: number, tone: string) => Math.round(Math.abs(amount) * 100) === 0 ? zeroMoneyTone : tone;
   // Cash + Card + Platforms (+ Other tender) = the headline, by construction.
   const revenueSplitTiles = [
-    { key: 'cash', label: t('modals.zReport.cashInTill'), value: formatMoney(cashCollected), Glyph: CashHandIcon },
-    { key: 'card', label: t('modals.zReport.cardTotalLabel'), value: formatMoney(cardCollected), Glyph: CardsIcon },
-    ...(reportSections.twint ? [{ key: 'twint', label: 'TWINT', value: formatMoney(twintCollected) }] : []),
-    ...(platformCollected !== 0 ? [{ key: 'platforms', label: t('modals.zReport.platformsTotal'), value: formatMoney(platformCollected) }] : []),
+    { key: 'cash', label: t('modals.zReport.cashInTill'), value: formatMoney(cashCollected), amount: cashCollected, Glyph: CashHandIcon },
+    { key: 'card', label: t('modals.zReport.cardTotalLabel'), value: formatMoney(cardCollected), amount: cardCollected, Glyph: CardsIcon },
+    ...(reportSections.twint ? [{ key: 'twint', label: 'TWINT', value: formatMoney(twintCollected), amount: twintCollected }] : []),
+    ...(platformCollected !== 0 ? [{ key: 'platforms', label: t('modals.zReport.platformsTotal'), value: formatMoney(platformCollected), amount: platformCollected }] : []),
     ...(otherCollected >= 0.005
-      ? [{ key: 'other', label: t('modals.zReport.otherTender'), value: formatMoney(otherCollected) }]
+      ? [{ key: 'other', label: t('modals.zReport.otherTender'), value: formatMoney(otherCollected), amount: otherCollected }]
       : []),
   ];
   const tenderReconciliation = (zReport as (ZReportData & {
@@ -2037,7 +2058,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
             {(['received', 'refunded', 'kept'] as const).map((key) => (
               <div key={key} className="min-w-0">
                 <div className={`wrap-break-word text-xs font-semibold ${softTextClass}`}>{t(`modals.zReport.tenderReconciliation.${key}`)}</div>
-                <div className={`wrap-break-word font-bold tabular-nums ${key === 'refunded' || line[`${key}Cents`] < 0 ? moneyOutTone : moneyInTone}`}>
+                <div className={`wrap-break-word font-bold tabular-nums ${amountTone(line[`${key}Cents`] / 100, key === 'refunded' || line[`${key}Cents`] < 0 ? moneyOutTone : moneyInTone)}`}>
                   {formatMoney(line[`${key}Cents`] / 100)}
                 </div>
               </div>
@@ -2047,35 +2068,49 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       ))}
     </div>
   );
-  const totalCashOut = expensesTotal + staffPaymentsTotal + drawerDrops + driverCashGiven;
   const totalCashInAdjustments = driverCashReturned;
+  const cashOutRows = [
+    { key: 'refunds', label: t('modals.zReport.cashRefunds'), amount: drawerRefunds, tone: moneyOutTone },
+    { key: 'expenses', label: t('modals.zReport.totalExpenses'), amount: expensesTotal, tone: moneyOutTone },
+    { key: 'staff', label: t('modals.zReport.staffPayments'), amount: staffPaymentsTotal, tone: payoutTone },
+    { key: 'drops', label: t('modals.zReport.drops'), amount: drawerDrops, tone: moneyOutTone },
+    { key: 'driver', label: t('modals.zReport.driverCashGiven'), amount: driverCashGiven, tone: moneyOutTone },
+  ];
   // Founder 31/10: the Check tab's cash card follows the drawer only, from the opening to what it should
   // hold. Card, TWINT and platform money never pass through the drawer; they sit in the revenue split.
   // The variance shows once a drawer is counted: an open drawer's 0,00 is not a result.
   const drawerCounted = closeoutHasVariance
     || (Array.isArray(zReport?.drawers) ? zReport.drawers : []).some((drawer) => Boolean(drawer?.closedAt || drawer?.reconciled));
+  const drawerTerms = [
+    { key: 'start', label: t('modals.zReport.opening'), amount: drawerOpening, tone: strongTextClass },
+    { key: 'cash', label: t('modals.zReport.cashSales'), amount: drawerReceipts - drawerRepairCash, tone: moneyInTone },
+    ...(drawerRepairCash ? [{ key: 'repairCash', label: t('modals.zReport.repairCash'), amount: drawerRepairCash, tone: moneyInTone }] : []),
+    ...cashOutRows.filter(({ amount }) => amount !== 0).map(row => ({ ...row, amount: -row.amount })),
+    ...(totalCashInAdjustments ? [{ key: 'returned', label: t('modals.zReport.driverCashReturned'), amount: totalCashInAdjustments, tone: moneyInTone }] : []),
+    ...(giftCloseDrawer ? [
+      ...(giftCloseDrawer.ordinaryAdjustmentCents ? [{
+        key: 'giftOrdinaryAdjustment', label: giftCloseText('ordinaryAdjustment'),
+        amount: giftCloseDrawer.ordinaryAdjustmentCents / 100, tone: strongTextClass,
+      }] : []),
+      { key: 'giftLiabilityCash', label: giftCloseText('giftLiabilityCash'), amount: giftCloseDrawer.giftLiabilityCashCents / 100, tone: strongTextClass },
+    ] : []),
+  ];
   const moneyFlowRows = [
-    { key: 'start', label: t('modals.zReport.opening'), value: formatMoney(drawerOpening), tone: strongTextClass },
-    { key: 'cash', label: t('modals.zReport.cashSales'), value: `+${formatMoney(drawerCashNet)}`, tone: moneyInTone },
-    ...(reportSections.expenses || totalCashOut !== 0 ? [{ key: 'out', label: t('modals.zReport.totalExpenses'), value: totalCashOut > 0 ? `-${formatMoney(totalCashOut)}` : formatMoney(0), tone: moneyOutTone },] : []),
-    ...(totalCashInAdjustments > 0
-      ? [{ key: 'returned', label: t('modals.zReport.driverCashReturned'), value: `+${formatMoney(totalCashInAdjustments)}`, tone: moneyInTone }]
-      : []),
-    // Gift card cash is a drawer liability: in the canonical expectation once, never a sale.
-    ...(giftCloseDrawer
-      ? [
-        ...(giftCloseDrawer.ordinaryAdjustmentCents !== 0
-          ? [{ key: 'giftOrdinaryAdjustment', label: giftCloseText('ordinaryAdjustment'), value: formatGiftMoney(giftCloseDrawer.ordinaryAdjustmentCents, giftClose.currency), tone: strongTextClass }]
-          : []),
-        { key: 'giftLiabilityCash', label: giftCloseText('giftLiabilityCash'), value: `+${formatGiftMoney(giftCloseDrawer.giftLiabilityCashCents, giftClose.currency)}`, tone: strongTextClass },
-        { key: 'giftExpected', label: giftCloseText('expected'), value: formatMoney(expectedCash), tone: moneyInTone },
-      ]
-      : [{ key: 'expected', label: t('modals.zReport.expectedCash'), value: formatMoney(expectedCash), tone: moneyInTone }]),
+    ...drawerTerms.map(({ amount, ...row }) => ({
+      ...row,
+      value: `${row.key !== 'start' && amount > 0 ? '+' : ''}${formatMoney(amount)}`,
+      tone: amountTone(amount, row.tone),
+    })),
+    { key: giftCloseDrawer ? 'giftExpected' : 'expected',
+      label: giftCloseDrawer ? giftCloseText('expected') : t('modals.zReport.expectedCash'),
+      value: formatMoney(expectedCash), tone: amountTone(expectedCash, moneyInTone) },
     ...(drawerCounted
-      ? [{ key: 'variance', label: t('modals.zReport.variance'), value: formatMoney(closeoutDrawerVariance), tone: closeoutHasVariance ? 'text-rose-500' : moneyInTone }]
+      ? [{ key: 'variance', label: t('modals.zReport.variance'), value: formatMoney(closeoutDrawerVariance), tone: amountTone(closeoutDrawerVariance, closeoutHasVariance ? moneyOutTone : moneyInTone) }]
       : []),
   ];
   const drawerRows = Array.isArray(zReport?.drawers) ? zReport.drawers : [];
+  const drawerTermsMatchExpected = drawerTerms.reduce((sum, term) => sum + Math.round(term.amount * 100), 0)
+    === Math.round(expectedCash * 100);
   const expenseRows = Array.isArray(summaryExpenses.items) ? summaryExpenses.items : [];
   // Round 304: the four tabs read like guided steps -- each carries a short icon + label. The Check
   // step keeps the 'review' key and the clarity.tabReview label (its EN value is now "Check"; el/de/fr/it
@@ -2364,13 +2399,29 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                   <div data-z-report-money-glance className="grid grid-cols-2 gap-3">
                     <div className={`rounded-2xl border p-3! ${dashboardTileClass}`}>
                       <div className={`flex items-center gap-1.5 text-[11px] font-bold ${softTextClass}`}><CashHandIcon className="h-3.5 w-3.5" />{t('modals.zReport.clarity.totalSales', { defaultValue: 'Total sales' })}</div>
-                      <div className={`mt-0.5 wrap-break-word text-lg font-bold ${moneyInTone}`}>{formatMoney(totalSales)}</div>
+                      <div className={`mt-0.5 wrap-break-word text-lg font-bold ${amountTone(totalSales, moneyInTone)}`}>{formatMoney(totalSales)}</div>
                     </div>
                     <div className={`rounded-2xl border p-3! ${dashboardTileClass}`}>
                       <div className={`flex items-center gap-1.5 text-[11px] font-bold ${softTextClass}`}><ShieldCheck className="h-3.5 w-3.5" />{t('modals.zReport.clarity.expectedCash', { defaultValue: 'Expected cash' })}</div>
-                      <div className={`mt-0.5 wrap-break-word text-lg font-bold ${moneyInTone}`}>{formatMoney(expectedCash)}</div>
+                      <div className={`mt-0.5 wrap-break-word text-lg font-bold ${amountTone(expectedCash, moneyInTone)}`}>{formatMoney(expectedCash)}</div>
                     </div>
                   </div>
+                  {(hasRepairs || discountTotal !== undefined) && (
+                    <dl className={`rounded-2xl border p-4! space-y-2 ${dashboardInsetClass}`}>
+                      {hasRepairs && (
+                        <div className="flex justify-between gap-3">
+                          <dt className={softTextClass}>{t('modals.zReport.repairSettlements')}</dt>
+                          <dd className={amountTone(repairSales ?? 0, moneyInTone)}>{formatMoney(repairSales ?? 0)}</dd>
+                        </div>
+                      )}
+                      {discountTotal !== undefined && (
+                        <div className="flex justify-between gap-3">
+                          <dt className={softTextClass}>{t('modals.zReport.salesDiscounts')}</dt>
+                          <dd className={amountTone(discountTotal, moneyOutTone)}>{formatMoney(discountTotal)}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
                   {renderTenderLines()}
                   <section data-z-report-money-reconciliation className="space-y-3">
                     <div>
@@ -2378,22 +2429,23 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                     </div>
 
                     <div className={`rounded-2xl border p-4! ${dashboardInsetClass}`}>
-                      <div className="grid gap-3 text-center text-sm font-bold md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr_auto_1fr]">
-                        <div><div className={softTextClass}>{t('modals.zReport.opening')}</div><div>{formatMoney(drawerOpening)}</div></div>
-                        <div className={`hidden md:block ${softTextClass}`}>+</div>
-                        <div><div className={softTextClass}>{t('modals.zReport.cashSales')}</div><div className={moneyInTone}>{formatMoney(cashCollected)}</div></div>
-                        {reportSections.expenses && <>
-                          <div className={`hidden md:block ${softTextClass}`}>-</div>
-                          <div><div className={softTextClass}>{t('modals.zReport.totalExpenses')}</div><div className={moneyOutTone}>{formatMoney(expensesTotal + staffPaymentsTotal)}</div></div>
-                        </>}
-                        {giftCloseDrawer && (
-                          <>
-                            <div className={`hidden md:block ${softTextClass}`}>+</div>
-                            <div data-z-report-gift-close-term><div className={softTextClass}>{giftCloseText('giftLiabilityCash')}</div><div>{formatGiftMoney(giftCloseDrawer.giftLiabilityCashCents, giftClose.currency)}</div></div>
-                          </>
-                        )}
-                        <div className={`hidden md:block ${softTextClass}`}>=</div>
-                        <div><div className={softTextClass}>{t('modals.zReport.expected')}</div><div className={moneyInTone}>{formatMoney(expectedCash)}</div></div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 text-sm font-bold">
+                        {drawerTerms.map(({ key, label, amount, tone }, index) => (
+                          <div key={key} className="flex items-center gap-2" data-z-report-gift-close-term={key === 'giftLiabilityCash' ? '' : undefined}>
+                            {index > 0 && <span className={softTextClass}>{amount < 0 ? '\u2212' : '+'}</span>}
+                            <div>
+                              <div className={softTextClass}>{label}</div>
+                              <div className={amountTone(amount, tone)}>{formatMoney(index === 0 ? amount : Math.abs(amount))}</div>
+                            </div>
+                          </div>
+                        ))}
+                        <div className="flex items-center gap-2">
+                          {drawerTermsMatchExpected && <span className={softTextClass}>=</span>}
+                          <div>
+                            <div className={softTextClass}>{t('modals.zReport.expected')}</div>
+                            <div className={amountTone(expectedCash, moneyInTone)}>{formatMoney(expectedCash)}</div>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </section>
@@ -2481,7 +2533,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               { key: 'given', label: t('modals.zReport.driverCashGiven'), value: drawer.driverCashGiven, tone: moneyOutTone },
                               { key: 'returned', label: t('modals.zReport.driverCashReturned'), value: drawer.driverCashReturned, tone: moneyInTone },
                               { key: 'staff', label: t('modals.zReport.staffPayments'), value: drawer.staffPayments, tone: payoutTone },
-                              { key: 'variance', label: t('modals.zReport.variance'), value: variance, tone: Math.abs(variance) < 0.01 ? moneyInTone : 'text-rose-500' },
+                              { key: 'variance', label: t('modals.zReport.variance'), value: variance, tone: moneyOutTone },
                             ];
 
                             return (
@@ -2498,14 +2550,14 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
 
                                 <div className="mt-4 rounded-2xl pos-glass-form-card p-4!">
                                   <div className={`text-[11px] font-bold uppercase tracking-[0.12em] ${softTextClass}`}>{t('modals.zReport.expected')}</div>
-                                  <div className={`mt-2 text-3xl font-bold tabular-nums ${moneyInTone}`}>{formatMoney(expected)}</div>
+                                  <div className={`mt-2 text-3xl font-bold tabular-nums ${amountTone(expected, moneyInTone)}`}>{formatMoney(expected)}</div>
                                 </div>
 
                                 <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
                                   {stats.map((row) => (
                                     <div key={row.key} className="min-w-0 pos-glass-form-card px-3! py-2!">
                                       <div className={`wrap-break-word text-xs font-bold leading-4 ${softTextClass}`}>{row.label}</div>
-                                      <div className={`mt-1 wrap-break-word text-base font-bold ${row.tone}`}>{formatMoney(row.value)}</div>
+                                      <div className={`mt-1 wrap-break-word text-base font-bold ${amountTone(Number(row.value ?? 0), row.tone)}`}>{formatMoney(row.value)}</div>
                                     </div>
                                   ))}
                                 </div>
@@ -2673,7 +2725,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                         : `${row.cashVariance > 0 ? '+' : '-'}${formatCurrency(Math.abs(row.cashVariance), rowCurrency)}`,
                                     tone: row.cashVariance !== null && Math.abs(row.cashVariance) >= 0.005
                                       ? 'text-rose-500'
-                                      : row.cashVariance === null ? 'text-amber-600 dark:text-amber-300' : moneyInTone,
+                                      : row.cashVariance === null ? 'text-amber-600 dark:text-amber-300' : zeroMoneyTone,
                                   },
                                 ];
                                 return (
@@ -2829,7 +2881,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                 <div className={`wrap-break-word text-sm font-bold ${mutedTextClass}`}>
                                   {t('modals.zReport.actualEarned')}
                                 </div>
-                                <div className={`mt-1 wrap-break-word text-4xl font-bold leading-none tabular-nums sm:text-5xl ${moneyInTone}`}>
+                                <div className={`mt-1 wrap-break-word text-4xl font-bold leading-none tabular-nums sm:text-5xl ${amountTone(collectedTotal, moneyInTone)}`}>
                                   {formatMoney(collectedTotal)}
                                 </div>
                                 {/* Plain counts in sentence case; the open/past day is the header chip's job, not «live window» jargon. */}
@@ -2844,7 +2896,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                         {'Glyph' in tile && tile.Glyph ? <tile.Glyph className="h-4 w-4 shrink-0" /> : null}
                                         <span className="truncate">{tile.key === 'twint' ? <img src={twintLogo} alt="TWINT" className="h-5 mx-auto rounded-sm" /> : tile.label}</span>
                                       </div>
-                                      <div className={`mt-0.5 truncate text-base font-bold ${moneyInTone}`}>{tile.value}</div>
+                                      <div className={`mt-0.5 truncate text-base font-bold ${amountTone(tile.amount, moneyInTone)}`}>{tile.value}</div>
                                     </div>
                                   ))}
                                 </div>
@@ -2883,7 +2935,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                           keep the full payment-blocker resolve panel for real blockers, and show a brief
                           all-clear when the day is ready -- no green-tick walls. */}
                       <AnimatePresence initial={false}>{closeoutChecklistItems.filter((item) => item.state !== 'ready'
-                        && !(item.description === closeoutSubtitle && !item.details?.length && item.key !== 'phone-shifts' && item.key !== 'fiscal')).map((item) => (
+                        && !(item.description === closeoutSubtitle && !item.details?.length
+                          && item.key !== 'phone-shifts' && item.key !== 'fiscal' && item.key !== 'driver-checkout')).map((item) => (
                         <ZReportReveal as="div" {...revealMotion} key={item.key} className={`flex items-start gap-3 rounded-2xl border p-3! ${dashboardInsetClass}`}>
                           <div className="shrink-0">{renderChecklistIcon(item.state)}</div>
                           <div className="min-w-0 flex-1">
@@ -2986,6 +3039,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                       <AnimatePresence initial={false}>{integrity && (integrity.blockingFindings > 0
                         || Math.abs(integrity.unexplainedDifference ?? integrity.difference ?? 0) >= 0.01
                         || (integrity.refundedOrders?.orders ?? 0) > 0
+                        || (integrity.chargedToRoom?.orders ?? 0) > 0
+                        || (integrity.roomChargesCollected?.amount ?? 0) > 0
                         || (integrity.carriedOverFromClosedDays?.orders ?? 0) > 0
                         || (integrity.unclassifiedPlatforms?.length ?? 0) > 0) && (
                         <ZReportReveal as="section" key="z-reveal-20" {...revealMotion} className={`rounded-2xl border p-4! ${integrity.reconciled
@@ -3028,6 +3083,25 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                   {t('modals.zReport.reconciliationExplainedByRefunds', {
                                     amount: formatMoney(integrity.explainedDifference ?? 0),
                                     defaultValue: '{{amount}} explained by refunds',
+                                  })}
+                                </ZReportReveal>
+                              )}</AnimatePresence>
+                              {/* Hotel simulation #59: orders on guest folios are paid at
+                                  checkout, not a missing payment. */}
+                              <AnimatePresence initial={false}>{(integrity.chargedToRoom?.orders ?? 0) > 0 && (
+                                <ZReportReveal as="div" key="z-reveal-21-room" {...revealMotion} className={`mt-0.5 truncate text-[11px] font-semibold ${mutedTextClass}`}>
+                                  {t('modals.zReport.reconciliationChargedToRooms', {
+                                    amount: formatMoney(integrity.chargedToRoom?.amount ?? 0),
+                                    count: integrity.chargedToRoom?.orders ?? 0,
+                                    defaultValue: '{{amount}} charged to rooms',
+                                  })}
+                                </ZReportReveal>
+                              )}</AnimatePresence>
+                              <AnimatePresence initial={false}>{(integrity.roomChargesCollected?.amount ?? 0) > 0 && (
+                                <ZReportReveal as="div" key="z-reveal-21-room-in" {...revealMotion} className={`mt-0.5 truncate text-[11px] font-semibold ${mutedTextClass}`}>
+                                  {t('modals.zReport.reconciliationRoomChargesCollected', {
+                                    amount: formatMoney(integrity.roomChargesCollected?.amount ?? 0),
+                                    defaultValue: '{{amount}} collected from room bills',
                                   })}
                                 </ZReportReveal>
                               )}</AnimatePresence>

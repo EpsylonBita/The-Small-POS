@@ -90,6 +90,9 @@ vi.mock('../components/CaptureNotificationManager', () => ({ CaptureNotification
 vi.mock('../components/notices/CancellationNoticeManager', () => ({ CancellationNoticeManager: () => null }));
 // The release's global incoming-order alert (1.4.120) mounts in App too.
 vi.mock('../components/notices/IncomingOrderAlertManager', () => ({ IncomingOrderAlertManager: () => null }));
+// The driver return and acceptance notices mount in App too and listen to native events.
+vi.mock('../components/notices/DriverReturnNoticeManager', () => ({ DriverReturnNoticeManager: () => null }));
+vi.mock('../components/notices/DriverAcceptanceNoticeManager', () => ({ DriverAcceptanceNoticeManager: () => null }));
 vi.mock('../components/SyncStatusIndicator', () => ({ SyncStatusIndicator: () => null }));
 // The right utility rail (health, expenses, theme; founder 31/10) holds the health heart now.
 vi.mock('../components/UtilityRail', () => ({ UtilityRail: () => null }));

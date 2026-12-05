@@ -120,7 +120,7 @@ fn resolve_runtime_config(_db_state: &db::DbState, _payload: Option<&Value>) -> 
 }
 
 pub fn start_grandstream_fxo_runtime(
-    app_handle: tauri::AppHandle,
+    app_handle: &'static tauri::AppHandle,
     mgr: Arc<callerid::CallerIdManager>,
     root_cancel: tokio_util::sync::CancellationToken,
 ) -> impl std::future::Future<Output = Option<u64>> + Send + 'static {
@@ -156,13 +156,15 @@ where
 /// Start (or restart) the server-configured Grandstream FXO source supervisor.
 #[tauri::command]
 pub async fn callerid_start(
-    app: tauri::AppHandle,
     _db: tauri::State<'_, db::DbState>,
     mgr: tauri::State<'_, Arc<callerid::CallerIdManager>>,
     cancel_token: tauri::State<'_, tokio_util::sync::CancellationToken>,
 ) -> Result<Value, String> {
-    let start =
-        start_grandstream_fxo_runtime(app, Arc::clone(mgr.inner()), cancel_token.inner().clone());
+    let start = start_grandstream_fxo_runtime(
+        crate::main_thread::shared(),
+        Arc::clone(mgr.inner()),
+        cancel_token.inner().clone(),
+    );
     Ok(complete_callerid_start(start).await)
 }
 
@@ -349,7 +351,7 @@ mod tests {
         fn assert_install_outcome<F, Fut>(_start: F)
         where
             F: FnOnce(
-                tauri::AppHandle,
+                &'static tauri::AppHandle,
                 Arc<callerid::CallerIdManager>,
                 tokio_util::sync::CancellationToken,
             ) -> Fut,

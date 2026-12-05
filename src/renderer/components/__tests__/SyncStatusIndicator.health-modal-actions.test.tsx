@@ -576,7 +576,8 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
     renderHealthModal()
 
     expect(await screen.findByText(i18n.t('tillHealth.states.stale.title'))).toBeInTheDocument()
-    expect(screen.getByText(i18n.t('tillHealth.states.unavailable.detail'))).toBeInTheDocument()
+    // The headline leaves «checking now» once the failed first read settles, a render after the title.
+    expect(await screen.findByText(i18n.t('tillHealth.states.unavailable.detail'))).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('tillHealth.action.recheck') }))
 
     expect(await screen.findByText(i18n.t('tillHealth.states.ok.title'))).toBeInTheDocument()

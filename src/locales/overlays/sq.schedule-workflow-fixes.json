@@ -5,7 +5,29 @@
       "availabilityUnavailable": "Oraret e lira s'u kontrolluan dot. Kontrollo lidhjen dhe provo përsëri.",
       "notScheduled": "Asnjë turn pune i sinkronizuar s'e mbulon këtë orë. Shto ose ndrysho orarin e stafit dhe prit të sinkronizohet.",
       "pastSlot": "Zgjidh një orë në të ardhmen.",
-      "noSlots": "S'ka orare të lira për këtë punonjës dhe këtë shërbim. Kontrollo orarin e sinkronizuar ose zgjidh një ditë tjetër."
+      "noSlots": "S'ka orare të lira për këtë punonjës dhe këtë shërbim. Kontrollo orarin e sinkronizuar ose zgjidh një ditë tjetër.",
+      "onBreak": "Ky person është në pushim në atë orë. Zgjidh një orë tjetër.",
+      "slotTaken": "Kjo orë është e zënë për këtë person. Zgjidh një orë tjetër.",
+      "notQualified": "Ky person nuk e bën këtë shërbim.",
+      "rescheduleTitle": "Zhvendos terminin",
+      "rescheduleDay": "Dita",
+      "rescheduleTime": "Ora e re",
+      "rescheduleSave": "Ruaj orën e re",
+      "rescheduled": "Termini u zhvendos",
+      "rescheduleFailed": "Termini nuk u zhvendos. Provo përsëri.",
+      "cancelTitle": "Ta anulojmë terminin?",
+      "cancelBody": "Ora lirohet për klientë të tjerë.",
+      "cancelReason": "Arsyeja (sipas dëshirës)",
+      "cancelConfirm": "Po, anuloje",
+      "keepBooking": "Jo, mbaje",
+      "reschedulePendingSync": "Termini po ruhet ende. Prit pak sekonda dhe provo përsëri."
+    },
+    "actions": {
+      "reschedule": "Zhvendos",
+      "cancel": "Anulo"
+    },
+    "status": {
+      "no_show": "Nuk erdhi"
     }
   },
   "staffSchedule": {
@@ -19,6 +41,48 @@
       "updatedAction": "Ruaj ndryshimet",
       "confirmDelete": "Konfirmo fshirjen",
       "deleteConfirm": "Do ta fshish këtë turn të planifikuar? Para se të konfirmosh, shiko më poshtë punonjësin dhe oraret."
+    }
+  },
+  "navigation": {
+    "menu": {
+      "analytics": "Statistika",
+      "delivery": "Dërgesat",
+      "delivery_zones": "Zonat e dërgesës",
+      "coupons": "Kuponët e zbritjes",
+      "gift_cards": "Karta dhuratë",
+      "repairs": "Riparime",
+      "drive_through": "Shërbim në makinë",
+      "kiosk": "Kiosk",
+      "product_catalog": "Katalogu i produkteve",
+      "kitchen_display": "Ekrani i kuzhinës",
+      "customer_display": "Ekrani i klientit"
+    }
+  },
+  "splitPayment": {
+    "adjustment": "Rregullim",
+    "tip": "Bakshish",
+    "tipWithFirstPortion": "shkon me pagesën e parë që e mbulon"
+  },
+  "modals": {
+    "menu": {
+      "findOrCreateCustomer": "Kërko ose shto një klient"
+    },
+    "staffShift": {
+      "giftClose": {
+        "reauthOnGiftPage": "Autorizimi i arkëtares në POS humbi (p.sh. pasi u rindez arka). Hap «Kartat dhuratë», rinovoje me PIN-in e arkëtares dhe shtyp «Kontrollo përsëri»."
+      }
+    }
+  },
+  "common": {
+    "roleNames": {
+      "hair_stylist": "Parukier",
+      "colorist": "Kolorist",
+      "esthetician": "Estetiste",
+      "nail_technician": "Teknik thonjsh",
+      "massage_therapist": "Masazhator",
+      "makeup_artist": "Grimier",
+      "receptionist": "Recepsionist",
+      "spa_attendant": "Punonjës spa"
     }
   }
 }

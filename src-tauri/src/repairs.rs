@@ -3857,7 +3857,8 @@ fn purge_repair_rows_in_transaction(
             "DELETE FROM repair_conflicts;
          DELETE FROM repair_attachment_staging;
          DELETE FROM repair_alias_cache;
-         DELETE FROM repair_cache;",
+         DELETE FROM repair_cache;
+         DELETE FROM local_settings WHERE setting_category = 'repairs' AND setting_key = 'settings_cache_v1';",
         )
         .map_err(|_| "REPAIR_SCOPE_PURGE_FAILED".to_string())
 }
@@ -5705,15 +5706,40 @@ pub(crate) fn read_cached_workspace(
     })
 }
 
+/// Repair simulation #145 (03/12/2026): the encrypted settings cache lives in SQLite. Inside the keyring scope
+/// entry it made the entry ~1,490 UTF-16 characters, over the Windows credential limit of 1,280 (2,560 bytes), so
+/// every settings read failed with REPAIR_SCOPE_WRITE_FAILED. The ciphertext is already sealed with the scope key
+/// (keyring) and bound to the scope token and epoch, so it may rest outside the keyring.
+const SETTINGS_CACHE_CATEGORY: &str = "repairs";
+const SETTINGS_CACHE_KEY: &str = "settings_cache_v1";
+
+fn stored_settings_cache(
+    connection: &Connection,
+    scope: &RepairScopeState,
+) -> Result<Option<StoredCiphertext>, String> {
+    if let Some(raw) =
+        crate::db::get_setting(connection, SETTINGS_CACHE_CATEGORY, SETTINGS_CACHE_KEY)
+    {
+        let stored = serde_json::from_str::<StoredCiphertext>(&raw)
+            .map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())?;
+        // Written under an earlier scope: not this scope's cache.
+        if stored.version == 1 && stored.scope_epoch == scope.scope_epoch {
+            return Ok(Some(stored));
+        }
+        return Ok(None);
+    }
+    // A cache an older build kept inside the keyring scope entry.
+    Ok(scope.settings_cache.clone())
+}
+
 fn read_authoritative_settings_for_scope(
+    connection: &Connection,
     scope: &RepairScopeState,
 ) -> Result<serde_json::Value, String> {
-    let stored = scope
-        .settings_cache
-        .as_ref()
+    let stored = stored_settings_cache(connection, scope)?
         .ok_or_else(|| "REPAIR_SETTINGS_REQUIRED".to_string())?;
     let serialized = Zeroizing::new(
-        serde_json::to_string(stored).map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())?,
+        serde_json::to_string(&stored).map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())?,
     );
     let plaintext = open_stored_ciphertext(
         scope,
@@ -5757,7 +5783,7 @@ pub(crate) fn read_authoritative_settings(
     access: &RepairRendererAccess,
 ) -> Result<serde_json::Value, String> {
     let scope = renderer_scope(connection, access)?;
-    read_authoritative_settings_for_scope(&scope)
+    read_authoritative_settings_for_scope(connection, &scope)
 }
 
 pub(crate) fn cache_authoritative_settings(
@@ -5805,10 +5831,20 @@ pub(crate) fn cache_authoritative_settings(
         &plaintext,
     )?;
     let stored = Zeroizing::new(store_ciphertext(&scope, &encrypted)?);
-    scope.settings_cache = Some(
-        serde_json::from_str(&stored).map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())?,
-    );
-    persist_scope(&scope)
+    serde_json::from_str::<StoredCiphertext>(&stored)
+        .map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())?;
+    crate::db::set_setting(
+        connection,
+        SETTINGS_CACHE_CATEGORY,
+        SETTINGS_CACHE_KEY,
+        &stored,
+    )
+    .map_err(|_| "REPAIR_SETTINGS_CACHE_WRITE_FAILED".to_string())?;
+    // #145: an older build's cache inside the keyring entry is dropped, shrinking it under the limit.
+    if scope.settings_cache.take().is_some() {
+        persist_scope(&scope)?;
+    }
+    Ok(())
 }
 
 fn authoritative_object(
@@ -6981,7 +7017,7 @@ pub(crate) fn apply_offline_mutation(
     } = &input.command
     {
         if intake_mode == "quick_service" {
-            let settings = read_authoritative_settings_for_scope(&scope)?;
+            let settings = read_authoritative_settings_for_scope(connection, &scope)?;
             let authoritative = settings
                 .get("settings")
                 .and_then(serde_json::Value::as_object)
@@ -12115,6 +12151,40 @@ mod tests {
             1,
             "failed settings checks must not leave queue side effects"
         );
+    }
+
+    // Repair simulation #145 (03/12/2026): the settings cache made the keyring scope entry ~1,490 UTF-16 characters,
+    // over the Windows credential limit of 1,280 (2,560 bytes): every settings read failed with
+    // REPAIR_SCOPE_WRITE_FAILED. The fake keyring has no size limit, so the size is asserted here.
+    #[test]
+    fn cached_settings_never_grow_the_keyring_scope_past_the_windows_limit() {
+        let _serial = test_state_lock();
+        reset_test_lifecycle();
+        let scope = scope();
+        let _keyring = install_native_state(&scope);
+        let database = crate::tests::harness::TestDb::open();
+        let connection = database.state.conn.lock().expect("lock repair database");
+        cache_test_settings(&connection, true);
+        let stored_scope = crate::storage::get_credential(crate::storage::KEY_REPAIR_SCOPE_V1)
+            .expect("repair scope stays in the keyring");
+        assert!(
+            stored_scope.encode_utf16().count() <= 1_280,
+            "keyring scope entry is {} UTF-16 characters, over the Windows limit",
+            stored_scope.encode_utf16().count()
+        );
+        assert!(
+            !stored_scope.contains("settings_cache"),
+            "the settings cache must not live in the keyring entry"
+        );
+        // ...and the cache still serves the same-scope settings read.
+        let access =
+            acquire_renderer_access(&connection).expect("acquire renderer settings access");
+        let settings =
+            read_authoritative_settings(&connection, &access).expect("cached settings read");
+        assert_eq!(settings["settings"]["quick_service_enabled"], true);
+        // A repair purge removes it with the other repair rows.
+        purge_repair_rows(&connection).expect("purge repair rows");
+        assert!(crate::db::get_setting(&connection, "repairs", "settings_cache_v1").is_none());
     }
 
     #[test]

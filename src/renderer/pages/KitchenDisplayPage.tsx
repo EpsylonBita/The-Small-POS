@@ -107,6 +107,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
       'delivery': 'orderType.delivery',
       'drive-through': 'orderType.driveThrough',
       'room_service': 'orderType.roomService',
+      'service': 'orders.type.service',
     };
     const key = keyMap[type];
     return key ? t(key, type) : type;  // fallback to raw type if no translation
@@ -121,6 +122,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
       'delivery': 'text-emerald-500',
       'drive-through': 'text-red-500',
       'room_service': 'text-amber-500',
+      'service': 'text-amber-500',
     };
     return colors[type] || 'text-gray-500';
   };

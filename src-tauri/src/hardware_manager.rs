@@ -106,7 +106,7 @@ pub fn get_status() -> Result<Value, String> {
 pub fn reconnect(
     device_type: &str,
     settings: &Value,
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
 ) -> Result<Value, String> {
     match device_type {
         "scale" => {
@@ -134,7 +134,7 @@ pub fn reconnect(
                 ],
             )
             .unwrap_or("generic");
-            scale::connect(port, baud, protocol, app.clone())
+            scale::connect(port, baud, protocol)
         }
         "display" => {
             let _ = customer_display::disconnect();
@@ -192,11 +192,11 @@ pub fn reconnect(
                 ],
             )
             .unwrap_or(9600) as u32;
-            scanner::start(port, baud, app.clone())
+            scanner::start(port, baud)
         }
         "loyalty" => {
             let _ = loyalty::stop();
-            loyalty::start(app.clone())
+            loyalty::start()
         }
         other => Err(format!("Unknown device type: {other}")),
     }
@@ -206,7 +206,7 @@ pub fn reconnect(
 ///
 /// Called on app startup and when terminal settings are updated.
 #[allow(dead_code)]
-pub fn apply_settings(settings: &Value, app: &tauri::AppHandle) {
+pub fn apply_settings(settings: &Value, _app: &tauri::AppHandle) {
     // Scale
     let scale_enabled = read_bool(
         settings,
@@ -239,7 +239,7 @@ pub fn apply_settings(settings: &Value, app: &tauri::AppHandle) {
         )
         .unwrap_or("generic");
 
-        match scale::connect(port, baud, protocol, app.clone()) {
+        match scale::connect(port, baud, protocol) {
             Ok(_) => info!("Scale initialized on {port}"),
             Err(e) => warn!(error = %e, "Failed to initialize scale"),
         }
@@ -332,7 +332,7 @@ pub fn apply_settings(settings: &Value, app: &tauri::AppHandle) {
         )
         .unwrap_or(9600) as u32;
 
-        match scanner::start(port, baud, app.clone()) {
+        match scanner::start(port, baud) {
             Ok(_) => info!("Serial scanner initialized on {port}"),
             Err(e) => warn!(error = %e, "Failed to initialize serial scanner"),
         }
@@ -352,7 +352,7 @@ pub fn apply_settings(settings: &Value, app: &tauri::AppHandle) {
     .unwrap_or(false);
 
     if loyalty_enabled {
-        match loyalty::start(app.clone()) {
+        match loyalty::start() {
             Ok(_) => info!("Loyalty card reader initialized"),
             Err(e) => warn!(error = %e, "Failed to initialize loyalty reader"),
         }

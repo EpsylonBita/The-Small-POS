@@ -39,6 +39,18 @@ export const pickMeaningfulOrderCustomerName = (
   return null;
 };
 
+/**
+ * Hotel simulation #43 (28/11/2026): the kiosk names a room-QR order «Room 101» on the server.
+ * Staff never see server words: show it as the screen's own «Δωμάτιο 101».
+ */
+export const localizeKioskContextName = (
+  customerName: string,
+  roomLabel: (roomNumber: string) => string,
+): string => {
+  const match = /^Room\s+(\S.*)$/.exec(customerName.trim());
+  return match ? roomLabel(match[1]) : customerName;
+};
+
 interface ResolveOrderDisplayTitleOptions {
   orderType: string | null | undefined;
   customerName: string | null | undefined;

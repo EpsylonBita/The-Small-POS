@@ -690,14 +690,13 @@ pub fn initialize(db: SupportDb) -> Result<(), String> {
 pub fn initialized() -> bool {
     RUNTIME.get().is_some()
 }
-pub fn runtime(app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {
-    super::screenshot::install(app);
+pub fn runtime(_app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {
+    super::screenshot::install();
     let runtime = RUNTIME.get().cloned().ok_or("FEATURE_DISABLED")?;
     if !runtime.started.swap(true, Ordering::AcqRel) {
         let owned = runtime.clone();
-        let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            transport::run(app, owned).await;
+            transport::run(owned).await;
         });
     }
     Ok(runtime)
@@ -955,7 +954,7 @@ pub async fn support_staff_renew(
     if pin.is_empty() {
         return Err("PIN_REQUIRED".into());
     }
-    let native = app.clone();
+    let native = crate::main_thread::shared();
     let wanted = staff_id.clone();
     let branch_id = crate::database_lock::run_blocking_command("support_staff_renew", move || {
         let (roster, scope) = actor_roster_here(&native)?;
@@ -987,7 +986,7 @@ pub async fn support_consent_fetch(
     arg0: Option<Value>,
     app: tauri::AppHandle,
 ) -> Result<Value, String> {
-    let native = app.clone();
+    let native = crate::main_thread::shared();
     crate::database_lock::run_blocking_command("support_consent_fetch", move || {
         actor_roster(&native)?.ready().map(|_| ())
     })
@@ -1003,7 +1002,7 @@ pub async fn support_consent_accept(
     arg0: Option<Value>,
     app: tauri::AppHandle,
 ) -> Result<Value, String> {
-    let native = app.clone();
+    let native = crate::main_thread::shared();
     let chosen = chosen_staff(arg0.as_ref());
     let actor = crate::database_lock::run_blocking_command("support_consent_accept", move || {
         actor_roster(&native)?.actor(chosen.as_deref())
@@ -1098,7 +1097,7 @@ pub async fn support_request_code(
     app: tauri::AppHandle,
 ) -> Result<Value, String> {
     let rt = runtime(&app)?;
-    let identity_app = app.clone();
+    let identity_app = crate::main_thread::shared();
     let chosen = chosen_staff(arg0.as_ref());
     let (terminal_id, actor) =
         crate::database_lock::run_blocking_command("support_request_code", move || {
@@ -1160,7 +1159,8 @@ pub async fn support_cancel_code(app: tauri::AppHandle) -> Result<Value, String>
     .await
 }
 #[tauri::command]
-pub async fn support_end(app: tauri::AppHandle) -> Result<Value, String> {
+pub async fn support_end() -> Result<Value, String> {
+    let app = crate::main_thread::shared();
     let rt = runtime(&app)?;
     crate::database_lock::run_blocking_command("support_end", move || {
         let mut core = rt.core.lock().map_err(|_| "INTERNAL_ERROR")?;
@@ -1209,7 +1209,7 @@ pub(crate) fn server_open_notices(
 /// `sessions/cancel` routes, which record `till_end` in the usual audit.
 #[tauri::command]
 pub async fn support_end_open(app: tauri::AppHandle) -> Result<Value, String> {
-    let ended = support_end(app.clone()).await?;
+    let ended = support_end().await?;
     let rt = runtime(&app)?;
     let open = transport::request(&app, "/api/pos/support/session", "GET", None)
         .await
@@ -1255,7 +1255,7 @@ pub async fn support_banner_state(
         super::evidence::presented(id);
     }
     resume_after_restore(&app, &rt).await?;
-    let visible = super::dispatch::window_visible(&app);
+    let visible = super::dispatch::window_visible();
     crate::database_lock::run_blocking_command("support_banner_state", move || {
         if !rt.banner_ready.load(Ordering::Acquire) {
             critical_op::global().cancel_support();
@@ -1338,7 +1338,7 @@ async fn resume_after_restore(app: &tauri::AppHandle, rt: &Arc<Runtime>) -> Resu
         .ok()
         .and_then(|v| serde_json::from_value(v).ok());
     let owned = rt.clone();
-    let app = app.clone();
+    let app = crate::main_thread::shared();
     crate::database_lock::run_blocking_command("support_restore_resume", move || {
         let mut core = owned.core.lock().map_err(|_| "INTERNAL_ERROR")?;
         core.terminal_id = None;
@@ -1361,15 +1361,13 @@ async fn resume_after_restore(app: &tauri::AppHandle, rt: &Arc<Runtime>) -> Resu
 pub async fn support_extend(arg0: Option<Value>, app: tauri::AppHandle) -> Result<Value, String> {
     let rt = runtime(&app)?;
     let owned = rt.clone();
-    let native = app.clone();
+    let native = crate::main_thread::shared();
     let chosen = chosen_staff(arg0.as_ref());
     let (id, body, epoch) = crate::database_lock::run_blocking_command(
         "support_extend",
         move || -> Result<_, String> {
             let actor = actor_roster(&native)?.actor(chosen.as_deref())?;
-            if !super::dispatch::window_visible(&native)
-                || !owned.banner_ready.load(Ordering::Acquire)
-            {
+            if !super::dispatch::window_visible() || !owned.banner_ready.load(Ordering::Acquire) {
                 return Err("TILL_PAUSED".into());
             }
             let mut core = owned.core.lock().map_err(|_| "INTERNAL_ERROR")?;

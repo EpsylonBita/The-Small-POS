@@ -580,3 +580,38 @@ describe('form texts that used keys no locale had', () => {
     expect(screen.getByRole('button', { name: 'Ελαχιστοποίηση' })).toBeInTheDocument();
   });
 });
+
+// Repair simulation #146 (03/12/2026): a repair shop writes a walk-in customer at the counter with a name and
+// a phone. Street, floor and name on the bell stay required for delivery, the default.
+describe('new customer without a delivery address', () => {
+  const fillNameAndPhone = (phoneInput: HTMLInputElement) => {
+    fireEvent.change(screen.getByLabelText(en.modals.addCustomer.nameLabel.replace(' *', ''), { exact: false }), {
+      target: { value: 'Synthetic Customer' },
+    });
+    fireEvent.change(phoneInput, { target: { value: '6948128474' } });
+  };
+
+  it('saves name and phone only when the address is not required', async () => {
+    const { container, phoneInput, onCustomerAdded } = await renderModal({ requireDeliveryAddress: false });
+    fillNameAndPhone(phoneInput);
+    submit(container);
+
+    await waitFor(() => expect(mock.createCustomer).toHaveBeenCalledTimes(1));
+    const payload = mock.createCustomer.mock.calls[0][0];
+    expect(payload).toMatchObject({ name: 'Synthetic Customer', phone: '6948128474' });
+    expect(payload.address).toBeUndefined();
+    expect(payload.floor_number).toBeUndefined();
+    expect(payload.name_on_ringer).toBeUndefined();
+    await waitFor(() => expect(onCustomerAdded).toHaveBeenCalledTimes(1));
+    expect(onCustomerAdded.mock.calls[0][0]).toMatchObject({ id: createdCustomer.id, addresses: [] });
+  });
+
+  it('still requires the delivery address by default', async () => {
+    const { container, phoneInput } = await renderModal();
+    fillNameAndPhone(phoneInput);
+    submit(container);
+
+    expect(await screen.findByText(en.modals.addCustomer.streetRequired)).toBeInTheDocument();
+    expect(mock.createCustomer).not.toHaveBeenCalled();
+  });
+});

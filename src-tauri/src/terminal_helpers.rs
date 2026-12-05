@@ -1,4 +1,3 @@
-use tauri::Emitter;
 use tracing::warn;
 
 use crate::{api, db, storage};
@@ -9,7 +8,7 @@ pub(crate) trait TerminalEventSink {
 
 impl<R: tauri::Runtime> TerminalEventSink for tauri::AppHandle<R> {
     fn emit_json(&self, event: &str, payload: serde_json::Value) {
-        let _ = self.emit(event, payload);
+        let _ = crate::main_thread::emit(event, payload);
     }
 }
 

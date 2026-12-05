@@ -306,6 +306,16 @@ pub async fn loyalty_get_settings(app: tauri::AppHandle) -> Result<Value, String
     .await
 }
 
+/// Remove this till's cached loyalty settings of the organization.
+fn clear_cached_loyalty_settings(conn: &rusqlite::Connection, org_id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM loyalty_settings WHERE organization_id = ?1 AND COALESCE(NULLIF(group_id,''), organization_id) = COALESCE(NULLIF((SELECT group_key FROM pos_shared_scope),''), organization_id) AND cache_terminal_id = (SELECT terminal_id FROM pos_shared_scope)",
+        params![org_id],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("loyalty_sync_settings delete: {e}"))
+}
+
 /// Fetch loyalty settings from the admin API and cache locally.
 #[tauri::command]
 pub async fn loyalty_sync_settings(db: tauri::State<'_, db::DbState>) -> Result<Value, String> {
@@ -318,22 +328,33 @@ pub async fn loyalty_sync_settings(db: tauri::State<'_, db::DbState>) -> Result<
 
     let settings = resp.get("settings").cloned().unwrap_or(Value::Null);
 
+    let now = Utc::now().to_rfc3339();
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    store_fetched_loyalty_settings(&conn, &org_id, &settings, &now)
+}
+
+/// Cache the office's answer to `GET /api/pos/loyalty/settings` for
+/// [`loyalty_sync_settings`]: its programme, or none.
+fn store_fetched_loyalty_settings(
+    conn: &rusqlite::Connection,
+    org_id: &str,
+    settings: &Value,
+    now: &str,
+) -> Result<Value, String> {
+    let org_id = org_id.to_string();
     if settings.is_null() {
+        // The office has no programme for this store: a row cached from an
+        // earlier one would keep awarding points the office refuses (retail
+        // simulation 02/12/2026), so it goes.
+        clear_cached_loyalty_settings(conn, &org_id)?;
         info!("loyalty_sync_settings: no settings returned from admin");
         return Ok(serde_json::json!({ "settings": null }));
     }
 
-    let now = Utc::now().to_rfc3339();
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-
     // Upsert: delete existing for this org, then insert fresh
-    conn.execute(
-        "DELETE FROM loyalty_settings WHERE organization_id = ?1 AND COALESCE(NULLIF(group_id,''), organization_id) = COALESCE(NULLIF((SELECT group_key FROM pos_shared_scope),''), organization_id) AND cache_terminal_id = (SELECT terminal_id FROM pos_shared_scope)",
-        params![org_id],
-    )
-    .map_err(|e| format!("loyalty_sync_settings delete: {e}"))?;
+    clear_cached_loyalty_settings(conn, &org_id)?;
 
-    let s = &settings;
+    let s = settings;
     conn.execute(
         "INSERT OR REPLACE INTO loyalty_settings (
             id, organization_id, is_active, points_per_euro, redemption_rate,
@@ -813,68 +834,107 @@ pub async fn loyalty_earn_points(
     run_blocking_command("loyalty_earn_points", move || {
         let db = app.state::<db::DbState>();
         let payload = arg0.unwrap_or(serde_json::json!({}));
-        let customer_key = value_str(&payload, &["customerId", "customer_id", "id"])
-            .ok_or_else(|| "Missing customerId".to_string())?;
-        let order_id = value_str(&payload, &["orderId", "order_id"]);
-        let amount = value_f64(&payload, &["amount", "total", "orderTotal"])
-            .ok_or_else(|| "Missing amount".to_string())?;
-
         let org_id =
             get_organization_id(&db).ok_or_else(|| "Organization not configured".to_string())?;
-
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let canonical_customer_id = resolve_loyalty_customer_lookup_key(&conn, &org_id, &customer_key)?;
+        earn_points_with_conn(&conn, &org_id, &payload)
+    })
+    .await
+}
 
-        // Read loyalty settings to determine points_per_euro
-        let points_per_euro: f64 = conn
-            .query_row(
-                "SELECT points_per_euro FROM loyalty_settings
+/// The store's loyalty programme as this till last heard it from the office:
+/// its points per euro, or `None` when the office has no programme or it is
+/// switched off (`loyalty_sync_settings` removes the cached row when the office
+/// answers that there is none).
+fn active_points_per_euro(
+    conn: &rusqlite::Connection,
+    org_id: &str,
+) -> Result<Option<f64>, String> {
+    conn.query_row(
+        "SELECT is_active, points_per_euro FROM loyalty_settings
              WHERE organization_id = ?1 AND COALESCE(NULLIF(group_id,''), organization_id) = COALESCE(NULLIF((SELECT group_key FROM pos_shared_scope),''), organization_id) AND cache_terminal_id = (SELECT terminal_id FROM pos_shared_scope) LIMIT 1",
-                params![org_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("loyalty_earn_points settings: {e}"))?
-            .unwrap_or(1.0);
+        params![org_id],
+        |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?.unwrap_or(0) != 0,
+                row.get::<_, Option<f64>>(1)?.unwrap_or(1.0),
+            ))
+        },
+    )
+    .optional()
+    .map(|row| row.and_then(|(active, rate)| active.then_some(rate)))
+    .map_err(|e| format!("loyalty_earn_points settings: {e}"))
+}
 
-        let points_earned = (amount * points_per_euro).floor() as i64;
-        if points_earned <= 0 {
-            return Ok(serde_json::json!({
-                "success": true,
-                "pointsEarned": 0,
-                "newBalance": 0
-            }));
-        }
+/// Award the points of an order, for [`loyalty_earn_points`].
+///
+/// Retail simulation (02/12/2026): a store with the loyalty module and no
+/// programme set up got «+4 loyalty points» on a sale. The till assumed one
+/// point per euro, queued the award, the office refused it for good («Loyalty
+/// program is not active») and that refused row held the Z. Points are now
+/// earned only under an active programme the till has heard from the office,
+/// as on Android (`awardLoyaltyPoints`): without one nothing is credited,
+/// written or queued.
+fn earn_points_with_conn(
+    conn: &rusqlite::Connection,
+    org_id: &str,
+    payload: &Value,
+) -> Result<Value, String> {
+    let customer_key = value_str(payload, &["customerId", "customer_id", "id"])
+        .ok_or_else(|| "Missing customerId".to_string())?;
+    let order_id = value_str(payload, &["orderId", "order_id"]);
+    let amount = value_f64(payload, &["amount", "total", "orderTotal"])
+        .ok_or_else(|| "Missing amount".to_string())?;
+    let org_id = org_id.to_string();
+    let canonical_customer_id = resolve_loyalty_customer_lookup_key(conn, &org_id, &customer_key)?;
 
-        let tx_id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
-        let description = format!("Earned {} points for order", points_earned);
-        // A full queue refuses the award before the ledger or the balance
-        // changes (offline-week audit #3: its sync row used to be dropped, so
-        // the server never heard of points the till had already credited).
-        sync_queue::ensure_enqueue_capacity(&conn, 1)?;
-        ensure_local_loyalty_customer_row(&conn, &org_id, &canonical_customer_id, &now)?;
+    let Some(points_per_euro) = active_points_per_euro(conn, &org_id)? else {
+        return Ok(serde_json::json!({
+            "success": true,
+            "pointsEarned": 0,
+            "newBalance": 0,
+            "programActive": false
+        }));
+    };
 
-        // Insert loyalty transaction
-        conn.execute(
-            "INSERT INTO loyalty_transactions (
+    let points_earned = (amount * points_per_euro).floor() as i64;
+    if points_earned <= 0 {
+        return Ok(serde_json::json!({
+            "success": true,
+            "pointsEarned": 0,
+            "newBalance": 0
+        }));
+    }
+
+    let tx_id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    let description = format!("Earned {} points for order", points_earned);
+    // A full queue refuses the award before the ledger or the balance
+    // changes (offline-week audit #3: its sync row used to be dropped, so
+    // the server never heard of points the till had already credited).
+    sync_queue::ensure_enqueue_capacity(conn, 1)?;
+    ensure_local_loyalty_customer_row(conn, &org_id, &canonical_customer_id, &now)?;
+
+    // Insert loyalty transaction
+    conn.execute(
+        "INSERT INTO loyalty_transactions (
             id, customer_id, organization_id, points, transaction_type,
             order_id, description, sync_state, created_at
         ) VALUES (?1, ?2, ?3, ?4, 'earn', ?5, ?6, 'pending', ?7)",
-            params![
-                tx_id,
-                canonical_customer_id,
-                org_id,
-                points_earned,
-                order_id,
-                description,
-                now
-            ],
-        )
-        .map_err(|e| format!("loyalty_earn_points insert tx: {e}"))?;
+        params![
+            tx_id,
+            canonical_customer_id,
+            org_id,
+            points_earned,
+            order_id,
+            description,
+            now
+        ],
+    )
+    .map_err(|e| format!("loyalty_earn_points insert tx: {e}"))?;
 
-        // Read tier thresholds for recalculation
-        let (bronze, silver, gold, platinum) = conn
+    // Read tier thresholds for recalculation
+    let (bronze, silver, gold, platinum) = conn
             .query_row(
                 "SELECT tier_bronze_threshold, tier_silver_threshold,
                     tier_gold_threshold, tier_platinum_threshold
@@ -893,8 +953,8 @@ pub async fn loyalty_earn_points(
             .map_err(|e| format!("loyalty_earn_points thresholds: {e}"))?
             .unwrap_or((0, 500, 2000, 5000));
 
-        // Update customer balance and recalculate tier
-        conn.execute(
+    // Update customer balance and recalculate tier
+    conn.execute(
             "UPDATE loyalty_customers
          SET points_balance = points_balance + ?1,
              total_earned = total_earned + ?1,
@@ -904,8 +964,8 @@ pub async fn loyalty_earn_points(
         )
         .map_err(|e| format!("loyalty_earn_points update balance: {e}"))?;
 
-        // Read new totals and recalculate tier
-        let (new_balance, new_total_earned): (i64, i64) = conn
+    // Read new totals and recalculate tier
+    let (new_balance, new_total_earned): (i64, i64) = conn
             .query_row(
                 "SELECT points_balance, total_earned FROM loyalty_customers
              WHERE customer_id = ?1 AND organization_id = ?2 AND COALESCE(NULLIF(group_id,''), organization_id) = COALESCE(NULLIF((SELECT group_key FROM pos_shared_scope),''), organization_id) AND cache_terminal_id = (SELECT terminal_id FROM pos_shared_scope)",
@@ -914,58 +974,56 @@ pub async fn loyalty_earn_points(
             )
             .map_err(|e| format!("loyalty_earn_points read balance: {e}"))?;
 
-        let new_tier = calculate_tier(new_total_earned, bronze, silver, gold, platinum);
-        conn.execute(
+    let new_tier = calculate_tier(new_total_earned, bronze, silver, gold, platinum);
+    conn.execute(
             "UPDATE loyalty_customers SET tier = ?1 WHERE customer_id = ?2 AND organization_id = ?3 AND COALESCE(NULLIF(group_id,''), organization_id) = COALESCE(NULLIF((SELECT group_key FROM pos_shared_scope),''), organization_id) AND cache_terminal_id = (SELECT terminal_id FROM pos_shared_scope)",
             params![new_tier, canonical_customer_id, org_id],
         )
         .map_err(|e| format!("loyalty_earn_points update tier: {e}"))?;
 
-        // Wave 5 Session 6: enqueue via canonical parity queue. The parity
-        // dispatcher's `prepare_loyalty_request` reads `transaction_type` from
-        // this payload to route between `/api/pos/loyalty/earn` and
-        // `/api/pos/loyalty/redeem` and reshapes the body accordingly —
-        // wire-identical to the legacy `sync_loyalty_transaction` drain.
-        // `loyalty_transactions` is NOT in v47, so idempotency falls back to
-        // the deterministic synthetic `entity:loyalty_transactions:{tx_id}`.
-        let sync_payload = serde_json::json!({
-            "id": tx_id,
-            "customer_id": canonical_customer_id,
-            "organization_id": org_id,
-            "points": points_earned,
-            "amount": amount,
-            "transaction_type": "earn",
-            "order_id": order_id,
-            "description": description,
-            "created_at": now,
-        });
-        sync_queue::enqueue_payload_item(
-            &conn,
-            "loyalty_transactions",
-            &tx_id,
-            "INSERT",
-            &sync_payload,
-            Some(1),
-            Some("loyalty"),
-            Some("manual"),
-            Some(1),
-        )
-        .map_err(|e| format!("loyalty_earn_points enqueue: {e}"))?;
+    // Wave 5 Session 6: enqueue via canonical parity queue. The parity
+    // dispatcher's `prepare_loyalty_request` reads `transaction_type` from
+    // this payload to route between `/api/pos/loyalty/earn` and
+    // `/api/pos/loyalty/redeem` and reshapes the body accordingly —
+    // wire-identical to the legacy `sync_loyalty_transaction` drain.
+    // `loyalty_transactions` is NOT in v47, so idempotency falls back to
+    // the deterministic synthetic `entity:loyalty_transactions:{tx_id}`.
+    let sync_payload = serde_json::json!({
+        "id": tx_id,
+        "customer_id": canonical_customer_id,
+        "organization_id": org_id,
+        "points": points_earned,
+        "amount": amount,
+        "transaction_type": "earn",
+        "order_id": order_id,
+        "description": description,
+        "created_at": now,
+    });
+    sync_queue::enqueue_payload_item(
+        conn,
+        "loyalty_transactions",
+        &tx_id,
+        "INSERT",
+        &sync_payload,
+        Some(1),
+        Some("loyalty"),
+        Some("manual"),
+        Some(1),
+    )
+    .map_err(|e| format!("loyalty_earn_points enqueue: {e}"))?;
 
-        info!(
-            customer_id = %canonical_customer_id,
-            points_earned = points_earned,
-            new_balance = new_balance,
-            "Loyalty points earned"
-        );
+    info!(
+        customer_id = %canonical_customer_id,
+        points_earned = points_earned,
+        new_balance = new_balance,
+        "Loyalty points earned"
+    );
 
-        Ok(serde_json::json!({
-            "success": true,
-            "pointsEarned": points_earned,
-            "newBalance": new_balance
-        }))
-    })
-    .await
+    Ok(serde_json::json!({
+        "success": true,
+        "pointsEarned": points_earned,
+        "newBalance": new_balance
+    }))
 }
 
 /// Debit a local loyalty balance only while it still covers the redemption. Returns
@@ -1853,13 +1911,10 @@ fn settle_live_release(
 /// discard the cart). The local balance returns at once; the server release
 /// is tried live and otherwise stays queued. Answers `{success}` as before.
 #[tauri::command]
-pub async fn loyalty_release_redemption(
-    arg0: Option<Value>,
-    app: tauri::AppHandle,
-) -> Result<Value, String> {
+pub async fn loyalty_release_redemption(arg0: Option<Value>) -> Result<Value, String> {
     let payload = arg0.unwrap_or(serde_json::json!({}));
     let order_id = value_str(&payload, &["orderId", "order_id"]).ok_or("Missing orderId")?;
-    let release_app = app.clone();
+    let release_app = crate::main_thread::shared();
     let (releases, rebind_pending) = run_blocking_command(
         "loyalty_release_redemption",
         move || -> Result<(Vec<CheckoutRelease>, bool), String> {
@@ -1885,7 +1940,7 @@ pub async fn loyalty_release_redemption(
             queued = true;
             continue;
         }
-        let settle_app = app.clone();
+        let settle_app = crate::main_thread::shared();
         run_blocking_command(
             "loyalty_release_redemption",
             move || -> Result<(), String> {
@@ -1912,7 +1967,7 @@ pub async fn loyalty_redeem_points(
     let request = parse_redeem_request(&payload)?;
 
     // 1. Local checks and the attempt row.
-    let prepare_app = app.clone();
+    let prepare_app = crate::main_thread::shared();
     let prepared = run_blocking_command(
         "loyalty_redeem_points",
         move || -> Result<RedeemPreparation, String> {
@@ -2834,6 +2889,84 @@ mod tests {
         assert_eq!(answer["errorCode"], LOYALTY_REDEEM_OFFLINE);
         assert!(rows(&conn).is_empty());
         assert_eq!(balance(&conn), 500);
+    }
+
+    // Retail simulation (02/12/2026): the store had the loyalty module and no
+    // programme. The till showed «+4 loyalty points», queued the award, the
+    // office refused it for good and the refused row held the Z.
+    fn earn_connection(settings: Option<(bool, f64)>) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::run_migrations_for_test(&conn);
+        sync_queue::create_tables(&conn).unwrap();
+        if let Some((active, rate)) = settings {
+            conn.execute(
+                "INSERT INTO loyalty_settings (id, organization_id, is_active, points_per_euro)
+                 VALUES ('settings', 'org-1', ?1, ?2)",
+                params![i64::from(active), rate],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn earn(conn: &Connection) -> Value {
+        earn_points_with_conn(
+            conn,
+            "org-1",
+            &serde_json::json!({ "customerId": CUSTOMER, "orderId": CHECKOUT, "amount": 4.9 }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn no_programme_earns_nothing_and_queues_nothing() {
+        for settings in [None, Some((false, 1.0))] {
+            let conn = earn_connection(settings);
+            let answer = earn(&conn);
+            assert_eq!(answer["pointsEarned"], 0, "{settings:?}");
+            assert_eq!(answer["programActive"], false, "{settings:?}");
+            assert_eq!(count(&conn, "loyalty_transactions"), 0, "{settings:?}");
+            assert_eq!(count(&conn, "loyalty_customers"), 0, "{settings:?}");
+            assert_eq!(count(&conn, "parity_sync_queue"), 0, "{settings:?}");
+        }
+    }
+
+    /// The office answers that the store has no programme: a programme cached
+    /// earlier no longer awards points.
+    #[test]
+    fn the_office_having_no_programme_clears_the_cached_one() {
+        let conn = earn_connection(Some((true, 2.0)));
+        assert_eq!(
+            store_fetched_loyalty_settings(&conn, "org-1", &Value::Null, NOW).unwrap(),
+            serde_json::json!({ "settings": null })
+        );
+        assert_eq!(count(&conn, "loyalty_settings"), 0);
+        assert_eq!(earn(&conn)["pointsEarned"], 0);
+
+        let stored = store_fetched_loyalty_settings(
+            &conn,
+            "org-1",
+            &serde_json::json!({ "id": "programme", "is_active": true, "points_per_euro": 2.0 }),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(stored["settings"]["is_active"], true);
+        assert_eq!(earn(&conn)["pointsEarned"], 9);
+    }
+
+    #[test]
+    fn an_active_programme_earns_at_its_own_rate() {
+        let conn = earn_connection(Some((true, 2.0)));
+        let answer = earn(&conn);
+        assert_eq!(answer["pointsEarned"], 9);
+        assert_eq!(answer["newBalance"], 9);
+        assert_eq!(count(&conn, "loyalty_transactions"), 1);
+        assert_eq!(count(&conn, "parity_sync_queue"), 1);
     }
 }
 

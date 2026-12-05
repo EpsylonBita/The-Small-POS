@@ -130,7 +130,6 @@ fn read_terminal_id_for_incident(db: &db::DbState) -> Option<String> {
 }
 
 pub fn start_remote_incident_reporter(
-    app: tauri::AppHandle,
     db: Arc<db::DbState>,
     sync_state: Arc<sync::SyncState>,
     interval_secs: u64,
@@ -138,8 +137,8 @@ pub fn start_remote_incident_reporter(
 ) {
     let cadence = Duration::from_secs(interval_secs.clamp(30, 60));
     crate::order_notice_auto::start(db.clone(), sync_state.clone(), cancel.clone());
-    if let Ok(root) = app.path().app_data_dir() {
-        crate::diagnostics_outbox::start(app.clone(), root, db.db_path.clone(), cancel.clone());
+    if let Ok(root) = crate::main_thread::shared().path().app_data_dir() {
+        crate::diagnostics_outbox::start(root, db.db_path.clone(), cancel.clone());
     }
     tauri::async_runtime::spawn(async move {
         info!(
@@ -195,7 +194,7 @@ pub fn start_remote_incident_reporter(
                                     &candidate.fingerprint,
                                     Utc::now(),
                                 );
-                                let _ = app.emit(
+                                let _ = crate::main_thread::emit(
                                     "incident_reporting_update",
                                     serde_json::json!({
                                         "success": true,
@@ -211,7 +210,7 @@ pub fn start_remote_incident_reporter(
                                 );
                             }
                             Err(error) => {
-                                let _ = app.emit(
+                                let _ = crate::main_thread::emit(
                                     "incident_reporting_update",
                                     serde_json::json!({
                                         "success": false,
@@ -336,7 +335,6 @@ pub fn start_remote_incident_reporter(
 }
 
 pub fn start_system_health_monitor(
-    app: tauri::AppHandle,
     db: Arc<db::DbState>,
     sync_state: Arc<sync::SyncState>,
     interval_secs: u64,
@@ -351,7 +349,7 @@ pub fn start_system_health_monitor(
         loop {
             match build_system_health_payload(db.as_ref(), sync_state.as_ref()).await {
                 Ok(payload) => {
-                    let _ = app.emit("database_health_update", payload);
+                    let _ = crate::main_thread::emit("database_health_update", payload);
                 }
                 Err(error) => {
                     warn!(error = %error, "System health monitor iteration failed");

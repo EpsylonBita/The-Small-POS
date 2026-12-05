@@ -57,6 +57,7 @@ import {
 import { getBridge } from '../../lib';
 import { pageMotionContainer, pageMotionItem } from '../components/ui/page-motion';
 import { formatTableSeats } from '../utils/i18nLabels';
+import { compareTablesByNumber } from '../utils/table-display';
 import { submitTableReservation } from '../utils/table-reservation-submit';
 
 /**
@@ -676,6 +677,8 @@ const TablesPage: React.FC = () => {
     return result;
   }, [tables, filter, searchTerm, floorFilter]);
 
+  const gridTables = useMemo(() => [...filteredTables].sort(compareTablesByNumber), [filteredTables]);
+
   // Unique floors derived from real table metadata; numeric floors sort numerically, strings lexically.
   const floorOptions = useMemo(() => {
     const values = Array.from(new Set(tables.map(getTableFloorValue)));
@@ -1044,7 +1047,7 @@ const TablesPage: React.FC = () => {
       <motion.div variants={pageMotionItem} className="flex-1 min-h-0 overflow-auto px-6 pb-6 scrollbar-hide">
         {viewMode === 'grid' ? (
           <motion.div variants={pageMotionContainer} className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            {filteredTables.map(table => (
+            {gridTables.map(table => (
               <TableCard
                 key={table.id}
                 table={table}

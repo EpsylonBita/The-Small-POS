@@ -1,0 +1,10 @@
+{
+  "tillHealth": {
+    "families": {
+      "recoveryBackupsPaused": {
+        "title": "Sicherungen sind pausiert",
+        "detail": "Diese Kasse enthält Reparaturdaten, die ihre automatischen Sicherungen nicht zuverlässig schützen können. Bitten Sie Ihre Filialleitung, den Support wegen einer Sicherung zu kontaktieren."
+      }
+    }
+  }
+}

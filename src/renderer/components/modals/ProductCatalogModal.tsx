@@ -1,3 +1,4 @@
+import { discountCents, fromCents, toCents } from '@shared/utils/money';
 import { formatCurrency } from '../../utils/format';
 /**
  * ProductCatalogModal - POS Product Selection Modal for Retail Vertical
@@ -8,7 +9,7 @@ import { formatCurrency } from '../../utils/format';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { X, Package, Search, Barcode, Plus, Minus, ShoppingCart, DollarSign, Gift } from 'lucide-react';
+import { X, Package, Search, Barcode, Plus, Minus, ShoppingCart, CheckCircle2, Gift } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../../contexts/theme-context';
 import { useCashierOperationsLocked } from '../../contexts/cashier-gate-context';
@@ -134,6 +135,7 @@ interface ProductCatalogModalProps {
   onRepickDeliveryAddress?: () => void;
   onOrderComplete?: (orderData: {
     items: any[];
+    subtotal: number;
     total: number;
     customer?: any;
     address?: any;
@@ -159,7 +161,13 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
   onRepickDeliveryAddress,
   onOrderComplete
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  // Retail simulation #116: stock in the till's language with its unit («3,5 kg»), not «3.5 in stock».
+  const formatStockQuantity = (product: { quantity: number; soldByMeasure?: boolean; unitOfMeasure?: string | null }) => {
+    const amount = new Intl.NumberFormat(i18n?.language || 'el', { maximumFractionDigits: 3 }).format(Number(product.quantity) || 0);
+    const unit = product.soldByMeasure && product.unitOfMeasure && product.unitOfMeasure !== 'piece' ? ` ${product.unitOfMeasure}` : '';
+    return `${amount}${unit}`;
+  };
   const { resolvedTheme } = useTheme();
   const { organizationId: moduleOrgId } = useModules();
   const {
@@ -867,10 +875,13 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
     };
   }, [createRewardCartLine, isOpen, offerValidationSignature]);
 
-  const subtotal = cartItems.reduce((sum, item) => sum + (item.price * item.cartQuantity), 0);
-  const offerDiscountAmount = offerEvaluation?.discount_total ?? 0;
-  const discountableSubtotal = Math.max(subtotal - offerDiscountAmount, 0);
-  const discountAmount = discountableSubtotal * (discountPercentage / 100);
+  const subtotalCents = cartItems.reduce((sum, item) => sum + toCents(item.price * item.cartQuantity), 0);
+  const subtotal = fromCents(subtotalCents);
+  const offerDiscountCents = Math.min(subtotalCents, toCents(offerEvaluation?.discount_total ?? 0));
+  const manualDiscountCents = discountCents('percentage', discountPercentage, subtotalCents - offerDiscountCents);
+  const offerDiscountAmount = fromCents(offerDiscountCents);
+  const discountAmount = fromCents(manualDiscountCents);
+  const combinedDiscount = fromCents(offerDiscountCents + manualDiscountCents);
   const effectiveDeliveryZoneInfo = offlineZoneChoice.active
     ? offlineZoneChoice.zoneInfo
     : isProvidedZoneInfoUsable
@@ -908,16 +919,18 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       : hasDeliveryPro
         ? (deliveryFeeStatus === 'resolved' ? resolveDeliveryFee(effectiveDeliveryZoneInfo) : 0)
         : Math.max(0, manualDeliveryFee);
-  const subtotalAfterDiscount = Math.max(subtotal - offerDiscountAmount - discountAmount, 0);
+  const netGoodsCents = subtotalCents - offerDiscountCents - manualDiscountCents;
+  const subtotalAfterDiscount = fromCents(netGoodsCents);
   // Returnable-container deposits (bottles, crates, cylinders) are a
   // pass-through charge, not a discountable good: summed from cart lines,
   // added post-discount like a fee, and itemised as their own lines at
   // checkout. Reward lines never carry a deposit.
-  const depositTotal = cartItems.reduce(
-    (sum, item) => sum + (isOfferRewardLine(item) ? 0 : (item.depositAmount ?? 0) * item.cartQuantity),
+  const depositCents = cartItems.reduce(
+    (sum, item) => sum + (isOfferRewardLine(item) ? 0 : toCents((item.depositAmount ?? 0) * item.cartQuantity)),
     0,
   );
-  const total = subtotalAfterDiscount + deliveryFee + depositTotal;
+  const depositTotal = fromCents(depositCents);
+  const total = fromCents(netGoodsCents + toCents(deliveryFee) + depositCents);
   const matchedOfferNames: string[] = Array.from(
     new Set(
       (offerEvaluation?.matched_offers ?? [])
@@ -1045,16 +1058,15 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       }));
     const completionResult = await onOrderComplete?.({
       items: [...productLines, ...depositLines],
-      // OrderFlow expects the fee-exclusive discounted subtotal (it adds
-      // deliveryFee itself). Deposits are a post-discount pass-through, so
-      // they ride here alongside the discounted product subtotal.
-      total: subtotalAfterDiscount + depositTotal,
+      // Both amounts include deposits; delivery and tips are applied by the order flow.
+      subtotal: fromCents(subtotalCents + depositCents),
+      total: fromCents(netGoodsCents + depositCents),
       customer: selectedCustomer,
       address: selectedAddress,
       orderType,
       paymentData,
       discountPercentage,
-      discountAmount: discountAmount + offerDiscountAmount,
+      discountAmount: combinedDiscount,
       deliveryFee,
       deliveryZoneInfo: effectiveDeliveryZoneInfo,
     });
@@ -1186,9 +1198,14 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
                       >
                         <div className="flex items-start justify-between mb-2">
                           <Package className="w-8 h-8 liquid-glass-modal-text-muted" />
-                          {product.quantity <= product.lowStockThreshold && (
+                          {/* Retail simulation #116: an empty shelf reads «Εξαντλήθηκε», not «Low Stock». */}
+                          {product.quantity <= 0 ? (
+                            <span className="text-xs px-2 py-0.5 rounded-sm bg-(--pos-s-surface-2) text-(--pos-s-muted)">
+                              {t('productCatalog.outOfStock', 'Out of stock')}
+                            </span>
+                          ) : product.quantity <= product.lowStockThreshold && (
                             <span className="text-xs px-2 py-0.5 rounded-sm bg-(--pos-s-surface-2) text-yellow-800 dark:text-yellow-300">
-                              {t('productCatalog.lowStock', 'Low Stock')}
+                              {t('productCatalog.lowStock', 'Low stock')}
                             </span>
                           )}
                         </div>
@@ -1199,7 +1216,7 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
                             {formatCurrency(product.price)}
                           </span>
                           <span className="text-sm liquid-glass-modal-text-muted">
-                            {product.quantity} {t('productCatalog.inStock', 'in stock')}
+                            {formatStockQuantity(product)} {t('productCatalog.inStock', 'in stock')}
                           </span>
                         </div>
                       </button>
@@ -1334,7 +1351,7 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
               {cartItems.length > 0 && maxDiscountPercentage > 0 && (
                 <motion.div {...revealMotion} className="mt-3 pos-glass-form-card p-3!">
                   <label className="text-xs font-semibold liquid-glass-modal-text-muted block mb-2">
-                    {t('productCatalog.discount', 'Discount')} (max {maxDiscountPercentage}%)
+                    {t('productCatalog.discountUpTo', { max: maxDiscountPercentage, defaultValue: 'Discount (up to {{max}}%)' })}
                   </label>
                   <input
                     type="number"
@@ -1454,7 +1471,8 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
                 }
                 className="pos-raised pos-raised--yellow mt-4 w-full py-3 rounded-2xl bg-(--pos-s-yellow) active:bg-yellow-500 disabled:bg-gray-600 disabled:cursor-not-allowed text-black font-semibold flex items-center justify-center gap-2 transition-transform duration-150 active:scale-[0.98] disabled:active:scale-100"
               >
-                <DollarSign className="w-5 h-5" />
+                {/* Founder 02/12: «Ολοκλήρωση», not «Λήξη», and no dollar sign on a euro till. */}
+                <CheckCircle2 className="w-5 h-5" aria-hidden />
                 {isProcessingOrder 
                   ? t('productCatalog.processing', 'Processing...')
                   : t('productCatalog.checkout', 'Checkout')
@@ -1486,7 +1504,7 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
         isOpen={showPaymentModal}
         onClose={() => setShowPaymentModal(false)}
         orderTotal={total}
-        discountAmount={discountAmount + offerDiscountAmount}
+        discountAmount={combinedDiscount}
         deliveryFee={deliveryFee}
         orderType={orderType}
         minimumOrderAmount={hasDeliveryPro ? (effectiveDeliveryZoneInfo?.zone?.minimumOrderAmount ?? 0) : 0}

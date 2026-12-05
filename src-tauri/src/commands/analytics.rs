@@ -3,7 +3,7 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::Value;
 use std::cmp::Ordering;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tracing::{info, warn};
 
 use crate::database_lock::run_blocking_command;
@@ -1730,7 +1730,8 @@ pub async fn report_get_order_type_breakdown(
                 delivery_total += revenue;
             } else if matches!(
                 order_type.as_str(),
-                "dine-in" | "dinein" | "takeaway" | "pickup" | "instore" | "in-store"
+                // «Υπηρεσίες» (`service`) is in-store money, like a pickup.
+                "dine-in" | "dinein" | "takeaway" | "pickup" | "service" | "instore" | "in-store"
             ) {
                 instore_count += 1;
                 instore_total += revenue;
@@ -1757,16 +1758,15 @@ pub async fn report_get_order_type_breakdown(
 #[tauri::command]
 pub async fn report_print_z_report(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("report_print_z_report", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.unwrap_or(serde_json::json!({}));
         if let Some(z_report_id) = extract_z_report_id_from_payload(&payload) {
             return zreport::print_z_report(
                 &db,
                 &serde_json::json!({ "zReportId": z_report_id }),
-                &app,
+                crate::main_thread::shared(),
             );
         }
 
@@ -1806,7 +1806,7 @@ pub async fn report_print_z_report(
             &synthetic_id,
             None,
             Some(&snapshot),
-            &app,
+            crate::main_thread::shared(),
         )
     })
     .await
@@ -1867,10 +1867,9 @@ pub async fn report_generate_z_report(
 #[tauri::command]
 pub async fn report_get_end_of_day_status(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("report_get_end_of_day_status", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = normalize_report_generate_payload(arg0);
         zreport::get_end_of_day_status(&db, &payload)
     })
@@ -1882,14 +1881,13 @@ pub async fn report_submit_z_report(
     arg0: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
     sync_state: tauri::State<'_, std::sync::Arc<crate::sync::SyncState>>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let _support_critical = crate::support::critical_op::begin_critical(
         crate::support::critical_op::CriticalKind::ZClose,
     );
     let payload = arg0.unwrap_or(serde_json::json!({}));
     let mut stage = "pre_z_sync";
-    let result = submit_z_report_through_stages(&payload, &db, &sync_state, &app, &mut stage).await;
+    let result = submit_z_report_through_stages(&payload, &db, &sync_state, &mut stage).await;
 
     // How this attempt ended, for support (`closeout_readiness.json` →
     // `lastCloseoutAttempt`). Recording never changes the answer.
@@ -2060,7 +2058,6 @@ async fn submit_z_report_through_stages(
     payload: &serde_json::Value,
     db: &db::DbState,
     sync_state: &crate::sync::SyncState,
-    app: &tauri::AppHandle,
     stage: &mut &'static str,
 ) -> Result<serde_json::Value, String> {
     // Is fiscalization active for this branch? Asked before the drain and
@@ -2073,21 +2070,26 @@ async fn submit_z_report_through_stages(
     zreport::sweep_confirmed_z_windows_now(db);
 
     *stage = "pre_z_sync";
-    let pre_closeout_drain =
-        match crate::sync::force_sync_until_closeout_stable(db, sync_state, app).await {
-            Ok(state) => state,
-            // Offline week (Ω3 α): the day closes on this till and its Z is
-            // sent once the server is reachable, unless the till may not.
-            Err(error) if closeout_drain_failed_offline(&error).await => {
-                warn!(error = %error, "Z without the server: closing the day on this till");
-                return close_z_report_without_server(payload, db, app, stage, None);
-            }
-            Err(error) => {
-                return Err(format!(
-                    "Cannot close day: pre-Z-report sync failed: {error}"
-                ))
-            }
-        };
+    let pre_closeout_drain = match crate::sync::force_sync_until_closeout_stable(
+        db,
+        sync_state,
+        crate::main_thread::shared(),
+    )
+    .await
+    {
+        Ok(state) => state,
+        // Offline week (Ω3 α): the day closes on this till and its Z is
+        // sent once the server is reachable, unless the till may not.
+        Err(error) if closeout_drain_failed_offline(&error).await => {
+            warn!(error = %error, "Z without the server: closing the day on this till");
+            return close_z_report_without_server(payload, db, stage, None);
+        }
+        Err(error) => {
+            return Err(format!(
+                "Cannot close day: pre-Z-report sync failed: {error}"
+            ))
+        }
+    };
     info!(
         passes_executed = pre_closeout_drain.passes_executed,
         any_progress = pre_closeout_drain.any_progress,
@@ -2116,11 +2118,17 @@ async fn submit_z_report_through_stages(
         crate::sync_queue::wake_z_reports_waiting_for_unit_shifts(&conn)?
     };
     if woken > 0 {
-        match crate::sync::force_sync_until_closeout_stable(db, sync_state, app).await {
+        match crate::sync::force_sync_until_closeout_stable(
+            db,
+            sync_state,
+            crate::main_thread::shared(),
+        )
+        .await
+        {
             Ok(_) => {}
             Err(error) if closeout_drain_failed_offline(&error).await => {
                 warn!(error = %error, "Z without the server: closing the day on this till");
-                return close_z_report_without_server(payload, db, app, stage, None);
+                return close_z_report_without_server(payload, db, stage, None);
             }
             Err(error) => {
                 return Err(format!(
@@ -2139,7 +2147,7 @@ async fn submit_z_report_through_stages(
         && zreport::local_close_refusal(db, payload)?.is_none()
     {
         info!("Earlier local Zs still wait for the server: this Z closes on this till too");
-        return close_z_report_without_server(payload, db, app, stage, None);
+        return close_z_report_without_server(payload, db, stage, None);
     }
 
     *stage = "sync_blocked";
@@ -2210,7 +2218,9 @@ async fn submit_z_report_through_stages(
 
     *stage = "post_submission_sync";
     let post_submission_drain = match crate::sync::force_sync_until_closeout_stable(
-        db, sync_state, app,
+        db,
+        sync_state,
+        crate::main_thread::shared(),
     )
     .await
     {
@@ -2221,7 +2231,7 @@ async fn submit_z_report_through_stages(
         // as before: the next attempt sends it first.
         Err(error) if closeout_drain_failed_offline(&error).await => {
             warn!(error = %error, "Z after prepare without the server: closing the day on this till");
-            return close_z_report_without_server(payload, db, app, stage, Some(prepared));
+            return close_z_report_without_server(payload, db, stage, Some(prepared));
         }
         Err(error) => return Err(format!("Cannot close day: Z-report sync failed: {error}")),
     };
@@ -2248,7 +2258,7 @@ async fn submit_z_report_through_stages(
         && zreport::local_close_refusal(db, payload)?.is_none()
     {
         info!("Earlier local Zs still wait for the server: this Z closes on this till too");
-        return close_z_report_without_server(payload, db, app, stage, Some(prepared));
+        return close_z_report_without_server(payload, db, stage, Some(prepared));
     }
     if let Some(response) =
         crate::sync::build_sync_closeout_blocked_response_for_stage(db, "Z-report submission")?
@@ -2274,10 +2284,10 @@ async fn submit_z_report_through_stages(
         .or_else(|| extract_z_report_id_from_payload(payload));
 
     if let Some(z_report_id) = z_report_id {
-        enqueue_automatic_z_report_print(db, app, &z_report_id, &mut result);
+        enqueue_automatic_z_report_print(db, &z_report_id, &mut result);
     }
 
-    let _ = app.emit("sync_complete", serde_json::json!({ "entity": "z_report" }));
+    let _ = crate::main_thread::emit("sync_complete", serde_json::json!({ "entity": "z_report" }));
     *stage = "submitted";
     Ok(result)
 }
@@ -2285,14 +2295,19 @@ async fn submit_z_report_through_stages(
 /// The printed Z of a closed day, when the store prints Zs.
 fn enqueue_automatic_z_report_print(
     db: &db::DbState,
-    app: &tauri::AppHandle,
     z_report_id: &str,
     result: &mut serde_json::Value,
 ) {
     if !crate::print::is_print_action_enabled(db, "z_report") {
         return;
     }
-    match print::enqueue_print_job(db, "z_report", z_report_id, None, app) {
+    match print::enqueue_print_job(
+        db,
+        "z_report",
+        z_report_id,
+        None,
+        crate::main_thread::shared(),
+    ) {
         Ok(job) => {
             if let Some(obj) = result.as_object_mut() {
                 obj.insert("autoPrintJob".to_string(), job);
@@ -2324,7 +2339,6 @@ fn z_report_offline_refusal(stage: &str, reason: &str) -> serde_json::Value {
 fn close_z_report_without_server(
     payload: &serde_json::Value,
     db: &db::DbState,
-    app: &tauri::AppHandle,
     stage: &mut &'static str,
     prepared: Option<zreport::PreparedZReportSubmission>,
 ) -> Result<serde_json::Value, String> {
@@ -2341,9 +2355,9 @@ fn close_z_report_without_server(
         .and_then(serde_json::Value::as_str)
         .map(ToString::to_string);
     if let Some(z_report_id) = z_report_id {
-        enqueue_automatic_z_report_print(db, app, &z_report_id, &mut result);
+        enqueue_automatic_z_report_print(db, &z_report_id, &mut result);
     }
-    let _ = app.emit("sync_complete", serde_json::json!({ "entity": "z_report" }));
+    let _ = crate::main_thread::emit("sync_complete", serde_json::json!({ "entity": "z_report" }));
     Ok(result)
 }
 
@@ -2472,11 +2486,10 @@ pub(crate) fn record_payment_blocker_guarded(
 #[tauri::command]
 pub async fn report_resolve_payment_blocker(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
     run_blocking_command("report_resolve_payment_blocker", move || {
-        let db = app.state::<db::DbState>();
-        let auth_state = app.state::<crate::auth::AuthState>();
+        let db = crate::main_thread::state::<db::DbState>();
+        let auth_state = crate::main_thread::state::<crate::auth::AuthState>();
         record_payment_blocker_guarded(&db, &auth_state, arg0)
     })
     .await
@@ -3816,13 +3829,15 @@ mod dto_tests {
             "the pre-Z drain, the drain of a Z the phones held and the post-submission drain all recognize an offline till"
         );
         assert_eq!(
-            body.matches("close_z_report_without_server(payload, db, app, stage, None)")
+            // No AppHandle is passed: the wrapper reaches the window through `main_thread`
+            // (crash class #25/#126), so the call carries only the payload, the database and the stage.
+            body.matches("close_z_report_without_server(payload, db, stage, None)")
                 .count(),
             3,
             "both pre-prepare drains, and a Z behind local Zs, close without the server"
         );
         assert_eq!(
-            body.matches("close_z_report_without_server(payload, db, app, stage, Some(prepared))")
+            body.matches("close_z_report_without_server(payload, db, stage, Some(prepared))")
                 .count(),
             2,
             "the post-submission drain and a prepared Z behind local Zs close the prepared Z"
@@ -3842,7 +3857,7 @@ mod dto_tests {
             .find("enqueue_automatic_z_report_print(")
             .expect("the wrapper prints the Z");
         assert!(core_call < print);
-        assert!(wrapper.contains("app.emit(\"sync_complete\""));
+        assert!(wrapper.contains("main_thread::emit(\"sync_complete\""));
 
         // The local stages keep today's local gates and skip the server ones.
         let local = source_slice(source, "pub(crate) fn close_z_report_locally_core(");

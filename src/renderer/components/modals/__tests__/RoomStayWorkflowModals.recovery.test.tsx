@@ -2,7 +2,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  modules: new Set<string>(), get: vi.fn(), create: vi.fn(), arrive: vi.fn(), edit: vi.fn(), api: vi.fn(), offline: vi.fn(),
+  modules: new Set<string>(), hotelClock: { loaded: true }, get: vi.fn(), create: vi.fn(), arrive: vi.fn(), edit: vi.fn(), api: vi.fn(), offline: vi.fn(),
   t: (key: string, options?: any) => options?.defaultValue || key,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
@@ -12,7 +12,9 @@ vi.mock('../../../services/ReservationsService', () => ({ reservationsService: {
   setContext: vi.fn(), getActiveRoomReservation: mocks.get, createReservation: mocks.create,
   arriveRoomReservation: mocks.arrive, updateReservationDetails: mocks.edit,
 } }));
-vi.mock('../../../hooks/useHotelClock', () => ({useHotelClock: () => ({timeZone:'Europe/Athens',clock:()=>({date:'2026-10-20',time:'12:00'})})}));
+vi.mock('../../../hooks/useHotelClock', () => ({useHotelClock: () => mocks.hotelClock.loaded
+  ? ({timeZone:'Europe/Athens',settingsLoaded:true,clock:()=>({date:'2026-10-20',time:'12:00'})})
+  : ({timeZone:'',settingsLoaded:false,clock:()=>{ throw new Error('TIMEZONE_UNAVAILABLE'); }})}));
 vi.mock('../../../services/offline-mutations', () => ({ offlineRoomCheckin: mocks.offline }));
 vi.mock('../../../utils/api-helpers', () => ({ posApiFetch: mocks.api }));
 vi.mock('../../../services/RoomsService', () => ({ getRoomEffectiveStatus: (room: any) => room.status }));
@@ -23,7 +25,7 @@ const room = { id: 'room-101', roomNumber: '101', roomType: 'standard', ratePerN
 const booking = { id: 'booking-id', roomId: room.id, reservationNumber: 'R-1', customerName: 'Guest', customerPhone: '123', partySize: 1, checkInDate: '2026-09-08', checkOutDate: '2026-09-10', status: 'pending' } as any;
 const props = () => ({ room, branchId: 'branch', organizationId: 'org', updateRoomStatus: vi.fn(), refetchRooms: vi.fn().mockResolvedValue(undefined), onClose: vi.fn(), onCompleted: vi.fn() });
 beforeEach(() => {
-  vi.clearAllMocks(); mocks.modules.clear(); mocks.modules.add('reservations');
+  vi.clearAllMocks(); mocks.modules.clear(); mocks.modules.add('reservations'); mocks.hotelClock.loaded = true;
   mocks.get.mockResolvedValue(null); mocks.create.mockResolvedValue(booking); mocks.arrive.mockResolvedValue(booking);
 });
 afterEach(cleanup);
@@ -42,6 +44,19 @@ it('prefills the existing booking and retries arrival without making a second re
   expect(mocks.create).toHaveBeenCalledTimes(1);
   expect(mocks.arrive).toHaveBeenNthCalledWith(2, booking.id);
   expect(callbacks.updateRoomStatus).not.toHaveBeenCalled();
+});
+it('waits for the terminal settings instead of showing «no connection» on every arrival (hotel sim #38)', async () => {
+  mocks.hotelClock.loaded = false;
+  mocks.get.mockResolvedValue(booking);
+  const view = render(<RoomCheckinModal {...props()} />);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(mocks.get).not.toHaveBeenCalled();
+  mocks.hotelClock.loaded = true;
+  view.rerender(<RoomCheckinModal {...props()} />);
+  expect(await screen.findByDisplayValue('Guest')).toBeInTheDocument();
+  expect(mocks.get).toHaveBeenCalledWith(room.id, '2026-10-20');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 it('loads the booked guest and dates instead of a blank new arrival', async () => {
   mocks.get.mockResolvedValue(booking); render(<RoomCheckinModal {...props()} />);

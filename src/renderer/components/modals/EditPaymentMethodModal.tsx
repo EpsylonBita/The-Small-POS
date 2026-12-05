@@ -81,7 +81,7 @@ export const EditPaymentMethodModal: React.FC<EditPaymentMethodModalProps> = ({
         if (isSaving) return;
         onClose();
       }}
-      title={orderNumber ? `${t('modals.editPaymentMethod.title')} - #${orderNumber}` : t('modals.editPaymentMethod.title')}
+      title={orderNumber ? `${t('modals.editPaymentMethod.title')} - ${orderNumber.includes('#') ? orderNumber : `#${orderNumber}`}` : t('modals.editPaymentMethod.title')}
       size="md"
       className="max-w-lg! [&_.liquid-glass-modal-header]:border-b-0!"
       closeOnBackdrop={!isSaving}

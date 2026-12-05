@@ -22,7 +22,10 @@ export interface MenuEditHeaders {
 
 /** Staging is pure: selecting another type/address must never mutate the order. */
 export function deriveMenuEditChanges(original: Record<string, any>, items: any[], orderType: 'pickup' | 'delivery' | 'dine-in', staged?: MenuEditHeaders) {
-  const originalType = original.order_type ?? original.orderType;
+  const storedType = original.order_type ?? original.orderType;
+  // «Υπηρεσίες» (`service`) is edited in a pickup cart (it behaves as a pickup); that is not a type change, and the
+  // sale stays a service sale.
+  const originalType = storedType === 'service' && orderType === 'pickup' ? 'pickup' : storedType;
   const orderUpdates: Partial<EditSettlementOrderUpdates> = { ...staged?.orderUpdates };
   if (orderType !== originalType) orderUpdates.orderType = orderType;
   const originalFee = Number(original.delivery_fee ?? original.deliveryFee ?? 0);

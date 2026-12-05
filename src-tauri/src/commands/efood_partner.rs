@@ -283,14 +283,14 @@ fn ensure_webview(app: &AppHandle, url: Url, bounds: Bounds) -> Result<tauri::We
     let window = app
         .get_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "main window not found".to_string())?;
-    let popup_app = app.clone();
     let builder = WebviewBuilder::new(EFOOD_PARTNER_LABEL, WebviewUrl::External(url))
         .on_navigation(is_allowed_url)
         .on_new_window(move |url, _features| {
             // Nothing may open a window over the POS. An efood link that asks
             // for one opens in place instead.
             if is_allowed_url(&url) {
-                if let Some(webview) = popup_app.get_webview(EFOOD_PARTNER_LABEL) {
+                if let Some(webview) = crate::main_thread::shared().get_webview(EFOOD_PARTNER_LABEL)
+                {
                     let _ = webview.navigate(url);
                 }
             }
@@ -318,82 +318,100 @@ fn ensure_webview(app: &AppHandle, url: Url, bounds: Bounds) -> Result<tauri::We
 /// Loads efood's page parked in the corner, so efood sees its equipment
 /// connected from the moment the register starts.
 #[tauri::command]
-pub async fn efood_partner_ensure(app: AppHandle, arg0: Option<Value>) -> Result<Value, String> {
-    let url = payload_url(arg0.as_ref())?;
-    set_state(None, payload_muted(arg0.as_ref()));
-    let webview = ensure_webview(&app, url, parked_bounds())?;
-    if let Some(muted) = payload_muted(arg0.as_ref()) {
-        apply_muted_best_effort(&webview, muted);
-    }
-    Ok(status_json(&app))
+pub async fn efood_partner_ensure(arg0: Option<Value>) -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        let url = payload_url(arg0.as_ref())?;
+        set_state(None, payload_muted(arg0.as_ref()));
+        let webview = ensure_webview(app, url, parked_bounds())?;
+        if let Some(muted) = payload_muted(arg0.as_ref()) {
+            apply_muted_best_effort(&webview, muted);
+        }
+        Ok(status_json(app))
+    })
+    .await
 }
 
 /// Shows the page over the module surface the renderer measured.
 #[tauri::command]
-pub async fn efood_partner_show(app: AppHandle, arg0: Option<Value>) -> Result<Value, String> {
-    let url = payload_url(arg0.as_ref())?;
-    let bounds = parse_bounds(arg0.as_ref())?;
-    set_state(None, payload_muted(arg0.as_ref()));
-    let webview = ensure_webview(&app, url, bounds)?;
-    apply_bounds(&app, &webview, bounds)?;
-    if let Some(muted) = payload_muted(arg0.as_ref()) {
-        apply_muted_best_effort(&webview, muted);
-    }
-    set_state(Some(false), None);
-    Ok(status_json(&app))
+pub async fn efood_partner_show(arg0: Option<Value>) -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        let url = payload_url(arg0.as_ref())?;
+        let bounds = parse_bounds(arg0.as_ref())?;
+        set_state(None, payload_muted(arg0.as_ref()));
+        let webview = ensure_webview(app, url, bounds)?;
+        apply_bounds(app, &webview, bounds)?;
+        if let Some(muted) = payload_muted(arg0.as_ref()) {
+            apply_muted_best_effort(&webview, muted);
+        }
+        set_state(Some(false), None);
+        Ok(status_json(app))
+    })
+    .await
 }
 
 /// Parks the page out of the way while another module is shown; it keeps
 /// running.
 #[tauri::command]
-pub async fn efood_partner_park(app: AppHandle) -> Result<Value, String> {
-    if let Some(webview) = app.get_webview(EFOOD_PARTNER_LABEL) {
-        apply_bounds(&app, &webview, parked_bounds())?;
-    }
-    set_state(Some(true), None);
-    Ok(status_json(&app))
+pub async fn efood_partner_park() -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        if let Some(webview) = app.get_webview(EFOOD_PARTNER_LABEL) {
+            apply_bounds(app, &webview, parked_bounds())?;
+        }
+        set_state(Some(true), None);
+        Ok(status_json(app))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn efood_partner_close(app: AppHandle) -> Result<Value, String> {
-    if let Some(webview) = app.get_webview(EFOOD_PARTNER_LABEL) {
-        webview.close().map_err(|error| error.to_string())?;
-    }
-    set_state(Some(true), None);
-    Ok(status_json(&app))
+pub async fn efood_partner_close() -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        if let Some(webview) = app.get_webview(EFOOD_PARTNER_LABEL) {
+            webview.close().map_err(|error| error.to_string())?;
+        }
+        set_state(Some(true), None);
+        Ok(status_json(app))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn efood_partner_status(app: AppHandle) -> Result<Value, String> {
-    Ok(status_json(&app))
+pub async fn efood_partner_status() -> Result<Value, String> {
+    crate::main_thread::call(move |app| Ok(status_json(app))).await
 }
 
 /// Loads an efood page again (the Live Orders page when none is given).
 #[tauri::command]
-pub async fn efood_partner_navigate(app: AppHandle, arg0: Option<Value>) -> Result<Value, String> {
-    let url = payload_url(arg0.as_ref())?;
-    let webview = app
-        .get_webview(EFOOD_PARTNER_LABEL)
-        .ok_or_else(|| "efood Partner page is not loaded".to_string())?;
-    webview.navigate(url).map_err(|error| error.to_string())?;
-    Ok(status_json(&app))
+pub async fn efood_partner_navigate(arg0: Option<Value>) -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        let url = payload_url(arg0.as_ref())?;
+        let webview = app
+            .get_webview(EFOOD_PARTNER_LABEL)
+            .ok_or_else(|| "efood Partner page is not loaded".to_string())?;
+        webview.navigate(url).map_err(|error| error.to_string())?;
+        Ok(status_json(app))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn efood_partner_set_muted(app: AppHandle, arg0: Option<Value>) -> Result<Value, String> {
-    let muted = payload_muted(arg0.as_ref())
-        .ok_or_else(|| "Missing efood Partner muted flag".to_string())?;
-    // Apply first, record second: the module reverts its button on an error,
-    // and the stored state must match what the page is really doing.
-    if let Some(webview) = app.get_webview(EFOOD_PARTNER_LABEL) {
-        if let Err(error) = apply_muted(&webview, muted) {
-            set_mute_failed(true);
-            return Err(error);
+pub async fn efood_partner_set_muted(arg0: Option<Value>) -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        let muted = payload_muted(arg0.as_ref())
+            .ok_or_else(|| "Missing efood Partner muted flag".to_string())?;
+        // Apply first, record second: the module reverts its button on an error,
+        // and the stored state must match what the page is really doing.
+        if let Some(webview) = app.get_webview(EFOOD_PARTNER_LABEL) {
+            if let Err(error) = apply_muted(&webview, muted) {
+                set_mute_failed(true);
+                return Err(error);
+            }
         }
-    }
-    set_mute_failed(false);
-    set_state(None, Some(muted));
-    Ok(status_json(&app))
+        set_mute_failed(false);
+        set_state(None, Some(muted));
+        Ok(status_json(app))
+    })
+    .await
 }
 
 #[cfg(test)]

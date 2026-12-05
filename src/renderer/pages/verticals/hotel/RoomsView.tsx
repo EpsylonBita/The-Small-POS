@@ -31,7 +31,8 @@ import {
 } from '../../../utils/guest-billing';
 import { 
   Bed, RefreshCw, Users, Wrench, Sparkles, Calendar, X, 
-  CreditCard, Receipt, User, Phone, Mail, DollarSign,
+  // Hotel simulation #52: a neutral money icon, never «$» in a store that sells in euros.
+  CreditCard, ReceiptText, Hash, User, Phone, Mail, Banknote,
 } from 'lucide-react';
 import {
   RoomBedIcon, WorkspaceChips, WorkspaceGroup, WorkspaceHeader, WorkspaceIconButton, WorkspaceSearch, WorkspaceSelect,
@@ -427,7 +428,9 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
       room,
       folioId: room.activeFolio.id,
       chargeType: 'other', clientRequestId: crypto.randomUUID(), vatCategoryCode: '',
-      description: `Room ${room.roomNumber} charge`,
+      // Hotel simulation #55 (28/11/2026): the English «Room 101 charge» went onto the guest's bill
+      // when the cashier kept it. Start empty, as Android does: the cashier names what is charged.
+      description: '',
       amount: '',
       quantity: '1',
       notes: '',
@@ -681,9 +684,9 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
               )}
               {getRoomEffectiveStatus(actionRoom) === 'occupied' && (
                 <>
-                  <ActionButton icon={<Receipt className="w-5 h-5" />} label={t('roomsView.actions.checkout', { defaultValue: 'Checkout' })} color="emerald" onClick={handleCheckout} />
+                  <ActionButton icon={<ReceiptText className="w-5 h-5" />} label={t('roomsView.actions.checkout', { defaultValue: 'Checkout' })} color="emerald" onClick={handleCheckout} />
                   {hasGuestBilling && actionRoom.activeFolio && (
-                    <ActionButton icon={<DollarSign className="w-5 h-5" />} label={t('roomsView.actions.addCharge', { defaultValue: 'Add Charge' })} color="amber" onClick={() => openFolioChargeModal(actionRoom)} />
+                    <ActionButton icon={<Banknote className="w-5 h-5" />} label={t('roomsView.actions.addCharge', { defaultValue: 'Add Charge' })} color="amber" onClick={() => openFolioChargeModal(actionRoom)} />
                   )}
                 </>
               )}
@@ -741,7 +744,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
             </div>
 
             <InputField
-              icon={<DollarSign className="w-4 h-4" />}
+              icon={<Banknote className="w-4 h-4" />}
               label={t('roomsView.paymentAmount', { defaultValue: 'Payment Amount' })}
               money
               value={checkoutPaymentData.amount}
@@ -800,7 +803,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
             <div className="pos-glass-form-card space-y-3">
               <HotelVatField value={folioChargeData.vatCategoryCode} onChange={vatCategoryCode => setFolioChargeData(prev => prev ? { ...prev, vatCategoryCode } : prev)} />
               <InputField
-                icon={<Receipt className="w-4 h-4" />}
+                icon={<ReceiptText className="w-4 h-4" />}
                 label={t('roomsView.description', { defaultValue: 'Description' })}
                 value={folioChargeData.description}
                 onChange={(value) => setFolioChargeData(prev => prev ? { ...prev, description: value } : prev)}
@@ -811,7 +814,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
 
             <div className="pos-glass-form-card grid grid-cols-1 sm:grid-cols-2 gap-3">
               <InputField
-                icon={<DollarSign className="w-4 h-4" />}
+                icon={<Banknote className="w-4 h-4" />}
                 label={t('roomsView.amount', { defaultValue: 'Amount' })}
                 money
                 value={folioChargeData.amount}
@@ -820,7 +823,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
                 required
               />
               <InputField
-                icon={<Receipt className="w-4 h-4" />}
+                icon={<Hash className="w-4 h-4" />}
                 label={t('roomsView.quantity', { defaultValue: 'Quantity' })}
                 type="number"
                 value={folioChargeData.quantity}
@@ -909,7 +912,7 @@ const RoomCard: React.FC<{ room: Room; onClick: () => void }> = ({ room, onClick
           <span className="table-workspace-check-meta">
             {guestName && <span><Users aria-hidden="true" />{guestName}</span>}
             {room.activeFolio && (
-              <span><DollarSign aria-hidden="true" />{formatMoney(room.activeFolio.balanceCents / 100, room.activeFolio.currency ?? null)}</span>
+              <span><Banknote aria-hidden="true" />{formatMoney(room.activeFolio.balanceCents / 100, room.activeFolio.currency ?? null)}</span>
             )}
           </span>
         </span>

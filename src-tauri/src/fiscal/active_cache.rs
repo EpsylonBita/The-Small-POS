@@ -116,13 +116,17 @@ pub fn initialize(conn: &Connection, db_path: &Path) -> Result<(), String> {
 /// Closeout uses the last confirmed answer without a TTL. Receipts still
 /// enqueue unconditionally; freshness-sensitive fiscal checks keep `verdict`.
 pub fn closeout_verdict(branch_id: &str) -> CacheVerdict {
+    #[cfg(test)]
+    if let Some(pinned) = pinned_for_test(branch_id) {
+        return pinned;
+    }
     last_confirmed_verdict(&state(), branch_id)
 }
 
 /// The same last confirmed answer when the reader cannot wait for a refresh.
 pub(crate) fn try_closeout_verdict(branch_id: &str) -> CacheVerdict {
     #[cfg(test)]
-    if let Some(pinned) = TEST_VERDICTS.with(|pins| pins.borrow().get(branch_id).copied()) {
+    if let Some(pinned) = pinned_for_test(branch_id) {
         return pinned;
     }
     CACHE
@@ -250,19 +254,27 @@ pub fn fresh_connected_plugin(branch_id: &str) -> Option<String> {
 /// `[A-Za-z0-9_-]` (UUIDs, test ids) are returned, so a caller may embed them
 /// as SQL string literals.
 pub fn inactive_branch_ids() -> Vec<String> {
-    let s = state();
-    let mut ids: Vec<String> = s
+    let mut ids: Vec<String> = state()
         .by_branch
         .iter()
-        .filter(|(branch_id, entry)| {
-            !entry.active
-                && !branch_id.is_empty()
-                && branch_id
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-        })
+        .filter(|(_, entry)| !entry.active)
         .map(|(branch_id, _)| branch_id.clone())
         .collect();
+    #[cfg(test)]
+    TEST_VERDICTS.with(|pins| {
+        for (branch_id, verdict) in pins.borrow().iter() {
+            ids.retain(|id| id != branch_id);
+            if *verdict == CacheVerdict::Inactive {
+                ids.push(branch_id.clone());
+            }
+        }
+    });
+    ids.retain(|branch_id| {
+        !branch_id.is_empty()
+            && branch_id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    });
     ids.sort();
     ids
 }
@@ -273,15 +285,22 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Test-only: the answer `try_closeout_verdict` gives on this test's thread.
+/// Test-only: the answer every closeout read (`closeout_verdict`,
+/// `try_closeout_verdict`, `inactive_branch_ids`) gives on this test's thread.
 /// The cache is one per process, and every test that opens a database
 /// re-initialises it, so a parallel test could clear the answer between a
-/// test's `update` and its read.
+/// test's `update` and its read. That is how the offline week test's day 4 Z
+/// was refused with `fiscal_status_unknown` on the Windows runner (26/11/2026).
 #[cfg(test)]
 pub(crate) fn pin_for_test(branch_id: &str, verdict: CacheVerdict) {
     TEST_VERDICTS.with(|pins| {
         pins.borrow_mut().insert(branch_id.to_owned(), verdict);
     });
+}
+
+#[cfg(test)]
+fn pinned_for_test(branch_id: &str) -> Option<CacheVerdict> {
+    TEST_VERDICTS.with(|pins| pins.borrow().get(branch_id).copied())
 }
 
 /// Test-only: clear all cached entries between tests. NEVER call in production.
@@ -341,5 +360,49 @@ mod tests {
         assert_eq!(verdict("branch-a"), CacheVerdict::Active);
         assert_eq!(verdict("branch-b"), CacheVerdict::Inactive);
         assert_eq!(verdict("branch-c"), CacheVerdict::Unknown);
+    }
+
+    /// Another test's `db::init` clears the process-wide cache between this
+    /// test's answer and its Z: every closeout read keeps this thread's pin,
+    /// and the pin stays on this thread.
+    #[test]
+    #[serial_test::serial]
+    fn a_pinned_answer_survives_another_tests_reset_on_every_closeout_read() {
+        reset_for_tests();
+        update("pinned-inactive", false);
+        update("pinned-active", false);
+        pin_for_test("pinned-inactive", CacheVerdict::Inactive);
+        pin_for_test("pinned-active", CacheVerdict::Active);
+        reset_for_tests();
+
+        assert_eq!(closeout_verdict("pinned-inactive"), CacheVerdict::Inactive);
+        assert_eq!(
+            try_closeout_verdict("pinned-inactive"),
+            CacheVerdict::Inactive
+        );
+        assert_eq!(closeout_verdict("pinned-active"), CacheVerdict::Active);
+        assert_eq!(inactive_branch_ids(), vec!["pinned-inactive".to_string()]);
+
+        // A pin overrides the shared answer for its branch on this thread only.
+        update("pinned-active", false);
+        assert_eq!(inactive_branch_ids(), vec!["pinned-inactive".to_string()]);
+        let elsewhere = std::thread::spawn(|| {
+            (
+                closeout_verdict("pinned-inactive"),
+                closeout_verdict("pinned-active"),
+                inactive_branch_ids(),
+            )
+        })
+        .join()
+        .expect("read on another thread");
+        assert_eq!(
+            elsewhere,
+            (
+                CacheVerdict::Unknown,
+                CacheVerdict::Inactive,
+                vec!["pinned-active".to_string()]
+            )
+        );
+        reset_for_tests();
     }
 }

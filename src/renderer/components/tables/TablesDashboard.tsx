@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency, formatTime as formatTimeValue } from '../../utils/format';
 import { toLocalDateString } from '../../utils/date';
-import { resolveTableDisplayStatus, tableHasOpenCheckReference } from '../../utils/tableOrderFlow';
+import { resolveTableDisplayStatus, tableHoldsOpenWork } from '../../utils/tableOrderFlow';
 import { CashHandIcon } from '../icons/PaymentMethodIcons';
 
 interface TablesDashboardProps {
@@ -1219,7 +1219,7 @@ const TablesTabContent: React.FC<TablesTabContentProps> = memo(({
               const waiterName = table.currentWaiterName || t('tablesDashboard.unassigned', { defaultValue: 'Unassigned' });
               const guestCount = table.guestCount || table.capacity || 0;
               const isSelected = selectedTable?.id === table.id;
-              const hasOpenCheck = tableHasOpenCheckReference(table);
+              const hasOpenCheck = /* hotel simulation #49 */ tableHoldsOpenWork(table);
               const checkOrder = table.currentOrderId ? orders.find(order =>
                 order.id === table.currentOrderId || order.supabase_id === table.currentOrderId || order.supabaseId === table.currentOrderId) : undefined;
               const checkOrderNumber = checkOrder
@@ -1412,7 +1412,7 @@ const TablesTabContent: React.FC<TablesTabContentProps> = memo(({
               const displayStatus = resolveTableDisplayStatus(selectedTable);
               const visual = statusConfig[displayStatus] || statusConfig.available;
               const balance = readBalance(selectedTable);
-              const hasOpenCheck = tableHasOpenCheckReference(selectedTable);
+              const hasOpenCheck = /* hotel simulation #49 */ tableHoldsOpenWork(selectedTable);
               const occupiedInfo = hasOpenCheck ? formatOccupiedDuration(selectedTable.occupiedSince) : null;
               return (
                 <div className="mt-4 space-y-3">

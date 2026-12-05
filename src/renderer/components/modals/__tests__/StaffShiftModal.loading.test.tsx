@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { bridge, translation } = vi.hoisted(() => ({
@@ -105,6 +105,54 @@ describe('StaffShiftModal staff loading', { timeout: SLOW_RUNNER_TEST_TIMEOUT_MS
     expect(bridge.shifts.getActiveForBranch).toHaveBeenCalledTimes(1);
     expect(bridge.settings.get).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('offline')).toBeNull();
+  });
+
+  it.each(['online', 'cached'] as const)('preserves custom cashier labels from the %s directory', async (source) => {
+    const original = translation.t;
+    const words = vi.spyOn(translation, 't').mockImplementation((key, fallback) => {
+      if (key === 'common.roleNames.cashier') return 'Ταμίας';
+      if (key === 'modals.staffShift.busyElsewhere' && typeof fallback === 'object') {
+        const values = fallback as { role?: string };
+        return `Busy as ${values.role}`;
+      }
+      return original(key, fallback);
+    });
+    const role = (id: string, isCustom: boolean) => ({
+      id, name: 'cashier', displayName: 'Cashier', color: '#d97706', isPrimary: true, isCustom,
+    });
+    const staff = [
+      { id: 'builtin', name: 'Built-in cashier', canLoginPos: true, hasPin: true, roles: [role('builtin-role', false)] },
+      { id: 'custom', name: 'Shop cashier', canLoginPos: true, hasPin: true, roles: [role('custom-role', true)] },
+      {
+        id: 'busy', name: 'Busy cashier', canLoginPos: true, hasPin: true, roles: [role('custom-role', true)],
+        currentShift: { shiftId: 'busy-shift', terminalId: 'other-till', role: 'cashier' },
+      },
+    ];
+    try {
+      if (source === 'online') {
+        bridge.staffAuth.refreshDirectory.mockResolvedValue({
+          success: true, branchId: 'branch-a', currentTerminalId: 'terminal-a', staff,
+        });
+        bridge.staffSchedule.list.mockResolvedValue(schedule([{
+          ...staff[1], roles: [
+            { ...role('custom-role', true), isCustom: undefined },
+            { ...role('builtin-role', false), isPrimary: false },
+          ],
+        }]));
+      } else {
+        bridge.settings.get.mockResolvedValue(JSON.stringify({ branch_id: 'branch-a', staff }));
+        bridge.staffSchedule.list.mockRejectedValue(new Error('offline'));
+      }
+      render(<StaffShiftModal {...props} />);
+      const custom = await screen.findByRole('button', { name: /Shop cashier/ });
+      const builtIn = await screen.findByRole('button', { name: /Built-in cashier/ });
+      // The staff list fades in; the words are checked once it is shown.
+      await waitFor(() => expect(within(custom).getByText('Cashier')).toBeVisible());
+      await waitFor(() => expect(within(builtIn).getByText('Ταμίας')).toBeVisible());
+      if (source === 'online') expect(await screen.findByText('Busy as Cashier')).toBeVisible();
+    } finally {
+      words.mockRestore();
+    }
   });
 
   it('ignores old staff, shift, and directory responses after close and reopen', async () => {

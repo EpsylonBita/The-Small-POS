@@ -1,3 +1,4 @@
+import { isRepairEstimateOpen, repairDeliveryQuote, repairEstimateState } from '../../../../../shared/types/repair-estimate-state'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -28,6 +29,7 @@ import type {
   RepairSyncState,
   RepairWorkspaceSnapshot,
 } from './contracts'
+import { repairSearchQuery, shortRepairReference } from './repairReference'
 import { RepairWorkspaceActions } from './RepairWorkspaceActions'
 import type { RepairCatalogItem, RepairCatalogKind } from './RepairCatalogService'
 import { RepairMoneyPanel, type RepairMoneyService } from './RepairMoneyPanel'
@@ -50,6 +52,7 @@ interface RepairsShellProps {
   repairs: RepairListItemSnapshot[]
   pagination?: RepairPaginationSnapshot | null
   workspace: RepairWorkspaceSnapshot | null
+  staffNames?: Readonly<Record<string, string>>
   attachments: RepairAttachmentSnapshot[]
   conflicts: RepairConflictSnapshot[]
   isLoading: boolean
@@ -161,11 +164,28 @@ function RepairStatusPill({
     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${tone}`}>
       <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
       {t(`repairs.status.${status}`)}
-      {syncState !== 'synced' && (
+      {/* #157: «needs_refetch» is the cache's own note that a workspace is reread on open; every list read sets
+          it, so «Needs refresh» stayed on every card even after a refresh. Staff see only what they act on. */}
+      {(syncState === 'queued' || syncState === 'conflict') && (
         <span className="font-normal opacity-80">· {t(`repairs.sync.${syncState === 'queued' ? 'pending' : syncState}`)}</span>
       )}
     </span>
   )
+}
+
+// Repair simulation #155 (03/12/2026): amounts read «129.00 EUR»; the money panel already formats with Intl.
+// Unit prices keep up to four decimals, as the catalogue snapshot stores them.
+export function formatRepairMoney(amount: number, currency: string, language: string, maxFractionDigits = 2): string {
+  try {
+    return new Intl.NumberFormat(language, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: Math.max(2, maxFractionDigits),
+    }).format(amount)
+  } catch {
+    return `${amount.toFixed(2)} ${currency}`
+  }
 }
 
 function RepairConflictInbox({
@@ -205,7 +225,7 @@ function RepairConflictInbox({
           {conflicts.map((conflict) => (
             <li key={conflict.conflictId} className="rounded-xl border border-(--pos-s-border) p-3">
               <p className="font-semibold text-slate-900 dark:text-white">
-                {conflict.displayNumber ?? t('repairs.fields.notRecorded')}
+                {shortRepairReference(conflict.displayNumber) ?? t('repairs.fields.notRecorded')}
               </p>
               <p className="mt-1 text-xs text-slate-600 dark:text-zinc-400">
                 {t(`repairs.status.${conflict.status}`)} · v{conflict.expectedVersion} → v{conflict.currentVersion}
@@ -240,6 +260,7 @@ function RepairConflictInbox({
 
 function WorkspacePanel({
   tab,
+  assigneeLabel,
   workspace,
   attachments,
   attachmentPolicy,
@@ -256,9 +277,11 @@ function WorkspacePanel({
   moneyService,
   onMoneyBusyChange,
   onAuthoritativeRefresh,
+  onOpenEstimate,
   onPrintRepair,
 }: {
   tab: RepairTabId
+  assigneeLabel: string
   workspace: RepairWorkspaceSnapshot
   attachments: RepairAttachmentSnapshot[]
   attachmentPolicy: RepairAttachmentPolicySnapshot | null
@@ -275,6 +298,7 @@ function WorkspacePanel({
   moneyService?: RepairMoneyService
   onMoneyBusyChange: (busy: boolean) => void
   onAuthoritativeRefresh: (repairId: string) => Promise<void>
+  onOpenEstimate: () => void
   onPrintRepair?: (kind: 'repair_intake' | 'repair_label') => Promise<void>
 }) {
   const { t, i18n } = useTranslation()
@@ -305,7 +329,7 @@ function WorkspacePanel({
         <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.fields.customer')}</dt><dd className="mt-1 text-sm">{workspace.customer?.displayName ?? t('repairs.fields.anonymous')}</dd></div>
           <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.fields.device')}</dt><dd className="mt-1 text-sm">{workspace.device?.label || [workspace.device?.manufacturer, workspace.device?.model].filter(Boolean).join(' ') || t('repairs.fields.notRecorded')}</dd></div>
-          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.fields.assignedTo')}</dt><dd className="mt-1 text-sm">{repair.assignedStaffId ? t('repairs.fields.assigned') : t('repairs.fields.unassigned')}</dd></div>
+          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.fields.assignedTo')}</dt><dd className="mt-1 text-sm">{assigneeLabel}</dd></div>
           <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.fields.dueAt')}</dt><dd className="mt-1 text-sm">{repair.dueAt ? dateFormatter.format(new Date(repair.dueAt)) : t('repairs.fields.notRecorded')}</dd></div>
           <div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.fields.intakeNotes')}</dt><dd className="mt-1 whitespace-pre-wrap text-sm">{repair.intakeNotes || t('repairs.fields.notRecorded')}</dd></div>
         </dl>
@@ -342,7 +366,7 @@ function WorkspacePanel({
             {workspace.lines.map((line) => (
               <li key={line.id} className="flex justify-between gap-4 py-3 text-sm">
                 <span>{line.nameSnapshot}</span>
-                <span>{line.quantity} × {line.unitPriceSnapshot.toFixed(2)} {repair.currency}</span>
+                <span>{line.quantity} × {formatRepairMoney(line.unitPriceSnapshot, repair.currency, i18n.language, 4)}</span>
               </li>
             ))}
           </ul>
@@ -363,7 +387,7 @@ function WorkspacePanel({
             {workspace.estimates.map((estimate) => (
               <li key={estimate.id} className="rounded-xl border border-slate-200 p-3 dark:border-white/10">
                 <span className="font-semibold">v{estimate.version}</span>
-                <span className="float-right font-semibold">{estimate.totalAmount.toFixed(2)} {estimate.currency}</span>
+                <span className="float-right font-semibold">{formatRepairMoney(estimate.totalAmount, estimate.currency, i18n.language)}</span>
               </li>
             ))}
           </ul>
@@ -419,13 +443,14 @@ function WorkspacePanel({
   }
 
   if (tab === 'payments') {
-    const latestEstimate = [...workspace.estimates]
-      .sort((left, right) => right.version - left.version)[0] ?? null
-    const hasAcceptedEstimate = latestEstimate !== null && workspace.approvals.some((approval) => (
-      approval.decision === 'accepted'
-      && approval.estimateId === latestEstimate.id
-      && approval.estimateVersion === latestEstimate.version
-    ))
+    const lastTransferVersion = Math.max(0, ...workspace.timeline
+      .filter(event => event.eventType === 'branch_transferred').map(event => event.aggregateVersion))
+    const estimate = repairEstimateState(workspace.estimates, workspace.approvals, lastTransferVersion)
+    const quote = estimate.accepted && repairDeliveryQuote(
+      estimate.accepted, workspace.estimates, workspace.approvals,
+      workspace.timeline.filter(event => event.eventType === 'settlement_linked').map(event => event.aggregateVersion),
+      snapshot => ({ totalMinor: Math.round(snapshot.totalAmount * 100), taxMinor: Math.round(snapshot.taxAmount * 100) }),
+    )
     return <RepairMoneyPanel
       repairId={repair.id}
       repairVersion={repair.version}
@@ -433,7 +458,11 @@ function WorkspacePanel({
       currency={repair.currency}
       capabilities={workspace.capabilities}
       allowedTransitions={workspace.allowedTransitions}
-      hasAcceptedEstimate={hasAcceptedEstimate}
+      acceptedQuote={quote}
+      requiresReissue={isRepairEstimateOpen(repair.status) && estimate.requiresReissue}
+      pendingEstimateVersion={isRepairEstimateOpen(repair.status) ? estimate.pendingVersion : null}
+      rejectedWithoutAcceptance={estimate.rejectedWithoutAcceptance}
+      onOpenEstimate={onOpenEstimate}
       repairDepositSupported={repairDepositSupported}
       connectivity={connectivity}
       hasActiveShift={hasActiveShift}
@@ -456,6 +485,7 @@ function WorkspacePanel({
 }
 
 function RepairWorkspace({
+  assigneeLabel,
   workspace,
   attachments,
   attachmentPolicy,
@@ -475,6 +505,7 @@ function RepairWorkspace({
   onPrintRepair,
 }: {
   workspace: RepairWorkspaceSnapshot
+  assigneeLabel: string
   attachments: RepairAttachmentSnapshot[]
   attachmentPolicy: RepairAttachmentPolicySnapshot | null
   connectivity: RepairConnectivity
@@ -495,6 +526,8 @@ function RepairWorkspace({
   const { t } = useTranslation()
   const [activeTab, setActiveTab] = useState<RepairTabId>('overview')
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const repairReference = shortRepairReference(workspace.repair.displayNumber, ...workspace.aliases)
+    ?? t('repairs.fields.notRecorded')
 
   const selectTab = (index: number) => {
     const normalizedIndex = (index + TAB_IDS.length) % TAB_IDS.length
@@ -503,11 +536,11 @@ function RepairWorkspace({
   }
 
   return (
-    <section className={`${cardClass} flex min-h-0 flex-col overflow-hidden`} aria-label={t('repairs.a11y.currentRepair', { number: workspace.repair.displayNumber })}>
+    <section className={`${cardClass} flex min-h-0 flex-col overflow-hidden`} aria-label={t('repairs.a11y.currentRepair', { number: repairReference })}>
       <header className="border-b border-slate-200 p-4 dark:border-white/10">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="text-lg font-bold text-slate-950 dark:text-white">{workspace.repair.displayNumber}</p>
+            <p className="text-lg font-bold text-slate-950 dark:text-white">{repairReference}</p>
             <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
               {workspace.device?.label || [workspace.device?.manufacturer, workspace.device?.model].filter(Boolean).join(' ') || t('repairs.fields.notRecorded')}
             </p>
@@ -558,7 +591,7 @@ function RepairWorkspace({
         aria-labelledby={`repair-tab-${activeTab}`}
         className="min-h-0 flex-1 overflow-y-auto p-4 text-slate-900 dark:text-white"
       >
-        <WorkspacePanel tab={activeTab} workspace={workspace} attachments={attachments} attachmentPolicy={attachmentPolicy} connectivity={connectivity} hasActiveShift={hasActiveShift} currentStaffId={currentStaffId} isMutating={isMutating} onExecuteCommand={onExecuteCommand} onStagePhoto={onStagePhoto} onOpenAttachment={onOpenAttachment} onCatalogSearch={onCatalogSearch} onCatalogBarcodeLookup={onCatalogBarcodeLookup} repairDepositSupported={repairDepositSupported} moneyService={moneyService} onMoneyBusyChange={onMoneyBusyChange} onAuthoritativeRefresh={onAuthoritativeRefresh} onPrintRepair={onPrintRepair} />
+        <WorkspacePanel tab={activeTab} assigneeLabel={assigneeLabel} onOpenEstimate={() => setActiveTab('estimateApproval')} workspace={workspace} attachments={attachments} attachmentPolicy={attachmentPolicy} connectivity={connectivity} hasActiveShift={hasActiveShift} currentStaffId={currentStaffId} isMutating={isMutating} onExecuteCommand={onExecuteCommand} onStagePhoto={onStagePhoto} onOpenAttachment={onOpenAttachment} onCatalogSearch={onCatalogSearch} onCatalogBarcodeLookup={onCatalogBarcodeLookup} repairDepositSupported={repairDepositSupported} moneyService={moneyService} onMoneyBusyChange={onMoneyBusyChange} onAuthoritativeRefresh={onAuthoritativeRefresh} onPrintRepair={onPrintRepair} />
       </div>
     </section>
   )
@@ -568,6 +601,7 @@ export function RepairsShell({
   repairs,
   pagination = null,
   workspace,
+  staffNames,
   attachments,
   conflicts,
   isLoading,
@@ -616,7 +650,7 @@ export function RepairsShell({
     const timer = window.setTimeout(() => {
       onListQueryChangeRef.current?.({
         status: statusFilter === 'all' ? null : statusFilter,
-        search: search.trim() || null,
+        search: repairSearchQuery(search) || null,
         offset: 0,
       })
     }, 250)
@@ -624,12 +658,14 @@ export function RepairsShell({
   }, [search, statusFilter])
 
   const filteredRepairs = useMemo(() => {
-    const needle = search.trim().toLocaleLowerCase(i18n.language)
+    const needle = repairSearchQuery(search).toLocaleLowerCase(i18n.language)
     const now = Date.now()
     return repairs.filter((repair) => {
       if (statusFilter !== 'all' && repair.status !== statusFilter) return false
       if (priorityFilter !== 'all' && repair.priority !== priorityFilter) return false
-      if (syncFilter !== 'all' && repair.syncState !== syncFilter) return false
+      // #157: a row the cache only marked for reread is synced as far as staff are concerned.
+      const visibleSync = repair.syncState === 'needs_refetch' ? 'synced' : repair.syncState
+      if (syncFilter !== 'all' && visibleSync !== syncFilter) return false
       if (dueFilter === 'overdue' && !isRepairOverdue(repair, now)) return false
       if (!needle) return true
       const haystack = [repair.displayNumber, ...repair.aliases, repair.safeDeviceLabel ?? '']
@@ -639,6 +675,12 @@ export function RepairsShell({
     })
   }, [dueFilter, i18n.language, priorityFilter, repairs, search, statusFilter, syncFilter])
 
+  const assigneeLabel = (staffId: string | null | undefined) => staffId
+    ? staffNames?.[staffId] ?? t('repairs.fields.assigned')
+    : t('repairs.fields.unassigned')
+  const workspaceRow = repairs.find(row => row.id === workspace?.repair.id)
+  const queueAssigneeCurrent = workspace && workspaceRow?.assignedStaffId !== undefined
+    && workspaceRow.authoritativeVersion >= workspace.repair.version
   const showQueuedReady = notificationState === 'queued_after_sync'
 
   return (
@@ -663,7 +705,7 @@ export function RepairsShell({
           </button>
         </div>
         {(!canCreateRepair || !hasActiveShift) && <p id="repair-create-disabled-reason" className="w-full text-right text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.createUnavailable')}</p>}
-        {canCreateRepair && hasActiveShift && !quickServiceEnabled && <p className="w-full text-right text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.settingsUnavailable')}</p>}
+        {canCreateRepair && hasActiveShift && !quickServiceEnabled && <p className="w-full text-right text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.quickServiceOff')}</p>}
       </header>
 
       {(isOffline || showQueuedReady) && (
@@ -691,7 +733,7 @@ export function RepairsShell({
               <label className="text-xs font-semibold">{t('repairs.filters.status')}<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2 text-sm dark:border-white/15 dark:bg-zinc-900"><option value="all">{t('repairs.filters.all')}</option>{(['received', 'diagnosing', 'waiting_customer_approval', 'approved', 'waiting_parts', 'repairing', 'quality_check', 'ready', 'delivered', 'cancelled', 'unrepairable'] as RepairStatus[]).map((status) => <option key={status} value={status}>{t(`repairs.status.${status}`)}</option>)}</select></label>
               <label className="text-xs font-semibold">{t('repairs.filters.priority')}<select value={priorityFilter} onChange={(event) => setPriorityFilter(event.target.value as typeof priorityFilter)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2 text-sm dark:border-white/15 dark:bg-zinc-900"><option value="all">{t('repairs.filters.all')}</option>{(['low', 'normal', 'high', 'urgent'] as RepairPriority[]).map((priority) => <option key={priority} value={priority}>{t(`repairs.priority.${priority}`)}</option>)}</select></label>
               <label className="text-xs font-semibold">{t('repairs.filters.due')}<select value={dueFilter} onChange={(event) => setDueFilter(event.target.value as DueFilter)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2 text-sm dark:border-white/15 dark:bg-zinc-900"><option value="all">{t('repairs.filters.all')}</option><option value="overdue">{t('repairs.filters.overdue')}</option></select></label>
-              <label className="text-xs font-semibold">{t('repairs.filters.sync')}<select value={syncFilter} onChange={(event) => setSyncFilter(event.target.value as typeof syncFilter)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2 text-sm dark:border-white/15 dark:bg-zinc-900"><option value="all">{t('repairs.filters.all')}</option>{(['synced', 'queued', 'conflict', 'needs_refetch'] as RepairSyncState[]).map((sync) => <option key={sync} value={sync}>{t(`repairs.sync.${sync === 'queued' ? 'pending' : sync}`)}</option>)}</select></label>
+              <label className="text-xs font-semibold">{t('repairs.filters.sync')}<select value={syncFilter} onChange={(event) => setSyncFilter(event.target.value as typeof syncFilter)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-2 text-sm dark:border-white/15 dark:bg-zinc-900"><option value="all">{t('repairs.filters.all')}</option>{(['synced', 'queued', 'conflict'] as RepairSyncState[]).map((sync) => <option key={sync} value={sync}>{t(`repairs.sync.${sync === 'queued' ? 'pending' : sync}`)}</option>)}</select></label>
             </div>
           </div>
           <p className="sr-only" aria-live="polite">{t('repairs.a11y.resultsUpdated', { count: filteredRepairs.length })}</p>
@@ -708,9 +750,11 @@ export function RepairsShell({
                   return (
                     <li key={repair.id}>
                       <button type="button" aria-current={selected ? 'true' : undefined} onClick={() => onSelectRepair(repair.id)} className={`min-h-11 w-full rounded-xl border p-3 text-left ${selected ? 'border-blue-500 bg-(--pos-s-surface-2)' : 'border-transparent '}`}>
-                        <span className="flex items-start justify-between gap-2"><span className="font-bold">{repair.displayNumber}</span><RepairStatusPill status={repair.status} syncState={repair.syncState} /></span>
+                        <span className="flex items-start justify-between gap-2"><span className="font-bold">{shortRepairReference(repair.displayNumber, ...repair.aliases) ?? t('repairs.fields.notRecorded')}</span><RepairStatusPill status={repair.status} syncState={repair.syncState} /></span>
                         <span className="mt-2 flex items-center gap-2 text-sm text-slate-600 dark:text-zinc-400"><Smartphone aria-hidden className="h-4 w-4" />{repair.safeDeviceLabel || t('repairs.fields.notRecorded')}</span>
-                        {repair.aliases.length > 0 && <span className="mt-1 block text-xs text-slate-500">{t('repairs.list.aliases', { aliases: repair.aliases.join(', ') })}</span>}
+                        {repair.assignedStaffId !== undefined && (
+                          <span className="mt-1 block text-sm">{assigneeLabel(repair.assignedStaffId)}</span>
+                        )}
                         {overdue && <span className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-red-600 dark:text-red-300"><AlertTriangle aria-hidden className="h-3.5 w-3.5" />{t('repairs.list.overdue')}</span>}
                       </button>
                     </li>
@@ -726,7 +770,7 @@ export function RepairsShell({
                 disabled={isLoading || pagination.offset === 0}
                 onClick={() => onListQueryChangeRef.current?.({
                   status: statusFilter === 'all' ? null : statusFilter,
-                  search: search.trim() || null,
+                  search: repairSearchQuery(search) || null,
                   offset: Math.max(0, pagination.offset - pagination.limit),
                 })}
                 className="min-h-11 rounded-xl border border-slate-300 px-3 font-semibold disabled:opacity-45 dark:border-white/15"
@@ -743,7 +787,7 @@ export function RepairsShell({
                 disabled={isLoading || pagination.offset + pagination.limit >= pagination.count}
                 onClick={() => onListQueryChangeRef.current?.({
                   status: statusFilter === 'all' ? null : statusFilter,
-                  search: search.trim() || null,
+                  search: repairSearchQuery(search) || null,
                   offset: pagination.offset + pagination.limit,
                 })}
                 className="min-h-11 rounded-xl border border-slate-300 px-3 font-semibold disabled:opacity-45 dark:border-white/15"
@@ -756,13 +800,18 @@ export function RepairsShell({
 
         <div className="grid min-h-0 gap-4 xl:grid-rows-[minmax(0,1fr)_auto]">
           {workspace ? (
-            <RepairWorkspace workspace={workspace} attachments={attachments} attachmentPolicy={attachmentPolicy} connectivity={connectivity} hasActiveShift={hasActiveShift} currentStaffId={currentStaffId} isMutating={isMutating} onExecuteCommand={onExecuteCommand} onStagePhoto={onStagePhoto} onOpenAttachment={onOpenAttachment} onCatalogSearch={onCatalogSearch} onCatalogBarcodeLookup={onCatalogBarcodeLookup} repairDepositSupported={repairDepositSupported} moneyService={moneyService} onMoneyBusyChange={onMoneyBusyChange} onAuthoritativeRefresh={onAuthoritativeRefresh} onPrintRepair={onPrintRepair} />
+            <RepairWorkspace
+              assigneeLabel={assigneeLabel(queueAssigneeCurrent
+                ? workspaceRow.assignedStaffId
+                : workspace.repair.assignedStaffId)}
+              workspace={workspace} attachments={attachments} attachmentPolicy={attachmentPolicy} connectivity={connectivity} hasActiveShift={hasActiveShift} currentStaffId={currentStaffId} isMutating={isMutating} onExecuteCommand={onExecuteCommand} onStagePhoto={onStagePhoto} onOpenAttachment={onOpenAttachment} onCatalogSearch={onCatalogSearch} onCatalogBarcodeLookup={onCatalogBarcodeLookup} repairDepositSupported={repairDepositSupported} moneyService={moneyService} onMoneyBusyChange={onMoneyBusyChange} onAuthoritativeRefresh={onAuthoritativeRefresh} onPrintRepair={onPrintRepair} />
           ) : (
             <section className={`${cardClass} flex min-h-52 items-center justify-center p-8 text-center text-sm text-slate-600 dark:text-zinc-400`}>
               {t('repairs.list.select')}
             </section>
           )}
-          <RepairConflictInbox conflicts={conflicts} onResolve={onResolveConflict} canResolve={canResolveConflicts} />
+          {/* #154: an empty inbox took ~100 px from the workspace on a 1280×800 till. */}
+          {conflicts.length > 0 && <RepairConflictInbox conflicts={conflicts} onResolve={onResolveConflict} canResolve={canResolveConflicts} />}
         </div>
       </div>
     </main>

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../../../lib/i18n';
 import { TillHealthWindow } from '../TillHealthWindow';
 import { buildSyncRecoveryIssues } from '../sync-recovery-issues';
-import { buildTillHealthCards, tillHealthReportStatus } from '../till-health-model';
+import { buildTillHealthCards, tillHealthReportStatus, tillHealthState } from '../till-health-model';
 import { CORRECTION_ROW, OFFICIAL_REFUSAL, ORDER_ID, OTHER_ORDER, OTHER_ROW, CHECKED, correctionHealth, fixtures, refusedHealth, refusedRow, tillHealthFixture } from './till-health-fixtures';
 
 const actions = () => ({
@@ -19,6 +19,19 @@ afterEach(async () => {
 });
 
 describe('Till health window', () => {
+  it('does not report a healthy till when repair data pauses automatic backups', async () => {
+    await act(async () => { await i18n.changeLanguage('en'); });
+    const cards = buildTillHealthCards({ issues: [], attempts: [], problem: 'ready',
+      printerNeedsAttention: false, canSend: false, recoveryBackupsPaused: true });
+    const state = tillHealthState({ cards, availability: 'ready', online: true, supportUnavailable: false });
+    expect(state).not.toBe('ok');
+    render(<I18nextProvider i18n={i18n}>
+      <TillHealthWindow {...tillHealthFixture('ok')} {...actions()} state={state} cards={cards} support={null} />
+    </I18nextProvider>);
+    expect(screen.getByRole('heading', { name: 'Backups are paused' })).toBeVisible();
+    expect(screen.getByText(/Ask your manager to contact support/)).toBeVisible();
+  });
+
   it.each(fixtures.flatMap(state => ['el', 'en'].map(language => ({ state, language }))))('renders $state in $language without technical copy outside support', async ({ state, language }) => {
     await act(async () => { await i18n.changeLanguage(language); });
     const callbacks = actions();

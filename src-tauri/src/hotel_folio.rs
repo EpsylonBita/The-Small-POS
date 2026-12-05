@@ -186,6 +186,60 @@ mod tests {
        "fiscal_line_snapshot":[{"id":"room","grossAmount":100.0,"netAmount":87.0,"vatAmount":13.0,"grossUnitPrice":100.0,"quantity":1,"vatRate":13.0}]})
     }
     #[test]
+    fn generic_refresh_leaves_an_imported_settlement_alone() {
+        // Hotel simulation #54: the payment-mirror repair refreshed the settlement through the
+        // generic snapshot, whose `items` text differs from the import's; the fixed-lines guard
+        // refused it and every folio checkout stopped at PAYMENT_MIRROR_PENDING.
+        let conn = conn();
+        crate::db::set_setting(&conn, "terminal", "organization_id", "org").unwrap();
+        crate::db::set_setting(&conn, "terminal", "branch_id", "branch").unwrap();
+        let order = order();
+        let id = import_scoped(&conn, &order).unwrap();
+        let mut remote = order.clone();
+        remote["items"] = json!([{"total_price":100,"folio_line_kind":"revenue","quantity":1},{"total_price":50,"folio_line_kind":"transfer","quantity":1}]);
+        remote["status"] = json!("completed");
+        remote["payment_status"] = json!("pending");
+        assert_eq!(
+            crate::sync::sync_remote_order_snapshot_into_local(
+                &conn,
+                &id,
+                &remote,
+                "2026-11-28T13:10:00Z"
+            )
+            .unwrap(),
+            0,
+            "the import owns the settlement; the generic refresh must not touch it"
+        );
+        let items: String = conn
+            .query_row("SELECT items FROM orders WHERE id=?1", [&id], |r| r.get(0))
+            .unwrap();
+        assert!(
+            items.contains("\"total_price\":100.0"),
+            "the imported lines stay as imported: {items}"
+        );
+
+        // A later cancel from the server still arrives (status only, lines untouched).
+        remote["status"] = json!("cancelled");
+        assert_eq!(
+            crate::sync::sync_remote_order_snapshot_into_local(
+                &conn,
+                &id,
+                &remote,
+                "2026-11-28T13:20:00Z"
+            )
+            .unwrap(),
+            1
+        );
+        let (status, items_after): (String, String) = conn
+            .query_row("SELECT status, items FROM orders WHERE id=?1", [&id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(status, "cancelled");
+        assert_eq!(items_after, items);
+    }
+
+    #[test]
     fn hotel_import_preserves_identity_receipts_and_fixed_money() {
         let conn = conn();
         let order = order();

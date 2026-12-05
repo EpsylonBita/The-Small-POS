@@ -1,0 +1,14 @@
+{
+  "repairs": {
+    "money": {
+      "estimateDecisionPending": "In attesa della decisione del cliente sul preventivo v{{version}}.",
+      "openEstimateDecision": "Apri la decisione sul preventivo",
+      "estimateRequiredForDelivery": "Emetti un nuovo preventivo e registra l’accettazione del cliente prima della consegna.",
+      "settleAcceptedEstimate": "In Pagamenti, crea o aggiorna la registrazione per il preventivo accettato. Incassa l’eventuale saldo prima della consegna.",
+      "reissueAfterTransfer": "Emetti di nuovo il preventivo in questo negozio e registra la decisione del cliente.",
+      "quoteChangeRefused": "Controlla il preventivo. Se c’è già una registrazione nei Pagamenti, mantieni il totale e l’IVA indicati lì.",
+      "quoteAcceptanceRefused": "Controlla il preventivo. Se differisce dalla registrazione nei Pagamenti, rifiuta questa versione per mantenere il preventivo accettato in precedenza.",
+      "checkQuoteAndPayment": "Apri il preventivo e registra la decisione del cliente. In Pagamenti, verifica che la registrazione corrisponda al preventivo accettato."
+    }
+  }
+}

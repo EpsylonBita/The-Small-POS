@@ -1,0 +1,10 @@
+{
+  "modals": {
+    "zReport": {
+      "repairSettlements": "Repair settlements",
+      "repairCash": "Repair cash",
+      "cashRefunds": "Cash refunds",
+      "salesDiscounts": "Discounts"
+    }
+  }
+}

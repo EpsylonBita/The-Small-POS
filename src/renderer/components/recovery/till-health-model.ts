@@ -31,6 +31,8 @@ const issueFamilies = {
   catalog_availability_retry: 'catalog',
   customer_address_default_conflict: 'address',
   duplicate_customer_conflict: 'customerDuplicate',
+  // Salon #95: a booking made offline outside the staff schedule, waiting for the staff member on shift.
+  appointment_schedule_confirmation: 'appointmentSchedule',
   customer_phone_rejected: 'customerPhone',
   customer_directory_not_synced: 'customerDirectory',
   remote_handover_snapshot_frozen: 'shiftClosed',
@@ -59,6 +61,8 @@ const staffActions = {
   restoreLastKnownPrinterBrand: 'restorePrinter',
   openOrderPaymentFix: 'openPayment',
   openConnectionSettings: 'openConnection',
+  // Salon #95: the staff member on shift confirms the time and the same booking is sent.
+  confirmAppointmentScheduleAndResend: 'confirmAndSend',
 } as const;
 
 export type TillHealthStaffAction = keyof typeof staffActions;
@@ -127,6 +131,7 @@ export function buildTillHealthCards(input: {
   attempts: TillHealthAttempt[];
   problem: HealthProblemCode;
   printerNeedsAttention: boolean;
+  recoveryBackupsPaused?: boolean;
   canSend: boolean;
   sendResult?: { state: NonNullable<TillHealthCard['sendPhase']>; verifiedAt?: string };
   printCount?: number;
@@ -147,6 +152,9 @@ export function buildTillHealthCards(input: {
     if (!existing || (!existing.action && card.action)) byEvent.set(id, card);
   }
   const cards = [...byEvent.values()];
+  if (input.recoveryBackupsPaused) {
+    cards.push({ id: 'recoveryBackupsPaused', family: 'recoveryBackupsPaused', pending: false });
+  }
   for (const attempt of input.attempts) {
     if (!['working', 'pending', 'solved'].includes(attempt.state) ||
         cards.some(card => card.issue?.id === attempt.issue.id)) continue;

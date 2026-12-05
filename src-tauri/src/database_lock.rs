@@ -441,7 +441,7 @@ pub(crate) fn log_watchdog_event(event: WatchdogEvent) {
 
 /// Start the watchdog of the main connection once per process. It checks
 /// every second with `try_lock` and never waits for, or keeps, the lock.
-pub(crate) fn start_watchdog(app: tauri::AppHandle) {
+pub(crate) fn start_watchdog() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
@@ -453,7 +453,8 @@ pub(crate) fn start_watchdog(app: tauri::AppHandle) {
             let mut episode = WatchdogEpisode::default();
             loop {
                 std::thread::sleep(WATCHDOG_INTERVAL);
-                let Some(db) = app.try_state::<crate::db::DbState>() else {
+                let Some(db) = crate::main_thread::shared().try_state::<crate::db::DbState>()
+                else {
                     continue;
                 };
                 let observation = observe(&db.conn, &TRACKER);

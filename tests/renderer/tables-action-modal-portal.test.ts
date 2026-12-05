@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import i18next from 'i18next';
 
-import { formatTableDisplayNumber } from '../../src/renderer/utils/table-display.ts';
+import { compareTablesByNumber, formatTableDisplayNumber } from '../../src/renderer/utils/table-display.ts';
 
 const modalSource = readFileSync(
   path.join(process.cwd(), 'src', 'renderer', 'components', 'tables', 'TableActionModal.tsx'),
@@ -85,7 +85,7 @@ test('TableActionModal header uses the shared table display helper, not the raw 
   assert.doesNotMatch(modalSource, /#\{table\.tableNumber\}/);
 
   // The embedded dashboard table card uses the same shared helper (no local duplicate).
-  assert.match(dashboardSource, /import \{ formatTableDisplayNumber \} from ['"]\.\.\/utils\/table-display['"];/);
+  assert.match(dashboardSource, /import \{[^}]*\bformatTableDisplayNumber\b[^}]*\} from ['"]\.\.\/utils\/table-display['"];/);
   assert.match(dashboardSource, /formatTableDisplayNumber\(table\.tableNumber\)/);
   assert.doesNotMatch(dashboardSource, /const formatTableCardNumber =/);
 });
@@ -97,6 +97,19 @@ test('formatTableDisplayNumber matches the dashboard card convention', () => {
   assert.equal(formatTableDisplayNumber('05'), '#T05');
   assert.equal(formatTableDisplayNumber(''), '#T');
   assert.equal(formatTableDisplayNumber(null), '#T');
+});
+
+test('dashboard floors sort table numbers and letter suffixes naturally', () => {
+  assert.match(dashboardSource, /tablesOnFloor\.sort\(compareTablesByNumber\)/);
+  // Issue 30 (28/11): the check's destination pickers (move, transfer, batch transfer, merge) follow the floor order.
+  const checkSource = readFileSync(path.join(process.cwd(), 'src/renderer/components/tables/TableCheckManagerModal.tsx'), 'utf8');
+  for (const list of ['availableTables', 'itemTransferTables', 'mergeTables']) {
+    const block = checkSource.slice(checkSource.indexOf(`const ${list} = useMemo`), checkSource.indexOf(`const ${list} = useMemo`) + 700);
+    assert.match(block, /\.sort\(compareTablesByNumber\)/, `${list} must be sorted like the floor`);
+  }
+  const tables = [1, 10, 2, 3, '02', 'A10', 'A2', 'A2B', 'A2A'].map(tableNumber => ({ tableNumber }));
+  assert.deepEqual(tables.sort(compareTablesByNumber).map(table => table.tableNumber),
+    [1, '02', 2, 3, 10, 'A2', 'A2A', 'A2B', 'A10']);
 });
 
 test('TableActionModal renders capacity guests through i18next plurals', async () => {

@@ -1,0 +1,10 @@
+{
+  "tillHealth": {
+    "families": {
+      "recoveryBackupsPaused": {
+        "title": "Kopjet rezervë janë pezulluar",
+        "detail": "Kjo arkë ka të dhëna për riparime që kopjet automatike nuk i ruajnë në mënyrë të sigurt. Kërkoji përgjegjësit të kontaktojë ndihmën teknike për të bërë një kopje rezervë të arkës."
+      }
+    }
+  }
+}

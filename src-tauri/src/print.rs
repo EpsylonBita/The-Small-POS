@@ -85,10 +85,7 @@ pub trait PrintQueueInvalidator: Send + Sync {
 
 impl PrintQueueInvalidator for tauri::AppHandle {
     fn invalidate_print_queue(&self) {
-        use tauri::Emitter;
-        if let Err(error) = self.emit(PRINT_QUEUE_CHANGED_EVENT, ()) {
-            warn!(error = %error, "Failed to emit print queue invalidation");
-        }
+        PrintQueueEvent.invalidate_print_queue();
     }
 }
 
@@ -492,6 +489,7 @@ fn is_receipt_like_entity_type(entity_type: &str) -> bool {
             | "kitchen_ticket"
             | "repair_intake"
             | "repair_label"
+            | "sale_invoice"
             | "shift_checkout"
             | "z_report"
             | "order_completed_receipt"
@@ -669,6 +667,7 @@ pub fn enqueue_print_job_with_payload(
     invalidator: &dyn PrintQueueInvalidator,
 ) -> Result<Value, String> {
     if entity_type != "folio_statement"
+        && entity_type != "sale_invoice"
         && entity_type != "order_receipt"
         && entity_type != "kitchen_ticket"
         && entity_type != "repair_intake"
@@ -682,7 +681,7 @@ pub fn enqueue_print_job_with_payload(
         && entity_type != "order_canceled_receipt"
     {
         return Err(format!(
-            "Invalid entity_type: {entity_type}. Must be order_receipt, kitchen_ticket, repair_intake, repair_label, shift_checkout, z_report, delivery_slip, test_print, split_receipt, order_completed_receipt, or order_canceled_receipt"
+            "Invalid entity_type: {entity_type}. Must be order_receipt, kitchen_ticket, repair_intake, repair_label, sale_invoice, shift_checkout, z_report, delivery_slip, test_print, split_receipt, order_completed_receipt, or order_canceled_receipt"
         ));
     }
 
@@ -4371,13 +4370,13 @@ pub fn resolve_layout_config(
     let currency_symbol = crate::fiscal::payload_builder::resolve_store_currency_code(&conn)
         .map(|currency| receipt_renderer::printed_currency_suffix(&currency))
         .unwrap_or_default();
-    let vat_number =
-        if crate::fiscal::greece_vat::branch_vat_settings(&conn).vat_registered == Some(false) {
-            None
-        } else {
-            setting_text(&conn, "organization", "vat_number")
-                .or_else(|| setting_text(&conn, "restaurant", "vat_number"))
-        };
+    let vat_settings = crate::fiscal::greece_vat::branch_vat_settings(&conn);
+    let vat_number = if vat_settings.vat_registered == Some(false) {
+        None
+    } else {
+        setting_text(&conn, "organization", "vat_number")
+            .or_else(|| setting_text(&conn, "restaurant", "vat_number"))
+    };
     let tax_office = setting_text(&conn, "organization", "tax_office");
     let footer_text = setting_text(&conn, "receipt", "footer_text")
         .or_else(|| setting_text(&conn, "restaurant", "receipt_footer"))
@@ -4697,6 +4696,7 @@ pub fn resolve_layout_config(
         store_address,
         store_phone,
         vat_number,
+        vat_country: Some(vat_settings.normalized().country.as_str().to_string()),
         tax_office,
         footer_text,
         show_qr_code,
@@ -8897,6 +8897,19 @@ fn build_document_and_gift_binding_for_job(
                 receipt_renderer::normalize_repair_intake_doc(&doc)?,
             ))
         }
+        "sale_invoice" => {
+            // The invoice the server issued, laid out by shared/pos/sale-invoice.ts and frozen
+            // with the job: a reprint prints the same document, offline too.
+            let payload = payload.ok_or("sale_invoice requires a frozen invoice payload")?;
+            let doc: receipt_renderer::SaleInvoiceDoc = serde_json::from_value(payload)
+                .map_err(|error| format!("Invalid sale_invoice payload: {error}"))?;
+            if doc.invoice_id != entity_id {
+                return Err("sale_invoice entity id does not match payload".into());
+            }
+            Ok(ReceiptDocument::SaleInvoice(
+                receipt_renderer::normalize_sale_invoice_doc(&doc)?,
+            ))
+        }
         "repair_label" => {
             let payload = payload.ok_or("repair_label requires a frozen safe payload")?;
             let doc: RepairLabelDoc = serde_json::from_value(payload)
@@ -9069,6 +9082,16 @@ fn sanitize_path_segment(label: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Hotel simulation #53 (28/11/2026): a kiosk order's local id is the server's
+/// `client_order_id`, «kiosk:<uuid>». The colon failed the file-name allowlist, so a
+/// kiosk order never printed its kitchen ticket or receipt. A colon is the only extra
+/// character accepted, and it becomes «_» in the file name (Windows forbids it there).
+fn file_safe_entity_id(entity_id: &str) -> Result<String, String> {
+    let file_safe = entity_id.replace(':', "_");
+    sanitize_path_segment("entity_id", &file_safe)?;
+    Ok(file_safe)
+}
+
 fn write_print_html_file(
     data_dir: &Path,
     entity_type: &str,
@@ -9076,7 +9099,7 @@ fn write_print_html_file(
     html: &str,
 ) -> Result<String, String> {
     sanitize_path_segment("entity_type", entity_type)?;
-    sanitize_path_segment("entity_id", entity_id)?;
+    let entity_id = file_safe_entity_id(entity_id)?;
     let receipts_dir = data_dir.join(RECEIPTS_DIR);
     fs::create_dir_all(&receipts_dir).map_err(|e| format!("create receipts dir: {e}"))?;
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S");
@@ -9102,7 +9125,7 @@ impl ProvisionalPrintArtifact {
         html: &str,
     ) -> Result<Self, String> {
         sanitize_path_segment("entity_type", entity_type)?;
-        sanitize_path_segment("entity_id", entity_id)?;
+        let entity_id = file_safe_entity_id(entity_id)?;
         let receipts_dir = data_dir.join(RECEIPTS_DIR);
         fs::create_dir_all(data_dir).map_err(|e| format!("create print data dir: {e}"))?;
         let created_receipts_dir = match fs::create_dir(&receipts_dir) {
@@ -10300,7 +10323,7 @@ fn prepare_frozen_attempt_with_hooks(
             #[cfg(test)]
             gift_close_capture_hook::run(db);
             sanitize_path_segment("entity_type", entity_type)?;
-            sanitize_path_segment("entity_id", entity_id)?;
+            file_safe_entity_id(entity_id)?;
             let profile_association_guard = profile_association_coordination()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -11321,14 +11344,12 @@ const PRINT_WORKER_FAILURE_ALERT_THRESHOLD: u32 = 10;
 /// Payment and kitchen IPC commands should return once the job is durably
 /// queued. The spawned processor still attempts immediate dispatch, but a
 /// stuck printer driver cannot freeze the checkout action.
-pub fn spawn_pending_job_processing(app: tauri::AppHandle, data_dir: PathBuf, context: String) {
+pub fn spawn_pending_job_processing(data_dir: PathBuf, context: String) {
     tauri::async_runtime::spawn(async move {
-        let app_for_blocking = app.clone();
         let data_dir_for_blocking = data_dir.clone();
         let context_for_log = context.clone();
         let join_result = tokio::task::spawn_blocking(move || {
-            use tauri::Manager;
-            let db_state = app_for_blocking.state::<db::DbState>();
+            let db_state = crate::main_thread::state::<db::DbState>();
             process_pending_jobs_outcome(db_state.inner(), &data_dir_for_blocking)
         })
         .await;
@@ -11343,7 +11364,7 @@ pub fn spawn_pending_job_processing(app: tauri::AppHandle, data_dir: PathBuf, co
                     );
                 }
                 if outcome.changed {
-                    notify_print_queue_changed(&app);
+                    notify_print_queue_changed(&PrintQueueEvent);
                 }
             }
             Ok(Err(error)) => {
@@ -11463,13 +11484,22 @@ async fn run_print_history_purge_loop<P>(
     }
 }
 
+struct PrintQueueEvent;
+
+impl PrintQueueInvalidator for PrintQueueEvent {
+    fn invalidate_print_queue(&self) {
+        if let Err(error) = crate::main_thread::emit(PRINT_QUEUE_CHANGED_EVENT, ()) {
+            warn!(error = %error, "Failed to emit print queue invalidation");
+        }
+    }
+}
+
 fn start_print_history_purge_worker(
     db: Arc<DbState>,
-    app_handle: tauri::AppHandle,
     data_dir: PathBuf,
     cancel: tokio_util::sync::CancellationToken,
 ) {
-    let invalidator: Arc<dyn PrintQueueInvalidator> = Arc::new(app_handle);
+    let invalidator: Arc<dyn PrintQueueInvalidator> = Arc::new(PrintQueueEvent);
     tauri::async_runtime::spawn(run_print_history_purge_loop(
         db,
         data_dir,
@@ -11491,19 +11521,11 @@ fn start_print_history_purge_worker(
 /// the threshold, and resets the counter on any successful tick.
 pub fn start_print_worker(
     db: Arc<DbState>,
-    app_handle: tauri::AppHandle,
     data_dir: PathBuf,
     interval_secs: u64,
     cancel: tokio_util::sync::CancellationToken,
 ) {
-    use tauri::Emitter;
-
-    start_print_history_purge_worker(
-        Arc::clone(&db),
-        app_handle.clone(),
-        data_dir.clone(),
-        cancel.clone(),
-    );
+    start_print_history_purge_worker(Arc::clone(&db), data_dir.clone(), cancel.clone());
 
     tauri::async_runtime::spawn(async move {
         let interval = tokio::time::Duration::from_secs(interval_secs);
@@ -11544,7 +11566,7 @@ pub fn start_print_worker(
                         consecutive_failures = 0;
                     }
                     if outcome.changed {
-                        notify_print_queue_changed(&app_handle);
+                        notify_print_queue_changed(&PrintQueueEvent);
                     }
                 }
                 Ok(Err(e)) => {
@@ -11570,7 +11592,7 @@ pub fn start_print_worker(
                     consecutive_failures = consecutive_failures,
                     "Print worker has failed {} consecutive times", consecutive_failures
                 );
-                let _ = app_handle.emit(
+                let _ = crate::main_thread::emit(
                     "print-worker-alert",
                     serde_json::json!({
                         "type": "consecutive_failures",
@@ -11718,6 +11740,13 @@ mod tests {
     fn sanitize_path_segment_blocks_traversal_and_control_chars() {
         // Accept: machine-generated ids.
         assert!(sanitize_path_segment("entity_id", "abc-123").is_ok());
+        // Hotel simulation #53: a kiosk order prints, and its file name has no colon.
+        assert_eq!(
+            file_safe_entity_id("kiosk:d297d25b-1de4-4522-80aa-9b5cb646ac59").unwrap(),
+            "kiosk_d297d25b-1de4-4522-80aa-9b5cb646ac59"
+        );
+        assert!(file_safe_entity_id("kiosk:../x").is_err());
+        assert!(file_safe_entity_id("a/b").is_err());
         assert!(sanitize_path_segment("entity_id", "550e8400-e29b-41d4-a716-446655440000").is_ok());
         assert!(sanitize_path_segment("entity_type", "receipt").is_ok());
         assert!(sanitize_path_segment("entity_type", "z_report").is_ok());
@@ -12282,6 +12311,32 @@ mod tests {
             conn: Mutex::new(conn),
             db_path: PathBuf::from(":memory:"),
         }
+    }
+
+    #[test]
+    fn sale_invoice_jobs_print_only_their_own_frozen_invoice() {
+        let db = test_db();
+        let invoice_id = "6f1d2c3b-0000-4000-8000-00000000a001";
+        let frozen = serde_json::json!({
+            "invoiceId": invoice_id,
+            "invoiceNumber": "2026-00001",
+            "rows": [
+                {"kind": "center", "text": "Le Test Sàrl", "bold": true},
+                {"kind": "title", "text": "FACTURE"},
+                {"kind": "pair", "label": "Facture no", "value": "2026-00001", "bold": true},
+                {"kind": "rule"}
+            ]
+        })
+        .to_string();
+        assert!(matches!(
+            build_document_for_job(&db, "sale_invoice", invoice_id, Some(&frozen)).unwrap(),
+            ReceiptDocument::SaleInvoice(_)
+        ));
+        assert!(
+            build_document_for_job(&db, "sale_invoice", "another-invoice", Some(&frozen)).is_err()
+        );
+        assert!(build_document_for_job(&db, "sale_invoice", invoice_id, None).is_err());
+        assert!(is_receipt_like_entity_type("sale_invoice"));
     }
 
     #[test]

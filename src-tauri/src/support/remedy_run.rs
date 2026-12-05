@@ -7,7 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 #[derive(Clone)]
 struct Pending {
     command: Command,
@@ -104,7 +104,7 @@ pub fn begin(app: &tauri::AppHandle, c: &Command) -> Result<(), String> {
             correction_key,
         },
     );
-    if c.kind == "till_request_physical_check" {
+    let presentation = if c.kind == "till_request_physical_check" {
         let check = c.payload["check_id"].as_str().ok_or("INVALID_INPUT")?;
         let catalogue = &super::contracts::shared().other["physical_checks"];
         let label = catalogue[check].as_str().unwrap_or(check);
@@ -118,12 +118,21 @@ pub fn begin(app: &tauri::AppHandle, c: &Command) -> Result<(), String> {
             false,
             Some(check),
             true,
-        )?;
+        )
     } else {
-        app.emit("till_list_remedies", json!({"request_id":c.command_id}))
-            .map_err(|_| "INTERNAL_ERROR")?;
+        crate::main_thread::emit_confirmed("till_list_remedies", json!({"request_id":c.command_id}))
+            .map_err(|error| {
+                tracing::warn!(%error, "Could not emit support remedy list request");
+                "INTERNAL_ERROR".to_owned()
+            })
+    };
+    if presentation.is_err() {
+        pending()
+            .lock()
+            .map_err(|_| "INTERNAL_ERROR")?
+            .remove(&c.command_id);
     }
-    Ok(())
+    presentation
 }
 
 /// Invoked by recovery_execute_action, after the app's PIN dialog has had a
@@ -383,11 +392,9 @@ pub fn tick(
     Ok(())
 }
 #[tauri::command]
-pub async fn till_list_remedies(
-    arg0: Option<Value>,
-    app: tauri::AppHandle,
-) -> Result<Value, String> {
+pub async fn till_list_remedies(arg0: Option<Value>) -> Result<Value, String> {
     crate::database_lock::run_blocking_command("till_list_remedies",move || {
+        let app = crate::main_thread::shared();
         let input=arg0.ok_or("INVALID_INPUT")?;
         let id=input["request_id"].as_str().ok_or("INVALID_INPUT")?;
         let p=pending().lock().map_err(|_|"INTERNAL_ERROR")?.get(id).cloned().ok_or("PAYLOAD_MISMATCH")?;
@@ -463,7 +470,18 @@ pub async fn till_list_remedies(
             if let Some(target)=p.correction_key.as_deref().or_else(||c.payload["target_key"].as_str()){
                 event["target_key"]=json!(target);
             }
-            app.emit("support://run-remedy",event).map_err(|_|"INTERNAL_ERROR")?;
+            drop(core);
+            if let Err(error) = crate::main_thread::emit_confirmed("support://run-remedy", event) {
+                tracing::warn!(%error, "Could not emit support remedy request");
+                pending().lock().map_err(|_| "INTERNAL_ERROR")?.remove(id);
+                if r.mutates_data && !unattended {
+                    onsite::clear_if_current(id, &c.session_id)?;
+                }
+                let mut core = rt.core.lock().map_err(|_| "INTERNAL_ERROR")?;
+                let now = core.now();
+                core.executor.fail(c, "INTERNAL_ERROR", now)?;
+                return Err("INTERNAL_ERROR".into());
+            }
         }
         Ok(json!({"accepted":true}))
     }).await

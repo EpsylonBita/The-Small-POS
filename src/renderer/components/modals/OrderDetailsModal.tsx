@@ -44,6 +44,9 @@ import { hasIncompleteWoltOrderDetails, woltOrderReference } from '../../../../.
 import { OrderSyncNotice } from '../recovery/OrderSyncNotice';
 import { TillHealthOrderEntry } from '../recovery/TillHealthOrderEntry';
 import { listenSupportEvent } from '../../services/support/SupportRemedyRunner';
+import { SaleInvoiceModal } from './SaleInvoiceModal';
+import { saleInvoiceAvailableHere } from '../../services/SaleInvoiceService';
+import { useOptionalShift } from '../../contexts/shift-context';
 
 interface OrderDetailsModalProps {
   isOpen: boolean;
@@ -342,6 +345,19 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [showCustomerCard, setShowCustomerCard] = useState(false);
   const [customerProfile, setCustomerProfile] = useState<any>(null);
   const [customerProfileLoading, setCustomerProfileLoading] = useState(false);
+  // Invoice with the customer's details (founder 03/12/2026): only where the store's
+  // country allows it from the till (Switzerland), read from this till's own settings.
+  const [saleInvoiceAllowed, setSaleInvoiceAllowed] = useState(false);
+  const [showSaleInvoice, setShowSaleInvoice] = useState(false);
+  // The invoice only needs the staff member on shift when there is one: outside a ShiftProvider the modal still
+  // opens (the parity tests render it alone) and the invoice is issued without a staff id.
+  const shiftContext = useOptionalShift();
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    void saleInvoiceAvailableHere().then((allowed) => { if (!cancelled) setSaleInvoiceAllowed(allowed); });
+    return () => { cancelled = true; };
+  }, [isOpen]);
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
   useOrderNoticeEditing([isOpen && editingAddressId ? orderId ?? order?.id : null]);
   const [catalogLookups, setCatalogLookups] = useState<OrderCatalogLookups>(() => createEmptyOrderCatalogLookups());
@@ -689,6 +705,8 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       case 'delivery': return t('orderDashboard.delivery', { defaultValue: 'Delivery' });
       case 'pickup': return t('orderDashboard.pickup', { defaultValue: 'Pickup' });
       case 'dine-in': return t('orderDashboard.dineIn', { defaultValue: 'Dine In' });
+      // «Υπηρεσίες»: a sale of services, never the raw slug.
+      case 'service': return t('orders.type.service', { defaultValue: 'Services' });
       default: return type;
     }
   };
@@ -1384,7 +1402,15 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   }, [canSplitPayment, isOpen, openPaymentOnMount, orderId, paymentStatus, paymentOpenRequest]);
 
   // Compute footer grid columns based on visible buttons
+  // A paid, not cancelled sale of a store allowed to invoice from the till.
+  const canIssueSaleInvoice = saleInvoiceAllowed && !isCancelledOrder && !fullyReturnedTable &&
+    (paymentStatus === 'paid' || paymentStatus === 'completed');
+  const saleInvoiceOrderRef = {
+    orderId: readOrderDetailsString(displayOrder.supabase_id, displayOrder.supabaseId) || null,
+    clientOrderId: readOrderDetailsString(displayOrder.client_order_id, displayOrder.clientOrderId, displayOrder.id, orderId) || null,
+  };
   const footerButtonCount =
+    (canIssueSaleInvoice ? 1 : 0) +
     (onPrintReceipt ? 1 : 0) +
     (canSplitPayment ? 1 : 0) +
     (showRefundEntry ? 1 : 0) +
@@ -1504,6 +1530,17 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           >
             <Printer className="h-4 w-4" />
             {t('modals.orderDetails.printReceipt') || 'Print Receipt'}
+          </button>
+        )}
+        {canIssueSaleInvoice && (
+          <button
+            type="button"
+            data-testid="order-details-sale-invoice"
+            onClick={() => setShowSaleInvoice(true)}
+            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-zinc-200/70 bg-white/90 px-4 text-sm font-semibold text-zinc-900 transition active:bg-white dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:active:bg-white/8"
+          >
+            <FileText className="h-4 w-4" />
+            {t('saleInvoice.action', { defaultValue: 'Invoice' })}
           </button>
         )}
         {canSplitPayment && (
@@ -2364,6 +2401,21 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
         )}
       </div>
     </LiquidGlassModal>
+
+    {showSaleInvoice && canIssueSaleInvoice ? (
+      <SaleInvoiceModal
+        isOpen
+        onClose={() => setShowSaleInvoice(false)}
+        orderRef={saleInvoiceOrderRef}
+        staffId={shiftContext?.activeShift?.staff_id || null}
+        initialCustomer={{
+          name: normalizeText(rawCustomerName) || null,
+          address: readOrderDetailsString(displayOrder.delivery_address, displayOrder.deliveryAddress) || null,
+          postalCode: readOrderDetailsString(displayOrder.delivery_postal_code, displayOrder.deliveryPostalCode) || null,
+          city: readOrderDetailsString(displayOrder.delivery_city, displayOrder.deliveryCity) || null,
+        }}
+      />
+    ) : null}
 
     {editingAddressId && customerProfile ? (
       <AddCustomerModal

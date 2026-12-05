@@ -94,3 +94,23 @@ describe('resolveDirectNewWorkCard — one kind of work needs no picker', () => 
     ).toBeUndefined()
   })
 })
+
+// Retail simulation #120 (founder, 02/12/2026): product sales start from the (+) like delivery and rooms.
+describe('the product sale card', () => {
+  it('a café with the product catalogue gets «Πώληση προϊόντων» next to its pickup', () => {
+    expect(ids(cards({ modules: ['orders', 'delivery'], hasProductCatalogModule: true }))).toEqual(['delivery', 'pickup', 'retail'])
+  })
+
+  it('a shop gets no second card: its pickup already sells from the catalogue', () => {
+    expect(ids(cards({ modules: ['orders'], hasProductCatalogModule: true, isProductBusiness: true }))).toEqual(['pickup'])
+  })
+
+  it('without the module there is no card', () => {
+    expect(ids(cards({ modules: ['orders'], hasProductCatalogModule: false }))).toEqual(['pickup'])
+  })
+
+  it('it needs an open cash shift, like every sale', () => {
+    const [retail] = cards({ modules: [], hasProductCatalogModule: true, isShiftActive: false })
+    expect(retail).toMatchObject({ id: 'retail', enabled: false, disabledReasonKey: 'orders.startShiftFirst' })
+  })
+})

@@ -1,5 +1,7 @@
 /** Fixed native refusal classes; never show SQL/I/O detail to the cashier. */
 export function editRefusalMessageKey(code: string): string {
+  if (/\bTABLE_SERVICE_APPEND_ONLY_REQUIRED\b/.test(code)) return 'editTableAskWaiter';
+  if (/\bPOS_TABLE_EDIT_SEPARATE_ADDITIONS\b|Append (?:cannot change a recorded line|must retain every original line)/.test(code)) return 'editTableSeparateAdditions';
   if (/EDIT_DISCARD_MONEY_DECLARED/.test(code)) return 'editDiscardMoneyGuidance';
   if (/EDIT_DISCARD_PROVIDER_CHECK_REQUIRED/.test(code)) return 'editDiscardProviderCheck';
   if (/EDIT_LOCAL_STORAGE_(?:BUSY|LOCKED)/.test(code)) return 'editStorageBusy';

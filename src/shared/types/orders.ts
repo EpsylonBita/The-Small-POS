@@ -2,7 +2,8 @@
 // Shared between main and renderer processes
 
 export type OrderStatus = 'pending' | 'confirmed' | 'preparing' | 'ready' | 'out_for_delivery' | 'delivered' | 'completed' | 'cancelled';
-export type OrderType = 'dine-in' | 'pickup' | 'delivery' | 'room_service';
+/** `service`: a sale of services at the till («Υπηρεσίες», founder 29/11/2026); behaves as a pickup. */
+export type OrderType = 'dine-in' | 'pickup' | 'delivery' | 'room_service' | 'service';
 export type PaymentStatus =
   | 'pending'
   | 'processing'

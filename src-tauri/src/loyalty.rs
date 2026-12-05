@@ -40,7 +40,7 @@ const CARD_DEBOUNCE: Duration = Duration::from_secs(3);
 ///
 /// Currently implements keyboard-wedge mode detection guidance and
 /// prepares the infrastructure for future HID-level access.
-pub fn start(app: tauri::AppHandle) -> Result<Value, String> {
+pub fn start() -> Result<Value, String> {
     if READER_RUNNING.load(Ordering::SeqCst) {
         return Err("Loyalty reader already running".to_string());
     }
@@ -59,7 +59,6 @@ pub fn start(app: tauri::AppHandle) -> Result<Value, String> {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
 
-        let _ = app; // keep app handle alive for event emission
         info!("Loyalty card reader stopped");
     });
 
@@ -89,7 +88,7 @@ pub fn stop() -> Result<Value, String> {
 ///
 /// Debounces same-card taps within 3 seconds. Emits `loyalty_card_scanned`
 /// Tauri event for the rest of the app to consume.
-pub fn process_card_scan(uid: &str, app: &tauri::AppHandle) -> Result<Value, String> {
+pub fn process_card_scan(uid: &str) -> Result<Value, String> {
     if uid.is_empty() {
         return Err("Empty card UID".to_string());
     }
@@ -110,8 +109,7 @@ pub fn process_card_scan(uid: &str, app: &tauri::AppHandle) -> Result<Value, Str
 
     info!(uid = uid, "Loyalty card scanned");
 
-    use tauri::Emitter;
-    let _ = app.emit(
+    let _ = crate::main_thread::emit(
         "loyalty_card_scanned",
         serde_json::json!({
             "uid": uid,

@@ -157,7 +157,7 @@ where
 }
 
 pub struct NativeSender {
-    pub app: tauri::AppHandle,
+    pub app: &'static tauri::AppHandle,
 }
 impl Sender for NativeSender {
     fn send<'a>(

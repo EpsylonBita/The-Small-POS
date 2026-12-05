@@ -5,7 +5,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 pub struct Request {
     pub id: String,
@@ -131,8 +131,21 @@ pub fn global() -> &'static Mutex<Onsite> {
     static STATE: OnceLock<Mutex<Onsite>> = OnceLock::new();
     STATE.get_or_init(Mutex::default)
 }
+
+pub(super) fn clear_if_current(id: &str, session: &str) -> Result<(), String> {
+    let mut onsite = global().lock().map_err(|_| "INTERNAL_ERROR")?;
+    if onsite
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.id == id && pending.session == session)
+    {
+        onsite.clear();
+    }
+    Ok(())
+}
+
 pub fn request(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     id: &str,
     session: &str,
     title: &str,
@@ -153,22 +166,24 @@ pub fn request(
         Instant::now(),
     )?;
     if emit {
-        app.emit("support://onsite-request", payload)
-            .map_err(|_| "INTERNAL_ERROR")?;
+        if let Err(error) = crate::main_thread::emit_confirmed("support://onsite-request", payload)
+        {
+            tracing::warn!(%error, "Could not emit onsite support request");
+            clear_if_current(id, session)?;
+            return Err("INTERNAL_ERROR".into());
+        }
     }
     Ok(())
 }
 #[tauri::command]
-pub async fn support_onsite_decision(
-    arg0: Option<Value>,
-    app: tauri::AppHandle,
-) -> Result<Value, String> {
+pub async fn support_onsite_decision(arg0: Option<Value>) -> Result<Value, String> {
     crate::database_lock::run_blocking_command("support_onsite_decision", move || {
+        let app = crate::main_thread::shared();
         let input = arg0.ok_or("INVALID_INPUT")?;
         let session = input["session_id"].as_str().ok_or("INVALID_INPUT")?;
         let id = input["request_id"].as_str().ok_or("INVALID_INPUT")?;
         let decision = input["decision"].as_str().ok_or("INVALID_INPUT")?;
-        let rt = super::session::runtime(&app)?;
+        let rt = super::session::runtime(app)?;
         let core = rt.core.lock().map_err(|_| "INTERNAL_ERROR")?;
         if core
             .session
@@ -183,7 +198,7 @@ pub async fn support_onsite_decision(
             let admission=&core.session.as_ref().ok_or("SESSION_ENDED")?.admission;
             super::delivery::recheck(&command,admission,&core.clock,Instant::now()).map_err(str::to_string)?;
             if command.kind == "till_apply_device_settings" {
-                super::device_apply::authorize_device_setting(&app)?;
+                super::device_apply::authorize_device_setting(app)?;
             }
         }
         let permitted = crate::auth::has_permission(

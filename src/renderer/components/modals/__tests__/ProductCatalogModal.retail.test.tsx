@@ -80,9 +80,17 @@ describe('retail modal checkout wiring', () => {
     const order = await finish();
     expect(order.items[0]).toMatchObject({ retail_product_id: 'p1', price: 10 });
     expect(order.items[1]).toMatchObject({ line_role: 'deposit', is_manual: true, price: 2 });
+    expect(order.subtotal).toBe(12);
     expect(order.discountAmount).toBe(5);
     expect(order.total).toBe(7);
   });
+  it('hands checkout 14.90 gross, 1.49 off, and 13.41 to collect', async () => {
+    mocks.products = [{ ...product, soldByMeasure: false, price: 14.90 }]; show();
+    fireEvent.click(await screen.findByText('Rice'));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '10' } });
+    expect(await finish()).toMatchObject({ subtotal: 14.90, discountAmount: 1.49, total: 13.41 });
+  });
+
   it('reads a fresh stable weight into the measured quantity; unstable readings leave it unchanged', async () => {
     show(); fireEvent.click(await screen.findByText('Rice'));
     const read = screen.getByRole('button', { name: 'productCatalog.retailReadiness.readScale' });

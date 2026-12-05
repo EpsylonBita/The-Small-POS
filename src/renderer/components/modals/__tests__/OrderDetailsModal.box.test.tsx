@@ -89,6 +89,7 @@ vi.mock('../../../contexts/i18n-context', () => ({
 
 vi.mock('../../../contexts/shift-context', () => ({
   useShift: () => ({ staff: null, activeShift: null }),
+  useOptionalShift: () => ({ staff: null, activeShift: null }),
 }));
 
 vi.mock('../../../services/MenuService', () => ({

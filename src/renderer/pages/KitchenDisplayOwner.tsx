@@ -57,7 +57,7 @@ export interface KitchenOrder {
   /** Every identity of the local order (local id, cloud id, client ids): stage marks match any of them. */
   identityKeys: string[];
   order_number: string;
-  order_type: 'dine-in' | 'pickup' | 'takeaway' | 'delivery' | 'drive-through' | 'dine_in' | 'room_service';
+  order_type: 'dine-in' | 'pickup' | 'takeaway' | 'delivery' | 'drive-through' | 'dine_in' | 'room_service' | 'service';
   status: KitchenStatus;
   items: KitchenOrderItem[];
   created_at: string;

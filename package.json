@@ -1,7 +1,7 @@
 {
   "name": "the-small-pos-tauri",
   "private": true,
-  "version": "1.4.161",
+  "version": "1.4.162",
   "description": "The Small POS - Tauri v2 desktop application",
   "type": "module",
   "scripts": {
@@ -42,7 +42,7 @@
     "@tauri-apps/plugin-process": "^2.0.0",
     "@tauri-apps/plugin-shell": "^2.0.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "framer-motion": "^14.1.0",
     "gsap": "^3.15.1",
     "i18next": "^26.4.4",
@@ -55,7 +55,7 @@
     "react-dom": "^19.2.8",
     "react-hot-toast": "^2.4.1",
     "react-i18next": "^17.0.16",
-    "react-router-dom": "^6.30.4",
+    "react-router-dom": "^7.18.7",
     "react-virtualized-auto-sizer": "^1.0.26",
     "react-window": "2.2.3",
     "recharts": "^3.10.1",
@@ -82,13 +82,13 @@
     "postcss": "^8.5.22",
     "tailwindcss": "^4.3.3",
     "typescript": "5.8.3",
-    "vite": "^6.4.3",
+    "vite": "^6.4.6",
     "vitest": "4.1.10"
   },
   "overrides": {
     "@xmldom/xmldom": "0.8.15",
     "lodash": "4.18.1",
-    "ws": "8.21.0",
+    "ws": "8.23.0",
     "nanoid": "3.3.18"
   }
 }

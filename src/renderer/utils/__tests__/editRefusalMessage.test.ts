@@ -9,6 +9,16 @@ import sq from '../../../locales/sq.json';
 
 describe('edit refusal guidance', () => {
   it.each([
+    ['POS_TABLE_EDIT_SEPARATE_ADDITIONS', 'editTableSeparateAdditions'],
+    ['POS_ORDER_EDIT_CONFLICT: Append cannot change a recorded line', 'editTableSeparateAdditions'],
+    ['TABLE_SERVICE_APPEND_ONLY_REQUIRED', 'editTableAskWaiter'],
+  ] as const)('gives the table edit reason for %s in every locale', (code, key) => {
+    expect(editRefusalMessageKey(code)).toBe(key);
+    for (const locale of [en, el, de, fr, itLocale, sq]) {
+      expect(locale.modals.menu[key]).toEqual(expect.any(String));
+    }
+  });
+  it.each([
     ['EDIT_DISCARD_MONEY_DECLARED', 'editDiscardMoneyGuidance'],
     ['EDIT_DISCARD_PROVIDER_CHECK_REQUIRED', 'editDiscardProviderCheck'],
   ] as const)('%s explains why discard is unavailable in every locale', (code, key) => {

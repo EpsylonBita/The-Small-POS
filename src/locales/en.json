@@ -1,4 +1,85 @@
 {
+  "driverAcceptance": {
+    "cardWaiting": "Waiting for acceptance · {{elapsed}}",
+    "cardAccepted": "<state>Accepted</state> {{time}}",
+    "cardOverdue": "<state>Not accepted</state> · {{elapsed}}",
+    "detailWaiting": "{{number}} · waiting for acceptance since {{time}}",
+    "detailAccepted": "{{number}} · accepted at {{time}}",
+    "detailOverdue": "{{number}} · <state>not accepted</state> since {{time}}",
+    "notice": "{{driver}} hasn’t accepted {{number}} after 2 minutes. Call them or assign it to another driver.",
+    "changeDriver": "Change driver",
+    "dismiss": "OK"
+  },
+  "driverReturn": {
+    "notice": "{{driver}} returned #{{number}} · {{reason}}. It’s back in active orders.",
+    "card": "Returned · {{driver}} · {{reason}} · {{time}}",
+    "dismiss": "OK",
+    "reasons": {
+      "wrong_assignment": "Wrong assignment",
+      "cannot_deliver": "I can’t deliver it",
+      "customer_unreachable": "Customer isn’t answering",
+      "other": "Other reason"
+    }
+  },
+  "deliveryDispatch": {
+    "title": "Driver phones",
+    "functionOn": "Dispatch: On",
+    "functionOff": "Dispatch: Off",
+    "confirmOff": "Turn off dispatch? Driver phones will stop sharing their location.",
+    "turnOff": "Turn off",
+    "cancel": "Cancel",
+    "cardTerminalYes": "Mobile card terminals: Yes",
+    "cardTerminalNo": "Mobile card terminals: No",
+    "modeLabel": "Assignment mode",
+    "manual": "Manual",
+    "suggest": "Suggestions",
+    "auto": "Automatic",
+    "modeHelp": "Suggestions and Automatic are not available yet.",
+    "lastRefresh": "Last updated {{time}}",
+    "drivers": "Drivers on shift",
+    "since": "since {{time}}",
+    "lastSignal": "last signal {{n}} min ago",
+    "noSignal": "no signal yet",
+    "correct": "Correct status",
+    "pair": "Pair phone",
+    "correctAtStore": "At the store",
+    "correctAway": "Out of the store",
+    "noDrivers": "No drivers are on shift.",
+    "phones": "Paired phones",
+    "phoneLine": "{{label}} · paired {{date}}",
+    "revoke": "Unpair",
+    "confirmRevoke": "Unpair {{name}}’s phone?",
+    "confirmRevokeUnnamed": "Unpair this phone?",
+    "unlabeledPhone": "Phone",
+    "noPhones": "No phones are paired.",
+    "pickDriver": "Choose a driver to get a code.",
+    "everyonePaired": "All drivers on shift have a paired phone.",
+    "expires": "Expires in {{time}}",
+    "newCode": "New code",
+    "expired": "The code has expired.",
+    "qrLabel": "Pairing QR code",
+    "offline": "Offline. This information is from {{time}}.",
+    "offlineNoTime": "Offline.",
+    "mainTillOnly": "This screen works on the store’s main till.",
+    "driverNotFound": "Driver not found. Start a shift for the driver and try again.",
+    "generalError": "Something went wrong. Try again.",
+    "retry": "Try again",
+    "staffRequired": "Sign in with your own PIN.",
+    "states": {
+      "atStore": "At the store",
+      "away": "Out on delivery",
+      "onDuty": "On duty",
+      "uncertain": "Location uncertain",
+      "onBreak": "On break",
+      "offDuty": "Off duty",
+      "noPhone": "No phone"
+    },
+    "steps": {
+      "open": "The driver opens The Small Driver.",
+      "scan": "They scan the code or enter it.",
+      "pin": "They enter their own PIN."
+    }
+  },
   "checkoutRecovery": {
     "editRefused": "The change was not applied because the order changed in the meantime. Open it again and make the change from the beginning.",
     "editConflict": "The saved edit needs review. Reopen the order before continuing.",
@@ -142,6 +223,11 @@
       "urgent": "Urgent"
     },
     "intake": {
+      "newCustomer": "New customer",
+      "noCustomerFound": "No customer found with this name.",
+      "customerSavedOffline": "The customer was saved on this till and will be sent when the connection returns. Search for them then to record the repair.",
+      "defaultDeviceType": "Phone",
+      "dueDefault": "Without a date, the repair is due in {{hours}} hours.",
       "standard": "Standard repair",
       "quickService": "Quick service",
       "anonymous": "Anonymous quick service",
@@ -252,7 +338,8 @@
       "catalogSearch": "Catalog search",
       "printIntake": "Print intake",
       "printLabel": "Print label",
-      "searchCatalog": "Search catalog"
+      "searchCatalog": "Search catalog",
+      "recordRejection": "Record in-person rejection"
     },
     "panels": {
       "partsEmpty": "No planned parts, labour or charges yet.",
@@ -263,12 +350,14 @@
       "conflictsEmpty": "No repair conflicts need review."
     },
     "messages": {
+      "lineAmountsRequired": "Enter a unit price and a VAT rate to add the line.",
+      "quickServiceOff": "Quick Service is turned off in the repair settings.",
       "readyQueued": "Ready status is queued for sync.",
       "noNotificationSent": "No customer notification has been sent yet.",
       "offline": "Offline changes stay queued until this terminal reconnects.",
       "onlineActionRequired": "This action requires an online server check.",
       "activeShiftRequired": "Start a staff shift to load repair data and actions.",
-      "selectorOnline": "Customer and device lookup requires an online native connection. A previously selected canonical customer and device can still be submitted offline.",
+      "selectorOnline": "Without a connection you cannot search for or add a customer. If you had already chosen the customer and device, the repair is saved and sent once the connection is back.",
       "createUnavailable": "Creating repairs requires an active shift and repair-create permission.",
       "conflictResolutionUnavailable": "Conflict resolution requires an active shift, an online native connection and repair-update permission.",
       "submitInProgress": "The repair is being saved. Closing is temporarily disabled.",
@@ -293,14 +382,19 @@
       "secureIdUnavailable": "Secure device identifiers are unavailable. Restart the application before creating a repair.",
       "catalogNoMatch": "No safe catalog match was found.",
       "catalogUnavailable": "Catalog lookup is unavailable.",
-      "printFailed": "The repair document could not be queued securely."
+      "printFailed": "The repair document could not be queued securely.",
+      "approvalNeedsWaiting": "To record the customer’s decision, first press “Waiting for customer approval” in Overview.",
+      "estimateAccepted": "The customer accepted estimate v{{version}}.",
+      "estimateRejected": "The customer rejected estimate v{{version}}.",
+      "partOutOfStock": "There is no stock for this part. Order it and set the repair to “Waiting for parts”.",
+      "invalidState": "This action is not possible in the repair’s current status."
     },
     "locked": {
       "communication": "Customer Messaging is not enabled in this private-beta build.",
       "money": "Repair payments, refunds, fiscalization and delivery remain locked until the typed native money transport is available.",
       "approvalTransition": "Approved status is reached only through the audited approval action in Estimate & approval.",
       "assignment": "Assignment changes remain locked until a scoped, repair-safe staff projection is available.",
-      "stockReversal": "Stock reversal remains locked because the native workspace does not expose the original movement reference.",
+      "stockReversal": "Returning this part to stock is not available yet. Press “Refresh repairs” and try again.",
       "catalog": "Product and service catalog lookup remains locked until a repair-safe read-only native projection is available.",
       "attachmentOpen": "Opening existing attachments remains locked until signed native retrieval is available.",
       "printing": "Repair printing remains locked until the typed native print queue is available."
@@ -338,16 +432,31 @@
       "refundMethod": "Refund method",
       "refundReason": "Refund reason",
       "providerReference": "Provider reference",
-      "depositUnsupported": "Partial repair deposits are not supported by this fiscal profile."
+      "depositUnsupported": "Partial repair deposits are not supported by this fiscal profile.",
+      "terminalNotProvisioned": "This till is not set up for repair payments. Ask the manager: admin → POS → Terminals → Terminal Settings → “Repair payments on this till”.",
+      "balanceDue": "The repair still has a balance to pay. Collect it before handing the device over.",
+      "loadFailed": "The repair payments could not be loaded. Try again.",
+      "actionFailed": "The payment action did not finish. Check the balance before trying again."
     },
     "a11y": {
       "resultsUpdated": "{{count}} repair results available.",
       "currentRepair": "Current repair: {{number}}",
       "tabHint": "Use the left and right arrow keys to change tabs.",
       "statusLabel": "Repair status: {{status}}"
+    },
+    "shiftActor": {
+      "title": "Repairs: confirm with your PIN",
+      "description": "{{name}}, enter your PIN to open Repairs on this till.",
+      "pinLabel": "PIN",
+      "continue": "Continue",
+      "checking": "Checking…",
+      "refused": "That PIN is not right. Try again.",
+      "offline": "Repairs need an internet connection. Try again once the connection is back.",
+      "staffFallback": "Staff on shift"
     }
   },
   "common": {
+    "done": "Done",
     "datePicker": {
       "selectDate": "Select a date",
       "selectTime": "Select a time",
@@ -528,6 +637,21 @@
     "saving": "Saving..."
   },
   "dashboard": {
+    "retailDashboard": "Retail dashboard",
+    "scanProduct": "Scan product",
+    "activeOrders": "Active orders",
+    "pendingOrders": "Pending and in progress",
+    "productsInStock": "Products in stock",
+    "totalProducts": "Total products",
+    "deliveredToday": "Delivered today",
+    "ordersCompleted": "Orders completed",
+    "canceledToday": "Cancelled today",
+    "ordersCanceled": "Orders cancelled",
+    "inventoryHealthy": "Stock is fine",
+    "allStockLevelsGood": "Every product is above its minimum stock.",
+    "lowStockWarning": "Low stock",
+    "lowStockItems": "{{count}} products are below their minimum stock.",
+    "recentTransactions": "Recent sales",
     "tabs": {
       "orders": "Orders",
       "delivered": "Delivered",
@@ -686,6 +810,7 @@
   "navigation": {
     "menu": {
       "rooms": "Rooms",
+      "guest_billing": "Guest Billing",
       "tables": "Tables",
       "appointments": "Appointments",
       "housekeeping": "Housekeeping",
@@ -705,7 +830,23 @@
       "sync": "Sync",
       "expenses": "Expenses",
       "shift": "Shift",
-      "logout": "Logout"
+      "logout": "Logout",
+      "ai_assistant": "AI Assistant",
+      "analytics": "Analytics",
+      "booking": "Online booking",
+      "branches": "Branches",
+      "caller_id": "Caller identification",
+      "compliance": "Compliance",
+      "coupons": "Coupons",
+      "customer_display": "Customer Display",
+      "delivery": "Delivery",
+      "delivery_zones": "Delivery Zones",
+      "drive_through": "Drive Through",
+      "gift_cards": "Gift Cards",
+      "kiosk": "Kiosk",
+      "kitchen_display": "Kitchen Display",
+      "product_catalog": "Product Catalog",
+      "repairs": "Repairs"
     },
     "breadcrumbs": {
       "home": "Home",
@@ -735,6 +876,7 @@
     "currentPage": "{{label}} — Current page",
     "plugin_integrations": "Plugins",
     "integrations": "Plugins",
+    "delivery_dispatch": "Driver phones",
     "efood_partner": "efood"
   },
   "orders": {
@@ -783,7 +925,8 @@
       "pickup": "Pickup",
       "delivery": "Delivery",
       "online": "Online",
-      "roomService": "Room service"
+      "roomService": "Room service",
+      "service": "Services"
     },
     "actions": {
       "create": "Create Order",
@@ -4431,6 +4574,8 @@
       "title": "Choose Order Type",
       "subtitle": "Select pickup or delivery order",
       "pickupDescription": "Customer picks up order at the restaurant",
+      "retailSale": "Product sale",
+      "retailSaleDescription": "Scan or pick products at the counter",
       "deliveryDescription": "Deliver order to customer address"
     },
     "confirm": {
@@ -4513,6 +4658,8 @@
       "editNoDrawerOwnerOnShift": "There is no cashier or manager on shift on this till. Check in a cashier and try again. No money was collected.",
       "editHeldClosedRetry": "The held correction was closed without recording money. You can save your edit again.",
       "editPaymentMismatch": "The confirmed difference does not match this correction. Keep the saved cart and ask a manager to reconcile the payment in Health. Do not charge again.",
+      "editTableSeparateAdditions": "Save new items separately from changes to existing items.",
+      "editTableAskWaiter": "Ask the waiter who opened the table to change its items.",
       "editLocalOperationFailed": "The till could not read or save the correction locally. Keep this cart and retry the saved correction. If it still fails, export support evidence from Health. Do not take payment again.",
       "editStorageBusy": "The till was busy. Retry the saved correction. Keep this cart and do not take payment again.",
       "editStorageConstraint": "The correction conflicts with local records. Keep this cart and ask a manager to review the saved correction in Health. Do not take payment again.",
@@ -4566,6 +4713,7 @@
     "payment": {
       "refusals": {
         "invalidRequest": "The payment details are invalid. Check the amount and method, then try saving the payment again. Do not collect money again if it was already received.",
+        "roomChargeUnconfirmed": "This till does not know whether this order was charged to the room, so it cannot take money for it or cancel it. Check the room's bill in Guest Billing and call support. Do not collect again.",
         "orderNotFound": "The order is no longer available on this till. Refresh the order list and reopen it before saving the payment. Do not collect money again.",
         "ghostOrder": "Payments cannot be recorded for a preview order. Open the regular order before recording a payment.",
         "collectorShiftRequired": "A cashier shift is required to record this payment. Check in a cashier or manager and try saving it again. Do not collect money again.",
@@ -5267,6 +5415,8 @@
       "reconciliationUnclassifiedSources": "Orders from unknown sources are included in the totals above.",
       "reconciliationUnclassifiedSource": "Unknown order source",
       "reconciliationExplainedByRefunds": "{{amount}} explained by refunds",
+      "reconciliationChargedToRooms": "{{amount}} charged to rooms",
+      "reconciliationRoomChargesCollected": "{{amount}} collected from room bills",
       "reconciliationReason": {
         "missing_local_payment_row": "Order marked paid with no recorded payment",
         "no_persisted_payment": "Completed order with no recorded payment",
@@ -5380,6 +5530,8 @@
       "openingTotal": "Opening Total",
       "driverCashGiven": "Driver Cash Given",
       "driverCashReturned": "Driver Cash Returned",
+      "driverCheckoutTitle": "Driver checkout",
+      "driverCheckoutNeeded": "Close the open driver shifts to count their cash.",
       "driverCashBreakdown": "Driver Cash Breakdown",
       "driverName": "Driver Name",
       "unknownDriver": "Unknown Driver",
@@ -5428,7 +5580,8 @@
         "takeaway": "Takeaway",
         "driveThrough": "Drive-through",
         "roomService": "Room service",
-        "unknown": "Unknown"
+        "unknown": "Unknown",
+        "services": "Services"
       },
       "paymentLabels": {
         "cash": "Cash",
@@ -6575,6 +6728,7 @@
     "cancelOrderFailed": "Failed to cancel order {{orderNumber}}",
     "cancelRefusedPaid": "Order {{orderNumber}} was not cancelled: money was taken on it. Void or refund the payment from the order first, or collect the rest.",
     "cancelRefusedNotRecorded": "Order {{orderNumber}} was not cancelled: it is marked paid, but its payment is not recorded on this till. Restore it from the server with Sync Now, or record the payment from the Z Report, then cancel.",
+    "cancelRefusedRoomCharge": "Order {{orderNumber}} was not cancelled: this till does not know whether it was charged to the room. Check the room's bill in Guest Billing and call support.",
     "ordersCancelled": "{{count}} order(s) cancelled successfully",
     "cancelFailed": "Failed to cancel orders",
     "customerInfoUpdated": "Customer information updated for {{count}} order(s)",
@@ -6731,6 +6885,8 @@
     "declineFailed": "Failed to decline order",
     "reviewOrder": "Review incoming order",
     "orderNumber": "Order #{{number}}",
+    "kioskOrderNumber": "Order {{number}}",
+    "paymentRoomChargeDescription": "Approving adds it to the room's bill. Do not collect at the door.",
     "receivedAt": "Received {{time}}",
     "pendingApproval": "Pending Approval",
     "customerInfo": "Customer Information",
@@ -7680,7 +7836,15 @@
       "previous": "Previous Day",
       "next": "Next Day"
     },
-    "selectTable": "Select a table"
+    "selectTable": "Select a table",
+    "confirmEnding": {
+      "cancelTitle": "Cancel this booking?",
+      "cancelMessage": "The booking of {{name}} will be cancelled. This cannot be undone.",
+      "noShowTitle": "Mark as no-show?",
+      "noShowMessage": "{{name}} will be marked as not having arrived. This cannot be undone."
+    },
+    "guestCount_one": "{{count}} guest",
+    "guestCount_other": "{{count}} guests"
   },
   "onboarding": {
     "connectionString": "Connection Code",
@@ -7693,6 +7857,14 @@
     "connect": "Connect & Sync"
   },
   "productCatalog": {
+    "discountUpTo": "Discount (up to {{max}}%)",
+    "allProducts": "All Products",
+    "customer": "Customer",
+    "discountLabel": "Discount",
+    "inStock": "in stock",
+    "lowStock": "Low stock",
+    "outOfStock": "Out of stock",
+    "processing": "Processing…",
     "retailReadiness": {
       "chooseVariant": "Choose a variant — {{name}}",
       "stock": "Stock: {{quantity}}",
@@ -7710,7 +7882,7 @@
     "addToCart": "Add to Cart",
     "cart": "Cart",
     "emptyCart": "Cart is empty",
-    "checkout": "Checkout",
+    "checkout": "Complete",
     "total": "Total",
     "subtotal": "Subtotal",
     "discount": "Discount",
@@ -9040,6 +9212,22 @@
       "searchCustomer": "Search Customer",
       "walkInName": "Walk-in name",
       "walkInPhone": "Phone"
+    },
+    "scheduleWarning": {
+      "title": "Outside the schedule",
+      "question": "Book it anyway?",
+      "confirm": "Yes, book it",
+      "change": "Choose another time",
+      "slotsTitle": "Outside the schedule (needs confirmation)",
+      "needsStaff": "To book outside the schedule, a staff member must be on shift at this till.",
+      "kinds": {
+        "on_break": "{{staff}}: break {{from}}–{{to}}",
+        "outside_shift": "{{staff}}: works {{from}}–{{to}} that day",
+        "no_shift": "{{staff}}: no shift on {{date}}",
+        "shift_cancelled": "{{staff}}: the shift on {{date}} is cancelled",
+        "outside_opening_hours": "The store is open {{from}}–{{to}} that day",
+        "store_closed": "The store is closed on {{date}}"
+      }
     }
   },
   "integrations": {
@@ -9638,6 +9826,10 @@
       },
       "openOrders": {
         "label": "Orders"
+      },
+      "confirmAppointmentScheduleAndResend": {
+        "label": "Confirm and send",
+        "description": "The staff member on shift confirms the time outside the schedule, and the same booking is sent again."
       }
     },
     "context": {
@@ -10001,6 +10193,12 @@
         "title": "Courier cash check incomplete",
         "summary": "Not all relevant records could be checked.",
         "guidance": "Refresh the status and send diagnostics to support if this persists."
+      },
+      "appointmentScheduleConfirmation": {
+        "title": "A booking outside the schedule was not sent",
+        "summary": "The booking for {{customer}} at {{time}} was made without a connection, at a time outside the staff schedule. It is kept here and is sent only once the staff member on shift confirms it.",
+        "summaryUnnamed": "A booking was made without a connection, at a time outside the staff schedule. It is kept here and is sent only once the staff member on shift confirms it.",
+        "guidance": "If the time stays as booked, press «Confirm and send». It needs a staff member on shift at this till. If the time is no longer free, it stays refused: book another time."
       }
     }
   },
@@ -10696,6 +10894,9 @@
     "checking": "Checking the cashier shift…",
     "recheck": "Check again"
   },
+  "zReportSyncBlocked": {
+    "refusal": "The day can't be closed yet: some records of this till have not reached the server. Press Sync Now and close the day again. If it still doesn't close, open Sync health to see which records are waiting."
+  },
   "zReportOffline": {
     "refusal": "The day can't be closed without a connection. Keep selling: the day stays open and you close it once the connection is back. To count the drawer now, use the cashier checkout, which prints without internet, and the preview on this screen.",
     "status": "No connection: the Z closes the day on this till and sends it later",
@@ -10718,9 +10919,12 @@
     "title": "Service sale",
     "search": "Search services and products…",
     "pendingSync": "Wait for this appointment to sync before checkout.",
-    "unavailable": "Service details are unavailable. Refresh and try again."
+    "unavailable": "Service details are unavailable. Refresh and try again.",
+    "complete": "Complete sale"
   },
-  "hotelDeskArrival": { "guestCount": "Number of guests" },
+  "hotelDeskArrival": {
+    "guestCount": "Number of guests"
+  },
   "hotelDeskService": {
     "title": "Service sale payment",
     "room": "Charge to an occupied room",
@@ -10782,8 +10986,7 @@
     "attention": "Work card: {{count}} movements need action. See admin → Staff schedule → ERGANI log.",
     "zHint": "Each person should check out with their own PIN so the work card exit can be sent.",
     "dismiss": "Dismiss for 1 hour"
-  }
-,
+  },
   "orderSyncNotice": {
     "sessionExpired": "The till sign-in has expired. Enter the till PIN again.",
     "signInAgain": "Sign in to the till again.",

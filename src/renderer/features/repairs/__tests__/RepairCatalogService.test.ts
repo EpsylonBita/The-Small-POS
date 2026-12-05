@@ -124,7 +124,9 @@ describe('RepairCatalogService', () => {
       .resolves.toEqual([expect.objectContaining({ retailVariantId: null, unitPriceSnapshot: 5 })])
   })
 
-  it('projects canonical services while leaving unavailable VAT explicit for operator entry', async () => {
+  // Repair simulation #153 (03/12/2026): labour used to come without a rate, and «Add line» stayed disabled
+  // without a word. It now follows the branch policy order lines use; the operator can still edit it.
+  it('projects canonical services with the branch VAT policy rate', async () => {
     const deps = dependencies()
     const service = new RepairCatalogService(deps.products as never, deps.services as never)
 
@@ -137,8 +139,27 @@ describe('RepairCatalogService', () => {
         nameSnapshot: 'Display replacement',
         description: 'Bench labour',
         unitPriceSnapshot: 35,
-        vatRateSnapshot: null,
+        vatRateSnapshot: 24,
       })])
+  })
+
+  it('takes a service category, the branch default, and 0 % for a branch outside VAT', async () => {
+    const deps = dependencies()
+    deps.services.fetchServices.mockResolvedValue([{
+      id: serviceId, organizationId, branchId, name: 'Cleaning', description: null, price: 20,
+      isActive: true, vatCategoryCode: 'gr_reduced_13',
+    }])
+    const service = new RepairCatalogService(deps.products as never, deps.services as never)
+    const search = (vatSettings: Record<string, unknown> | null) =>
+      service.search({ organizationId, branchId, kind: 'labour', query: 'clean', vatSettings: vatSettings as never })
+
+    expect((await search(null))[0]?.vatRateSnapshot).toBe(13)
+    deps.services.fetchServices.mockResolvedValue([{
+      id: serviceId, organizationId, branchId, name: 'Cleaning', description: null, price: 20, isActive: true,
+      vatCategoryCode: null,
+    }])
+    expect((await search({ defaultVatCategoryCode: 'gr_reduced_13' }))[0]?.vatRateSnapshot).toBe(13)
+    expect((await search({ vatRegistered: false }))[0]?.vatRateSnapshot).toBe(0)
   })
 
   it('resolves a scanned variant exactly and fails closed if that variant is unavailable', async () => {

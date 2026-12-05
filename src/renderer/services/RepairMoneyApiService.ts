@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { getBridge } from '../../lib';
+import { resolveRepairStaffSessionId } from '../features/repairs/shift-actor';
 import type {
   RepairMoneyRequest,
   RepairMoneyRequestInput,
@@ -321,9 +322,11 @@ export class RepairMoneyApiService {
   constructor(private readonly bridge: RepairMoneySessionBridge = getBridge()) {}
 
   private async staffSessionId(): Promise<string> {
+    // #141: the staff member on shift, when native published them as the repair actor.
     const session = await this.bridge.staffAuth.getSession();
-    if (!isSecureSession(session)) throw new Error('REPAIR_STAFF_SESSION_REQUIRED');
-    return session.sessionId;
+    const sessionId = resolveRepairStaffSessionId(isSecureSession(session) ? session : null);
+    if (!sessionId) throw new Error('REPAIR_STAFF_SESSION_REQUIRED');
+    return sessionId;
   }
 
   async getSettlement(repairId: string): Promise<RepairFinancialProjection> {

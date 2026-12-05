@@ -4,7 +4,7 @@ import { useI18n } from '../../contexts/i18n-context';
 import toast from 'react-hot-toast';
 import type { Order } from '../../types/orders';
 import { formatCurrency, formatDate, formatTime } from '../../utils/format';
-import { normalizeOrderTypeForDisplay, resolveOrderDisplayTitle } from '../../utils/orderDisplay';
+import { localizeKioskContextName, normalizeOrderTypeForDisplay, resolveOrderDisplayTitle } from '../../utils/orderDisplay';
 import { Package, User, MapPin, CreditCard, Clock, Printer, X, Check, XCircle, Tag, Ban } from 'lucide-react';
 import { getBridge } from '../../../lib';
 import { calculateSubtotalFromItems } from './order-math';
@@ -206,7 +206,7 @@ function resolveFoodDeliveryMetadata(order: Order | any): Record<string, any> | 
     : null;
 }
 
-function resolveRequestedPaymentMethod(order: Order | any): 'cash' | 'card' | 'online' | null {
+function resolveRequestedPaymentMethod(order: Order | any): 'cash' | 'card' | 'online' | 'room_charge' | null {
   const kioskMetadata = resolveKioskMetadata(order);
   // Platform orders: the local orders.payment_method column no longer exists
   // and the derived method stays 'pending' until a payment row lands, so the
@@ -225,7 +225,7 @@ function resolveRequestedPaymentMethod(order: Order | any): 'cash' | 'card' | 'o
 
   for (const candidate of candidates) {
     const normalized = String(candidate ?? '').trim().toLowerCase();
-    if (normalized === 'cash' || normalized === 'card' || normalized === 'online') {
+    if (normalized === 'cash' || normalized === 'card' || normalized === 'online' || normalized === 'room_charge') {
       return normalized;
     }
   }
@@ -454,12 +454,12 @@ export function OrderApprovalPanel({
   const orderType = normalizeOrderTypeForDisplay(
     (order.order_type || order.orderType || '').toString(),
   );
-  const customerName = resolveOrderDisplayTitle({
+  const customerName = localizeKioskContextName(resolveOrderDisplayTitle({
     orderType,
     customerName: order.customer_name || order.customerName || '',
     pickupLabel: t('orders.type.pickup', { defaultValue: 'Pickup' }),
     fallbackLabel: t('orderApprovalPanel.guestCustomer', { defaultValue: 'Guest' }),
-  });
+  }), (number) => String(t('roomsView.roomTitle', { number, defaultValue: `Room ${number}` })));
   const customerPhone = order.customer_phone || order.customerPhone || '';
   const createdAtRaw = order.created_at || order.createdAt;
   const orderNumber = woltOrderReference(order) ?? formatCompactOrderNumberForDisplay(
@@ -557,7 +557,10 @@ export function OrderApprovalPanel({
       ? t('orderApprovalPanel.paymentCard', { defaultValue: 'Card' })
       : requestedPaymentMethod === 'online'
         ? t('orderApprovalPanel.paymentOnline', { defaultValue: 'Paid online' })
-        : t('orderApprovalPanel.paymentPending', { defaultValue: 'Pending' });
+        : requestedPaymentMethod === 'room_charge'
+          // Hotel simulation #43: the guest chose «charge to my room» on the room's QR kiosk.
+          ? t('modals.payment.roomChargeLabel', { defaultValue: 'Charge to room' })
+          : t('orderApprovalPanel.paymentPending', { defaultValue: 'Pending' });
   const paymentMethodDescription = incompleteWolt ? t('woltOrder.missingDetails') : requestedPaymentMethod === 'cash'
     ? (codCollectedByPlatform
         ? t('orderApprovalPanel.paymentCashOnDeliveryPlatformDescription', {
@@ -574,7 +577,9 @@ export function OrderApprovalPanel({
       ? t('orderApprovalPanel.paymentCardDescription', { defaultValue: 'Customer selected card payment at the linked terminal.' })
       : requestedPaymentMethod === 'online'
         ? t('orderApprovalPanel.paymentOnlineDescription', { defaultValue: 'The platform already collected the payment — do not charge again.' })
-        : t('orderApprovalPanel.paymentPendingDescription', { defaultValue: 'Payment method is not available yet.' });
+        : requestedPaymentMethod === 'room_charge'
+          ? t('orderApprovalPanel.paymentRoomChargeDescription', { defaultValue: "Approving adds it to the room's bill. Do not collect at the door." })
+          : t('orderApprovalPanel.paymentPendingDescription', { defaultValue: 'Payment method is not available yet.' });
 
   // Fetch full order details if items are missing
   // Requirements: 2.1, 2.5, 2.6
@@ -1059,6 +1064,9 @@ export function OrderApprovalPanel({
       case 'delivery': return t('orderDashboard.delivery', { defaultValue: 'Delivery' });
       case 'pickup': return t('orderDashboard.pickup', { defaultValue: 'Pickup' });
       case 'dine-in': return t('orderDashboard.dineIn', { defaultValue: 'Dine In' });
+      // Hotel simulation #43: the badge read the raw «ROOM_SERVICE».
+      case 'room_service': return t('orders.type.roomService', { defaultValue: 'Room service' });
+      case 'service': return t('orders.type.service', { defaultValue: 'Services' });
       default: return type;
     }
   };

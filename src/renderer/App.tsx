@@ -27,6 +27,8 @@ import { SyncNotificationManager } from "./components/SyncNotificationManager";
 import { OrderNoticeHost } from './components/recovery/OrderNoticeHost';
 import { CaptureNotificationManager } from "./components/CaptureNotificationManager";
 import { CancellationNoticeManager } from "./components/notices/CancellationNoticeManager";
+import { DriverReturnNoticeManager } from "./components/notices/DriverReturnNoticeManager";
+import { DriverAcceptanceNoticeManager } from "./components/notices/DriverAcceptanceNoticeManager";
 import { WaiterServiceRequestManager } from "./components/notices/WaiterServiceRequestManager";
 import { PhoneShiftNoticeManager } from "./components/notices/PhoneShiftNoticeManager";
 import { IncomingOrderAlertManager } from "./components/notices/IncomingOrderAlertManager";
@@ -1650,7 +1652,7 @@ function AppContent() {
     return (
       <ErrorBoundary>
         <ThemeProvider>
-          <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <HashRouter>
             <div className="h-screen w-screen overflow-hidden bg-black">
               <PageLoadMotion animationKey={externalDisplayKind} className="h-full w-full">
                 <Suspense fallback={<PageLoading />}>
@@ -1759,7 +1761,7 @@ function AppContent() {
     <>
     <ErrorBoundary key="main-layer">
       <ThemeProvider>
-        <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <HashRouter>
           <FullscreenAwareLayout update={frameUpdate} windowState={windowState}>
             {/* Shutdown/Restart Overlay */}
             <SupportBanner />
@@ -1849,6 +1851,8 @@ function AppContent() {
                 stays visible to staff no matter what screen they are on;
                 hides immediately when `user` clears on logout. */}
             <CancellationNoticeManager enabled={Boolean(user)} />
+            <DriverReturnNoticeManager enabled={Boolean(user)} />
+            <DriverAcceptanceNoticeManager enabled={Boolean(user)} />
             <WaiterServiceRequestManager enabled={Boolean(user)} />
             {/* A phone shift that closes shows on the Main (founder rule
                 13/10/2026: phones hand over to the Main). Main only. */}

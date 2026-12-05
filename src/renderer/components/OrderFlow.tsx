@@ -1,9 +1,10 @@
 import { saveOrderWithLoyalty, LoyaltyCheckoutRefused, LoyaltyRedemptionUnconfirmed, loyaltyCheckoutMessageKey } from '../services/LoyaltyCheckout';
 import type { SalonSale } from '../pages/verticals/salon/salon-sale';
+import { saleOrderTypeOf } from '../utils/saleOrderType';
 import { resolveAdjustmentAttribution } from '../utils/staffAttribution';
 import { memo, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { LiquidGlassModal } from './ui/pos-glass-components';
-import { MenuModal } from './modals/MenuModal';
+import { MenuModal, type MenuSplitCheckoutSession } from './modals/MenuModal';
 import { EditSettlementDeltaModal } from './modals/EditSettlementDeltaModal';
 import { commitMenuOrderEdit, menuEditRefundAction, previewMenuOrderEdit, type MenuOrderEditData, type MenuOrderEditLifecycle } from '../services/MenuOrderEdit';
 import type { OrderEditSettlementPreview } from '../../lib/ipc-adapter';
@@ -12,7 +13,7 @@ import { ProductCatalogModal } from './modals/ProductCatalogModal';
 import { CustomerSearchModal } from './modals/CustomerSearchModal';
 import { AddCustomerModal } from './modals/AddCustomerModal';
 import { SplitPaymentModal } from './modals/SplitPaymentModal';
-import type { SplitPaymentResult } from './modals/SplitPaymentModal';
+import type { SplitDraftCheckout, SplitFirstPayment, SplitPaymentResult } from './modals/SplitPaymentModal';
 import {
   OutstandingPaymentMethodModal,
   type OutstandingPaymentSelection,
@@ -54,6 +55,8 @@ import { useI18n } from '../contexts/i18n-context';
 import { MODULE_IDS, useAcquiredModules } from '../hooks/useAcquiredModules';
 import { useTables } from '../hooks/useTables';
 import { useModules } from '../contexts/module-context';
+import { getBusinessCategory } from './dashboards/dashboardOrderScope';
+import { endsAtTheCounterWhenPaid } from '../utils/paidCounterSale';
 import { useFeatures } from '../hooks/useFeatures';
 import toast from 'react-hot-toast';
 import { paymentRefusalMessage } from '../utils/paymentRefusalMessage';
@@ -66,7 +69,7 @@ import { formatTableDisplayNumber } from '../utils/table-display';
 import { useTerminalSettings } from '../hooks/useTerminalSettings';
 import { useResolvedPosIdentity } from '../hooks/useResolvedPosIdentity';
 import { usePaymentPrintPrompt, type PaymentPrintPromptContext } from '../hooks/usePaymentPrintPrompt';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Barcode } from 'lucide-react';
 import TableOrderIcon from './icons/TableOrderIcon';
 import { DeliveryScooterIcon, PickupHandBagIcon } from './icons/OrderTypeGlyphs';
 import { deliveryZoneSelectionMetadata, resolveDeliveryFee } from '../utils/delivery-fee';
@@ -79,7 +82,9 @@ import { getBridge, offEvent, onEvent } from '../../lib';
 import {
   announceUnsavedCheckoutChanged,
   notifyPaymentNotSaved,
+  throwIfPaymentNotSaved,
 } from '../utils/unsavedPayments';
+import { formatCurrency } from '../utils/format';
 import {
   notifyMoneySettingsUnavailable,
   resolveCheckoutTaxRate,
@@ -128,6 +133,7 @@ interface OrderFlowProps {
   forceRetailMode?: boolean;
   /** Hide the floating action button when a parent screen already owns the entry point */
   showFab?: boolean;
+  showRetailScan?: boolean;
   /** Disable automatic draft restoration when a paired OrderDashboard owns it. */
   restoreDraftOnMount?: boolean;
 }
@@ -190,7 +196,7 @@ const composeOrderTypeAriaLabel = (title: string, description: string): string =
   return `${cleanTitle}. ${cleanDescription}`;
 };
 
-const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = false, showFab = true, restoreDraftOnMount = true, salonSale, onSalonClose }) => {
+const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = false, showFab = true, showRetailScan = false, restoreDraftOnMount = true, salonSale, onSalonClose }) => {
   const bridge = getBridge();
   const { t } = useI18n();
   const { isFeatureEnabled } = useFeatures();
@@ -204,6 +210,8 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
   const [isMenuModalOpen, setIsMenuModalOpen] = useState(false);
   const [splitPaymentData, setSplitPaymentData] = useState<{
     orderId: string;
+    /** A split on the cart (no order yet): the checkout id its first portion saves the order under. */
+    draftReference?: string;
     orderTotal: number;
     items: SplitPaymentItem[];
     isGhostOrder: boolean;
@@ -217,6 +225,10 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
     recoverySession?: number;
     settlementGeneration?: string;
   } | null>(null);
+  // The split window closes itself through the `onClose` it held when Confirm was pressed, before its first portion
+  // saved the order (seen live 29/11): the close reads the split as it is now, never that older copy.
+  const splitPaymentDataRef = useRef(splitPaymentData);
+  splitPaymentDataRef.current = splitPaymentData;
   const [outstandingPaymentData, setOutstandingPaymentData] = useState<{
     orderId: string;
     orderTotal: number;
@@ -237,6 +249,11 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
   const [isReconcilingSplitClose, setIsReconcilingSplitClose] = useState(false);
   const splitPaymentCompletedRef = useRef<SplitPaymentResult | null>(null);
   const splitCloseRecoveryRef = useRef(false);
+  // Founder 01/11/2026 («Τίποτα»), salon simulation #75 (29/11/2026): Split for a counter order (a service sale
+  // too) opens on its cart, as on the main screen: nothing is saved until its first portion is paid, and that
+  // portion saves the order with it. A table or ghost order keeps the split it always had (saved pending first).
+  const splitCheckoutRef = useRef<MenuSplitCheckoutSession | null>(null);
+  const splitFirstOrderRef = useRef<{ orderId?: string; notSaved?: unknown; failure?: { errorCode?: string; error?: string } } | null>(null);
 
   // Customer modal mode: 'new' | 'edit' | 'addAddress' | 'editAddress'
   const [customerModalMode, setCustomerModalMode] = useState<'new' | 'edit' | 'addAddress' | 'editAddress'>('new');
@@ -272,7 +289,19 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
   const [overrideApproved, setOverrideApproved] = useState(false);
 
   // Order store for managing orders
-  const { createOrder, silentRefresh, orders } = useOrderStore();
+  const { createOrder, silentRefresh, orders, updateOrderStatusDetailed } = useOrderStore();
+
+  // Salon simulation #78 (29/11/2026): a service sale paid in full stayed in the active orders as a pickup with a
+  // running timer until someone pressed «Παραδόθηκε», and earned no loyalty points. A paid sale of services and
+  // retail products ends the way «Παραδόθηκε» ends a pickup: completed. A line for the kitchen keeps the sale to
+  // its own completion. The status change refuses by itself an order that is not paid.
+  const completePaidServiceSale = useCallback((orderId: string, lines: any[]) => {
+    const serviceOrRetail = (line: any) => Boolean(line?.service_id || line?.serviceId || line?.retail_product_id || line?.retailProductId)
+      && !(line?.menu_item_id || line?.menuItemId);
+    if (!orderId || lines.length === 0 || !lines.every(serviceOrRetail)) return;
+    void Promise.resolve(updateOrderStatusDetailed(orderId, 'completed')).catch(() => {});
+  }, [updateOrderStatusDetailed]);
+  const salonSplitSaleRef = useRef<{ orderId: string; lines: any[] } | null>(null);
 
   // Shift context for linking orders to shifts
   const { staff, activeShift, isShiftActive } = useShift();
@@ -294,7 +323,9 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
   // Check if this is a retail vertical (uses product catalog instead of menu)
   // forceRetailMode allows ProductCatalogView to force retail mode regardless of businessType
-  const isRetailVertical = forceRetailMode || businessType === 'retail';
+  // Retail simulation #113: every product business (retail, shop, boutique, convenience, grocery) sells from
+  // the product catalogue; only `retail` did, so a boutique's or a grocery's «+» opened the food menu.
+  const isRetailVertical = forceRetailMode || getBusinessCategory(businessType) === 'product';
   
   // Get branchId and organizationId from terminal credential cache / IPC
   const [branchId, setBranchId] = useState<string | null>(null);
@@ -400,6 +431,21 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
   >([]);
   const [giftReceiptReentryOrderId, setGiftReceiptReentryOrderId] = useState<string | null>(null);
   const giftFiscalNextRef = useRef<{ orderId: string; nextAction: string } | null>(null);
+
+  // Salon simulation #75 (29/11/2026): a service sale paid by split ends on its split window, not on the menu's
+  // close (the split path returns before it). Once its split or outstanding window is over and nothing else of
+  // the sale is on screen, the host ends the sale and settles its checkout claim.
+  const salonSplitSessionRef = useRef(false);
+  useEffect(() => {
+    if (!isSalonSale) return;
+    if (splitPaymentData || outstandingPaymentData) { salonSplitSessionRef.current = true; return; }
+    if (!salonSplitSessionRef.current || isMenuModalOpen || giftReceiptRecoveries.length > 0) return;
+    salonSplitSessionRef.current = false;
+    const paidSale = salonSplitSaleRef.current;
+    salonSplitSaleRef.current = null;
+    if (paidSale) completePaidServiceSale(paidSale.orderId, paidSale.lines);
+    onSalonClose?.();
+  }, [isSalonSale, splitPaymentData, outstandingPaymentData, isMenuModalOpen, giftReceiptRecoveries.length, onSalonClose, completePaidServiceSale]);
 
   useEffect(() => {
     const epoch = outstandingEpochRef.current;
@@ -600,6 +646,30 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
       setShowTableSelector(true);
     }
   }, [t]);
+
+  // Salon simulation #76 (29/11/2026): the service sale links a saved customer (search, or «new customer» from
+  // it) so the sale earns and redeems points; only the customer changes, the open sale stays as it is.
+  const [isSalonCustomerSearchOpen, setIsSalonCustomerSearchOpen] = useState(false);
+  const salonNewCustomerRef = useRef(false);
+  const openSalonCustomerSearch = useCallback(() => setIsSalonCustomerSearchOpen(true), []);
+  const handleSalonCustomerSelected = useCallback((customer: Customer) => {
+    setSelectedCustomer(withMaterializedCustomerAddresses(customer) as Customer);
+    setIsSalonCustomerSearchOpen(false);
+  }, []);
+  const handleSalonAddNewCustomer = useCallback((phone: string) => {
+    setIsSalonCustomerSearchOpen(false);
+    salonNewCustomerRef.current = true;
+    setNewCustomerInitialPhone(phone);
+    setCustomerToEdit(null);
+    setCustomerModalMode('new');
+    setIsAddCustomerModalOpen(true);
+  }, []);
+  const handleSalonCustomerAdded = useCallback((customer: Customer) => {
+    salonNewCustomerRef.current = false;
+    setSelectedCustomer(withMaterializedCustomerAddresses(customer) as Customer);
+    setIsAddCustomerModalOpen(false);
+    setCustomerModalMode('new');
+  }, []);
 
   const handleCustomerSelected = useCallback((customer: Customer) => {
     const normalizedCustomer = withMaterializedCustomerAddresses(customer) as Customer;
@@ -867,10 +937,38 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
   }, [askForPaymentPrint, bridge]);
 
   const handleSplitClose = useCallback(async () => {
-    const closingSplitPayment = splitPaymentData;
+    const closingSplitPayment = splitPaymentDataRef.current;
     splitPaymentCompletedRef.current = null;
     if (!closingSplitPayment) return;
     if (splitCloseRecoveryRef.current) return;
+
+    // A split on a cart with no order: nothing was paid and nothing is saved. Back to the menu's payment window
+    // (founder 01/11/2026, «Τίποτα»), as on the main screen. A card already charged for this checkout keeps it open.
+    if (closingSplitPayment.draftReference && !closingSplitPayment.orderId) {
+      const held = await bridge.ecr
+        .checkoutDirectSale(closingSplitPayment.draftReference)
+        .then((answer: any) => (answer?.directSale ?? null) as { recoverable?: boolean; amountCents?: number; currency?: string } | null)
+        .catch(() => undefined);
+      if (held === undefined) {
+        toast.error(t('splitPayment.checkoutSaleReadFailed', { defaultValue: "The till could not check this order's card payments. Try again." }));
+        return;
+      }
+      if (held) {
+        const amount = formatCurrency((held.amountCents ?? 0) / 100, held.currency ?? undefined);
+        toast.error(held.recoverable
+          ? t('splitPayment.checkoutSaleHeld', { amount, defaultValue: "A card payment of {{amount}} was already charged for this order and is not saved yet. Save it as this order's payment; do not charge the card again." })
+          : t('splitPayment.checkoutSaleUnknown', { amount, defaultValue: "The card terminal did not answer for {{amount}}. Check the terminal's last transaction before taking another payment. This order cannot be left until the card is checked." }),
+          { duration: 12000 });
+        return;
+      }
+      setSplitPaymentData(null);
+      // The sale is not over: its payment window comes back.
+      salonSplitSessionRef.current = false;
+      const session = splitCheckoutRef.current;
+      splitCheckoutRef.current = null;
+      await session?.backOut();
+      return;
+    }
 
     splitCloseRecoveryRef.current = true;
     setIsReconcilingSplitClose(true);
@@ -919,6 +1017,50 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
       setIsReconcilingSplitClose(false);
     }
   }, [bridge, resetFlow, silentRefresh, splitPaymentData, t]);
+
+  // Split from the menu for an order paid now: the window opens on the admitted cart and nothing is saved until its
+  // first portion is paid (#75, the main screen's `handleSplitCheckoutStart`).
+  const handleOrderCompleteRef = useRef<(orderData: any) => Promise<boolean>>(async () => false);
+  const handleSplitCheckoutStart = useCallback((session: MenuSplitCheckoutSession) => {
+    splitCheckoutRef.current = session;
+    void (async () => {
+      const opened = await handleOrderCompleteRef.current({
+        ...session.submission,
+        paymentData: { ...session.submission.paymentData, splitPreview: true },
+      });
+      if (opened) return;
+      splitCheckoutRef.current = null;
+      await session.backOut();
+    })();
+  }, []);
+  // The first portion of a split on the cart: the checkout saves the order with this payment and the window continues
+  // on that order. A charged card that could not be saved is held under the checkout and says so.
+  const handleSplitFirstPortion = useCallback(async (payment: SplitFirstPayment): Promise<string> => {
+    const session = splitCheckoutRef.current;
+    if (!session) throw new Error(t('orderFlow.orderFailed'));
+    splitFirstOrderRef.current = null;
+    await session.commit(payment as unknown as Record<string, unknown>);
+    const outcome = splitFirstOrderRef.current as { orderId?: string; notSaved?: unknown; failure?: { errorCode?: string; error?: string } } | null;
+    splitFirstOrderRef.current = null;
+    if (outcome?.orderId) {
+      splitCheckoutRef.current = null;
+      return outcome.orderId;
+    }
+    if (outcome?.notSaved) throwIfPaymentNotSaved(outcome.notSaved, t, formatCurrency);
+    if (outcome?.failure?.errorCode?.startsWith('CHECKOUT_CARD_SALE_')) {
+      throw new Error(outcome.failure.error || t('orderFlow.orderFailed'));
+    }
+    // Nothing was saved and no money is held: the split on the cart ends, and the menu keeps the cart.
+    splitCheckoutRef.current = null;
+    setSplitPaymentData((current) => (current?.draftReference && !current.orderId ? null : current));
+    throw new Error(t('orderFlow.orderFailed'));
+  }, [t]);
+  const splitFirstPortionHandlerRef = useRef(handleSplitFirstPortion);
+  splitFirstPortionHandlerRef.current = handleSplitFirstPortion;
+  const splitDraftReference = splitPaymentData?.draftReference;
+  const splitDraft = useMemo<SplitDraftCheckout | undefined>(() => (splitDraftReference
+    ? { reference: splitDraftReference, createOrder: (payment) => splitFirstPortionHandlerRef.current(payment) }
+    : undefined), [splitDraftReference]);
 
   const ordinaryRefusalText = useCallback((code: string) => paymentRefusalMessage(code, t) ?? (
     code === 'GIFT_CARD_TERMINAL_SCOPE_REQUIRED'
@@ -1707,6 +1849,54 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         return false;
       }
 
+      const buildSplitItems = () => buildSplitPaymentItems({
+        items: (orderData.items || []).map((item: any, index: number) => ({
+          name: item.name || 'Item',
+          quantity: item.quantity || 1,
+          price: item.unitPrice || item.price || 0,
+          totalPrice: item.totalPrice || ((item.unitPrice || item.price || 0) * (item.quantity || 1)),
+          itemIndex: item.itemIndex ?? index,
+        })),
+        // The tip is the order's, carried by one portion (#80): it is not split as a line or «Adjustment».
+        orderTotal: total_amount - tipAmount,
+        deliveryFee,
+        discountAmount,
+        deliveryFeeLabel: t('payment.fields.deliveryFee', { defaultValue: 'Delivery Fee' }),
+        discountLabel: t('modals.payment.discount', { defaultValue: 'Discount' }),
+        adjustmentLabel: t('splitPayment.adjustment', { defaultValue: 'Adjustment' }),
+      });
+
+      // Split on the cart: the window opens on the admitted cart's totals and nothing is saved (#75).
+      if (isSplitPayment && orderData.paymentData?.splitPreview === true) {
+        setSplitPaymentData({
+          orderId: '',
+          draftReference: orderData.clientRequestId ?? takeCheckoutRequestId(),
+          orderTotal: total_amount,
+          items: buildSplitItems(),
+          isGhostOrder,
+          orderType: selectedOrderType === 'delivery' ? 'delivery' : 'pickup',
+          tipAmount,
+          tipRecipientRole,
+          tipRecipientStaffId,
+          tipRecipientStaffShiftId,
+        });
+        return true;
+      }
+      // The first portion of a split on the cart: the order is saved with exactly this payment.
+      const splitFirstPortion: SplitFirstPayment | undefined = isSplitPayment
+        ? orderData.paymentData?.splitFirstPortion
+        : undefined;
+      const splitFirstPayment = splitFirstPortion
+        ? {
+            ...resolveAdjustmentAttribution({ databaseStaffId: staff?.databaseStaffId,
+              shiftStaffOwnerId: activeShift?.staff_id, staffShiftId: activeShift?.id, candidateStaffIds: [staff?.staffId] }),
+            ...splitFirstPortion,
+            payment_method: splitFirstPortion.method,
+            collectedBy: splitFirstPortion.collectedBy
+              ?? (['cashier', 'manager'].includes(activeShift?.role_type ?? '') ? 'cashier_drawer' : undefined),
+          }
+        : undefined;
+
       const existingOrderId = orderData.paymentData?.existingOrderId;
       if (existingOrderId && (paymentMethod === 'cash' || paymentMethod === 'card' || paymentMethod === 'twint')) {
         // Existing-order guard: continue the modal's claim or take the order's
@@ -1815,7 +2005,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
         // Use total_amount instead of total (matching shared types)
         total_amount: total_amount,
-        subtotal: subtotalAfterDiscount,
+        subtotal: orderData.subtotal ?? subtotalAfterDiscount,
         // No country here: the native create body names the branch's VAT country (tax.vat_country).
         pricing_mode: 'tax_inclusive',
         delivery_fee: deliveryFee,
@@ -1830,7 +2020,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         room_id: isRoomChargePayment ? roomId : null,
         folio_id: isRoomChargePayment ? orderData.paymentData?.folio_id ?? orderData.paymentData?.roomCharge?.activeFolioId ?? null : null,
         roomId: isRoomChargePayment ? roomId : null,
-        initialPayment,
+        initialPayment: initialPayment ?? splitFirstPayment,
         skipAutoPrint: askBeforeReceiptPrint,
         skip_auto_print: askBeforeReceiptPrint,
         is_ghost: isGhostOrder,
@@ -1866,8 +2056,11 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         // orderNumber is generated by Rust (ORD-DDMMYYYY-NNNNN)
         customerName: selectedCustomer?.name || '',
         customerPhone: selectedCustomer?.phone || '',
-        orderType: selectedOrderType as 'pickup' | 'delivery' | 'dine-in',
-        order_type: selectedOrderType as 'pickup' | 'delivery' | 'dine-in',
+        // «Υπηρεσίες» (founder 29/11/2026): a pickup sale with at least one service on it is written as its own
+        // kind of sale, the same rule as the Android till. Inside the cart it keeps behaving as a pickup (price,
+        // VAT, payment); retail added to it does not change it.
+        orderType: saleOrderTypeOf(selectedOrderType, normalizedItems) as 'pickup' | 'delivery' | 'dine-in' | 'service',
+        order_type: saleOrderTypeOf(selectedOrderType, normalizedItems) as 'pickup' | 'delivery' | 'dine-in' | 'service',
         ...buildOrderServiceTableMetadata({ orderType: selectedOrderType, tableId: selectedTable?.id,
           tableNumber, tableSessionId: selectedTable?.tableSessionId, guestCount: selectedTable?.guestCount || 1 }),
         paymentStatus: (
@@ -1945,32 +2138,28 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         } catch {}
 
         if (result.orderId && isSplitPayment) {
-          setSplitPaymentData({
-            orderId: result.orderId,
-            orderTotal: total_amount,
-            items: buildSplitPaymentItems({
-              items: (orderData.items || []).map((item: any, index: number) => ({
-                name: item.name || 'Item',
-                quantity: item.quantity || 1,
-                price: item.unitPrice || item.price || 0,
-                totalPrice: item.totalPrice || ((item.unitPrice || item.price || 0) * (item.quantity || 1)),
-                itemIndex: item.itemIndex ?? index,
-              })),
+          if (isSalonSale && !isGhostOrder) salonSplitSaleRef.current = { orderId: result.orderId, lines: normalizedItems };
+          if (splitFirstPayment) {
+            // The split on the cart continues on the order its first portion just saved: same window.
+            const savedOrderId = result.orderId;
+            splitFirstOrderRef.current = { orderId: savedOrderId };
+            setSplitPaymentData((current) => current && current.draftReference === clientRequestId
+              ? { ...current, orderId: savedOrderId, orderNumber: result.orderNumber }
+              : current);
+          } else {
+            setSplitPaymentData({
+              orderId: result.orderId,
               orderTotal: total_amount,
-              deliveryFee,
-              discountAmount,
-              deliveryFeeLabel: t('payment.fields.deliveryFee', { defaultValue: 'Delivery Fee' }),
-              discountLabel: t('modals.payment.discount', { defaultValue: 'Discount' }),
-              adjustmentLabel: t('splitPayment.adjustment', { defaultValue: 'Adjustment' }),
-            }),
-            isGhostOrder,
-            orderNumber: result.orderNumber,
-            orderType: selectedOrderType === 'delivery' ? 'delivery' : 'pickup',
-            tipAmount,
-            tipRecipientRole,
-            tipRecipientStaffId,
-            tipRecipientStaffShiftId,
-          });
+              items: buildSplitItems(),
+              isGhostOrder,
+              orderNumber: result.orderNumber,
+              orderType: selectedOrderType === 'delivery' ? 'delivery' : 'pickup',
+              tipAmount,
+              tipRecipientRole,
+              tipRecipientStaffId,
+              tipRecipientStaffShiftId,
+            });
+          }
           setIsMenuModalOpen(false);
           await silentRefresh().catch(() => {});
           return true;
@@ -1978,6 +2167,13 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
         if (initialPayment) {
           await silentRefresh().catch(() => {});
+          if (isSalonSale && result.orderId && !isGhostOrder && !isRoomChargePayment) completePaidServiceSale(result.orderId, normalizedItems);
+          // Retail simulation #114: a shop's sale paid in full at the counter ends there, like the salon's
+          // (`utils/paidCounterSale.ts`, the same rule as the Android `isRetailCounterSale`).
+          else if (!isSalonSale && result.orderId && !isGhostOrder && !isRoomChargePayment
+            && endsAtTheCounterWhenPaid(orderToCreate.order_type, normalizedItems)) {
+            void Promise.resolve(updateOrderStatusDetailed(result.orderId, 'completed')).catch(() => {});
+          }
         }
 
         // Cash register / fiscal print (fire-and-forget, non-blocking)
@@ -2013,6 +2209,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         resetFlow();
         return true;
       } else if (result.paymentNotSaved) {
+        if (splitFirstPayment) splitFirstOrderRef.current = { notSaved: result };
         // Item E: the card was charged and the order could not be saved
         // yet. The till holds the order and its payment; the checkout ends
         // here (a retry from this cart would be a new checkout and a second
@@ -2034,6 +2231,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         notifyCheckoutOutcomeUnknown(result, t);
         return false;
       } else {
+        if (splitFirstPayment) splitFirstOrderRef.current = { failure: result as { errorCode?: string; error?: string } };
         toast.error(paymentRefusalMessage('error' in result ? result.error : null, t) ?? t('orderFlow.orderFailed'));
         if ('error' in result) {
           console.error('Order creation failed:', result.error);
@@ -2056,7 +2254,8 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
     } finally {
       setIsProcessingOrder(false);
     }
-  }, [isSalonSale, selectedCustomer, selectedOrderType, selectedAddress, deliveryZoneInfo, createOrder, resetFlow, activeShift, isOperationalShiftActive, staff, taxRatePercentage, reloadTerminalSettings, effectiveBranchId, organizationId, hasLoyaltyModule, t, silentRefresh, finalizeCreatedOrderPayment, shouldAskPaymentPrint, collectionScope, ordinaryRefusalText, takeCheckoutRequestId, resetCheckoutRequestId, selectedTable, tableNumber]);
+  }, [isSalonSale, completePaidServiceSale, updateOrderStatusDetailed, selectedCustomer, selectedOrderType, selectedAddress, deliveryZoneInfo, createOrder, resetFlow, activeShift, isOperationalShiftActive, staff, taxRatePercentage, reloadTerminalSettings, effectiveBranchId, organizationId, hasLoyaltyModule, t, silentRefresh, finalizeCreatedOrderPayment, shouldAskPaymentPrint, collectionScope, ordinaryRefusalText, takeCheckoutRequestId, resetCheckoutRequestId, selectedTable, tableNumber]);
+  handleOrderCompleteRef.current = handleOrderComplete;
 
   // Order-type chooser ergonomics aligned with the main OrderDashboard modal (Round 346): modal width + grid
   // scale to the number of visible cards (pickup always present; delivery/tables optional), and each card
@@ -2083,6 +2282,17 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
   return (
     <div className={`order-flow ${className}`}>
+      {showRetailScan && canCreateOrders && (
+        <button
+          type="button"
+          disabled={!isOperationalShiftActive || isMenuModalOpen}
+          onClick={() => { resetFlow(); void handleSelectOrderType('pickup'); }}
+          className="flex min-h-touch items-center gap-2 rounded-2xl bg-yellow-400 px-4 font-semibold text-black active:scale-[0.98] disabled:opacity-50"
+        >
+          <Barcode className="h-5 w-5" aria-hidden="true" />
+          {t('dashboard.scanProduct')}
+        </button>
+      )}
       {/* Floating Action Button for New Order - hidden when order creation is disabled */}
       {showFab && canCreateOrders && (
         <FloatingActionButton
@@ -2198,6 +2408,16 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         initialCustomer={selectedCustomer}
       />
 
+      {isSalonSale && (
+        <CustomerSearchModal
+          isOpen={isSalonCustomerSearchOpen}
+          onClose={() => setIsSalonCustomerSearchOpen(false)}
+          onCustomerSelected={handleSalonCustomerSelected}
+          onAddNewCustomer={handleSalonAddNewCustomer}
+          initialCustomer={selectedCustomer?.id ? selectedCustomer : undefined}
+        />
+      )}
+
       {/* Add Customer Modal - also used for editing and adding new addresses */}
       <AddCustomerModal
         isOpen={isAddCustomerModalOpen}
@@ -2209,7 +2429,8 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
           setCustomerToEdit(null);
           setCustomerModalMode('new');
         }}
-        onCustomerAdded={customerModalMode === 'addAddress' ? handleAddressAdded : handleCustomerAdded}
+        onCustomerAdded={customerModalMode === 'addAddress' ? handleAddressAdded
+          : salonNewCustomerRef.current ? handleSalonCustomerAdded : handleCustomerAdded}
         initialPhone={newCustomerInitialPhone}
         initialCustomer={customerToEdit || undefined}
         mode={customerModalMode}
@@ -2324,6 +2545,11 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
             orderType={selectedOrderType}
             deliveryZoneInfo={deliveryZoneInfo}
             onOrderComplete={handleOrderComplete}
+            onPickSavedCustomer={isSalonSale ? openSalonCustomerSearch : undefined}
+            // A table order is saved to its table and paid later; any other order is saved with its first payment.
+            onSplitCheckout={selectedOrderType !== 'dine-in' && !selectedTable && !tableNumber?.trim() && !restoredEditContext
+              ? handleSplitCheckoutStart
+              : undefined}
             isProcessingOrder={isProcessingOrder}
             onRepickDeliveryAddress={handleRepickDeliveryAddress}
           />
@@ -2341,8 +2567,16 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         <SplitPaymentModal
           isOpen={true}
           onClose={handleSplitClose}
-          key={`${splitPaymentData.orderId}:${splitPaymentData.recoverySession ?? 0}`}
+          // A split on a cart keeps its window when its first portion saves the order.
+          key={`${splitPaymentData.draftReference ? `draft:${splitPaymentData.draftReference}` : splitPaymentData.orderId}:${splitPaymentData.recoverySession ?? 0}`}
           orderId={splitPaymentData.orderId}
+          draft={splitDraft}
+          tip={splitPaymentData.tipAmount ? {
+            amount: splitPaymentData.tipAmount,
+            recipientRole: splitPaymentData.tipRecipientRole,
+            recipientStaffId: splitPaymentData.tipRecipientStaffId,
+            recipientStaffShiftId: splitPaymentData.tipRecipientStaffShiftId,
+          } : undefined}
           orderTotal={splitPaymentData.orderTotal}
           items={splitPaymentData.items}
           existingPayments={splitPaymentData.existingPayments}

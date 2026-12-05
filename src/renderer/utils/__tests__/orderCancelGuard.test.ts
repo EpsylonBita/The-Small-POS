@@ -94,6 +94,7 @@ describe('findCancelRefusals', () => {
     ).resolves.toEqual({
       hasPayments: ['order-cash'],
       notRecorded: ['order-paid-no-record'],
+      roomChargeUnconfirmed: [],
     });
   });
 });
@@ -137,6 +138,21 @@ describe('cancelRefusalFromSnapshot', () => {
     await expect(findCancelRefusals(['order-efood-settled'])).resolves.toEqual({
       hasPayments: [],
       notRecorded: [],
+      roomChargeUnconfirmed: [],
     });
   });
 });
+
+describe('room charge with no known outcome (hotel simulation #48)', () => {
+  it('is a named refusal, from the snapshot and from a till error', async () => {
+    const { cancelRefusalFromSnapshot, cancelRefusalCodeFromError, ROOM_CHARGE_UNCONFIRMED } = await import('../orderCancelGuard')
+    expect(cancelRefusalFromSnapshot({ cancelRefusal: 'FOLIO_CHARGE_RECONCILIATION_REQUIRED', netPaid: 0 })).toBe(ROOM_CHARGE_UNCONFIRMED)
+    expect(cancelRefusalCodeFromError('FOLIO_CHARGE_RECONCILIATION_REQUIRED: synchronize the room charge outcome before cancelling this order.')).toBe(ROOM_CHARGE_UNCONFIRMED)
+  })
+
+  it('reads as a sentence when a payment is refused', async () => {
+    const { paymentRefusalMessage } = await import('../paymentRefusalMessage')
+    const t = (key: string) => key
+    expect(paymentRefusalMessage(new Error('FOLIO_CHARGE_RECONCILIATION_REQUIRED'), t)).toBe('modals.payment.refusals.roomChargeUnconfirmed')
+  })
+})

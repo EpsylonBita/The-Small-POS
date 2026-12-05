@@ -18,10 +18,9 @@ test('ProductDashboard uses on-palette touch controls without hover styling', ()
 
   assert.match(source, /text-yellow-300/);
   assert.match(source, /text-yellow-700/);
-  assert.match(source, /bg-yellow-400 text-black/);
-  assert.match(source, /bg-black text-white/);
-  assert.match(source, /active:scale-\[0\.98\]/);
-  assert.match(source, /focus-visible:ring-yellow-400/);
+  // Retail simulation (02/12): the dashboard's own product-lookup buttons are gone; a retail sale starts in the
+  // shared retail order flow (scanner and catalogue), which keeps its own touch controls and tests.
+  assert.match(source, /<OrderFlow forceRetailMode showRetailScan showFab=\{false\} restoreDraftOnMount=\{false\} \/>/);
   assert.doesNotMatch(source, /hover:/);
   assert.doesNotMatch(source, /bg-blue-|text-blue-|border-blue-|ring-blue-/);
   assert.doesNotMatch(source, /[Ââð�]/);

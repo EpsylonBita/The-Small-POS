@@ -3599,12 +3599,12 @@ pub async fn customer_resolve_conflict(
                     Some(data),
                     None,
                     db,
-                    app.clone(),
+                    app,
                 )
                 .await;
             }
         }
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             "customer_conflict_resolved",
             serde_json::json!({
                 "conflictId": conflict_id,

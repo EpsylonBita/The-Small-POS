@@ -45,6 +45,19 @@ describe('appointment claim conflict details', () => {
   });
 });
 
+describe('salon #84: a schedule refusal through the native bridge keeps its warnings', () => {
+  afterEach(() => { delete (window as any).__TAURI_INTERNALS__; });
+  it('reads the warnings from the error text Rust builds from `details`', async () => {
+    (window as any).__TAURI_INTERNALS__ = {};
+    const warnings = [{ kind: 'on_break', staffName: 'Αθηνά Κομμώτρια', date: '2026-12-01', start: '13:00', end: '13:30', from: '13:00', to: '13:30' }];
+    // admin_http_error_from_body: "{error} (HTTP {status}): {details}" when the body has `details`.
+    bridge.fetchFromAdmin.mockResolvedValue({ success: false, code: 'SCHEDULE_CONFIRMATION_REQUIRED', status: 409,
+      error: `Outside the staff schedule: Αθηνά Κομμώτρια is on a break 13:00-13:30 (2026-12-01 13:00-13:30) (HTTP 409): ${JSON.stringify({ warnings })}` });
+    const result = await posApiPatch('/pos/appointments/a', { start_time: '2026-12-01T13:00:00' });
+    expect(result).toMatchObject({ success: false, code: 'SCHEDULE_CONFIRMATION_REQUIRED', status: 409, errorBody: { warnings } });
+  });
+});
+
 const SAVED_AT = '2026-10-05T09:30:00.000Z';
 const list = { branch_id: 'branch-1', integrations: [{ provider: 'wolt', is_purchased: true, status: 'connected' }] };
 

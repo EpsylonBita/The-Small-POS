@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde_json::Value;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
@@ -32,7 +32,7 @@ const RECENT_CALL_TTL_SECS: u64 = 30;
 pub fn start_sip_listener(
     resolved: ResolvedCallerIdConfig,
     manager: Arc<CallerIdManager>,
-    app_handle: tauri::AppHandle,
+    app_handle: &'static tauri::AppHandle,
     cancel: CancellationToken,
 ) {
     let listener_cancel = cancel.child_token();
@@ -44,7 +44,7 @@ pub fn start_sip_listener(
                 run_udp_listener(
                     resolved,
                     Arc::clone(&manager),
-                    app_handle.clone(),
+                    app_handle,
                     listener_cancel,
                 )
                 .await
@@ -53,7 +53,7 @@ pub fn start_sip_listener(
                 run_tcp_listener(
                     resolved,
                     Arc::clone(&manager),
-                    app_handle.clone(),
+                    app_handle,
                     listener_cancel,
                 )
                 .await
@@ -80,7 +80,7 @@ pub async fn test_sip_connection(
 async fn run_udp_listener(
     resolved: ResolvedCallerIdConfig,
     manager: Arc<CallerIdManager>,
-    app_handle: tauri::AppHandle,
+    app_handle: &'static tauri::AppHandle,
     cancel: CancellationToken,
 ) -> Result<(), (CallerIdStatusReason, String)> {
     info!(
@@ -188,7 +188,7 @@ async fn run_udp_listener(
 async fn run_tcp_listener(
     resolved: ResolvedCallerIdConfig,
     manager: Arc<CallerIdManager>,
-    app_handle: tauri::AppHandle,
+    app_handle: &'static tauri::AppHandle,
     cancel: CancellationToken,
 ) -> Result<(), (CallerIdStatusReason, String)> {
     info!(
@@ -747,13 +747,13 @@ fn emit_status(
         "error": error,
         "reason": reason,
     });
-    let _ = app_handle.emit("caller_id_status_changed", payload.clone());
-    let _ = app_handle.emit("callerid:status", payload);
+    let _ = crate::main_thread::emit("caller_id_status_changed", payload.clone());
+    let _ = crate::main_thread::emit("callerid:status", payload);
 }
 
 fn emit_incoming_call(app_handle: &tauri::AppHandle, payload: &Value) {
-    let _ = app_handle.emit("caller_id_incoming_call", payload.clone());
-    let _ = app_handle.emit("callerid:incoming-call", payload.clone());
+    let _ = crate::main_thread::emit("caller_id_incoming_call", payload.clone());
+    let _ = crate::main_thread::emit("callerid:incoming-call", payload.clone());
 }
 
 fn record_caller_log(

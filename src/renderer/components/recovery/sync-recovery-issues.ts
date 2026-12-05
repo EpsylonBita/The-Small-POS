@@ -347,6 +347,21 @@ const createSettlePlatformOrderAction = (
     RECOVERY_RECIPES.platformSettlementSettle,
   );
 
+// Salon #95: a staff decision at the till (the #84 confirmation), so a plain Health action, not a shipped recipe:
+// no remote or automatic remedy may confirm a booking outside the schedule.
+const createConfirmAppointmentScheduleAction = (): RecoveryActionDescriptor =>
+  createAction(
+    'confirmAppointmentScheduleAndResend',
+    'recovery.actions.confirmAppointmentScheduleAndResend.label',
+    {
+      descriptionKey: 'recovery.actions.confirmAppointmentScheduleAndResend.description',
+      recommended: true,
+      requiresOnline: true,
+      requiresSnapshot: true,
+      safetyLevel: 'safe',
+    },
+  );
+
 const createResolveDuplicateCustomerAction = (): RecoveryActionDescriptor =>
   withRecipe(
     createAction(
@@ -1594,6 +1609,74 @@ const buildCustomerDirectoryFailureIssues = (
   };
 };
 
+/// Salon #95 (founder 29/11/2026, «Προειδοποίηση»): a booking made without a connection at a time outside the
+/// staff schedule, refused when it was sent (`SERVER_CONFLICT_SCHEDULE_CONFIRMATION_REQUIRED: …`). It is never
+/// dropped: Health names it in plain words and offers «Επιβεβαίωση και αποστολή» to the staff member on shift
+/// (the #84 rule), which sends the same booking again with that confirmation.
+const APPOINTMENT_SCHEDULE_CONFIRMATION_MARKER = 'SCHEDULE_CONFIRMATION_REQUIRED';
+
+const isAppointmentScheduleConfirmationRow = (item: SyncQueueItem): boolean =>
+  item.tableName === 'appointments' &&
+  item.status === 'conflict' &&
+  (item.errorMessage ?? '').includes(APPOINTMENT_SCHEDULE_CONFIRMATION_MARKER);
+
+/** The booking's customer and time as the staff wrote them (a wall clock is shown as written). */
+const appointmentQueueFacts = (item: SyncQueueItem): { customer: string; time: string } => {
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed = typeof item.data === 'string' ? JSON.parse(item.data) : item.data;
+    if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
+  } catch { /* An unreadable payload is still named by the issue, without its facts. */ }
+  const customer = typeof data.customer_name === 'string' ? data.customer_name.trim() : '';
+  const start = typeof data.start_time === 'string' ? data.start_time : '';
+  const wall = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(start) && !/[Zz]|[+-]\d{2}:\d{2}$/.test(start);
+  const instant = start && !wall ? new Date(start) : null;
+  const time = wall
+    ? `${start.slice(8, 10)}/${start.slice(5, 7)} ${start.slice(11, 16)}`
+    : instant && Number.isFinite(instant.getTime())
+      ? `${String(instant.getDate()).padStart(2, '0')}/${String(instant.getMonth() + 1).padStart(2, '0')} ${String(instant.getHours()).padStart(2, '0')}:${String(instant.getMinutes()).padStart(2, '0')}`
+      : '';
+  return { customer, time };
+};
+
+const buildAppointmentScheduleConfirmationIssues = (
+  parityItems: SyncQueueItem[],
+): { issues: RecoveryIssue[]; suppressedRows: Set<string> } => {
+  const rows = parityItems.filter(isAppointmentScheduleConfirmationRow);
+  return {
+    suppressedRows: new Set(rows.map((item) => `${item.tableName}:${item.recordId}`)),
+    issues: rows.map((item) => {
+      const facts = appointmentQueueFacts(item);
+      return {
+          id: `appointment-schedule-confirmation-${item.id}`,
+          code: 'appointment_schedule_confirmation',
+          severity: 'error',
+          // The native Z gate exempts only the customer directory: a parked booking blocks the day close
+          // (fail-closed) until it is sent, so the card says so.
+          status: 'blocking',
+          entityType: 'appointment',
+          entityId: item.recordId,
+          titleKey: 'recovery.issues.appointmentScheduleConfirmation.title',
+          summaryKey: facts.customer && facts.time
+            ? 'recovery.issues.appointmentScheduleConfirmation.summary'
+            : 'recovery.issues.appointmentScheduleConfirmation.summaryUnnamed',
+          guidanceKey: 'recovery.issues.appointmentScheduleConfirmation.guidance',
+          actions: [createConfirmAppointmentScheduleAction(), createContactDevAction()],
+          params: {
+            customer: facts.customer,
+            time: facts.time,
+            sampleItemId: item.id,
+            queueItemId: item.id,
+            sampleTableName: item.tableName,
+            sampleRecordId: item.recordId,
+            moduleType: item.moduleType || 'appointments',
+            closeoutBlocking: true,
+          },
+        } satisfies RecoveryIssue;
+    }),
+  };
+};
+
 const SERVER_CONFLICT_DUPLICATE_MARKER = 'SERVER_CONFLICT_DUPLICATE';
 
 /// A customer INSERT the office rejected because it already holds the phone.
@@ -2320,6 +2403,10 @@ export function buildSyncRecoveryIssues({
   for (const suppressedRow of duplicateCustomerConflictResult.suppressedRows) {
     suppressedLegacyFinancialRows.add(suppressedRow);
   }
+  const appointmentScheduleConfirmationResult = buildAppointmentScheduleConfirmationIssues(parityItems);
+  for (const suppressedRow of appointmentScheduleConfirmationResult.suppressedRows) {
+    suppressedLegacyFinancialRows.add(suppressedRow);
+  }
   const remoteHandoverFrozenResult = buildRemoteHandoverFrozenIssues(parityItems);
   for (const suppressedRow of remoteHandoverFrozenResult.suppressedRows) {
     suppressedLegacyFinancialRows.add(suppressedRow);
@@ -2349,6 +2436,7 @@ export function buildSyncRecoveryIssues({
     catalogAvailabilityResult.issues.length > 0 ||
     customerAddressDefaultConflictResult.issues.length > 0 ||
     duplicateCustomerConflictResult.issues.length > 0 ||
+    appointmentScheduleConfirmationResult.issues.length > 0 ||
     remoteHandoverFrozenResult.issues.length > 0 ||
     legacyEditReviewResult.issues.length > 0 ||
     zReportHeldResult.issues.length > 0 ||
@@ -2392,6 +2480,9 @@ export function buildSyncRecoveryIssues({
     pushIssue(issues, issue);
   }
   for (const issue of duplicateCustomerConflictResult.issues) {
+    pushIssue(issues, issue);
+  }
+  for (const issue of appointmentScheduleConfirmationResult.issues) {
     pushIssue(issues, issue);
   }
   for (const issue of remoteHandoverFrozenResult.issues) {

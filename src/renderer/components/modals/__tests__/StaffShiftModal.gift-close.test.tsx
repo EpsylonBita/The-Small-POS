@@ -174,6 +174,45 @@ describe('StaffShiftModal gift-bound close', { timeout: SLOW_RUNNER_TEST_TIMEOUT
     __resetForTesting(); resetBridge(); localStorage.clear();
   });
 
+  it('shows a new directory member immediately even when the schedule does not know them yet', async () => {
+    bridge.staffAuth.refreshDirectory.mockResolvedValue({
+      success: true, branchId: fixture.scope.branchId, currentTerminalId: fixture.scope.terminalId,
+      staff: [members[0], member('new-staff', 'Cashier Chloe')],
+    });
+    render(<StaffShiftModal {...props} mode="checkin" />);
+    expect(await screen.findByRole('button', { name: /Cashier Chloe/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Cashier Bob/ })).not.toBeInTheDocument();
+    expect(bridge.staffAuth.refreshDirectory).toHaveBeenCalledTimes(1);
+    expect(bridge.staffSchedule.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('renews the original cashier in checkout after restart, then reads the protected close terms', async () => {
+    bridge.giftFunding.refreshDrawer.mockResolvedValueOnce({
+      success: false, code: 'HOSTED_REAUTH_REQUIRED',
+    });
+    bridge.shiftFinancialOpening.authorize.mockResolvedValue({ success: true, opening: opening() });
+    render(<StaffShiftModal {...props} />);
+    const pin = await screen.findByTestId('gift-close-preview-pin');
+    fireEvent.change(pin, { target: { value: '1234' } });
+    fireEvent.submit(pin.closest('form')!);
+    expect(await screen.findByTestId('gift-close-expected')).toBeInTheDocument();
+    expect(bridge.shiftFinancialOpening.authorize).toHaveBeenCalledWith({ openingKey: OPENING_KEY, pin: '1234' });
+    expect(bridge.shiftFinancialOpening.begin).not.toHaveBeenCalled();
+    expect(bridge.shifts.close).not.toHaveBeenCalled();
+  });
+
+  it('observes canonical confirmation after local close without a status tap', async () => {
+    bridge.shiftFinancialClosing.status.mockResolvedValueOnce({ success: true, closing: closing() });
+    bridge.shiftFinancialClosing.status.mockResolvedValue({
+      success: true, closing: closing({ state: 'confirmed', canonical: canonicalTerms }),
+    });
+    await renderReady();
+    count('14345');
+    await approve();
+    await recoveryState('confirmed');
+    expect(bridge.shiftFinancialClosing.status).toHaveBeenCalledTimes(2);
+  });
+
   it('shows 12345 + 2000 = 14345 once, counts 14000 as -345, closes the exact approval and keeps the original pending across remount', async () => {
     const view = await renderReady();
     expect(cents('gift-close-ordinary')).toBe('12345');

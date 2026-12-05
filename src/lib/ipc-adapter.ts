@@ -1893,15 +1893,32 @@ export interface PlatformBridge {
       staff?: Array<{
         id: string;
         name?: string;
+        roleId?: string | null;
+        roleName?: string | null;
+        roleDisplayName?: string | null;
+        roleIsCustom?: boolean | null;
+        roles?: Array<{
+          id: string;
+          name: string;
+          displayName: string;
+          color: string;
+          isPrimary: boolean;
+          isCustom?: boolean | null;
+        }>;
         canLoginPos?: boolean;
         hasPin?: boolean;
         isActive?: boolean;
         currentShift?: {
           shiftId: string;
           terminalId?: string | null;
+          /** The parent Main of a satellite till; a shift on our own satellite is not "elsewhere". */
+          parentTerminalId?: string | null;
           terminalName?: string;
           role?: string;
           checkedInAt?: string;
+          totalOrdersCount?: number | null;
+          totalSalesAmount?: number | null;
+          openingCashAmount?: number | null;
         } | null;
       }>;
       /** Pre-filtered convenience list: staff IDs busy on another terminal. */
@@ -3691,6 +3708,8 @@ export class TauriBridge implements PlatformBridge {
       this.repairInvoke("repairs_print_projection", input),
     enqueuePrint: (input) =>
       this.repairInvoke("repairs_enqueue_print", input),
+    publishShiftActor: (input) =>
+      this.repairInvoke("repairs_publish_shift_actor", input),
   };
 
   customerMessaging: CustomerMessagingBridge = {

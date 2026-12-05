@@ -191,8 +191,9 @@ test('StaffShiftModal says each check-in fact once: the chosen person is one lin
   // The summary keeps the role for screen readers under its label, and no longer repeats the step help.
   assert.match(modal, /<span className="sr-only">\{t\('modals\.staffShift\.currentRoleLabel'\)\}: <\/span>/);
   assert.doesNotMatch(modal, /renderSelectedStaffSummary\(\{\s*helper:/);
-  // The cash step shows the chosen role once (in the summary line), not again as a badge.
-  assert.match(modal, /\{renderSelectedStaffSummary\(\{ highlightedRoleName: roleType \}\)\}/);
+  // The cash step shows the chosen role once (in the summary line), not again as a badge. The role is the one
+  // picked, by id, so two roles with the same base name are told apart (simulation fixes 04/12).
+  assert.match(modal, /\{renderSelectedStaffSummary\(\{ highlightedRoleId: selectedRoleId \}\)\}/);
 });
 
 test('StaffShiftModal renders the PIN continue action as the kit yellow primary', () => {

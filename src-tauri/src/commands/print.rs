@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{hash_map::DefaultHasher, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tracing::{info, warn};
 
 use crate::database_lock::run_blocking_command;
@@ -808,10 +808,9 @@ fn parse_label_print_batch_payload(
 pub async fn payment_print_receipt(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("payment_print_receipt", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let entity_type = parse_requested_receipt_entity_type(arg0.as_ref(), arg1.as_ref());
         let printer_profile_id = parse_printer_profile_id_payload(arg0.as_ref(), arg1.as_ref());
         let order_id_raw = parse_order_id_payload(arg0)?;
@@ -834,19 +833,15 @@ pub async fn payment_print_receipt(
             entity_type,
             &order_id,
             printer_profile_id.as_deref(),
-            &app,
+            crate::main_thread::shared(),
         )?;
 
-        // Process the job immediately instead of waiting for the background worker.
-        // Wave 11 Item 8 deferred follow-up: offload to `spawn_blocking` so the
-        // sync SQLite + TCP I/O does not park the Tokio runtime worker. Clone
-        // AppHandle so the inner closure can re-acquire `DbState` independently.
-        let data_dir = app
+        // Dispatch on the print worker after the job has been durably queued.
+        let data_dir = crate::main_thread::shared()
             .path()
             .app_data_dir()
             .map_err(|e| format!("app data dir: {e}"))?;
         print::spawn_pending_job_processing(
-            app.clone(),
             data_dir,
             format!("payment receipt for order {order_id}"),
         );
@@ -859,10 +854,9 @@ pub async fn payment_print_receipt(
 #[tauri::command]
 pub async fn kitchen_print_ticket(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("kitchen_print_ticket", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let printer_profile_id = parse_printer_profile_id_payload(arg0.as_ref(), None);
         let order_id = parse_order_id_payload(arg0)?;
         if !crate::print::is_print_action_enabled(&db, "kitchen_ticket") {
@@ -873,19 +867,15 @@ pub async fn kitchen_print_ticket(
             "kitchen_ticket",
             &order_id,
             printer_profile_id.as_deref(),
-            &app,
+            crate::main_thread::shared(),
         )?;
 
-        // Process the job immediately instead of waiting for the background worker.
-        // Wave 11 Item 8 deferred follow-up: offload to `spawn_blocking` so the
-        // sync SQLite + TCP I/O does not park the Tokio runtime worker. Clone
-        // AppHandle so the inner closure can re-acquire `DbState` independently.
-        let data_dir = app
+        // Dispatch on the print worker after the job has been durably queued.
+        let data_dir = crate::main_thread::shared()
             .path()
             .app_data_dir()
             .map_err(|e| format!("app data dir: {e}"))?;
         print::spawn_pending_job_processing(
-            app.clone(),
             data_dir,
             format!("kitchen ticket for order {order_id}"),
         );
@@ -930,13 +920,10 @@ where
 }
 
 #[tauri::command]
-pub async fn print_list_jobs(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn print_list_jobs(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     let (status, printer_profile_id, limit, offset) = parse_print_list_jobs_payload(arg0);
     run_print_list_jobs_blocking(move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         serde_json::to_value(print::print_queue_snapshot(
             &db,
             status.as_deref(),
@@ -952,13 +939,11 @@ pub async fn print_list_jobs(
 #[tauri::command]
 pub async fn print_get_receipt_file(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("print_get_receipt_file", move || {
-        let db = app.state::<db::DbState>();
-        use tauri::Manager;
+        let db = crate::main_thread::state::<db::DbState>();
         let order_id = parse_order_id_payload(arg0)?;
-        let data_dir = app
+        let data_dir = crate::main_thread::shared()
             .path()
             .app_data_dir()
             .map_err(|e| format!("app data dir: {e}"))?;
@@ -982,10 +967,9 @@ pub async fn printer_list_system_printers() -> Result<serde_json::Value, String>
 #[tauri::command]
 pub async fn printer_create_profile(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_create_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing printer profile payload")?;
         let has_confirmed_candidate = payload_has_confirmed_candidate(&payload);
         let payload = if has_confirmed_candidate {
@@ -1005,10 +989,9 @@ pub async fn printer_create_profile(
 #[tauri::command]
 pub async fn printer_update_profile(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_update_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing printer profile payload")?;
         let has_confirmed_candidate = payload_has_confirmed_candidate(&payload);
         let payload = if has_confirmed_candidate {
@@ -1028,10 +1011,9 @@ pub async fn printer_update_profile(
 #[tauri::command]
 pub async fn printer_delete_profile(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_delete_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let id = parse_profile_id_payload(arg0)?;
         printers::delete_printer_profile(&db, &id)
     })
@@ -1039,9 +1021,9 @@ pub async fn printer_delete_profile(
 }
 
 #[tauri::command]
-pub async fn printer_list_profiles(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub async fn printer_list_profiles() -> Result<serde_json::Value, String> {
     run_blocking_command("printer_list_profiles", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         printers::list_printer_profiles(&db)
     })
     .await
@@ -1050,10 +1032,9 @@ pub async fn printer_list_profiles(app: tauri::AppHandle) -> Result<serde_json::
 #[tauri::command]
 pub async fn printer_get_profile(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_get_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let id = parse_profile_id_payload(arg0)?;
         printers::get_printer_profile(&db, &id)
     })
@@ -1063,10 +1044,9 @@ pub async fn printer_get_profile(
 #[tauri::command]
 pub async fn printer_set_default_profile(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_set_default_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let id = parse_profile_id_payload(arg0)?;
         printers::set_default_printer_profile(&db, &id)
     })
@@ -1074,11 +1054,9 @@ pub async fn printer_set_default_profile(
 }
 
 #[tauri::command]
-pub async fn printer_get_default_profile(
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn printer_get_default_profile() -> Result<serde_json::Value, String> {
     run_blocking_command("printer_get_default_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         printers::get_default_printer_profile(&db)
     })
     .await
@@ -1087,11 +1065,9 @@ pub async fn printer_get_default_profile(
 #[tauri::command]
 pub async fn print_reprint_job(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let job_id = parse_job_id_payload(arg0)?;
     run_print_queue_mutation_with_kick(
-        app,
         move |db| execute_print_reprint_job(db, &job_id, Utc::now()),
         reprint_kick_job_id,
     )
@@ -2917,7 +2893,6 @@ fn printer_status_snapshot_event(
 }
 
 pub fn start_printer_status_monitor(
-    app: tauri::AppHandle,
     db: Arc<db::DbState>,
     interval_secs: u64,
     cancel: tokio_util::sync::CancellationToken,
@@ -2936,7 +2911,7 @@ pub fn start_printer_status_monitor(
                     let current_hash = hash_status_map(&statuses);
                     if last_hash != Some(current_hash) {
                         last_hash = Some(current_hash);
-                        let _ = app.emit(
+                        let _ = crate::main_thread::emit(
                             "printer_status_changed",
                             printer_status_snapshot_event(
                                 statuses,
@@ -3294,11 +3269,9 @@ mod bluetooth_discovery_tests {
 #[tauri::command]
 pub async fn printer_scan_network(
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let worker_app = app.clone();
     let mut snapshot = run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         collect_discovery_blocking(&db, true, false)
     })
     .await?;
@@ -3310,11 +3283,9 @@ pub async fn printer_scan_network(
 #[tauri::command]
 pub async fn printer_scan_bluetooth(
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let worker_app = app.clone();
     let snapshot = run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         collect_discovery_blocking(&db, false, true)
     })
     .await?;
@@ -3325,7 +3296,6 @@ pub async fn printer_scan_bluetooth(
 pub async fn printer_discover(
     arg0: Option<serde_json::Value>,
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let requested = parse_printer_discover_types(arg0);
     info!(
@@ -3335,9 +3305,8 @@ pub async fn printer_discover(
     let wants_system_like = should_discover_system_like(&requested);
     let wants_bluetooth = should_discover_bluetooth(&requested);
 
-    let worker_app = app.clone();
     let mut snapshot = run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         collect_discovery_blocking(&db, wants_system_like, wants_bluetooth)
     })
     .await?;
@@ -3356,12 +3325,9 @@ pub async fn printer_discover(
 }
 
 #[tauri::command]
-pub async fn printer_add(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn printer_add(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_add", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.unwrap_or(serde_json::json!({}));
         let has_confirmed_candidate = payload_has_confirmed_candidate(&payload);
         let payload = profile_payload_with_confirmed_candidate(payload)?;
@@ -3378,7 +3344,7 @@ pub async fn printer_add(
                 printers::get_printer_profile(&db, &profile_id).unwrap_or(serde_json::Value::Null);
             profile_to_electron_format(&raw)
         };
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             "printer_status_changed",
             serde_json::json!({
                 "printerId": profile_id,
@@ -3394,10 +3360,9 @@ pub async fn printer_add(
 pub async fn printer_update(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_update", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_printer_update_payload(arg0, arg1)?;
         let printer_id = parsed.printer_id;
         let has_confirmed_candidate = payload_has_confirmed_candidate(&parsed.updates);
@@ -3416,7 +3381,7 @@ pub async fn printer_update(
         }
         let raw = printers::get_printer_profile(&db, &printer_id)?;
         let profile = profile_to_electron_format(&raw);
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             "printer_status_changed",
             serde_json::json!({
                 "printerId": printer_id,
@@ -3429,15 +3394,12 @@ pub async fn printer_update(
 }
 
 #[tauri::command]
-pub async fn printer_remove(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn printer_remove(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_remove", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let printer_id = parse_printer_id_payload(arg0)?;
         let result = printers::delete_printer_profile(&db, &printer_id)?;
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             "printer_status_changed",
             serde_json::json!({
                 "printerId": printer_id,
@@ -3450,9 +3412,9 @@ pub async fn printer_remove(
 }
 
 #[tauri::command]
-pub async fn printer_get_all(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub async fn printer_get_all() -> Result<serde_json::Value, String> {
     run_blocking_command("printer_get_all", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let profiles = printers::list_printer_profiles(&db)?;
         let electron_profiles: Vec<serde_json::Value> = profiles
             .as_array()
@@ -3466,12 +3428,9 @@ pub async fn printer_get_all(app: tauri::AppHandle) -> Result<serde_json::Value,
 }
 
 #[tauri::command]
-pub async fn printer_get(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn printer_get(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_get", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let printer_id = parse_printer_id_payload(arg0)?;
         let raw = printers::get_printer_profile(&db, &printer_id)?;
         let profile = profile_to_electron_format(&raw);
@@ -3531,12 +3490,10 @@ fn execute_printer_get_status(
 pub async fn printer_get_status(
     arg0: Option<serde_json::Value>,
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let printer_id = parse_printer_id_payload(arg0)?;
-    let worker_app = app.clone();
     run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         execute_printer_get_status(&db, &printer_id)
     })
     .await
@@ -3545,11 +3502,9 @@ pub async fn printer_get_status(
 #[tauri::command]
 pub async fn printer_get_all_statuses(
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let worker_app = app.clone();
     run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let status_map = collect_printer_status_map(&db)?;
         Ok(serde_json::json!({ "success": true, "statuses": status_map }))
     })
@@ -3559,10 +3514,9 @@ pub async fn printer_get_all_statuses(
 #[tauri::command]
 pub async fn printer_submit_job(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_submit_job", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.unwrap_or(serde_json::json!({}));
         let entity_type = value_str(&payload, &["entityType", "entity_type"])
             .unwrap_or_else(|| "order_receipt".to_string());
@@ -3570,6 +3524,26 @@ pub async fn printer_submit_job(
             .unwrap_or_else(|| format!("entity-{}", uuid::Uuid::new_v4()));
         let printer_profile_id = value_str(&payload, &["printerProfileId", "printer_profile_id"]);
 
+        if entity_type == "sale_invoice" {
+            // Refuse a malformed invoice here, before it is queued.
+            let document = payload.get("document").ok_or("Invoice document required")?;
+            let doc: crate::receipt_renderer::SaleInvoiceDoc =
+                serde_json::from_value(document.clone())
+                    .map_err(|error| format!("Invalid invoice document: {error}"))?;
+            let normalized = crate::receipt_renderer::normalize_sale_invoice_doc(&doc)?;
+            if normalized.invoice_id != entity_id {
+                return Err("Invoice document does not match its id".into());
+            }
+            let frozen = serde_json::to_value(&normalized).map_err(|e| e.to_string())?;
+            return print::enqueue_print_job_with_payload(
+                &db,
+                &entity_type,
+                &entity_id,
+                printer_profile_id.as_deref(),
+                Some(&frozen),
+                crate::main_thread::shared(),
+            );
+        }
         if entity_type == "folio_statement" {
             let statement = payload
                 .get("document")
@@ -3580,7 +3554,7 @@ pub async fn printer_submit_job(
                 &entity_id,
                 printer_profile_id.as_deref(),
                 Some(statement),
-                &app,
+                crate::main_thread::shared(),
             );
         }
         let allowed = matches!(
@@ -3593,7 +3567,7 @@ pub async fn printer_submit_job(
                 &entity_type,
                 &entity_id,
                 printer_profile_id.as_deref(),
-                &app,
+                crate::main_thread::shared(),
             );
         }
 
@@ -3692,13 +3666,11 @@ where
     Ok(result)
 }
 
-fn spawn_print_history_job_processing(app: &tauri::AppHandle, job_id: &str) {
-    match app.path().app_data_dir() {
-        Ok(data_dir) => print::spawn_pending_job_processing(
-            app.clone(),
-            data_dir,
-            format!("print history job {job_id}"),
-        ),
+fn spawn_print_history_job_processing(job_id: &str) {
+    match crate::main_thread::shared().path().app_data_dir() {
+        Ok(data_dir) => {
+            print::spawn_pending_job_processing(data_dir, format!("print history job {job_id}"))
+        }
         Err(error) => warn!(
             job_id = %job_id,
             error = %error,
@@ -3708,7 +3680,6 @@ fn spawn_print_history_job_processing(app: &tauri::AppHandle, job_id: &str) {
 }
 
 async fn run_print_queue_mutation_with_kick<F, S>(
-    app: tauri::AppHandle,
     mutation: F,
     select_kick_job: S,
 ) -> Result<serde_json::Value, String>
@@ -3716,9 +3687,8 @@ where
     F: FnOnce(&db::DbState) -> Result<serde_json::Value, String> + Send + 'static,
     S: FnOnce(&serde_json::Value) -> Option<String> + Send + 'static,
 {
-    let worker_app = app.clone();
     let mutation_result = tokio::task::spawn_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         mutation(&db)
     })
     .await
@@ -3729,38 +3699,33 @@ where
         select_kick_job,
         || {
             // Invalidation only: consumers must reload the typed SQLite snapshot.
-            print::notify_print_queue_changed(&app);
+            print::notify_print_queue_changed(crate::main_thread::shared());
         },
-        |job_id| spawn_print_history_job_processing(&app, job_id),
+        spawn_print_history_job_processing,
     )
 }
 
-async fn run_print_queue_mutation<F>(
-    app: tauri::AppHandle,
-    mutation: F,
-) -> Result<serde_json::Value, String>
+async fn run_print_queue_mutation<F>(mutation: F) -> Result<serde_json::Value, String>
 where
     F: FnOnce(&db::DbState) -> Result<serde_json::Value, String> + Send + 'static,
 {
-    run_print_queue_mutation_with_kick(app, mutation, |_| None).await
+    run_print_queue_mutation_with_kick(mutation, |_| None).await
 }
 
 #[tauri::command]
 pub async fn printer_cancel_job(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let job_id = parse_job_id_payload(arg0)?;
-    run_print_queue_mutation(app, move |db| print::cancel_print_job(db, &job_id)).await
+    run_print_queue_mutation(move |db| print::cancel_print_job(db, &job_id)).await
 }
 
 #[tauri::command]
 pub async fn printer_pause_queue(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let payload = parse_print_queue_control_payload(arg0)?;
-    run_print_queue_mutation(app, move |db| {
+    run_print_queue_mutation(move |db| {
         print::set_print_queue_paused(db, payload.printer_profile_id.as_deref(), true)
     })
     .await
@@ -3769,10 +3734,9 @@ pub async fn printer_pause_queue(
 #[tauri::command]
 pub async fn printer_resume_queue(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let payload = parse_print_queue_control_payload(arg0)?;
-    run_print_queue_mutation(app, move |db| {
+    run_print_queue_mutation(move |db| {
         print::set_print_queue_paused(db, payload.printer_profile_id.as_deref(), false)
     })
     .await
@@ -3781,10 +3745,9 @@ pub async fn printer_resume_queue(
 #[tauri::command]
 pub async fn printer_cancel_all_jobs(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let payload = parse_print_queue_control_payload(arg0)?;
-    run_print_queue_mutation(app, move |db| {
+    run_print_queue_mutation(move |db| {
         print::pause_and_cancel_pos_jobs(
             db,
             payload.printer_profile_id.as_deref(),
@@ -3797,11 +3760,9 @@ pub async fn printer_cancel_all_jobs(
 #[tauri::command]
 pub async fn printer_retry_job(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let job_id = parse_job_id_payload(arg0)?;
     run_print_queue_mutation_with_kick(
-        app,
         move |db| execute_printer_retry_job(db, &job_id, Utc::now()),
         retry_kick_job_id,
     )
@@ -4223,7 +4184,6 @@ fn execute_draft_profile_test_enqueue(
 pub async fn printer_test_draft(
     arg0: Option<serde_json::Value>,
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<WizardPrintResponse, String> {
     let payload: PrinterTestDraftPayload =
         serde_json::from_value(arg0.ok_or("Missing printer wizard sample payload")?)
@@ -4231,13 +4191,12 @@ pub async fn printer_test_draft(
     if payload.wizard_session_id.trim().is_empty() || payload.wizard_session_id.len() > 128 {
         return Err("wizardSessionId must contain 1 to 128 bytes".into());
     }
-    let data_dir = app
+    let data_dir = crate::main_thread::shared()
         .path()
         .app_data_dir()
         .map_err(|error| format!("app data dir: {error}"))?;
-    let worker_app = app.clone();
     let result = run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         execute_draft_profile_test_enqueue(&db, payload)
     })
     .await?;
@@ -4245,17 +4204,12 @@ pub async fn printer_test_draft(
         DraftWizardEnqueue::Queued(result) => result,
         DraftWizardEnqueue::Rejected(response) => return Ok(response),
     };
-    let app_for_notify = app.clone();
-    let app_for_kick = app.clone();
+    let app_for_notify = crate::main_thread::shared();
     finish_wizard_print_enqueue(
         Ok(result),
-        move || print::notify_print_queue_changed(&app_for_notify),
+        move || print::notify_print_queue_changed(app_for_notify),
         move |job_id| {
-            print::spawn_pending_job_processing(
-                app_for_kick,
-                data_dir,
-                format!("printer wizard sample {job_id}"),
-            )
+            print::spawn_pending_job_processing(data_dir, format!("printer wizard sample {job_id}"))
         },
     )
 }
@@ -4264,17 +4218,15 @@ pub async fn printer_test_draft(
 pub async fn printer_test(
     arg0: Option<serde_json::Value>,
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<WizardPrintResponse, String> {
     let printer_id = parse_printer_id_payload(arg0)?;
-    let data_dir = app
+    let data_dir = crate::main_thread::shared()
         .path()
         .app_data_dir()
         .map_err(|error| format!("app data dir: {error}"))?;
     let wizard_session_id = format!("saved-profile-{}", uuid::Uuid::new_v4());
-    let worker_app = app.clone();
     let result = run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         execute_saved_profile_test_enqueue(
             &db,
             &printer_id,
@@ -4283,17 +4235,12 @@ pub async fn printer_test(
         )
     })
     .await;
-    let app_for_notify = app.clone();
-    let app_for_kick = app.clone();
+    let app_for_notify = crate::main_thread::shared();
     finish_wizard_print_enqueue(
         result,
-        move || print::notify_print_queue_changed(&app_for_notify),
+        move || print::notify_print_queue_changed(app_for_notify),
         move |job_id| {
-            print::spawn_pending_job_processing(
-                app_for_kick,
-                data_dir,
-                format!("saved printer test {job_id}"),
-            )
+            print::spawn_pending_job_processing(data_dir, format!("saved printer test {job_id}"))
         },
     )
 }
@@ -4302,28 +4249,24 @@ pub async fn printer_test(
 pub async fn printer_test_greek_direct(
     arg0: Option<serde_json::Value>,
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<WizardPrintResponse, String> {
     let printer_id = parse_printer_id_payload(arg0)?;
-    let data_dir = app
+    let data_dir = crate::main_thread::shared()
         .path()
         .app_data_dir()
         .map_err(|error| format!("app data dir: {error}"))?;
     let wizard_session_id = format!("greek-direct-{}", uuid::Uuid::new_v4());
-    let worker_app = app.clone();
     let result = run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         execute_greek_compatibility_enqueue(&db, &printer_id, &wizard_session_id)
     })
     .await;
-    let app_for_notify = app.clone();
-    let app_for_kick = app.clone();
+    let app_for_notify = crate::main_thread::shared();
     finish_wizard_print_enqueue(
         result,
-        move || print::notify_print_queue_changed(&app_for_notify),
+        move || print::notify_print_queue_changed(app_for_notify),
         move |job_id| {
             print::spawn_pending_job_processing(
-                app_for_kick,
                 data_dir,
                 format!("Greek printer compatibility sample {job_id}"),
             )
@@ -4337,10 +4280,9 @@ pub async fn printer_test_greek_direct(
 #[tauri::command]
 pub async fn printer_get_auto_config(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_get_auto_config", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let printer_id = parse_printer_id_payload(arg0)?;
         let profile = printers::get_printer_profile(&db, &printer_id)?;
 
@@ -4384,10 +4326,9 @@ pub async fn printer_get_auto_config(
 #[tauri::command]
 pub async fn printer_recommend_profile(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("printer_recommend_profile", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let input = parse_printer_recommendation_input(arg0);
 
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -4476,12 +4417,10 @@ fn execute_printer_diagnostics(
 pub async fn printer_diagnostics(
     arg0: Option<serde_json::Value>,
     _db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let printer_id = parse_printer_id_payload(arg0)?;
-    let worker_app = app.clone();
     run_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         execute_printer_diagnostics(&db, &printer_id)
     })
     .await
@@ -4504,7 +4443,6 @@ pub async fn printer_open_cash_drawer(
     arg0: Option<serde_json::Value>,
     _arg1: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<serde_json::Value, auth::GuardedCommandError> {
     auth::authorize_privileged_action(
@@ -4513,14 +4451,13 @@ pub async fn printer_open_cash_drawer(
         &auth_state,
     )?;
     let printer_id = parse_optional_printer_id_payload(arg0);
-    let worker_app = app.clone();
     let worker_printer_id = printer_id.clone();
     let result = run_guarded_printer_ipc_blocking(move || {
-        let db = worker_app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         drawer::open_cash_drawer(&db, worker_printer_id.as_deref())
     })
     .await?;
-    let _ = app.emit(
+    let _ = crate::main_thread::emit(
         "printer_status_changed",
         serde_json::json!({
             "printerId": printer_id,
@@ -4534,10 +4471,9 @@ pub async fn printer_open_cash_drawer(
 pub async fn label_print(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("label_print", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_label_print_payload(arg0, arg1);
         let mut jobs = read_local_json_array(&db, "label_print_jobs_v1")?;
         let job_id = format!("label-{}", uuid::Uuid::new_v4());
@@ -4558,10 +4494,9 @@ pub async fn label_print_batch(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
     arg2: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("label_print_batch", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_label_print_batch_payload(arg0, arg1, arg2);
         let mut jobs = read_local_json_array(&db, "label_print_jobs_v1")?;
         let job_id = format!("label-batch-{}", uuid::Uuid::new_v4());
@@ -4671,10 +4606,9 @@ fn build_sample_receipt_doc() -> receipt_renderer::OrderReceiptDoc {
 #[tauri::command]
 pub async fn receipt_sample_preview(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("receipt_sample_preview", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.unwrap_or_else(|| serde_json::json!({}));
         build_receipt_sample_preview_response(&db, &payload)
     })

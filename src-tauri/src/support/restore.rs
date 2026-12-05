@@ -6,7 +6,7 @@ use super::{
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::path::Path;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 pub fn validate(store: &Connection, live: &Connection, snap: &Snapshot) -> Result<(), String> {
     if snapshot::newest(store)?.as_deref() != Some(&snap.id)
@@ -193,7 +193,7 @@ pub fn native_restore(
         command,
         clock,
         || {
-            let _ = app.emit("support://restore-lease", json!({"held":true}));
+            let _ = crate::main_thread::emit("support://restore-lease", json!({"held":true}));
         },
         || {
             if let Some(c) = &confirmed {
@@ -202,7 +202,7 @@ pub fn native_restore(
             Ok(())
         },
     );
-    let _ = app.emit("support://restore-lease", json!({"held":false}));
+    let _ = crate::main_thread::emit("support://restore-lease", json!({"held":false}));
     result
 }
 /// The lease ends after staging. No native connection is closed or restarted.

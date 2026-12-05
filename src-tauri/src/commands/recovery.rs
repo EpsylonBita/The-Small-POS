@@ -815,7 +815,7 @@ pub async fn recovery_execute_action(
     let support_authorized = if let Some(request) =
         arg0.as_ref().filter(|r| r["source"] == "remote_support")
     {
-        let native = app.clone();
+        let native = crate::main_thread::shared();
         let request = request.clone();
         crate::database_lock::run_blocking_command("recovery_health_action_admission", move || {
             crate::support::remedy_run::authorize_execution(&native, &request)
@@ -854,7 +854,7 @@ pub async fn recovery_execute_action(
     {
         // Admission takes the database lock, so it runs on the blocking pool
         // with state re-acquired from the AppHandle, never on a runtime worker.
-        let admission_app = app.clone();
+        let admission_app = crate::main_thread::shared();
         let admission_request = request.clone();
         let id = crate::database_lock::run_blocking_command(
             "recovery_health_action_admission",
@@ -901,8 +901,7 @@ pub async fn recovery_execute_action(
         return match request["actionId"].as_str() {
             Some("printerReprobe") => {
                 let status =
-                    super::print::printer_get_status(Some(json!({"printerId":id})), db, app)
-                        .await?;
+                    super::print::printer_get_status(Some(json!({"printerId":id})), db).await?;
                 Ok(
                     json!({"success":status["connected"] == true,"requiresRefresh":true,"verification":{"status":"pending"}}),
                 )
@@ -910,7 +909,7 @@ pub async fn recovery_execute_action(
             Some("testPrint") => {
                 // printer_test always builds its own fixed TransportText sample.
                 let response =
-                    super::print::printer_test(Some(json!({"printerId":id})), db, app).await?;
+                    super::print::printer_test(Some(json!({"printerId":id})), db).await?;
                 let response =
                     serde_json::to_value(response).map_err(|_| "REMEDY_NOT_APPLICABLE")?;
                 Ok(
@@ -1895,6 +1894,89 @@ async fn recovery_execute_action_core(
             }
             tx.commit().map_err(|e| e.to_string())?;
             Ok(result)
+        }
+        "confirmAppointmentScheduleAndResend" => {
+            // Salon #95 (founder 29/11/2026, «Προειδοποίηση»): a booking made offline outside the staff
+            // schedule was refused when sent. The staff member on shift at this till confirms it (the #84
+            // rule: nobody on shift, no confirmation); the same queued booking gains the confirmation and is
+            // sent once now. «sent» only on the server's acknowledgement; a second refusal (the time was
+            // taken meanwhile) stays a refusal, with no second confirmation.
+            let item_id = request_param_str(&request, "sampleItemId")
+                .or_else(|| request_param_str(&request, "queueItemId"))
+                .ok_or("PARITY_EXACT_QUEUE_ID_REQUIRED")?;
+            let terminal_id = crate::storage::get_credential("terminal_id")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .ok_or("SCHEDULE_CONFIRMATION_NEEDS_STAFF")?;
+            // The staff member on shift at this till: the cashier's shift first, else any shift open here
+            // (a reception stylist). The server records who confirmed and requires a real staff id.
+            let shift_staff = |shift: Value| {
+                shift
+                    .get("staff_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| Uuid::parse_str(value).is_ok())
+                    .map(ToOwned::to_owned)
+            };
+            let staff_id = match shift_staff(
+                crate::shifts::get_active_cashier_by_terminal_loose(db, &terminal_id)
+                    .map_err(auth::GuardedCommandError::from)?,
+            ) {
+                Some(staff_id) => staff_id,
+                None => shift_staff(
+                    crate::shifts::get_active_by_terminal_loose(db, &terminal_id)
+                        .map_err(auth::GuardedCommandError::from)?,
+                )
+                .ok_or("SCHEDULE_CONFIRMATION_NEEDS_STAFF")?,
+            };
+            {
+                let conn = db.conn.lock().map_err(|_| "PARITY_STATUS_UNAVAILABLE")?;
+                sync_queue::confirm_appointment_schedule(&conn, &item_id, &staff_id).map_err(|error| {
+                    tracing::warn!(item_id = %item_id, error = %error, "Appointment schedule confirmation refused");
+                    auth::GuardedCommandError::from(error)
+                })?;
+            }
+            info!(item_id = %item_id, staff_id = %staff_id, "Appointment outside the schedule confirmed; sending it again");
+            let result = sync::guarded_renderer_retry_item(
+                db,
+                sync_state.as_ref(),
+                app,
+                cancellation,
+                "recovery:confirm_appointment_schedule",
+                &item_id,
+            )
+            .await;
+            if let Err(error) = &result {
+                tracing::warn!(item_id = %item_id, error = %error, "Confirmed appointment not sent yet");
+            }
+            let conn = db.conn.lock().map_err(|_| "PARITY_STATUS_UNAVAILABLE")?;
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM parity_sync_queue WHERE id=?1",
+                    [&item_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| "PARITY_STATUS_UNAVAILABLE")?;
+            let target_outcome = match current.as_deref() {
+                None if result
+                    .as_ref()
+                    .is_ok_and(|r| r.acknowledged_ids.contains(&item_id)) =>
+                {
+                    "sent"
+                }
+                Some("conflict" | "failed" | "dead_letter") => "refused",
+                _ => "waiting",
+            };
+            let sent = target_outcome == "sent";
+            // The confirmation is already durable on the queued booking: a send that could not run now (another
+            // sync, no connection) leaves it due for the next one, so it reads «waiting», with the reason kept.
+            Ok(json!({
+                "success": sent, "requiresRefresh": true, "targetOutcome": target_outcome,
+                "changedIds": if sent { vec![item_id] } else { vec![] },
+                "verification": {"status": if sent {"passed"} else {"pending"}},
+                "message": result.as_ref().err().cloned()
+            }))
         }
         "resolveDuplicateCustomerConflict" => {
             // The office rejected this customer INSERT because it already holds

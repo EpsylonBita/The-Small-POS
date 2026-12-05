@@ -19,9 +19,33 @@ use zeroize::Zeroizing;
 // state completely so production keyring entries survive any number of
 // test runs.
 #[cfg(not(test))]
-const SERVICE_NAME: &str = "the-small-pos";
+const DEFAULT_SERVICE_NAME: &str = "the-small-pos";
 #[cfg(test)]
-const SERVICE_NAME: &str = "the-small-pos-test";
+const DEFAULT_SERVICE_NAME: &str = "the-small-pos-test";
+
+/// Debug builds only: a second till on the same PC (the local restaurant
+/// simulation) names its own keyring namespace through
+/// `THE_SMALL_POS_KEYRING_SERVICE`, which must start with `the-small-pos-sim`,
+/// so it never reads or overwrites the credentials of the till installed on
+/// that machine. Release builds and tests ignore the variable.
+fn service_name() -> &'static str {
+    #[cfg(all(debug_assertions, not(test)))]
+    {
+        static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        if let Some(name) = OVERRIDE
+            .get_or_init(|| {
+                std::env::var("THE_SMALL_POS_KEYRING_SERVICE")
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| value.starts_with("the-small-pos-sim"))
+            })
+            .as_deref()
+        {
+            return name;
+        }
+    }
+    DEFAULT_SERVICE_NAME
+}
 
 // Credential keys
 const KEY_ADMIN_URL: &str = "admin_dashboard_url";
@@ -515,7 +539,7 @@ fn read_credential_raw(key: &str) -> Result<Option<Zeroizing<String>>, String> {
     }
 
     let entry =
-        Entry::new(SERVICE_NAME, key).map_err(|_| "KEYRING_ENTRY_UNAVAILABLE".to_string())?;
+        Entry::new(service_name(), key).map_err(|_| "KEYRING_ENTRY_UNAVAILABLE".to_string())?;
     match entry.get_password() {
         Ok(password) => Ok(Some(Zeroizing::new(password))),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -734,7 +758,7 @@ fn set_credential_raw_inner(key: &str, value: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let entry = Entry::new(SERVICE_NAME, key).map_err(|e| e.to_string())?;
+    let entry = Entry::new(service_name(), key).map_err(|e| e.to_string())?;
     entry.set_password(value).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -865,7 +889,7 @@ fn delete_credential_raw_inner(key: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let entry = Entry::new(SERVICE_NAME, key).map_err(|e| e.to_string())?;
+    let entry = Entry::new(service_name(), key).map_err(|e| e.to_string())?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),
@@ -1065,6 +1089,100 @@ thread_local! {
     static TEST_REPAIR_SESSION_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+// Repair simulation #141 (03/12/2026): the desktop login is a PIN for a pseudo
+// user ("admin-user" / "staff-user") that never names a person, so Repairs, which
+// acts for a real staff member, could never sign in on a desktop till. The repair
+// actor is the staff member on shift on this till, with the hosted session the
+// server issued at their check-in (`hosted_staff_sessions`). Accessed only while
+// the generation mutex is held. Memory only: the hosted session itself is
+// persisted, and the renderer publishes the shift actor again after a restart.
+static REPAIR_SHIFT_SESSION: std::sync::Mutex<Option<Zeroizing<String>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REPAIR_SHIFT_SESSION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn repair_shift_session() -> Option<Zeroizing<String>> {
+    #[cfg(test)]
+    if crate::tests::fake_keyring::is_installed() {
+        return TEST_REPAIR_SHIFT_SESSION.with(|value| value.borrow().clone().map(Zeroizing::new));
+    }
+    REPAIR_SHIFT_SESSION
+        .lock()
+        .ok()
+        .and_then(|value| value.as_ref().map(|blob| Zeroizing::new(blob.to_string())))
+}
+
+fn replace_repair_shift_session(next: Option<&str>) {
+    #[cfg(test)]
+    if crate::tests::fake_keyring::is_installed() {
+        TEST_REPAIR_SHIFT_SESSION.with(|value| *value.borrow_mut() = next.map(str::to_string));
+        return;
+    }
+    if let Ok(mut value) = REPAIR_SHIFT_SESSION.lock() {
+        *value = next.map(|blob| Zeroizing::new(blob.to_string()));
+    }
+}
+
+/// The session repair traffic acts with: the published shift actor when there
+/// is one, else the renderer's own persisted session.
+fn effective_repair_session_strict() -> Result<Option<Zeroizing<String>>, String> {
+    match repair_shift_session() {
+        Some(shift) => Ok(Some(shift)),
+        None => session_get_strict(),
+    }
+}
+
+/// Publish the staff member on shift as the repair actor (#141). Same lock,
+/// generation and actor invalidation as a renderer session change. Publishing
+/// the same blob again changes nothing.
+pub(crate) fn repair_shift_session_set(payload: &str) -> Result<(), String> {
+    let mut generation = REPAIR_SESSION_GENERATION
+        .lock()
+        .map_err(|_| "REPAIR_SESSION_UNAVAILABLE".to_string())?;
+    if repair_shift_session().as_deref().map(|blob| blob.as_str()) == Some(payload) {
+        return Ok(());
+    }
+    advance_repair_session_generation(&mut generation)?;
+    set_repair_session_ineligible(true);
+    crate::repair_transport::invalidate_repair_actor_for_session_claim(payload)?;
+    replace_repair_shift_session(Some(payload));
+    set_repair_session_ineligible(false);
+    Ok(())
+}
+
+/// Withdraw the shift actor (#141): at that person's check-out (`staff_id`), or
+/// for anyone (`None`). Their repair authority goes with it.
+pub(crate) fn repair_shift_session_clear(staff_id: Option<&str>) -> Result<(), String> {
+    let mut generation = REPAIR_SESSION_GENERATION
+        .lock()
+        .map_err(|_| "REPAIR_SESSION_UNAVAILABLE".to_string())?;
+    let Some(current) = repair_shift_session() else {
+        return Ok(());
+    };
+    if let Some(staff_id) = staff_id {
+        let published = serde_json::from_str::<Value>(&current)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("staffId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        if published.as_deref().map(str::trim) != Some(staff_id.trim()) {
+            return Ok(());
+        }
+    }
+    advance_repair_session_generation(&mut generation)?;
+    set_repair_session_ineligible(true);
+    replace_repair_shift_session(None);
+    crate::repair_transport::clear_repair_actor_credential()?;
+    set_repair_session_ineligible(false);
+    Ok(())
+}
+
 fn repair_session_ineligible() -> bool {
     #[cfg(test)]
     if crate::tests::fake_keyring::is_installed() {
@@ -1085,6 +1203,8 @@ fn set_repair_session_ineligible(ineligible: bool) {
 #[cfg(test)]
 pub(crate) fn reset_test_repair_session_eligibility() {
     TEST_REPAIR_SESSION_INELIGIBLE.with(|value| value.set(false));
+    // A fresh fake keyring is a fresh terminal: no shift actor (#141).
+    TEST_REPAIR_SHIFT_SESSION.with(|value| *value.borrow_mut() = None);
 }
 
 #[cfg(test)]
@@ -1122,7 +1242,7 @@ pub(crate) fn repair_session_snapshot() -> Result<(u64, Option<Zeroizing<String>
         if repair_session_ineligible() {
             None
         } else {
-            session_get_strict()?
+            effective_repair_session_strict()?
         },
     ))
 }
@@ -1145,8 +1265,8 @@ pub(crate) fn with_current_repair_session<T>(
     let generation = REPAIR_SESSION_GENERATION
         .lock()
         .map_err(|_| RepairHookError::sign_in("REPAIR_EXPIRED_SESSION"))?;
-    let current =
-        session_get_strict().map_err(|_| RepairHookError::sign_in("REPAIR_EXPIRED_SESSION"))?;
+    let current = effective_repair_session_strict()
+        .map_err(|_| RepairHookError::sign_in("REPAIR_EXPIRED_SESSION"))?;
     if repair_session_ineligible()
         || repair_session_generation(*generation) != expected_generation
         || current.as_deref().map(|v| v.as_str()) != expected_session
@@ -1176,7 +1296,14 @@ pub fn session_set(payload: &str) -> Result<(), String> {
         .map_err(|_| "REPAIR_SESSION_UNAVAILABLE".to_string())?;
     advance_repair_session_generation(&mut generation)?;
     set_repair_session_ineligible(true);
-    crate::repair_transport::invalidate_repair_actor_for_session_claim(payload)?;
+    // A published shift actor (#141) stays the repair session across renderer
+    // session writes (e.g. a login renewal), so its authority is judged against it.
+    let shift = repair_shift_session();
+    let claim = shift
+        .as_deref()
+        .map(|blob| blob.as_str())
+        .unwrap_or(payload);
+    crate::repair_transport::invalidate_repair_actor_for_session_claim(claim)?;
     set_credential(KEY_POS_SESSION, payload)?;
     set_repair_session_ineligible(false);
     Ok(())
@@ -1190,6 +1317,8 @@ pub fn session_clear() -> Result<(), String> {
         .map_err(|_| "REPAIR_SESSION_UNAVAILABLE".to_string())?;
     advance_repair_session_generation(&mut generation)?;
     set_repair_session_ineligible(true);
+    // Signing out of the till also withdraws the shift actor (#141).
+    replace_repair_shift_session(None);
     let session = delete_credential(KEY_POS_SESSION);
     let actor = crate::repair_transport::clear_repair_actor_credential();
     // Filesystem cleanup cannot publish authority. Release the session lock

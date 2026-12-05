@@ -114,7 +114,8 @@ test('TableCheckManager money() delegates to the shared locale-aware currency fo
 });
 
 test('TableCheckManager staff-facing table labels go through formatTableDisplayNumber', () => {
-  assert.match(modalSource, /import \{ formatTableDisplayNumber \} from '\.\.\/\.\.\/utils\/table-display';/);
+  // The same module also orders the table pickers by number (restaurant simulation).
+  assert.match(modalSource, /import \{ compareTablesByNumber, formatTableDisplayNumber \} from '\.\.\/\.\.\/utils\/table-display';/);
   assert.match(
     modalSource,
     /tr\('title', 'Table \{\{number\}\} Check', \{ number: formatTableDisplayNumber\(table\.tableNumber\) \}\)/,

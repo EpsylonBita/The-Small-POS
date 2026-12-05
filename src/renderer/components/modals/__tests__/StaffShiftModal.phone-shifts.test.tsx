@@ -57,6 +57,13 @@ const role = (name: string) => ({ role_id: `${name}-role`, role_name: name, role
 const member = (id: string, name: string, roleName: string) => ({ id, name, first_name: name, last_name: '', role_name: roleName,
   roles: [role(roleName)], can_login_pos: true, has_pin: true, is_active: true });
 const members = [member(fixture.staffId, 'Cashier Alice', 'cashier'), member(WAITER_ID, 'Waiter Eva', 'waiter')];
+// The native directory answers for this branch with full entries: it owns membership, and Eva's
+// open phone shift (a satellite of this Main) rides on her entry.
+const directoryWithEvaOnPhone = () => ({ success: true, branchId: fixture.scope.branchId, currentTerminalId: MAIN, staff: [
+  members[0],
+  { ...members[1], currentShift: { shiftId: 'carded-shift', terminalId: 'phone-1', parentTerminalId: MAIN, role: 'waiter',
+    terminalName: 'Phone 1', checkedInAt: '2026-10-14T09:00:00.000Z' } },
+] });
 
 function shift(patch: Record<string, unknown> = {}) {
   return { id: SHIFT_ID, staff_id: fixture.staffId, staff_name: 'Cashier Alice', branch_id: fixture.scope.branchId,
@@ -304,10 +311,7 @@ describe('StaffShiftModal phone shifts hand over to the Main', () => {
     });
 
     it('lists an open phone shift no staff card reaches and closes it from the Main by shift id', async () => {
-      bridge.staffAuth.refreshDirectory.mockResolvedValue({ success: true, currentTerminalId: MAIN, staff: [{
-        id: WAITER_ID, currentShift: { shiftId: 'carded-shift', terminalId: 'phone-1', parentTerminalId: MAIN, role: 'waiter',
-          terminalName: 'Phone 1', checkedInAt: '2026-10-14T09:00:00.000Z' },
-      }] });
+      bridge.staffAuth.refreshDirectory.mockResolvedValue(directoryWithEvaOnPhone());
       bridge.shifts.unitReadiness.mockResolvedValue(readiness({ open_shifts: [
         openPhoneShift({ id: 'carded-shift', staff_id: WAITER_ID, staff_name: 'Waiter Eva' }),
         openPhoneShift({ id: 'ghost-shift', staff_id: 'staff-no-longer-active', staff_name: 'Nikos', role_type: 'driver',
@@ -601,10 +605,7 @@ describe('StaffShiftModal phone shifts hand over to the Main', () => {
 
     it('does not warn when the shift is in no readiness answer (an old server)', async () => {
       bridge.shifts.unitReadiness.mockResolvedValue(NOT_FOUND);
-      bridge.staffAuth.refreshDirectory.mockResolvedValue({ success: true, currentTerminalId: MAIN, staff: [{
-        id: WAITER_ID, currentShift: { shiftId: 'carded-shift', terminalId: 'phone-1', parentTerminalId: MAIN, role: 'waiter',
-          terminalName: 'Phone 1', checkedInAt: '2026-10-14T09:00:00.000Z' },
-      }] });
+      bridge.staffAuth.refreshDirectory.mockResolvedValue(directoryWithEvaOnPhone());
       render(<StaffShiftModal {...checkin} />);
       fireEvent.click(await screen.findByRole('button', { name: /Waiter Eva/ }));
       const pane = await screen.findByTestId('satellite-checkout-section');

@@ -493,7 +493,7 @@ pub async fn modules_fetch_from_admin(
             // The decision waits for active repair readers to drain; it runs on
             // the blocking pool so that wait never parks a runtime worker.
             let pending = {
-                let app = app.clone();
+                let app = crate::main_thread::shared();
                 let organization_id = repair_access.organization_id.clone();
                 let branch_id = repair_access.branch_id.clone();
                 let decision_terminal_id = repair_access.terminal_id.clone();
@@ -650,7 +650,7 @@ pub async fn modules_fetch_from_admin(
         }
         Err(fetch_err) => {
             let repair_access_retained = if is_network_or_server_failure(&fetch_err) {
-                let app = app.clone();
+                let app = crate::main_thread::shared();
                 crate::database_lock::run_blocking_command(
                     "modules_access_network_fallback",
                     move || {

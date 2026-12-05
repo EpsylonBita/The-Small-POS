@@ -105,7 +105,7 @@ pub async fn auth_logout(
 ) -> Result<(), String> {
     let actor_clear = logout_staff_session(&auth_state);
     // Remote support no longer acts for anyone on shift here (1.4.143).
-    let hosted = app.clone();
+    let hosted = crate::main_thread::shared();
     let _ = run_blocking_command("auth_logout_hosted_sessions", move || {
         let db = hosted.state::<db::DbState>();
         let conn = db.conn.lock().map_err(|_| "DB_LOCK".to_string())?;

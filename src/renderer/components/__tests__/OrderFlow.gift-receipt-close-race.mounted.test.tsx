@@ -156,7 +156,7 @@ const h = vi.hoisted(() => {
       recordPayment: native.recordPayment,
       printReceipt: native.printReceipt,
     },
-    ecr: { fiscalPrint: native.fiscalPrint },
+    ecr: { fiscalPrint: native.fiscalPrint, checkoutDirectSale: vi.fn(async () => ({ directSale: null })) },
     settings: { get: native.settingsGet },
     terminalConfig: { getBranchId: native.getBranchId, getTerminalId: native.getTerminalId },
     sync: { getNetworkStatus: native.getNetworkStatus },
@@ -172,6 +172,7 @@ const h = vi.hoisted(() => {
 
   const store = {
     createOrder: vi.fn(async () => ({ success: true, orderId: state.orderId, orderNumber: '42' })),
+    updateOrderStatusDetailed: vi.fn(async () => ({ success: true })),
     silentRefresh: vi.fn(() => {
       if (!state.refreshArmed) return Promise.resolve();
       state.refreshArmed = false;
@@ -337,15 +338,21 @@ vi.mock('../modals/MenuModal', () => ({
       : null
   ); },
 }));
-vi.mock('../modals/ProductCatalogModal', () => ({ ProductCatalogModal: () => null }));
-vi.mock('../modals/CustomerSearchModal', () => ({ CustomerSearchModal: () => null }));
+vi.mock('../modals/ProductCatalogModal', () => ({ ProductCatalogModal: (props: any) => {
+  h.state.menuProps = props;
+  return <input aria-label="Scan barcode" />;
+} }));
+vi.mock('../modals/CustomerSearchModal', () => ({ CustomerSearchModal: (props: any) => { if (props.isOpen) h.state.customerSearchProps = props; return null; } }));
 vi.mock('../modals/AddCustomerModal', () => ({ AddCustomerModal: ({ isOpen, onCustomerAdded }: any) => isOpen ? <button data-testid="save-address-edit" onClick={() => onCustomerAdded(h.state.returnedCustomer)}>save address</button> : null }));
 vi.mock('../modals/SplitPaymentModal', () => ({
-  SplitPaymentModal: ({ orderId, onClose }: { orderId: string; onClose: () => void }) => (
-    <div data-testid="split-payment-modal" data-order-id={orderId}>
-      <button type="button" onClick={onClose}>close split</button>
-    </div>
-  ),
+  SplitPaymentModal: (props: { orderId: string; onClose: () => void }) => {
+    h.state.splitProps = props;
+    return (
+      <div data-testid="split-payment-modal" data-order-id={props.orderId}>
+        <button type="button" onClick={props.onClose}>close split</button>
+      </div>
+    );
+  },
 }));
 vi.mock('../delivery/ZoneValidationAlert', () => ({ ZoneValidationAlert: () => null }));
 vi.mock('../tables', () => ({ TableSelector: () => null, TableActionModal: () => null, ReservationForm: () => null }));
@@ -435,6 +442,11 @@ const expectOnlyTheOriginalImport = () => {
   expect(h.native.fiscalPrint).not.toHaveBeenCalled();
 };
 
+// Success messages about this payment and its receipt. The delivery-address notice of an earlier
+// test in this file can land late, before or after a count is taken, so it is not one of them.
+const paymentSuccessToasts = () =>
+  h.toast.success.mock.calls.filter(([message]) => message !== 'orderFlow.deliveryTo').length;
+
 describe('OrderFlow gift receipt kept across an early Close (mounted host)', () => {
   beforeEach(() => {
     Object.assign(h.state, {
@@ -457,6 +469,8 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
       refreshArmed: false,
       refresh: null,
       askPrint: null,
+      splitProps: null,
+      customerSearchProps: null,
     });
     h.identity.current = { branchId: 'branch-1', organizationId: 'org-1', terminalId: 'term-1' };
   });
@@ -464,6 +478,33 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('opens the existing retail pickup scanner and creates nothing from Scan alone', async () => {
+    h.store.createOrder.mockClear();
+    render(<OrderFlow forceRetailMode showRetailScan showFab={false} restoreDraftOnMount={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'dashboard.scanProduct' }));
+    expect(await screen.findByRole('textbox', { name: 'Scan barcode' })).toBeInTheDocument();
+    expect(h.state.menuProps.orderType).toBe('pickup');
+    expect(h.store.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('preserves the gross retail subtotal in the order create request', async () => {
+    render(<OrderFlow forceRetailMode showRetailScan showFab={false} restoreDraftOnMount={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'dashboard.scanProduct' }));
+    await screen.findByRole('textbox', { name: 'Scan barcode' });
+    const productId = '10000000-0000-4000-8000-000000000001';
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({
+        items: [{ name: "Case", id: productId, retail_product_id: productId, price: 14.90, quantity: 1 }],
+        subtotal: 14.90, total: 13.41, discountAmount: 1.49, discountPercentage: 10,
+        paymentData: { method: 'cash', amount: 13.41, cashReceived: 20, change: 6.59 },
+      });
+    });
+    expect(h.store.createOrder).toHaveBeenLastCalledWith(expect.objectContaining({
+      subtotal: 14.90, discount_amount: 1.49, total_amount: 13.41,
+      initialPayment: expect.objectContaining({ amount: 13.41 }),
+    }));
   });
 
   it('offers new service sales an occupied folio and forwards its pin with the service and appointment identities', async () => {
@@ -519,6 +560,215 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
       initialPayment: expect.objectContaining({ method: 'cash', amount: 55, tipAmount: 5,
         tipRecipientRole: 'staff', tipRecipientStaffId: maria.id, tipRecipientStaffShiftId: undefined }),
     }));
+  });
+
+  /**
+   * Salon simulation #75 (29/11/2026): with the split window now surviving the order refresh, nothing told
+   * the salon host that the sale had ended: its split path returns before the menu's close. The host ends
+   * the sale (and settles its checkout claim) only when the split is settled, never while it is open.
+   */
+  it('ends a service sale for its host when its split is settled, not before', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 12.5,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    const onSalonClose = vi.fn();
+    h.state.orderId = 'salon-split-order';
+    render(<OrderFlow restoreDraftOnMount={false} onSalonClose={onSalonClose}
+      salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ items: [item], total: 12.5, paymentData: { method: 'pending', status: 'pending', amount: 0 } });
+    });
+    expect(await screen.findByTestId('split-payment-modal')).toBeTruthy();
+    expect(onSalonClose).not.toHaveBeenCalled();
+    h.state.ordinaryBooked = { id: 'split-portions', ref: 'CASH-split' };
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'close split' })); });
+    await waitFor(() => expect(screen.queryByTestId('split-payment-modal')).toBeNull());
+    await waitFor(() => expect(onSalonClose).toHaveBeenCalledTimes(1));
+    // #78: the split-paid service sale ends completed too.
+    expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledWith('salon-split-order', 'completed');
+  });
+
+  /**
+   * Salon simulation #75 (29/11/2026): «Διαχωρισμός» on a service sale saved an unpaid order before any money was
+   * taken (founder rule: nothing is recorded before a payment). The sale now splits on its cart, as the main screen
+   * and Android do: nothing is written until the first portion is paid, and that portion saves the order with it.
+   */
+  it('splits a service sale on its cart: nothing is saved until its first portion is paid', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 25,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    expect(typeof h.state.menuProps.onSplitCheckout).toBe('function');
+    const submission = { items: [item], total: 25, clientRequestId: 'salon-cart-1',
+      paymentData: { method: 'pending', status: 'pending', amount: 0 } };
+    const commit = vi.fn(async (firstPayment: Record<string, unknown>) => h.state.menuProps.onOrderComplete({
+      ...submission, paymentData: { ...submission.paymentData, splitFirstPortion: firstPayment } }));
+    const backOut = vi.fn(async () => {});
+    await act(async () => { h.state.menuProps.onSplitCheckout({ submission, commit, backOut }); });
+    expect((await screen.findByTestId('split-payment-modal')).getAttribute('data-order-id')).toBe('');
+    expect(h.store.createOrder).not.toHaveBeenCalled();
+    expect(h.state.splitProps.draft?.reference).toBe('salon-cart-1');
+
+    h.state.orderId = 'salon-cart-order';
+    let created: string | undefined;
+    await act(async () => {
+      created = await h.state.splitProps.draft.createOrder({ method: 'cash', amount: 10, discountAmount: 0, cashReceived: 10,
+        changeGiven: 0, paymentOrigin: 'manual', terminalApproved: false });
+    });
+    expect(created).toBe('salon-cart-order');
+    expect(h.store.createOrder).toHaveBeenCalledTimes(1);
+    expect(h.store.createOrder).toHaveBeenCalledWith(expect.objectContaining({ clientRequestId: 'salon-cart-1',
+      total_amount: 25, initialPayment: expect.objectContaining({ method: 'cash', amount: 10 }) }));
+    await waitFor(() => expect(screen.getByTestId('split-payment-modal').getAttribute('data-order-id')).toBe('salon-cart-order'));
+  });
+
+  /** Salon simulation #80 (29/11/2026): the split's tip reaches one payment with its stylist, never an «Adjustment» line. */
+  it('hands a split service sale its tip and stylist, and lines without an adjustment', async () => {
+    const athina = { id: '5a1f0000-0000-4000-8000-000000000002', name: 'Athina' };
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any,
+      undefined, undefined, undefined, athina);
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => { h.state.menuProps.onSplitCheckout({ submission: { items: [item], total: 50, clientRequestId: 'salon-cart-tip',
+      paymentData: { method: 'pending', status: 'pending', amount: 0, tipAmount: 5, tipRecipientRole: 'staff', tipRecipientStaffId: athina.id } },
+      commit: vi.fn(), backOut: vi.fn() }); });
+    await screen.findByTestId('split-payment-modal');
+    expect(h.state.splitProps.orderTotal).toBe(55);
+    expect(h.state.splitProps.tip).toMatchObject({ amount: 5, recipientRole: 'staff', recipientStaffId: athina.id });
+    expect(h.state.splitProps.items.map((line: { name: string }) => line.name)).toEqual(['Haircut']);
+    expect(h.state.splitProps.items.reduce((sum: number, line: { totalPrice: number }) => sum + line.totalPrice, 0)).toBe(50);
+  });
+
+  /** Seen live 29/11 04:27: a split on the cart ended the sale but left the paid service sale pending on the till. */
+  it('completes a service sale split on its cart once the split is settled, and ends the sale', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 18,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    const onSalonClose = vi.fn();
+    render(<OrderFlow restoreDraftOnMount={false} onSalonClose={onSalonClose}
+      salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    const submission = { items: [item], total: 18, clientRequestId: 'salon-cart-3', paymentData: { method: 'pending', status: 'pending', amount: 0 } };
+    const commit = vi.fn(async (firstPayment: Record<string, unknown>) => h.state.menuProps.onOrderComplete({
+      ...submission, paymentData: { ...submission.paymentData, splitFirstPortion: firstPayment } }));
+    await act(async () => { h.state.menuProps.onSplitCheckout({ submission, commit, backOut: vi.fn() }); });
+    await screen.findByTestId('split-payment-modal');
+    h.state.orderId = 'salon-cart-order-3';
+    await act(async () => { await h.state.splitProps.draft.createOrder({ method: 'cash', amount: 9, discountAmount: 0, cashReceived: 9,
+      changeGiven: 0, paymentOrigin: 'manual', terminalApproved: false }); });
+    await act(async () => { await h.state.splitProps.onSplitComplete({ mode: 'by-amount', portions: [], receiptMode: 'combined',
+      paymentIds: ['p1', 'p2'], paymentStatus: 'paid', remainingAmount: 0, recordedAmount: 18 }); });
+    h.state.ordinaryBooked = { id: 'split-portions', ref: 'CASH-split' };
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'close split' })); });
+    await waitFor(() => expect(screen.queryByTestId('split-payment-modal')).toBeNull());
+    await waitFor(() => expect(onSalonClose).toHaveBeenCalledTimes(1));
+    expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledWith('salon-cart-order-3', 'completed');
+  });
+
+  /**
+   * Seen live 29/11 05:38 (evidence salon-80/06-sampler.txt): the split window closes itself through the `onClose`
+   * it held when Confirm was pressed, before the first portion saved the order. That close read the cart split with
+   * no order, took the «nothing saved» way out, and the paid sale was never completed nor ended.
+   */
+  it('completes the sale when the split closes through the close it held before the order was saved', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 18,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    const onSalonClose = vi.fn();
+    render(<OrderFlow restoreDraftOnMount={false} onSalonClose={onSalonClose}
+      salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    const submission = { items: [item], total: 18, clientRequestId: 'salon-cart-4', paymentData: { method: 'pending', status: 'pending', amount: 0 } };
+    const commit = vi.fn(async (firstPayment: Record<string, unknown>) => h.state.menuProps.onOrderComplete({
+      ...submission, paymentData: { ...submission.paymentData, splitFirstPortion: firstPayment } }));
+    await act(async () => { h.state.menuProps.onSplitCheckout({ submission, commit, backOut: vi.fn() }); });
+    await screen.findByTestId('split-payment-modal');
+    const closeHeldAtConfirm = h.state.splitProps.onClose;
+    h.state.orderId = 'salon-cart-order-4';
+    await act(async () => { await h.state.splitProps.draft.createOrder({ method: 'cash', amount: 15, discountAmount: 0, cashReceived: 15,
+      changeGiven: 0, paymentOrigin: 'manual', terminalApproved: false }); });
+    await act(async () => { await h.state.splitProps.onSplitComplete({ mode: 'by-items', portions: [], receiptMode: 'combined',
+      paymentIds: ['p1', 'p2'], paymentStatus: 'paid', remainingAmount: 0, recordedAmount: 18 }); });
+    h.state.ordinaryBooked = { id: 'split-portions', ref: 'CASH-split' };
+    await act(async () => { await closeHeldAtConfirm(); });
+    await waitFor(() => expect(screen.queryByTestId('split-payment-modal')).toBeNull());
+    await waitFor(() => expect(onSalonClose).toHaveBeenCalledTimes(1));
+    expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledWith('salon-cart-order-4', 'completed');
+  });
+
+  /**
+   * Salon simulation #76 (29/11/2026): a service sale could not link a saved customer (only optional name and phone),
+   * so a walk-in or an online booking never earned or redeemed points. The sale's customer button reaches the same
+   * customer search (and «new customer» from it) as any order, and the sale is saved with that customer.
+   */
+  it('links a saved customer to a service sale from its customer button', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 15,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Walk-in', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    expect(typeof h.state.menuProps.onPickSavedCustomer).toBe('function');
+    await act(async () => { h.state.menuProps.onPickSavedCustomer(); });
+    await waitFor(() => expect(h.state.customerSearchProps?.isOpen).toBe(true));
+    expect(typeof h.state.customerSearchProps.onAddNewCustomer).toBe('function');
+    const anna = { id: '7f71c08c-8ef1-4b0c-ab7b-fa3e1d17c1e0', name: 'Anna', phone: '6945550030', addresses: [] };
+    await act(async () => { h.state.customerSearchProps.onCustomerSelected(anna); });
+    await waitFor(() => expect(h.state.menuProps.selectedCustomer?.id).toBe(anna.id));
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ items: [item], total: 15, paymentData: { method: 'cash', amount: 15, cashReceived: 15, change: 0,
+        transactionId: 'CASH-76', idempotencyKey: 'idem-76' } });
+    });
+    expect(h.store.createOrder).toHaveBeenCalledWith(expect.objectContaining({ customer_id: anna.id }));
+  });
+
+  it('backs out of a service sale split that took nothing: no order, and the sale goes back to its payment window', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 25,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    const onSalonClose = vi.fn();
+    render(<OrderFlow restoreDraftOnMount={false} onSalonClose={onSalonClose}
+      salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    const backOut = vi.fn(async () => {});
+    await act(async () => { h.state.menuProps.onSplitCheckout({ submission: { items: [item], total: 25, clientRequestId: 'salon-cart-2',
+      paymentData: { method: 'pending', status: 'pending', amount: 0 } }, commit: vi.fn(), backOut }); });
+    await screen.findByTestId('split-payment-modal');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'close split' })); });
+    await waitFor(() => expect(screen.queryByTestId('split-payment-modal')).toBeNull());
+    expect(backOut).toHaveBeenCalledTimes(1);
+    expect(h.store.createOrder).not.toHaveBeenCalled();
+    expect(onSalonClose).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Salon simulation #78 (29/11/2026): a service sale paid in full stayed in the active orders as a pickup with
+   * a running timer until someone pressed «Παραδόθηκε», and earned no loyalty points. A paid sale of services
+   * (and retail products) ends as «Παραδόθηκε» does for a pickup: completed. Anything for the kitchen keeps its
+   * own completion.
+   */
+  it('completes a service sale once it is paid in full', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    h.state.orderId = 'paid-service-sale';
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ items: [item], total: 50, paymentData: { method: 'cash', amount: 50,
+        cashReceived: 50, change: 0, transactionId: 'CASH-paid', idempotencyKey: 'idem-paid' } });
+    });
+    await waitFor(() => expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledWith('paid-service-sale', 'completed'));
+  });
+
+  it('leaves a sale with a kitchen line to its own completion', async () => {
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    const dish = { id: 'dish-line', menu_item_id: '20000000-0000-4000-8000-000000000002', name: 'Μουσακάς', quantity: 1, price: 11, totalPrice: 11 };
+    h.state.orderId = 'mixed-sale';
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ items: [item, dish], total: 61, paymentData: { method: 'cash', amount: 61,
+        cashReceived: 61, change: 0, transactionId: 'CASH-mixed', idempotencyKey: 'idem-mixed' } });
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(h.store.updateOrderStatusDetailed).not.toHaveBeenCalled();
   });
 
   it('never names a tip staff member the lines do not carry', async () => {
@@ -738,7 +988,7 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
     await openOutstanding();
     const refresh = await openTenderOverBookedGift();
     await screen.findByRole('button', { name: 'Issue receipt' });
-    const successToasts = h.toast.success.mock.calls.length;
+    const successToasts = paymentSuccessToasts();
 
     closeModal();
     h.state.ledger = 'fail';
@@ -751,7 +1001,7 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
     expect(recoveryBanner()).toBeInTheDocument();
     expect(screen.queryByTestId('split-payment-modal')).toBeNull();
     expect(h.toast.error).not.toHaveBeenCalled();
-    expect(h.toast.success).toHaveBeenCalledTimes(successToasts);
+    expect(paymentSuccessToasts()).toBe(successToasts);
 
     h.state.ledger = 'normal';
     fireEvent.click(within(recoveryBanner()).getByRole('button', { name: 'Check again' }));
@@ -846,7 +1096,7 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
     await openOutstanding();
     h.state.recordPayment = 'lost';
     const errorsBefore = h.toast.error.mock.calls.length;
-    const successBefore = h.toast.success.mock.calls.length;
+    const successBefore = paymentSuccessToasts();
 
     vi.useFakeTimers();
     fireEvent.click(cardOption());
@@ -869,7 +1119,7 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
 
     expect(h.native.recordPayment).toHaveBeenCalledTimes(1);
     expect(h.toast.error.mock.calls.length - errorsBefore).toBe(1);
-    expect(h.toast.success.mock.calls.length).toBe(successBefore);
+    expect(paymentSuccessToasts()).toBe(successBefore);
     expect(retainedOrdinaryOwner(SCOPE, orderId)).not.toBeNull();
     expect(screen.queryByTestId('split-payment-modal')).toBeNull();
   });

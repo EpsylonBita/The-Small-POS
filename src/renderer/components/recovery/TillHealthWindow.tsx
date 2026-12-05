@@ -108,7 +108,11 @@ function TillHealthIssueCard({ card, order, disabled, stale, online, canAskSuppo
     <h3 id={titleId} data-health-tone={card.family === 'wrongMoney' || card.family === 'courierMoney' ? 'money' : undefined}>
       {t(correctionPhase ? `tillHealth.phase.${correctionPhase}` : `tillHealth.families.${card.family}.title`)}
     </h3>
-    {!correctionPhase && <p>{card.copyDetail ?? t(`tillHealth.families.${card.family}.detail`)} {balance}</p>}
+    {!correctionPhase && <p>{card.copyDetail ?? t(`tillHealth.families.${card.family}.detail`, {
+      // Salon #95: the booking's customer and time («appointmentSchedule»); other families ignore them.
+      customer: typeof issue?.params?.customer === 'string' ? issue.params.customer : '',
+      time: typeof issue?.params?.time === 'string' ? issue.params.time : '',
+    })} {balance}</p>}
     {phase && <p role="status" data-health-tone={phase === 'solved' ? 'ok' : phase === 'failed' ? 'bad' : 'warn'}>
       {t(`tillHealth.phase.${phase}`, { time: verifiedAt ? timeAt(verifiedAt, i18n?.resolvedLanguage || i18n?.language) : '' })}
     </p>}

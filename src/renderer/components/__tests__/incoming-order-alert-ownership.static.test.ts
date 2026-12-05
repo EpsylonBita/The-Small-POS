@@ -80,9 +80,12 @@ describe('incoming-order alert ownership', () => {
   it('the alert and the food Orders screen share one order scope', () => {
     const food = read('components', 'dashboards', 'FoodDashboard.tsx')
     const manager = read('components', 'notices', 'IncomingOrderAlertManager.tsx')
-    expect(food).toMatch(/import \{ foodOrderFilter \} from '\.\/dashboardOrderScope';/)
-    expect(food).toMatch(/orderFilter=\{foodOrderFilter\}/)
+    // Retail simulation #120: both see every order (a café's product sales included): the food screen passes no
+    // filter and the alert asks the same helper, which no longer filters any category.
+    const scope = read('components', 'dashboards', 'dashboardOrderScope.ts')
+    expect(food).not.toMatch(/orderFilter=/)
     expect(manager).toMatch(/getDashboardOrderFilter\(getBusinessCategory\(businessType\)\)/)
+    expect(scope).toMatch(/export function getDashboardOrderFilter\([\s\S]*?\n  return undefined;\n\}/)
   })
 
   it('rings independently of the efood page’s own sound switch', () => {

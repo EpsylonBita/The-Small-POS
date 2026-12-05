@@ -20,6 +20,7 @@ import { useTables } from '../../../hooks/useTables';
 import { useRooms } from '../../../hooks/useRooms';
 import { formatTableDisplayNumber } from '../../../utils/table-display';
 import { RoomCheckinModal, RoomReservationModal } from '../../../components/modals/RoomStayWorkflowModals';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { reservationWallDateTime, roomStayNights } from '../../../utils/room-workflow';
 import { buildReservationTimelineSlots } from '../../../utils/reservationTimeline';
 import { formatCurrency, formatDate, formatTime } from '../../../utils/format';
@@ -461,7 +462,15 @@ export const ReservationsView: React.FC = memo(() => {
     setQuickFilter('custom');
   }, [selectedDate]);
 
-  const handleStatusChange = useCallback(async (reservationId: string, status: ReservationStatus) => {
+  // Hotel simulation #51: «Cancel booking» and «No show» cannot be undone, and one stray tap ended
+  // a booking at once. Both now ask first.
+  const [pendingEnding, setPendingEnding] = useState<{ reservationId: string; status: ReservationStatus } | null>(null);
+
+  const handleStatusChange = useCallback(async (reservationId: string, status: ReservationStatus, endingConfirmed = false) => {
+    if (!endingConfirmed && (status === 'cancelled' || status === 'no_show')) {
+      setPendingEnding({ reservationId, status });
+      return;
+    }
     const target = reservations.find((item) => item.id === reservationId) || selectedReservation;
     if (target?.roomId && status === 'seated') {
       if (!rooms.some((room) => room.id === target.roomId)) {
@@ -975,8 +984,10 @@ export const ReservationsView: React.FC = memo(() => {
                       : tab === 'services'
                         ? t('reservationsView.tabs.services', { defaultValue: 'Services' })
                         : t('reservationsView.tabs.tables', { defaultValue: 'Tables' })}
-                    {/* The count is plain words, no pill. */}
-                    <span className="tabular-nums">{count}</span>
+                    {/* The count is plain words, no pill. Hotel simulation #51: the list holds only
+                        the active tab's bookings (tables or rooms), so the other tab showed a false
+                        «0»; a count shows only where it is known. */}
+                    {(tab === 'services' || tab === activeTab) && <span className="tabular-nums">{count}</span>}
                   </motion.button>
                 );
               })}
@@ -1165,7 +1176,7 @@ export const ReservationsView: React.FC = memo(() => {
                     </span>
                     <span className="flex items-center gap-1">
                       <Users className="w-4 h-4" />
-                      {res.partySize} {t('reservationsView.guests', { defaultValue: 'guests' })}
+                      {t('reservationsView.guestCount', { count: res.partySize, defaultValue: '{{count}} guests' })}
                     </span>
                     <span className="flex items-center gap-1">
                       <Phone className="w-4 h-4" />
@@ -1249,7 +1260,7 @@ export const ReservationsView: React.FC = memo(() => {
                                 : res.roomId
                                   ? `${t('reservationsView.room', { defaultValue: 'Room' })} ${res.roomNumber || res.roomId.slice(-4)}`
                                   : t('reservationsView.noTable', { defaultValue: 'No table' })
-                              } • {res.partySize} {t('reservationsView.guests', { defaultValue: 'guests' })}
+                              } • {t('reservationsView.guestCount', { count: res.partySize, defaultValue: '{{count}} guests' })}
                             </div>
                             {getQuickActions(res).length > 0 && (
                               <div className="flex flex-wrap gap-2 mt-2">
@@ -1687,7 +1698,7 @@ export const ReservationsView: React.FC = memo(() => {
                     {formatDate(reservationWallDateTime(selectedReservation))} {formatTime(reservationWallDateTime(selectedReservation), { hour: '2-digit', minute: '2-digit' })}
                   </div>
                   <div className="text-sm text-(--pos-s-fg)">
-                    {selectedReservation.partySize} {t('reservationsView.guests', { defaultValue: 'guests' })}
+                    {t('reservationsView.guestCount', { count: selectedReservation.partySize, defaultValue: '{{count}} guests' })}
                   </div>
                 </div>
 
@@ -1760,6 +1771,32 @@ export const ReservationsView: React.FC = memo(() => {
           </div>
         </div>
       )}
+      {pendingEnding && (() => {
+        const target = reservations.find((item) => item.id === pendingEnding.reservationId) || selectedReservation;
+        const isCancel = pendingEnding.status === 'cancelled';
+        return (
+          <ConfirmDialog
+            isOpen
+            variant="warning"
+            title={isCancel
+              ? t('reservationsView.confirmEnding.cancelTitle', { defaultValue: 'Cancel this booking?' })
+              : t('reservationsView.confirmEnding.noShowTitle', { defaultValue: 'Mark as no-show?' })}
+            message={t(isCancel ? 'reservationsView.confirmEnding.cancelMessage' : 'reservationsView.confirmEnding.noShowMessage', {
+              name: target?.customerName || '',
+              defaultValue: isCancel
+                ? 'The booking of {{name}} will be cancelled. This cannot be undone.'
+                : '{{name}} will be marked as not having arrived. This cannot be undone.',
+            })}
+            confirmText={isCancel ? t('roomWorkflow.cancelBooking') : t('reservationsView.actions.noShow', { defaultValue: 'No Show' })}
+            onClose={() => setPendingEnding(null)}
+            onConfirm={() => {
+              const ending = pendingEnding;
+              setPendingEnding(null);
+              void handleStatusChange(ending.reservationId, ending.status, true);
+            }}
+          />
+        );
+      })()}
       {roomWorkflow && (() => {
         const room = rooms.find((item) => item.id === roomWorkflow.reservation.roomId);
         if (!room) return <div role="alert">{t('roomsView.toasts.roomNotFound')} <button type="button" onClick={() => setRoomWorkflow(null)}>{t('common.actions.close', { defaultValue: 'Close' })}</button></div>;

@@ -126,17 +126,23 @@ pub(crate) fn direct_sale_admission(
                     .into(),
             );
         }
-        let room_charge_pending: bool = conn
+        // Hotel simulation #48 (28/11/2026): a room charge whose outcome this till did not know
+        // refused every cash and card payment here (while Android took them), which a till must
+        // never do (repo-core: never stop a till from taking a payment). The server owns the
+        // outcome (folio_charge_order records it on the order). Only an order the folio is known
+        // to hold takes no till money, as on the server (ORDINARY_PAYMENT_ROOM_CHARGED); the
+        // platform cash auto-assignment relies on this.
+        let folio_holds_order: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM orders WHERE id = ?1
                AND json_valid(ghost_metadata)
                AND json_type(ghost_metadata, '$.room_charge.currency') = 'text'
-               AND COALESCE(json_extract(ghost_metadata, '$.room_charge.applied'), -1) != 0)",
+               AND json_type(ghost_metadata, '$.room_charge.applied') = 'true')",
                 [order_id],
                 |row| row.get(0),
             )
             .map_err(|error| format!("read room charge admission: {error}"))?;
-        if room_charge_pending {
+        if folio_holds_order {
             return Err("FOLIO_CHARGE_RECONCILIATION_REQUIRED".to_string());
         }
     }

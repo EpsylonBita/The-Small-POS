@@ -480,8 +480,7 @@ impl Environment for Native<'_> {
         if self.deadline.is_some_and(|at| Instant::now() >= at) {
             return Err("QUERY_TIMEOUT".into());
         }
-        if !self.runtime.banner_ready.load(Ordering::Acquire)
-            || !super::dispatch::window_visible(self.app)
+        if !self.runtime.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible()
         {
             return Err("TILL_PAUSED".into());
         }

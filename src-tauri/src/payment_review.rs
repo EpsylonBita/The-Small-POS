@@ -75,8 +75,14 @@ impl SetAsideReason {
 
 /// The server's typed refusals of a payment whose order changed on the server
 /// after the money was taken (`admin-dashboard/src/lib/ordinary-payment-admission.ts`).
-pub(crate) const PAYMENT_RECONCILIATION_CODES: [&str; 2] =
-    ["PAYMENT_ADMISSION_CONFLICT", "PAYMENT_REPLAY_CONFLICT"];
+/// Hotel simulation #48 (28/11/2026): `ORDER_ROOM_CHARGED` too. A till no longer refuses a
+/// sale whose room charge outcome it does not know; if the folio did hold the order, the
+/// server refuses the till's money with that code, and the money is set aside for review.
+pub(crate) const PAYMENT_RECONCILIATION_CODES: [&str; 3] = [
+    "PAYMENT_ADMISSION_CONFLICT",
+    "PAYMENT_REPLAY_CONFLICT",
+    "ORDER_ROOM_CHARGED",
+];
 
 fn body_reports_reconciliation_required(body: &Value) -> bool {
     body.get("code")
@@ -1154,6 +1160,17 @@ pub(crate) fn mark_ledger_restored(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_room_charged_refusal_sets_the_payment_aside() {
+        // Hotel simulation #48: money taken for an order a guest folio holds is never booked.
+        let body = r#"{"success":false,"code":"ORDER_ROOM_CHARGED","error":"The order is charged to a guest room and accepts no other payment","reconciliation_required":true,"retry_same_identity":true}"#;
+        assert!(response_reports_reconciliation_required(409, body));
+        assert!(!response_reports_reconciliation_required(
+            409,
+            r#"{"code":"ORDER_ROOM_CHARGED","reconciliation_required":false}"#
+        ));
+    }
+
     use super::*;
 
     fn test_conn() -> Connection {

@@ -57,9 +57,18 @@ pub fn capabilities() -> Vec<String> {
 /// Partner page as a second webview in the main window from startup
 /// (`efood_partner::ensure_webview`). Such a till read as hidden for good, so
 /// its banner said paused and no support command ever started (12/11/2026).
-pub fn window_visible(app: &tauri::AppHandle) -> bool {
-    app.get_window("main")
-        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true))
+pub fn window_visible() -> bool {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    crate::main_thread::run(move |app| {
+        let visible = app
+            .get_window("main")
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true));
+        let _ = tx.send(visible);
+    })
+    .is_ok()
+        && rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap_or(false)
 }
 pub fn visible_admission(
     active: bool,
@@ -93,7 +102,7 @@ fn admit_presented(
     Ok(true)
 }
 fn spawn_catalogue(
-    app: tauri::AppHandle,
+    app: &'static tauri::AppHandle,
     rt: Arc<Runtime>,
     c: Command,
     path: std::path::PathBuf,
@@ -197,7 +206,7 @@ fn run_replica_read(
             std::time::Instant::now(),
         ) {
             result = Err(code.into());
-        } else if !rt.banner_ready.load(Ordering::Acquire) || !window_visible(app) {
+        } else if !rt.banner_ready.load(Ordering::Acquire) || !window_visible() {
             result = Err("TILL_PAUSED".into());
         } else if permit.is_cancelled() {
             result = Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
@@ -235,10 +244,10 @@ pub(super) fn settle_confirmed(
     }
 }
 
-pub async fn drive(app: &tauri::AppHandle, rt: &Arc<Runtime>) {
-    let tick_app = app.clone();
+pub async fn drive(rt: &Arc<Runtime>) {
+    let app = crate::main_thread::shared();
     let tick_rt = rt.clone();
-    let _ = tokio::task::spawn_blocking(move || super::remedy_run::tick(&tick_app, &tick_rt)).await;
+    let _ = tokio::task::spawn_blocking(move || super::remedy_run::tick(app, &tick_rt)).await;
     let queued = {
         let Ok(core) = rt.core.lock() else {
             return;
@@ -246,22 +255,20 @@ pub async fn drive(app: &tauri::AppHandle, rt: &Arc<Runtime>) {
         core.executor.queued().unwrap_or_default()
     };
     for c in queued {
-        let app = app.clone();
         let rt = rt.clone();
         let _ = run_blocking_command("support_dispatch", move || {
             let handler = if c.kind=="till_screenshot" {
                 Some(Arc::new(|c:&Command,permit:&SupportPermit| {
                     let (reason,edge)=super::screenshot::input(&c.payload)?;
-                    let app=super::screenshot::application().ok_or_else(||super::evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
-                    let path=app.path().app_data_dir().map_err(|_|"INTERNAL_ERROR")?.join("support.db");
+                    let path=crate::main_thread::shared().path().app_data_dir().map_err(|_|"INTERNAL_ERROR")?.join("support.db");
                     super::evidence::journal(&path,c,serde_json::json!({"event":"screenshot_requested","command_id":c.command_id,"reason":reason,"max_edge":edge}))?;
                     let result=super::screenshot::capture(edge,permit)?;
                     super::evidence::journal(&path,c,serde_json::json!({"event":"screenshot_captured","command_id":c.command_id,"reason":reason,"byte_size":result["byte_size"],"sha256":result["sha256"]}))?;
                     Ok(result)
                 }) as TierOneHandler)
             } else {handlers().lock().ok().and_then(|h| h.get(&c.kind).cloned())};
+            let visible = window_visible();
             let mut core = rt.core.lock().map_err(|_| "INTERNAL_ERROR".to_string())?;
-            let visible = window_visible(&app);
             if !admit_presented(
                 &mut core,
                 &c,

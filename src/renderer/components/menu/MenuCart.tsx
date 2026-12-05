@@ -116,6 +116,8 @@ interface MenuCartProps {
   onDiscountChange?: (percentage: number) => void;
   onManualDiscountChange?: (mode: 'percentage' | 'fixed', value: number) => void;
   editMode?: boolean; // When true, shows "Save Changes" instead of "Complete Order"
+  /** The finish button's words when not «Ολοκλήρωση παραγγελίας» (a salon sale: «Ολοκλήρωση πώλησης»). */
+  completeLabel?: string;
   isSaving?: boolean; // When true, shows loading state on save button
   submissionBlocked?: boolean; // A retained original needs verification before another submission
   orderType?: 'pickup' | 'delivery' | 'dine-in'; // Order type for minimum order validation
@@ -182,6 +184,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
   onDiscountChange,
   onManualDiscountChange,
   editMode = false,
+  completeLabel,
   isSaving = false,
   submissionBlocked = false,
   orderType,
@@ -1902,7 +1905,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
           ) : editMode ? (
             t('modals.menu.saveChanges') || t('common.saveChanges')
           ) : (
-            t('menu.cart.completeOrder')
+            completeLabel ?? t('menu.cart.completeOrder')
           )}
         </button>
       </div>

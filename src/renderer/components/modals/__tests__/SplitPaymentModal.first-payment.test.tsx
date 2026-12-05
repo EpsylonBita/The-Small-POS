@@ -325,5 +325,64 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
     expect(mocks.bridge.ecr.processPayment).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
   });
-});
 
+  /**
+   * Salon simulation #80 (29/11/2026): a 5 € tip for the stylist on a split service sale was split like an item
+   * («Adjustment») and reached no payment, so the Z listed it under nobody. The order's total keeps the tip; the
+   * window shows it as the tip (never as an item or «Adjustment»), and the first portion that covers it carries it
+   * on its payment with its recipient, as a single payment does. Later portions carry none.
+   */
+  it('carries the order tip on the first portion with its stylist, and on no other', async () => {
+    const tipped = 'order-with-tip';
+    createOrder = vi.fn(async () => tipped);
+    mocks.bridge.payments.getOrderPayments.mockImplementation(async (orderId: string) => (orderId === tipped
+      ? [{ id: 'pay-first', orderId, method: 'cash', amount: 27.5, tip_amount: 5, status: 'completed' }]
+      : []));
+    mocks.bridge.orders.getById.mockResolvedValue({ total_amount: 55, subtotal: 50, discount_amount: 0, tax_amount: 0, delivery_fee: 0, tip_amount: 5 });
+    const onSplitComplete = vi.fn();
+    render(
+      <SplitPaymentModal isOpen onClose={vi.fn()} orderId="" orderTotal={55}
+        items={[{ name: 'Haircut', quantity: 1, totalPrice: 50, itemIndex: 0 }]}
+        tip={{ amount: 5, recipientRole: 'staff', recipientStaffId: 'stylist-athina', recipientStaffShiftId: 'shift-athina' }}
+        onSplitComplete={onSplitComplete} draft={{ reference: CHECKOUT, createOrder }} />,
+    );
+    await screen.findByRole('textbox', { name: 'Person 1' });
+    expect(screen.queryByText(/adjustment/i)).toBeNull();
+    expect(screen.getByTestId('split-tip-row').textContent).toMatch(/5[.,]00/);
+    await waitFor(() => expect(confirmButton()).not.toBeDisabled());
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(onSplitComplete).toHaveBeenCalledTimes(1));
+    expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({ method: 'cash', amount: 27.5, tipAmount: 5,
+      tipRecipientRole: 'staff', tipRecipientStaffId: 'stylist-athina', tipRecipientStaffShiftId: 'shift-athina' }));
+    expect(mocks.bridge.payments.recordPayment).toHaveBeenCalledTimes(1);
+    const second = mocks.bridge.payments.recordPayment.mock.calls[0][0];
+    expect(second).toMatchObject({ orderId: tipped, amount: 27.5 });
+    expect(second.tipAmount).toBeUndefined();
+    expect(onSplitComplete).toHaveBeenCalledWith(expect.objectContaining({ paymentStatus: 'paid' }));
+  });
+
+  it('puts no tip on any portion once a payment of the order already carries it', async () => {
+    const order = 'order-tip-placed';
+    mocks.bridge.payments.getOrderPayments.mockImplementation(async (orderId: string) => (orderId === order
+      ? [{ id: 'pay-earlier', orderId, method: 'cash', amount: 30, tip_amount: 5, status: 'completed' }]
+      : []));
+    mocks.bridge.orders.getById.mockResolvedValue({ total_amount: 55, subtotal: 50, discount_amount: 0, tax_amount: 0, delivery_fee: 0, tip_amount: 5 });
+    const onSplitComplete = vi.fn();
+    render(
+      <SplitPaymentModal isOpen onClose={vi.fn()} orderId={order} orderTotal={55}
+        items={[{ name: 'Haircut', quantity: 1, totalPrice: 50, itemIndex: 0 }]}
+        existingPayments={[{ id: 'pay-earlier', orderId: order, method: 'cash', amount: 30, tip_amount: 5, status: 'completed' }]}
+        tip={{ amount: 5, recipientRole: 'staff', recipientStaffId: 'stylist-athina' }}
+        onSplitComplete={onSplitComplete} />,
+    );
+    await screen.findByRole('textbox', { name: 'Person 1' });
+    expect(screen.queryByTestId('split-tip-row')).toBeNull();
+    await waitFor(() => expect(confirmButton()).not.toBeDisabled());
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(onSplitComplete).toHaveBeenCalledTimes(1));
+    for (const [payment] of mocks.bridge.payments.recordPayment.mock.calls) {expect(payment.tipAmount).toBeUndefined()}
+    const recorded = mocks.bridge.payments.recordPayment.mock.calls.reduce((sum: number, [payment]: any[]) => sum + payment.amount, 0);
+    expect(recorded).toBeCloseTo(25, 2);
+  });
+});

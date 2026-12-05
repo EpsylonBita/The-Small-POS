@@ -417,6 +417,7 @@ test('Z report glass panels, fields and conditional reveals keep touch-safe soli
   assert.doesNotMatch(dialog, /pos-glass-tap-card[^`]*active:scale/);
   assert.match(dialog, /const secondaryButton = 'border-\(--pos-s-border\) bg-\(--pos-s-raised\) text-\(--pos-s-fg\)/);
   assert.match(dialog, /const primaryButton = 'border-\(--pos-s-border\) bg-yellow-400 text-black/);
-  assert.match(modal, /tone: closeoutHasVariance \? 'text-rose-500' : moneyInTone/);
+  // A counted variance reads in the money-out red, and a zero one grey (founder 26/11).
+  assert.match(modal, /tone: amountTone\(closeoutDrawerVariance, closeoutHasVariance \? moneyOutTone : moneyInTone\)/);
   assert.match(dialog, /const varianceTone = varianceCents === null\s*\? 'text-amber-600 dark:text-amber-300'\s*: varianceCents === 0\s*\? 'text-emerald-600 dark:text-emerald-300'\s*: 'text-rose-500'/);
 });

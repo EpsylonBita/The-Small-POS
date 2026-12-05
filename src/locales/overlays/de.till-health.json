@@ -68,7 +68,8 @@
       "keepExplanation": "Die Bestellung behält die angezeigten Angaben und der Vorgang wird geschlossen.",
       "offline": "Dafür ist eine Internetverbindung nötig.",
       "sendFailed": "Die Änderungen konnten nicht gesendet werden.",
-      "sendChecked": "Die Versandprüfung ist abgeschlossen."
+      "sendChecked": "Die Versandprüfung ist abgeschlossen.",
+      "confirmAndSend": "Bestätigen und senden"
     },
     "phase": {
       "working": "Wird gespeichert",
@@ -359,6 +360,10 @@
       "crash": {
         "title": "Die Kasse wurde unerwartet geschlossen",
         "detail": "Prüfen Sie die letzte Bestellung vor einer erneuten Eingabe."
+      },
+      "appointmentSchedule": {
+        "title": "Ein Termin außerhalb des Plans wurde nicht gesendet",
+        "detail": "{{customer}} {{time}}: ohne Verbindung außerhalb des Plans gebucht. Er wird gesendet, sobald die Person im Dienst ihn bestätigt."
       }
     }
   }

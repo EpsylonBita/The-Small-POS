@@ -3077,6 +3077,21 @@ mod tests {
     }
 
     #[test]
+    fn system_health_reports_that_repair_data_pauses_scheduled_backups() {
+        let app_data_dir = temp_app_dir("health_repair_backups_paused");
+        let db_state = db::init(&app_data_dir).expect("init db");
+        let health = || crate::diagnostics::get_system_health(&db_state).expect("read health");
+        assert_eq!(health()["recoveryBackupsPaused"], false);
+        {
+            let conn = db_state.conn.lock().expect("lock db");
+            seed_native_repair_queue_row(&conn);
+        }
+        assert_eq!(health()["recoveryBackupsPaused"], true);
+        drop(db_state);
+        let _ = fs::remove_dir_all(app_data_dir);
+    }
+
+    #[test]
     fn every_generic_snapshot_creator_rejects_repair_state_before_artifacts() {
         let app_data_dir = temp_app_dir("recovery_snapshot_all_entrypoints_repair_block");
         let db_state = db::init(&app_data_dir).expect("init db");

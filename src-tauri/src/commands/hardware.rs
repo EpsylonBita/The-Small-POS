@@ -446,10 +446,9 @@ pub async fn scale_connect(
     arg0: Option<Value>,
     arg1: Option<Value>,
     arg2: Option<Value>,
-    app: tauri::AppHandle,
 ) -> Result<Value, String> {
     let (port, baud, protocol) = parse_scale_connect_args(arg0, arg1, arg2)?;
-    scale::connect(&port, baud, &protocol, app)
+    scale::connect(&port, baud, &protocol)
 }
 
 #[tauri::command]
@@ -531,10 +530,9 @@ pub async fn display_get_status() -> Result<Value, String> {
 pub async fn scanner_serial_start(
     arg0: Option<Value>,
     arg1: Option<Value>,
-    app: tauri::AppHandle,
 ) -> Result<Value, String> {
     let (port, baud) = parse_scanner_start_args(arg0, arg1)?;
-    scanner::start(&port, baud, app)
+    scanner::start(&port, baud)
 }
 
 #[tauri::command]
@@ -548,8 +546,8 @@ pub async fn scanner_serial_status() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn loyalty_reader_start(app: tauri::AppHandle) -> Result<Value, String> {
-    loyalty::start(app)
+pub async fn loyalty_reader_start() -> Result<Value, String> {
+    loyalty::start()
 }
 
 #[tauri::command]
@@ -558,12 +556,9 @@ pub async fn loyalty_reader_stop() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn loyalty_process_card(
-    arg0: Option<Value>,
-    app: tauri::AppHandle,
-) -> Result<Value, String> {
+pub async fn loyalty_process_card(arg0: Option<Value>) -> Result<Value, String> {
     let uid = parse_loyalty_uid(arg0)?;
-    loyalty::process_card_scan(&uid, &app)
+    loyalty::process_card_scan(&uid)
 }
 
 #[tauri::command]

@@ -47,6 +47,7 @@ mod customer_display;
 mod data_helpers;
 mod database_lock;
 mod db;
+mod delivery_dispatch;
 mod device_admission;
 mod diagnostics;
 mod diagnostics_outbox;
@@ -67,6 +68,7 @@ mod kept_tips;
 mod lan_transport;
 mod legacy_shift_currency;
 mod loyalty;
+mod main_thread;
 mod manual_order_cancellation;
 mod memory_trim;
 mod menu;
@@ -1091,7 +1093,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
         // are unaffected.
         .enable_macos_default_menu(false)
         .setup(|app| {
-            crate::order_notice_recovery::install_events(app.handle().clone());
+            main_thread::install(app.handle());
             use std::sync::Arc;
             use tauri::Manager;
 
@@ -1115,7 +1117,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
 
                 // Keep full responsiveness while the POS is active; lower
                 // WebView2's memory target only while its window is inactive.
-                memory_trim::start_activity_policy(app.handle().clone());
+                memory_trim::start_activity_policy(app.handle());
 
                 // A lost render process left the window blank white and the till dead on
                 // screen: log it and reload the page (capped).
@@ -1184,7 +1186,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             app.manage(db_state);
             // Names a long hold of the main connection in the support bundle
             // (db_lock_held_long); it only ever try-locks (Tomikro 20/10/2026).
-            database_lock::start_watchdog(app.handle().clone());
+            database_lock::start_watchdog();
 
             // Auth state
             app.manage(auth::AuthState::new());
@@ -1193,9 +1195,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             app.manage(ecr::DeviceManager::new());
             app.manage(Arc::clone(&caller_id_manager));
 
-            let updater_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                commands::updates::reconcile_update_state_on_startup(updater_app).await;
+                commands::updates::reconcile_update_state_on_startup().await;
             });
 
             // Sync state (shared between commands and background loop)
@@ -1206,17 +1207,16 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             let cancel_token = tokio_util::sync::CancellationToken::new();
             app.manage(cancel_token.clone());
             {
-                let caller_id_app = app.handle().clone();
                 let caller_id_manager = Arc::clone(&caller_id_manager);
                 let caller_id_cancel = cancel_token.clone();
                 let caller_id_startup = commands::callerid::start_grandstream_fxo_runtime(
-                    caller_id_app,
+                    main_thread::shared(),
                     caller_id_manager,
                     caller_id_cancel,
                 );
                 tauri::async_runtime::spawn(caller_id_startup);
                 // The local call record expires whether or not Caller ID runs.
-                callerid::call_log::start_purge_worker(app.handle().clone(), cancel_token.clone());
+                callerid::call_log::start_purge_worker(cancel_token.clone());
             }
 
             // Second DB connection for the background sync loop
@@ -1230,10 +1230,9 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             let db_for_startup = db_for_sync.clone();
             {
                 let db_state = app.state::<db::DbState>();
-                let lan_startup_app = app.handle().clone();
                 match tauri::async_runtime::block_on(reconcile_native_startup(&db_state, || {
                     tauri::async_runtime::spawn(async move {
-                        if let Err(error) = lan_transport::restore_startup(lan_startup_app).await {
+                        if let Err(error) = lan_transport::restore_startup().await {
                             warn!(error = %error, "Saved LAN receiver could not start; cloud sync remains available");
                         }
                     });
@@ -1278,7 +1277,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             // every 15 s.
             {
                 use tauri::Listener as _;
-                let lan_reconnect_app = app.handle().clone();
                 let last_online = std::sync::Mutex::new(None::<bool>);
                 app.listen("network_status", move |event| {
                     let Some(online) = serde_json::from_str::<serde_json::Value>(event.payload())
@@ -1294,9 +1292,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                         Err(_) => false,
                     };
                     if came_online {
-                        let app = lan_reconnect_app.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Err(error) = lan_transport::restore_startup(app).await {
+                            if let Err(error) = lan_transport::restore_startup().await {
                                 warn!(error = %error, "Saved LAN receiver could not restart after reconnection; cloud sync remains available");
                             }
                         });
@@ -1307,7 +1304,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             // Start background sync loop (15s interval)
             if let Some(db_for_sync) = db_for_sync {
                 sync::start_sync_loop(
-                    app.handle().clone(),
                     db_for_sync,
                     sync_state.clone(),
                     15,
@@ -1318,7 +1314,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             match db::init(&app_data_dir) {
                 Ok(db) => {
                     sync::start_terminal_heartbeat_loop(
-                        app.handle().clone(),
                         Arc::new(db),
                         sync_state.clone(),
                         30,
@@ -1337,7 +1332,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             // with backoff in the background instead of giving up on the first error.
             {
                 let print_data_dir = app_data_dir.clone();
-                let print_app_handle = app.handle().clone();
                 let print_cancel = cancel_token.clone();
                 tauri::async_runtime::spawn(async move {
                     const MAX_PRINT_DB_ATTEMPTS: u32 = 10;
@@ -1354,7 +1348,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                                 // start_print_worker spawns its own loop and takes ownership.
                                 print::start_print_worker(
                                     Arc::new(db),
-                                    print_app_handle.clone(),
                                     print_data_dir.clone(),
                                     5,
                                     print_cancel.clone(),
@@ -1381,7 +1374,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                 Ok(db) => {
                     let db_for_printer_status = Arc::new(db);
                     commands::print::start_printer_status_monitor(
-                        app.handle().clone(),
                         db_for_printer_status,
                         15,
                         cancel_token.clone(),
@@ -1397,7 +1389,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                 Ok(db) => {
                     let db_for_system_health = Arc::new(db);
                     commands::diagnostics::start_system_health_monitor(
-                        app.handle().clone(),
                         db_for_system_health,
                         sync_state.clone(),
                         30,
@@ -1414,7 +1405,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                 Ok(db) => {
                     let db_for_incident_reporter = Arc::new(db);
                     commands::diagnostics::start_remote_incident_reporter(
-                        app.handle().clone(),
                         db_for_incident_reporter,
                         sync_state.clone(),
                         45,
@@ -1440,7 +1430,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                 Ok(db) => {
                     let db_for_menu_version = Arc::new(db);
                     commands::menu::start_menu_version_monitor(
-                        app.handle().clone(),
+                        main_thread::shared(),
                         db_for_menu_version,
                         sync_state.clone(),
                         30,
@@ -1460,7 +1450,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             match db::init(&app_data_dir) {
                 Ok(db) => {
                     capture::watcher::start_watched_folder_worker(
-                        app.handle().clone(),
+                        main_thread::shared(),
                         Arc::new(db),
                         app_data_dir.clone(),
                         capture::watcher::POLL_SWEEP_INTERVAL_SECS,
@@ -1479,7 +1469,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             match db::init(&app_data_dir) {
                 Ok(db) => {
                     capture::worker::start_capture_worker(
-                        app.handle().clone(),
+                        main_thread::shared(),
                         Arc::new(db),
                         app_data_dir.clone(),
                         capture::worker::WORKER_INTERVAL_SECS,
@@ -1493,7 +1483,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
 
             // Fetch terminal config (branch_id etc.) from admin on startup
             if storage::is_configured() {
-                let startup_app = app.handle().clone();
+                let startup_app = main_thread::shared();
                 let startup_db = db_for_startup;
                 let startup_sync_state = sync_state.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1519,7 +1509,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                                 if sync::terminal_auth_failure_requires_reset(&error) {
                                     handle_invalid_terminal_credentials(
                                         Some(startup_db.as_ref()),
-                                        &startup_app,
+                                        startup_app,
                                         "startup_terminal_config_fetch",
                                         &error,
                                     );
@@ -1527,7 +1517,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                                     sync::handle_soft_terminal_auth_failure(
                                         startup_db.as_ref(),
                                         startup_sync_state.as_ref(),
-                                        &startup_app,
+                                        startup_app,
                                         "startup_terminal_config_fetch",
                                         &error,
                                     );
@@ -2136,6 +2126,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             // Renderer-safe Repairs IPC. The raw JSON transport remains an
             // internal implementation detail and is deliberately not invoked.
             commands::repairs::repairs_list,
+            // #141: the staff member on shift becomes the desktop repair actor.
+            commands::repairs::repairs_publish_shift_actor,
             commands::repairs::repairs_workspace,
             commands::repairs::repairs_settings,
             commands::repairs::repairs_money_request,

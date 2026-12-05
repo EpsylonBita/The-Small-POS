@@ -1,4 +1,85 @@
 {
+  "driverAcceptance": {
+    "cardWaiting": "In attesa di accettazione · {{elapsed}}",
+    "cardAccepted": "<state>Accettato</state> alle {{time}}",
+    "cardOverdue": "<state>Non accettato</state> · {{elapsed}}",
+    "detailWaiting": "{{number}} · in attesa di accettazione dalle {{time}}",
+    "detailAccepted": "{{number}} · accettato alle {{time}}",
+    "detailOverdue": "{{number}} · <state>non accettato</state> dalle {{time}}",
+    "notice": "{{driver}} non ha ancora accettato l’ordine {{number}} dopo 2 minuti. Chiamatelo o assegnate l’ordine a un altro fattorino.",
+    "changeDriver": "Cambia fattorino",
+    "dismiss": "OK"
+  },
+  "driverReturn": {
+    "notice": "{{driver}} ha restituito l’ordine n. {{number}} · {{reason}}. L’ordine è di nuovo tra quelli attivi.",
+    "card": "Restituito · {{driver}} · {{reason}} · {{time}}",
+    "dismiss": "OK",
+    "reasons": {
+      "wrong_assignment": "Assegnazione errata",
+      "cannot_deliver": "Non posso consegnarlo",
+      "customer_unreachable": "Il cliente non risponde",
+      "other": "Altro motivo"
+    }
+  },
+  "deliveryDispatch": {
+    "title": "Telefoni dei corrieri",
+    "functionOn": "Funzione: Attiva",
+    "functionOff": "Funzione: Disattivata",
+    "confirmOff": "Disattivare la funzione? I telefoni dei corrieri smetteranno di inviare la posizione.",
+    "turnOff": "Disattiva",
+    "cancel": "Annulla",
+    "cardTerminalYes": "Terminali mobili per carte: Sì",
+    "cardTerminalNo": "Terminali mobili per carte: No",
+    "modeLabel": "Modalità di assegnazione",
+    "manual": "Manuale",
+    "suggest": "Suggerimenti",
+    "auto": "Automatica",
+    "modeHelp": "«Suggerimenti» e «Automatica» non sono ancora disponibili.",
+    "lastRefresh": "Ultimo aggiornamento alle {{time}}",
+    "drivers": "Corrieri in turno",
+    "since": "dalle {{time}}",
+    "lastSignal": "ultimo segnale {{n}} min fa",
+    "noSignal": "nessun segnale per ora",
+    "correct": "Correggi stato",
+    "pair": "Associa telefono",
+    "correctAtStore": "È in negozio",
+    "correctAway": "È fuori",
+    "noDrivers": "Nessun corriere è in turno.",
+    "phones": "Telefoni associati",
+    "phoneLine": "{{label}} · associato il {{date}}",
+    "revoke": "Dissocia",
+    "confirmRevoke": "Dissociare il telefono di {{name}}?",
+    "confirmRevokeUnnamed": "Dissociare questo telefono?",
+    "unlabeledPhone": "Telefono",
+    "noPhones": "Nessun telefono associato.",
+    "pickDriver": "Scegli un corriere per ottenere un codice.",
+    "everyonePaired": "Tutti i corrieri in turno hanno un telefono associato.",
+    "expires": "Scade tra {{time}}",
+    "newCode": "Nuovo codice",
+    "expired": "Il codice è scaduto.",
+    "qrLabel": "Codice QR per l’associazione",
+    "offline": "Connessione assente. I dati risalgono alle {{time}}.",
+    "offlineNoTime": "Connessione assente.",
+    "mainTillOnly": "Questa schermata funziona sulla cassa principale del negozio.",
+    "driverNotFound": "Corriere non trovato. Apri il suo turno e riprova.",
+    "generalError": "Qualcosa è andato storto. Riprova.",
+    "retry": "Riprova",
+    "staffRequired": "Accedi con il tuo PIN.",
+    "states": {
+      "atStore": "In negozio",
+      "away": "In consegna",
+      "onDuty": "In servizio",
+      "uncertain": "Posizione incerta",
+      "onBreak": "In pausa",
+      "offDuty": "Fuori servizio",
+      "noPhone": "Senza telefono"
+    },
+    "steps": {
+      "open": "Il corriere apre The Small Driver.",
+      "scan": "Scansiona il codice o lo digita.",
+      "pin": "Inserisce il proprio PIN."
+    }
+  },
   "checkoutRecovery": {
     "editRefused": "La modifica non è stata applicata perché nel frattempo l’ordine è cambiato. Riaprilo e ripeti la modifica dall’inizio.",
     "editConflict": "La modifica salvata deve essere verificata. Riapri l’ordine prima di continuare.",
@@ -142,6 +223,11 @@
       "urgent": "Urgente"
     },
     "intake": {
+      "newCustomer": "Nuovo cliente",
+      "noCustomerFound": "Nessun cliente trovato con questo nome.",
+      "customerSavedOffline": "Il cliente è stato salvato su questa cassa e verrà inviato al ritorno della connessione. Cercalo allora per registrare la riparazione.",
+      "defaultDeviceType": "Telefono",
+      "dueDefault": "Senza data, la riparazione scade tra {{hours}} ore.",
       "standard": "Riparazione standard",
       "quickService": "Servizio rapido",
       "anonymous": "Servizio rapido anonimo",
@@ -252,7 +338,8 @@
       "catalogSearch": "Ricerca a catalogo",
       "printIntake": "Stampa accettazione",
       "printLabel": "Stampa etichetta",
-      "searchCatalog": "Cerca nel catalogo"
+      "searchCatalog": "Cerca nel catalogo",
+      "recordRejection": "Registra rifiuto di persona"
     },
     "panels": {
       "partsEmpty": "Nessun ricambio, manodopera o addebito pianificato.",
@@ -263,12 +350,14 @@
       "conflictsEmpty": "Nessun conflitto di riparazione da verificare."
     },
     "messages": {
+      "lineAmountsRequired": "Inserisci un prezzo unitario e un’aliquota IVA per aggiungere la riga.",
+      "quickServiceOff": "Il Servizio rapido è disattivato nelle impostazioni delle riparazioni.",
       "readyQueued": "Lo stato «Pronta» è in coda per la sincronizzazione.",
       "noNotificationSent": "Non è ancora stata inviata alcuna notifica al cliente.",
       "offline": "Le modifiche offline restano in coda finché il terminale non si riconnette.",
       "onlineActionRequired": "Questa azione richiede una verifica online del server.",
       "activeShiftRequired": "Avvia un turno del personale per caricare dati e azioni delle riparazioni.",
-      "selectorOnline": "La ricerca di clienti e dispositivi richiede una connessione nativa online. Un cliente e dispositivo canonici già selezionati possono comunque essere inviati offline.",
+      "selectorOnline": "Senza connessione non puoi cercare o aggiungere un cliente. Se cliente e dispositivo erano già scelti, la riparazione viene salvata e inviata appena torna la connessione.",
       "createUnavailable": "La creazione di riparazioni richiede un turno attivo e il permesso di creazione.",
       "conflictResolutionUnavailable": "La risoluzione dei conflitti richiede un turno attivo, una connessione nativa online e il permesso di aggiornamento.",
       "submitInProgress": "La riparazione è in fase di salvataggio. La chiusura è temporaneamente disabilitata.",
@@ -293,14 +382,19 @@
       "secureIdUnavailable": "Gli identificatori sicuri non sono disponibili. Riavvia l’applicazione prima di creare una riparazione.",
       "catalogNoMatch": "Nessuna corrispondenza sicura trovata nel catalogo.",
       "catalogUnavailable": "La ricerca nel catalogo non è disponibile.",
-      "printFailed": "Il documento di riparazione non è stato messo in coda in modo sicuro."
+      "printFailed": "Il documento di riparazione non è stato messo in coda in modo sicuro.",
+      "approvalNeedsWaiting": "Per registrare la decisione del cliente, premi prima «In attesa di approvazione del cliente» nella Panoramica.",
+      "estimateAccepted": "Il cliente ha accettato il preventivo v{{version}}.",
+      "estimateRejected": "Il cliente ha rifiutato il preventivo v{{version}}.",
+      "partOutOfStock": "Questo ricambio non è disponibile in magazzino. Ordinalo e metti la riparazione in «In attesa di ricambi».",
+      "invalidState": "Questa azione non è possibile nello stato attuale della riparazione."
     },
     "locked": {
       "communication": "Customer Messaging non è attivo in questa build beta privata.",
       "money": "Pagamenti, rimborsi, fiscalizzazione e consegna restano bloccati finché non è disponibile il trasporto finanziario nativo tipizzato.",
       "approvalTransition": "Lo stato Approvata si raggiunge solo tramite l’azione di approvazione verificata in Preventivo e approvazione.",
       "assignment": "Le modifiche di assegnazione restano bloccate finché non è disponibile una proiezione del personale sicura e limitata allo scope.",
-      "stockReversal": "L’annullamento del movimento di magazzino resta bloccato perché lo spazio nativo non espone il riferimento al movimento originale.",
+      "stockReversal": "Il rientro in magazzino non è ancora disponibile. Premi «Aggiorna riparazioni» e riprova.",
       "catalog": "La ricerca di prodotti e servizi resta bloccata finché non è disponibile una proiezione nativa sicura in sola lettura.",
       "attachmentOpen": "L’apertura degli allegati esistenti resta bloccata finché non è disponibile il recupero nativo firmato.",
       "printing": "La stampa delle riparazioni resta bloccata finché non è disponibile la coda di stampa nativa tipizzata."
@@ -338,16 +432,31 @@
       "refundMethod": "Metodo di rimborso",
       "refundReason": "Motivo del rimborso",
       "providerReference": "Riferimento del fornitore",
-      "depositUnsupported": "Gli acconti parziali per le riparazioni non sono supportati da questo profilo fiscale."
+      "depositUnsupported": "Gli acconti parziali per le riparazioni non sono supportati da questo profilo fiscale.",
+      "terminalNotProvisioned": "Questa cassa non è configurata per i pagamenti delle riparazioni. Chiedi al responsabile: admin → POS → Terminali → Impostazioni terminale → «Pagamenti delle riparazioni su questa cassa».",
+      "balanceDue": "La riparazione ha ancora un saldo da pagare. Incassalo prima della consegna.",
+      "loadFailed": "Non è stato possibile caricare i pagamenti della riparazione. Riprova.",
+      "actionFailed": "Il pagamento non è stato completato. Controlla il saldo prima di riprovare."
     },
     "a11y": {
       "resultsUpdated": "{{count}} risultati di riparazione disponibili.",
       "currentRepair": "Riparazione corrente: {{number}}",
       "tabHint": "Usa le frecce sinistra e destra per cambiare scheda.",
       "statusLabel": "Stato riparazione: {{status}}"
+    },
+    "shiftActor": {
+      "title": "Riparazioni: conferma con il PIN",
+      "description": "{{name}}, inserisci il tuo PIN per aprire le riparazioni su questa cassa.",
+      "pinLabel": "PIN",
+      "continue": "Continua",
+      "checking": "Verifica…",
+      "refused": "Il PIN non è corretto. Riprova.",
+      "offline": "Le riparazioni hanno bisogno della connessione a Internet. Riprova appena torna la connessione.",
+      "staffFallback": "Personale in turno"
     }
   },
   "common": {
+    "done": "Fatto",
     "datePicker": {
       "selectDate": "Scegli una data",
       "selectTime": "Scegli un orario",
@@ -528,6 +637,21 @@
     "saving": "Salvataggio..."
   },
   "dashboard": {
+    "retailDashboard": "Pannello negozio",
+    "scanProduct": "Scansiona prodotto",
+    "activeOrders": "Ordini attivi",
+    "pendingOrders": "In attesa e in corso",
+    "productsInStock": "Prodotti in magazzino",
+    "totalProducts": "Prodotti totali",
+    "deliveredToday": "Consegnati oggi",
+    "ordersCompleted": "Ordini completati",
+    "canceledToday": "Annullati oggi",
+    "ordersCanceled": "Ordini annullati",
+    "inventoryHealthy": "Scorte in ordine",
+    "allStockLevelsGood": "Ogni prodotto è sopra la sua scorta minima.",
+    "lowStockWarning": "Scorte basse",
+    "lowStockItems": "{{count}} prodotti sono sotto la loro scorta minima.",
+    "recentTransactions": "Vendite recenti",
     "tabs": {
       "orders": "Ordini",
       "delivered": "Consegnati",
@@ -686,6 +810,7 @@
   "navigation": {
     "menu": {
       "rooms": "Camere",
+      "guest_billing": "Fatturazione ospiti",
       "tables": "Tavoli",
       "appointments": "Appuntamenti",
       "housekeeping": "Pulizie",
@@ -705,7 +830,23 @@
       "sync": "Sincronizzazione",
       "expenses": "Spese",
       "shift": "Turno",
-      "logout": "Disconnetti"
+      "logout": "Disconnetti",
+      "ai_assistant": "Assistente AI",
+      "analytics": "Analisi",
+      "booking": "Prenotazione online",
+      "branches": "Filiali",
+      "caller_id": "Identificazione chiamante",
+      "compliance": "Conformità",
+      "coupons": "Coupon",
+      "customer_display": "Display cliente",
+      "delivery": "Consegna",
+      "delivery_zones": "Zone di consegna",
+      "drive_through": "Drive-through",
+      "gift_cards": "Carte regalo",
+      "kiosk": "Chiosco",
+      "kitchen_display": "Display cucina",
+      "product_catalog": "Catalogo prodotti",
+      "repairs": "Riparazioni"
     },
     "breadcrumbs": {
       "home": "Home",
@@ -735,6 +876,7 @@
     "currentPage": "{{label}} — Pagina corrente",
     "plugin_integrations": "Plugin",
     "integrations": "Plugin",
+    "delivery_dispatch": "Telefoni dei corrieri",
     "efood_partner": "efood"
   },
   "orders": {
@@ -783,7 +925,8 @@
       "pickup": "Asporto",
       "delivery": "Consegna",
       "online": "Online",
-      "roomService": "Servizio in camera"
+      "roomService": "Servizio in camera",
+      "service": "Servizi"
     },
     "actions": {
       "create": "Crea ordine",
@@ -4431,6 +4574,8 @@
       "title": "Scegli tipo di ordine",
       "subtitle": "Seleziona ordine asporto o consegna",
       "pickupDescription": "Il cliente ritira l'ordine al ristorante",
+      "retailSale": "Vendita prodotti",
+      "retailSaleDescription": "Scansiona o scegli i prodotti alla cassa",
       "deliveryDescription": "Consegna l'ordine all'indirizzo del cliente"
     },
     "confirm": {
@@ -4513,6 +4658,8 @@
       "editNoDrawerOwnerOnShift": "Nessun cassiere o responsabile è in turno su questa cassa. Fate iniziare il turno a un cassiere e riprovate. Non è stato incassato denaro.",
       "editHeldClosedRetry": "La correzione in sospeso è stata chiusa senza registrare denaro. Potete salvare di nuovo la modifica.",
       "editPaymentMismatch": "La differenza confermata non corrisponde alla modifica. Conserva il carrello e chiedi a un responsabile di riconciliare il pagamento in Stato del sistema. Non addebitare di nuovo.",
+      "editTableSeparateAdditions": "Salva i nuovi articoli separatamente dalle modifiche agli articoli esistenti.",
+      "editTableAskWaiter": "Chiedi a chi ha aperto il tavolo di modificare gli articoli.",
       "editLocalOperationFailed": "La cassa non ha potuto leggere o salvare la modifica localmente. Conserva il carrello e riprova. Se il problema persiste, esporta i dati di assistenza da Stato del sistema. Non incassare di nuovo.",
       "editStorageBusy": "La cassa era occupata. Riprova la correzione salvata. Mantieni il carrello e non incassare di nuovo.",
       "editStorageConstraint": "La correzione è in conflitto con i dati locali. Mantieni il carrello e chiedi a un responsabile di verificare la correzione in Stato del sistema. Non incassare di nuovo.",
@@ -4566,6 +4713,7 @@
     "payment": {
       "refusals": {
         "invalidRequest": "I dati del pagamento non sono validi. Controlla importo e metodo, poi riprova a salvare il pagamento. Non incassare di nuovo denaro già ricevuto.",
+        "roomChargeUnconfirmed": "La cassa non sa se questo ordine è stato addebitato alla camera, quindi non può né incassarlo né annullarlo. Controlla il conto della camera in Fatturazione ospiti e chiama l'assistenza. Non incassare di nuovo.",
         "orderNotFound": "L’ordine non è più disponibile su questa cassa. Aggiorna l’elenco e riaprilo prima di salvare il pagamento. Non incassare di nuovo.",
         "ghostOrder": "Non è possibile registrare pagamenti per un ordine di anteprima. Apri l’ordine normale prima di registrare un pagamento.",
         "collectorShiftRequired": "Per registrare questo pagamento serve un turno di cassa. Registra l’ingresso di un cassiere o responsabile e riprova a salvare. Non incassare di nuovo.",
@@ -5267,6 +5415,8 @@
       "reconciliationUnclassifiedSources": "Gli importi degli ordini di origine sconosciuta sono inclusi nei totali qui sopra.",
       "reconciliationUnclassifiedSource": "Origine dell’ordine sconosciuta",
       "reconciliationExplainedByRefunds": "{{amount}} spiegato da rimborsi",
+      "reconciliationChargedToRooms": "{{amount}} addebitati alle camere",
+      "reconciliationRoomChargesCollected": "{{amount}} incassati dai conti delle camere",
       "reconciliationReason": {
         "missing_local_payment_row": "Ordine segnato come pagato senza un pagamento registrato",
         "no_persisted_payment": "Ordine completato senza pagamento registrato",
@@ -5375,6 +5525,8 @@
       "openingTotal": "Totale apertura",
       "driverCashGiven": "Contanti dati ai fattorini",
       "driverCashReturned": "Contanti restituiti dai fattorini",
+      "driverCheckoutTitle": "Chiusura dei turni dei fattorini",
+      "driverCheckoutNeeded": "Chiudi i turni aperti dei fattorini e conta i loro contanti.",
       "driverCashBreakdown": "Dettaglio contanti fattorini",
       "driverName": "Nome fattorino",
       "unknownDriver": "Fattorino sconosciuto",
@@ -5423,7 +5575,8 @@
         "takeaway": "Da asporto",
         "driveThrough": "Drive-through",
         "roomService": "Servizio in camera",
-        "unknown": "Sconosciuto"
+        "unknown": "Sconosciuto",
+        "services": "Servizi"
       },
       "paymentLabels": {
         "cash": "Contanti",
@@ -6575,6 +6728,7 @@
     "cancelOrderFailed": "Impossibile annullare l'ordine {{orderNumber}}",
     "cancelRefusedPaid": "L'ordine {{orderNumber}} non è stato annullato: è già stato incassato del denaro. Annulla o rimborsa prima il pagamento dall'ordine, oppure incassa il resto.",
     "cancelRefusedNotRecorded": "L'ordine {{orderNumber}} non è stato annullato: risulta pagato, ma il suo pagamento non è registrato su questa cassa. Ripristinalo dal server con «Sincronizza ora» oppure registra il pagamento dal Rapporto Z, poi annulla.",
+    "cancelRefusedRoomCharge": "L'ordine {{orderNumber}} non è stato annullato: la cassa non sa se è stato addebitato alla camera. Controlla il conto della camera in Fatturazione ospiti e chiama l'assistenza.",
     "ordersCancelled": "{{count}} ordini annullati",
     "cancelFailed": "Impossibile annullare gli ordini",
     "customerInfoUpdated": "Informazioni cliente aggiornate per {{count}} ordini",
@@ -6731,6 +6885,8 @@
     "declineFailed": "Impossibile rifiutare l'ordine",
     "reviewOrder": "Controlla ordine in arrivo",
     "orderNumber": "Ordine #{{number}}",
+    "kioskOrderNumber": "Ordine {{number}}",
+    "paymentRoomChargeDescription": "Con l'approvazione va sul conto della camera. Non incassare alla porta.",
     "receivedAt": "Ricevuto {{time}}",
     "pendingApproval": "In attesa di approvazione",
     "customerInfo": "Informazioni cliente",
@@ -7680,7 +7836,15 @@
       "previous": "Giorno precedente",
       "next": "Giorno successivo"
     },
-    "selectTable": "Seleziona un tavolo"
+    "selectTable": "Seleziona un tavolo",
+    "confirmEnding": {
+      "cancelTitle": "Annullare questa prenotazione?",
+      "cancelMessage": "La prenotazione di {{name}} sarà annullata. Non si può annullare.",
+      "noShowTitle": "Segnare come mancata presentazione?",
+      "noShowMessage": "{{name}} sarà segnato come non presentato. Non si può annullare."
+    },
+    "guestCount_one": "{{count}} persona",
+    "guestCount_other": "{{count}} persone"
   },
   "onboarding": {
     "connectionString": "Codice di connessione",
@@ -7693,6 +7857,14 @@
     "connect": "Connetti e sincronizza"
   },
   "productCatalog": {
+    "discountUpTo": "Sconto (fino al {{max}}%)",
+    "allProducts": "Tutti i prodotti",
+    "customer": "Cliente",
+    "discountLabel": "Sconto",
+    "inStock": "in magazzino",
+    "lowStock": "Scorte basse",
+    "outOfStock": "Esaurito",
+    "processing": "Elaborazione…",
     "retailReadiness": {
       "chooseVariant": "Scegli una variante — {{name}}",
       "stock": "Disponibilità: {{quantity}}",
@@ -7710,7 +7882,7 @@
     "addToCart": "Aggiungi al carrello",
     "cart": "Carrello",
     "emptyCart": "Il carrello è vuoto",
-    "checkout": "Cassa",
+    "checkout": "Completa",
     "total": "Totale",
     "subtotal": "Subtotale",
     "discount": "Sconto",
@@ -9040,6 +9212,22 @@
       "searchCustomer": "Cerca cliente",
       "walkInName": "Nome (senza appuntamento)",
       "walkInPhone": "Telefono"
+    },
+    "scheduleWarning": {
+      "title": "Fuori programma",
+      "question": "Prenotare comunque?",
+      "confirm": "Sì, prenota",
+      "change": "Altro orario",
+      "slotsTitle": "Fuori programma (da confermare)",
+      "needsStaff": "Per prenotare fuori programma serve un membro dello staff in turno su questa cassa.",
+      "kinds": {
+        "on_break": "{{staff}}: pausa {{from}}–{{to}}",
+        "outside_shift": "{{staff}}: quel giorno lavora {{from}}–{{to}}",
+        "no_shift": "{{staff}}: nessun turno il {{date}}",
+        "shift_cancelled": "{{staff}}: il turno del {{date}} è annullato",
+        "outside_opening_hours": "Quel giorno il negozio è aperto {{from}}–{{to}}",
+        "store_closed": "Il negozio è chiuso il {{date}}"
+      }
     }
   },
   "integrations": {
@@ -9638,6 +9826,10 @@
       },
       "openOrders": {
         "label": "Ordini"
+      },
+      "confirmAppointmentScheduleAndResend": {
+        "label": "Conferma e invia",
+        "description": "Chi è in turno conferma l’orario fuori programma e lo stesso appuntamento viene inviato di nuovo."
       }
     },
     "context": {
@@ -10001,6 +10193,12 @@
         "title": "Controllo dei contanti dei fattorini incompleto",
         "summary": "Non è stato possibile verificare tutte le registrazioni pertinenti.",
         "guidance": "Aggiornare lo stato e inviare la diagnostica all’assistenza se il problema persiste."
+      },
+      "appointmentScheduleConfirmation": {
+        "title": "Un appuntamento fuori orario non è stato inviato",
+        "summary": "L’appuntamento di {{customer}} alle {{time}} è stato preso senza connessione, in un orario fuori programma. Resta qui e viene inviato solo dopo la conferma di chi è in turno.",
+        "summaryUnnamed": "Un appuntamento è stato preso senza connessione, in un orario fuori programma. Resta qui e viene inviato solo dopo la conferma di chi è in turno.",
+        "guidance": "Se l’orario resta quello prenotato, premi «Conferma e invia». Serve una persona in turno a questa cassa. Se l’orario non è più libero, resta rifiutato: prenota un altro orario."
       }
     }
   },
@@ -10696,6 +10894,9 @@
     "checking": "Verifica del turno di cassa…",
     "recheck": "Verifica di nuovo"
   },
+  "zReportSyncBlocked": {
+    "refusal": "La giornata non può ancora essere chiusa: alcune registrazioni di questa cassa non hanno raggiunto il server. Premi Sincronizza ora e chiudi di nuovo la giornata. Se ancora non si chiude, apri Stato sincronizzazione per vedere quali registrazioni sono in attesa."
+  },
   "zReportOffline": {
     "refusal": "Senza connessione la giornata non si può chiudere. Continua a vendere: la giornata resta aperta e la chiudi appena torna la connessione. Per contare il cassetto adesso, usa la chiusura del cassiere, che si stampa anche senza internet, e l'anteprima in questa schermata.",
     "status": "Nessuna connessione: lo Z chiude la giornata su questa cassa e viene inviato dopo",
@@ -10718,9 +10919,12 @@
     "title": "Vendita servizi",
     "search": "Cerca servizi e prodotti…",
     "pendingSync": "Attendi che questo appuntamento sia sincronizzato prima di incassare.",
-    "unavailable": "I dettagli del servizio non sono disponibili. Aggiorna e riprova."
+    "unavailable": "I dettagli del servizio non sono disponibili. Aggiorna e riprova.",
+    "complete": "Completa vendita"
   },
-  "hotelDeskArrival": { "guestCount": "Numero di ospiti" },
+  "hotelDeskArrival": {
+    "guestCount": "Numero di ospiti"
+  },
   "hotelDeskService": {
     "title": "Pagamento del servizio",
     "room": "Addebita a una camera occupata",
@@ -10782,8 +10986,7 @@
     "attention": "Carta di lavoro: {{count}} movimenti richiedono un intervento. Vedere admin → Pianificazione del personale → Registro ERGANI.",
     "zHint": "Ogni persona deve terminare il turno con il proprio PIN affinché venga inviata l’uscita della carta di lavoro.",
     "dismiss": "Nascondi per 1 ora"
-  }
-,
+  },
   "orderSyncNotice": {
     "sessionExpired": "L’accesso alla cassa è scaduto. Inserisci di nuovo il PIN della cassa.",
     "signInAgain": "Accedi di nuovo alla cassa.",

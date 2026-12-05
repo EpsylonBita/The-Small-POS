@@ -60,7 +60,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use tauri::{Emitter, Listener};
+use tauri::Listener;
 use tracing::{info, warn};
 
 use crate::api::AdminFetchError;
@@ -777,12 +777,12 @@ fn lock(db: &db::DbState) -> Result<std::sync::MutexGuard<'_, Connection>, Strin
 }
 
 fn emit_status(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     capture_id: &str,
     status: CaptureStatus,
     reason: Option<&str>,
 ) {
-    let _ = app.emit(
+    let _ = crate::main_thread::emit(
         EVENT_STATUS_CHANGED,
         json!({
             "captureId": capture_id,
@@ -1173,7 +1173,7 @@ fn resume_due_parked(db: &Arc<db::DbState>, now: DateTime<Utc>) -> Result<usize,
 /// seconds late": a new document arriving from any source, and connectivity
 /// coming back after an offline stretch.
 pub fn start_capture_worker(
-    app: tauri::AppHandle,
+    app: &'static tauri::AppHandle,
     db: Arc<db::DbState>,
     app_data_dir: PathBuf,
     interval_secs: u64,

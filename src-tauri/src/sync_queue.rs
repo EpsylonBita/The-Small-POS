@@ -3198,6 +3198,8 @@ fn normalize_order_type_for_insert(raw_type: Option<&str>) -> String {
         "drive-through" | "drive_through" | "drivethrough" => "drive-through".to_string(),
         "takeaway" => "takeaway".to_string(),
         "take-away" | "take_away" | "takeout" | "pickup" => "pickup".to_string(),
+        // «Υπηρεσίες» (founder 29/11/2026): a sale of services keeps its own type.
+        "service" => "service".to_string(),
         _ => "pickup".to_string(),
     }
 }
@@ -4453,6 +4455,11 @@ fn build_order_insert_body(
                 .map(Value::String).unwrap_or(Value::Null)),
         "room_id": string_field_from_sources(&sources, &["room_id", "roomId"])
             .or_else(|| ghost_metadata.as_ref().and_then(|meta| meta.pointer("/room_charge/room_id")).and_then(Value::as_str).map(str::to_string)),
+        // Hotel simulation #41: the server posts a room charge only to the folio the cashier chose
+        // (folio_charge_order answers FOLIO_ID_REQUIRED without it). Android already sends it.
+        "folio_id": string_field_from_sources(&sources, &["folio_id", "folioId"])
+            .or_else(|| ghost_metadata.as_ref().and_then(|meta| meta.pointer("/room_charge/folio_id")).and_then(Value::as_str).map(str::to_string))
+            .filter(|candidate| Uuid::parse_str(candidate).is_ok()),
         "ghost_metadata": ghost_metadata,
     });
 
@@ -4461,6 +4468,7 @@ fn build_order_insert_body(
             "fiscal_receipt_number",
             "local_order_number",
             "currency",
+            "folio_id",
             "platform",
             "service_fee",
         ] {
@@ -12051,6 +12059,121 @@ fn is_loyalty_order_ended_response(
         }
 }
 
+/// The loyalty routes' code for a store without an active programme, and the
+/// earn route's code for an order its programme gives no points (retail
+/// simulation, 03/12/2026).
+pub(crate) const LOYALTY_PROGRAM_INACTIVE: &str = "LOYALTY_PROGRAM_INACTIVE";
+pub(crate) const LOYALTY_NO_POINTS: &str = "LOYALTY_NO_POINTS";
+
+/// The office's final answer that its programme awards nothing here: the
+/// store has no active loyalty programme, or the order earns no points under
+/// it. Offices before the codes answered the same 400 with these sentences.
+pub(crate) fn is_loyalty_programme_refusal(status: u16, body: Option<&Value>) -> bool {
+    let Some(body) = body else {
+        return false;
+    };
+    if status != 400 || body.get("success").and_then(Value::as_bool) != Some(false) {
+        return false;
+    }
+    match body.get("code").and_then(Value::as_str) {
+        Some(code) => code == LOYALTY_PROGRAM_INACTIVE || code == LOYALTY_NO_POINTS,
+        None => matches!(
+            body.get("error").and_then(Value::as_str),
+            Some("Loyalty program is not active for this organization")
+                | Some("Purchase amount too small to earn points")
+        ),
+    }
+}
+
+/// Retail simulation (02/12/2026): a store with the loyalty module and no
+/// programme. The till awarded points, the office refused the award for good
+/// and the row, parked `failed`, held the Z («PARITY_SYNC_PARTIAL»). Nothing
+/// happened on the server, so an award (or a legacy queued redemption) the
+/// office refuses this way retires like an ended order: its local credit or
+/// debit is reversed and the row leaves the queue.
+fn is_loyalty_programme_refusal_response(
+    item: &SyncQueueItem,
+    status: u16,
+    body: Option<&Value>,
+) -> bool {
+    item.table_name == "loyalty_transactions"
+        && !is_loyalty_release_item(item)
+        && is_loyalty_programme_refusal(status, body)
+}
+
+/// Marker on the ledger row of a loyalty award sent once more by
+/// [`recheck_failed_loyalty_refusals_limited`]: it is never sent again that way.
+const LOYALTY_REFUSAL_RECHECKED: &str = "LOYALTY_REFUSAL_RECHECKED";
+
+/// Loyalty awards parked `failed` as a bare `HTTP_400_CLIENT_ERROR` by builds
+/// that dropped the office's answer: the retail simulation's refused award is
+/// one, and it held the Z. Only the office can say again why it refused, so
+/// each such row is sent once more (the earn route answers a repeat of the
+/// same order idempotently) and the answer now retires it, or saves it when the
+/// store has a programme by then. Awards only: a redemption sent again days
+/// later could debit points the customer has since spent. The ledger row's marker, written in the same
+/// transaction as the move, makes it once per row; the queue row's scheduling
+/// metadata is audited before it moves. A manager's set-aside row stays put.
+fn recheck_failed_loyalty_refusals_limited(
+    conn: &Connection,
+    limit: usize,
+) -> Result<RetryItemsResult, String> {
+    if limit == 0 {
+        return Ok(RetryItemsResult { retried: 0 });
+    }
+    let generic_owner = semantic_generic_nonfinancial_owner_predicate("parity_sync_queue");
+    let not_set_aside = set_aside_exclusion_sql("parity_sync_queue");
+    let select_sql = format!(
+        "SELECT parity_sync_queue.id, parity_sync_queue.record_id, parity_sync_queue.organization_id
+           FROM parity_sync_queue
+           JOIN loyalty_transactions AS ledger
+             ON ledger.id = parity_sync_queue.record_id
+            AND ledger.organization_id = parity_sync_queue.organization_id
+          WHERE parity_sync_queue.table_name = 'loyalty_transactions'
+            AND parity_sync_queue.operation = 'INSERT'
+            AND parity_sync_queue.status = 'failed'
+            AND parity_sync_queue.error_message = 'HTTP_400_CLIENT_ERROR'
+            AND ledger.transaction_type = 'earn'
+            AND ledger.sync_last_error IS NULL
+            AND {generic_owner}
+            AND {not_set_aside}
+          ORDER BY parity_sync_queue.created_at ASC
+          LIMIT ?1"
+    );
+    retry_transaction(conn, |conn| {
+        let candidates = conn
+            .prepare(&select_sql)
+            .and_then(|mut statement| {
+                statement
+                    .query_map(params![limit as i64], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(|e| format!("sync_queue recheck loyalty refusals select: {e}"))?;
+        let mut queue_ids = Vec::new();
+        for (queue_id, ledger_id, organization_id) in candidates {
+            audit_transient_schedule(conn, &queue_id, "loyalty_refusal_recheck")?;
+            conn.execute(
+                "UPDATE loyalty_transactions SET sync_last_error = ?3
+                  WHERE id = ?1 AND organization_id = ?2 AND sync_last_error IS NULL",
+                params![ledger_id, organization_id, LOYALTY_REFUSAL_RECHECKED],
+            )
+            .map_err(|e| format!("sync_queue recheck loyalty refusals mark: {e}"))?;
+            queue_ids.push(queue_id);
+        }
+        requeue_failed_items(
+            conn,
+            &queue_ids,
+            "Sent refused loyalty awards once more to read the office's answer",
+        )
+    })
+}
+
 /// A checkout redemption's RELEASE op (Ω11, `commands::loyalty`).
 fn is_loyalty_release_item(item: &SyncQueueItem) -> bool {
     item.table_name == "loyalty_transactions"
@@ -13383,6 +13506,53 @@ fn merge_recorded_payment_metadata(payload: &Value, trace: Value) -> Value {
 /// row's `created_at` (else its payload's, else the queue row's), RFC 3339
 /// in UTC. The server stores it clamped (never later than its own now) and
 /// keeps `created_at` as server time.
+/// Salon simulation #77 (29/11/2026): a tip the cashier gave to a stylist («Υπάλληλος») is recorded on the
+/// till (`order_payments.tip_recipient_role = 'staff'`) but this request carried no recipient, so the server's
+/// payment row, the other devices and the admin never knew whose tip it was. The stylist recipient travels
+/// with the payment now, from the queued body or else from the recorded payment. Only `staff`: cashier,
+/// driver and waiter receipts keep the bodies they had (their recipients are settled by their own flows).
+fn attach_stylist_tip_recipient(
+    conn: &Connection,
+    payment_id: &str,
+    payload: &Value,
+    body: &mut Value,
+) {
+    let recorded: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT tip_recipient_role, tip_recipient_staff_id, tip_recipient_staff_shift_id
+             FROM order_payments WHERE id = ?1",
+            params![payment_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok();
+    let pick = |keys: &[&str], recorded: Option<String>| {
+        string_field(payload, keys).or_else(|| {
+            recorded
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+    };
+    let (recorded_role, recorded_staff, recorded_shift) = recorded.unwrap_or((None, None, None));
+    let role = pick(&["tip_recipient_role", "tipRecipientRole"], recorded_role);
+    if role.as_deref() != Some("staff") {
+        return;
+    }
+    let Some(staff) = pick(
+        &["tip_recipient_staff_id", "tipRecipientStaffId"],
+        recorded_staff,
+    ) else {
+        return;
+    };
+    body["metadata"]["tip_recipient_role"] = Value::String("staff".into());
+    body["metadata"]["tip_recipient_staff_id"] = Value::String(staff);
+    if let Some(shift) = pick(
+        &["tip_recipient_staff_shift_id", "tipRecipientStaffShiftId"],
+        recorded_shift,
+    ) {
+        body["metadata"]["tip_recipient_staff_shift_id"] = Value::String(shift);
+    }
+}
+
 fn client_occurred_at(
     conn: &Connection,
     local_table: &str,
@@ -13585,6 +13755,7 @@ fn prepare_payment_request(
             body["metadata"]["legacy_idempotency_key"] = Value::String(value);
         }
     }
+    attach_stylist_tip_recipient(conn, &item.record_id, payload, &mut body);
     if let Some(value) = string_field(payload, &["transactionRef", "transaction_ref"]) {
         body["external_transaction_id"] = Value::String(value);
         body["metadata"]["transaction_ref"] = body["external_transaction_id"].clone();
@@ -17493,10 +17664,15 @@ where
                 remaining_requeue_budget = remaining_requeue_budget
                     .saturating_sub(customer_address_default_conflict_retries.retried as usize);
 
-                let _ = retry_failed_table_session_local_placeholder_items_limited(
-                    &db,
-                    remaining_requeue_budget,
-                )?;
+                let table_session_retries =
+                    retry_failed_table_session_local_placeholder_items_limited(
+                        &db,
+                        remaining_requeue_budget,
+                    )?;
+                remaining_requeue_budget =
+                    remaining_requeue_budget.saturating_sub(table_session_retries.retried as usize);
+
+                let _ = recheck_failed_loyalty_refusals_limited(&db, remaining_requeue_budget)?;
             }
 
             queue_depth_before = match visibility {
@@ -18058,7 +18234,9 @@ where
                     }
                 }
 
-                if is_loyalty_order_ended_response(&item, status, response_json.as_ref()) {
+                if is_loyalty_order_ended_response(&item, status, response_json.as_ref())
+                    || is_loyalty_programme_refusal_response(&item, status, response_json.as_ref())
+                {
                     let retired = {
                         let db = conn.lock().map_err(|e| format!("lock: {e}"))?;
                         with_live_generic_claim(&db, &item, |db| {
@@ -18873,7 +19051,11 @@ where
                     // whose phone already belongs to another record) and a
                     // human sentence; both are worth more to the shop than the
                     // blank the row used to get.
-                    let conflict_reason = if unknown_conflict {
+                    // Salon #95: a booking queued offline outside the staff schedule keeps the
+                    // server's code, so Health can name it and offer «Επιβεβαίωση και αποστολή».
+                    let conflict_reason = if unknown_conflict
+                        && !is_schedule_confirmation_refusal(&item, &response_body)
+                    {
                         UNKNOWN_CONFLICT_REVIEW.to_string()
                     } else {
                         server_conflict_reason(&response_body, &item.table_name, &item.operation)
@@ -19332,6 +19514,10 @@ fn parity_client_error_code(table_name: &str, status: u16, response_body: &str) 
     let code = match table_name {
         "customers" | "customer_addresses" => parity_server_machine_code(response_body),
         "fiscal_submission" => parity_fiscal_refusal_code(response_body),
+        // A loyalty row keeps the office's code: Sync health can say why,
+        // and a coded refusal is never taken for a bare 400 of an older
+        // build (`recheck_failed_loyalty_refusals_limited`).
+        "loyalty_transactions" => parity_server_machine_code(response_body),
         _ => None,
     };
     match code {
@@ -19740,6 +19926,100 @@ pub(crate) fn set_aside_exclusion_sql(alias: &str) -> String {
 }
 
 /// Whether a manager set this queue row aside.
+/// Salon #95 (founder 29/11/2026, «Προειδοποίηση»): the server's code for a booking outside the staff schedule
+/// that needs a confirmation (`SCHEDULE_CONFIRMATION_REQUIRED`, HTTP 409).
+pub(crate) const SCHEDULE_CONFIRMATION_REQUIRED_CODE: &str = "SCHEDULE_CONFIRMATION_REQUIRED";
+
+fn is_schedule_confirmation_refusal(item: &SyncQueueItem, response_body: &str) -> bool {
+    item.table_name == "appointments"
+        && serde_json::from_str::<Value>(response_body)
+            .ok()
+            .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned))
+            .is_some_and(|code| code == SCHEDULE_CONFIRMATION_REQUIRED_CODE)
+}
+
+/// Salon #95: the staff member on shift confirms a booking the server refused outside the schedule. In one
+/// transaction the same queued write (same row, same client request id) gains the confirmation and is due again;
+/// the audit log keeps its original payload and who confirmed. Only an appointment row parked as a conflict with
+/// exactly that code, and not set aside, qualifies.
+pub(crate) fn confirm_appointment_schedule(
+    conn: &Connection,
+    item_id: &str,
+    staff_id: &str,
+) -> Result<(), String> {
+    if item_id.trim().is_empty() || staff_id.trim().is_empty() {
+        return Err("SCHEDULE_CONFIRMATION_INVALID".into());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("schedule confirmation: {e}"))?;
+    let row: Option<(String, String, String, Option<String>, String, String, i64)> = tx
+        .query_row(
+            "SELECT table_name, operation, status, error_message, data, record_id, version
+             FROM parity_sync_queue WHERE id = ?1",
+            [item_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("schedule confirmation: {e}"))?;
+    let Some((table, operation, status, error, data, record_id, version)) = row else {
+        return Err("SCHEDULE_CONFIRMATION_ROW_MISSING".into());
+    };
+    if table != "appointments"
+        || status != "conflict"
+        || !error
+            .as_deref()
+            .unwrap_or("")
+            .contains(SCHEDULE_CONFIRMATION_REQUIRED_CODE)
+        || queue_row_is_set_aside(&tx, item_id)?
+    {
+        return Err("SCHEDULE_CONFIRMATION_NOT_ELIGIBLE".into());
+    }
+    let mut body: Value =
+        serde_json::from_str(&data).map_err(|_| "SCHEDULE_CONFIRMATION_PAYLOAD_INVALID")?;
+    body.as_object_mut()
+        .ok_or("SCHEDULE_CONFIRMATION_PAYLOAD_INVALID")?
+        .insert(
+            "schedule_override".into(),
+            serde_json::json!({ "confirmed": true, "confirmed_by_staff_id": staff_id }),
+        );
+    log_conflict(
+        &tx,
+        &operation,
+        &record_id,
+        "appointments",
+        version,
+        version,
+        &data,
+        &format!("schedule-confirmed-by:{staff_id}"),
+        false,
+        true,
+    )?;
+    let changed = tx
+        .execute(
+            "UPDATE parity_sync_queue
+             SET data = ?1, status = 'pending', error_message = NULL, next_retry_at = NULL, attempts = 0
+             WHERE id = ?2 AND data = ?3 AND status = 'conflict'",
+            params![body.to_string(), item_id, data],
+        )
+        .map_err(|e| format!("schedule confirmation: {e}"))?;
+    if changed != 1 {
+        return Err("SCHEDULE_CONFIRMATION_ROW_CHANGED".into());
+    }
+    tx.commit()
+        .map_err(|e| format!("schedule confirmation: {e}"))
+}
+
 pub(crate) fn queue_row_is_set_aside(conn: &Connection, queue_id: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM parity_sync_set_aside WHERE queue_id = ?1)",
@@ -21216,6 +21496,40 @@ pub(crate) mod tests {
             .is_none());
     }
 
+    #[test]
+    fn room_charge_order_body_carries_the_chosen_folio() {
+        // Hotel simulation #41: without folio_id the server's folio_charge_order refuses with
+        // FOLIO_ID_REQUIRED and the room-service order stays unpaid.
+        let conn = test_connection();
+        seed_terminal_context(&conn);
+        let folio = "35b1d6e2-b9ad-4574-8ca8-5804db322596";
+        let from_metadata = json!({"branch_id":"00000000-0000-0000-0000-000000000001", "items":[{"name":"Coffee","quantity":1,"unit_price":3}],"total_amount":3,"payment_method":"room_charge","room_id":"e6e2d21e-8864-450b-899a-8b0fc19f93d5","currency":"EUR","ghost_metadata":{"room_charge":{"currency":"EUR","room_id":"e6e2d21e-8864-450b-899a-8b0fc19f93d5","folio_id":folio}}});
+        let body = build_order_insert_body(&conn, "room-order", &from_metadata).unwrap();
+        assert_eq!(body["payment_method"], "room_charge");
+        assert_eq!(body["folio_id"], folio);
+        let mut explicit = from_metadata.clone();
+        explicit["folio_id"] = json!(folio);
+        explicit["ghost_metadata"]["room_charge"]
+            .as_object_mut()
+            .unwrap()
+            .remove("folio_id");
+        assert_eq!(
+            build_order_insert_body(&conn, "room-order-2", &explicit).unwrap()["folio_id"],
+            folio
+        );
+        let plain = json!({"branch_id":"00000000-0000-0000-0000-000000000001", "items":[{"name":"Coffee","quantity":1,"unit_price":3}],"total_amount":3,"payment_method":"cash"});
+        assert!(build_order_insert_body(&conn, "cash-order", &plain)
+            .unwrap()
+            .get("folio_id")
+            .is_none());
+        let mut not_a_uuid = from_metadata.clone();
+        not_a_uuid["ghost_metadata"]["room_charge"]["folio_id"] = json!("folio-1");
+        assert!(build_order_insert_body(&conn, "room-order-3", &not_a_uuid)
+            .unwrap()
+            .get("folio_id")
+            .is_none());
+    }
+
     pub(crate) fn seed_terminal_context(conn: &Connection) {
         crate::db::set_setting(conn, "terminal", "terminal_id", TEST_TERMINAL_ID)
             .expect("store terminal id");
@@ -22004,6 +22318,101 @@ pub(crate) mod tests {
             .expect("disable keyring reads for sync_queue tests");
         seed_shared_scope(&conn);
         conn
+    }
+
+    /// Salon #95: the schedule code is kept only for appointments, so only they reach the confirmation.
+    #[test]
+    fn schedule_confirmation_refusal_is_named_for_appointments_only() {
+        let body = r#"{"success":false,"code":"SCHEDULE_CONFIRMATION_REQUIRED","error":"Outside the staff schedule"}"#;
+        assert!(is_schedule_confirmation_refusal(
+            &queue_item("appointments", "INSERT", "a", json!({})),
+            body
+        ));
+        assert!(!is_schedule_confirmation_refusal(
+            &queue_item("orders", "INSERT", "a", json!({})),
+            body
+        ));
+        assert!(!is_schedule_confirmation_refusal(
+            &queue_item("appointments", "INSERT", "a", json!({})),
+            r#"{"success":false,"code":"STAFF_UNAVAILABLE"}"#
+        ));
+        assert_eq!(
+            server_conflict_reason(body, "appointments", "INSERT"),
+            "SERVER_CONFLICT_SCHEDULE_CONFIRMATION_REQUIRED: Outside the staff schedule"
+        );
+    }
+
+    /// Salon #95: the staff member on shift confirms; the same queued booking is due again with the confirmation,
+    /// and the audit keeps its original payload. Nothing else qualifies, and a second press changes nothing.
+    #[test]
+    fn a_confirmed_booking_is_due_again_with_the_confirmation_and_an_audit() {
+        let conn = test_connection();
+        let data = json!({"client_request_id":"local-95","staff_id":"stylist","start_time":"2026-12-01T13:00:00"}).to_string();
+        let reason = "SERVER_CONFLICT_SCHEDULE_CONFIRMATION_REQUIRED: Outside the staff schedule";
+        for (id, table, error) in [
+            ("q-95", "appointments", reason),
+            (
+                "q-overlap",
+                "appointments",
+                "SERVER_CONFLICT_STAFF_UNAVAILABLE: taken",
+            ),
+            ("q-order", "orders", reason),
+        ] {
+            conn.execute(
+                "INSERT INTO parity_sync_queue (id, table_name, record_id, operation, data, organization_id, attempts,
+                    module_type, conflict_strategy, version, status, error_message)
+                 VALUES (?1, ?2, 'local-95', 'INSERT', ?3, 'org-1', 1, 'appointments', 'server-wins', 1, 'conflict', ?4)",
+                params![id, table, data, error],
+            )
+            .expect("seed a parked booking");
+        }
+        confirm_appointment_schedule(&conn, "q-95", "staff-on-shift").expect("confirm");
+        let (status, error, attempts, body): (String, Option<String>, i64, String) = conn
+            .query_row(
+                "SELECT status, error_message, attempts, data FROM parity_sync_queue WHERE id = 'q-95'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("read the confirmed row");
+        assert_eq!((status.as_str(), error, attempts), ("pending", None, 0));
+        let body: Value = serde_json::from_str(&body).expect("payload json");
+        assert_eq!(
+            body["schedule_override"],
+            json!({"confirmed": true, "confirmed_by_staff_id": "staff-on-shift"})
+        );
+        assert_eq!(body["client_request_id"], "local-95");
+        let audit: (String, String) = conn
+            .query_row(
+                "SELECT discarded_payload, resolution FROM conflict_audit_log WHERE entity_type = 'appointments'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("one audit line");
+        assert_eq!(
+            audit,
+            (
+                data.clone(),
+                "schedule-confirmed-by:staff-on-shift".to_string()
+            )
+        );
+        assert_eq!(
+            confirm_appointment_schedule(&conn, "q-95", "staff-on-shift").unwrap_err(),
+            "SCHEDULE_CONFIRMATION_NOT_ELIGIBLE"
+        );
+        for id in ["q-overlap", "q-order"] {
+            assert_eq!(
+                confirm_appointment_schedule(&conn, id, "staff-on-shift").unwrap_err(),
+                "SCHEDULE_CONFIRMATION_NOT_ELIGIBLE"
+            );
+        }
+        assert_eq!(
+            confirm_appointment_schedule(&conn, "q-missing", "s").unwrap_err(),
+            "SCHEDULE_CONFIRMATION_ROW_MISSING"
+        );
+        assert_eq!(
+            confirm_appointment_schedule(&conn, "q-95", "").unwrap_err(),
+            "SCHEDULE_CONFIRMATION_INVALID"
+        );
     }
 
     fn seed_shared_scope(conn: &Connection) {
@@ -30326,6 +30735,296 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Retail simulation (02/12/2026): the office's final «no points here».
+    #[test]
+    fn loyalty_programme_refusal_is_final_only_for_an_award_or_a_queued_redemption() {
+        let earn = queue_item(
+            "loyalty_transactions",
+            "INSERT",
+            "tx",
+            json!({"transaction_type":"earn"}),
+        );
+        let coded = json!({"success":false,"code":"LOYALTY_PROGRAM_INACTIVE","error":"Loyalty program is not active for this organization"});
+        let no_points = json!({"success":false,"code":"LOYALTY_NO_POINTS","error":"Purchase amount too small to earn points"});
+        // An office before the codes said the same sentences.
+        let legacy =
+            json!({"success":false,"error":"Loyalty program is not active for this organization"});
+        let legacy_no_points =
+            json!({"success":false,"error":"Purchase amount too small to earn points"});
+        for body in [&coded, &no_points, &legacy, &legacy_no_points] {
+            assert!(is_loyalty_programme_refusal_response(
+                &earn,
+                400,
+                Some(body)
+            ));
+            assert!(!is_loyalty_programme_refusal_response(
+                &earn,
+                500,
+                Some(body)
+            ));
+            assert!(!is_loyalty_programme_refusal_response(
+                &earn,
+                409,
+                Some(body)
+            ));
+            assert!(!is_loyalty_programme_refusal_response(
+                &queue_item("payments", "INSERT", "tx", json!({})),
+                400,
+                Some(body)
+            ));
+        }
+        let redeem = queue_item(
+            "loyalty_transactions",
+            "INSERT",
+            "tx",
+            json!({"transaction_type":"redeem"}),
+        );
+        assert!(is_loyalty_programme_refusal_response(
+            &redeem,
+            400,
+            Some(&coded)
+        ));
+        let release = queue_item(
+            "loyalty_transactions",
+            "DELETE",
+            "tx",
+            json!({"transaction_type":"release","order_id":"checkout-1","customer_id":"customer-1"}),
+        );
+        assert!(!is_loyalty_programme_refusal_response(
+            &release,
+            400,
+            Some(&coded)
+        ));
+        for other in [
+            json!({"success":false,"error":"Customer not found"}),
+            json!({"success":false,"code":"INSUFFICIENT_POINTS"}),
+            json!({"success":true,"code":"LOYALTY_PROGRAM_INACTIVE"}),
+        ] {
+            assert!(!is_loyalty_programme_refusal_response(
+                &earn,
+                400,
+                Some(&other)
+            ));
+        }
+        assert!(!is_loyalty_programme_refusal_response(&earn, 400, None));
+    }
+
+    const AWARD: &str = "33333333-3333-4333-8333-333333333333";
+    const LOYALTY_CUSTOMER: &str = "44444444-4444-4444-8444-444444444444";
+
+    /// The retail simulation's till: +4 points to a customer of a store with
+    /// no programme, the award queued for the office.
+    fn seed_refused_award(conn: &Connection) -> String {
+        seed_terminal_context(conn);
+        seed_shared_scope(conn);
+        conn.execute_batch(&format!(
+            "INSERT INTO loyalty_customers (id, user_profile_id, customer_id, organization_id, points_balance, total_earned, tier)
+             VALUES ('balance', '{LOYALTY_CUSTOMER}', '{LOYALTY_CUSTOMER}', 'org-1', 4, 4, 'bronze');
+             INSERT INTO loyalty_transactions (id, customer_id, organization_id, points, transaction_type, order_id, sync_state)
+             VALUES ('{AWARD}', '{LOYALTY_CUSTOMER}', 'org-1', 4, 'earn', 'order-1', 'pending');"
+        ))
+        .unwrap();
+        enqueue(
+            conn,
+            &EnqueueInput {
+                table_name: "loyalty_transactions".into(),
+                record_id: AWARD.into(),
+                operation: "INSERT".into(),
+                data: json!({"id":AWARD,"customer_id":LOYALTY_CUSTOMER,"organization_id":"org-1",
+                    "points":4,"amount":4.9,"transaction_type":"earn","order_id":"order-1"})
+                .to_string(),
+                organization_id: "org-1".into(),
+                priority: Some(1),
+                module_type: Some("loyalty".into()),
+                conflict_strategy: Some("manual".into()),
+                version: Some(1),
+            },
+        )
+        .unwrap()
+    }
+
+    fn award_state(conn: &Connection) -> (i64, i64, Option<String>, i64) {
+        conn.query_row(
+            &format!(
+                "SELECT (SELECT points_balance FROM loyalty_customers),
+                        (SELECT total_earned FROM loyalty_customers),
+                        (SELECT sync_last_error FROM loyalty_transactions WHERE id = '{AWARD}'),
+                        (SELECT COUNT(*) FROM parity_sync_queue)"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+    }
+
+    const NO_PROGRAMME: &str = r#"{"success":false,"code":"LOYALTY_PROGRAM_INACTIVE","error":"Loyalty program is not active for this organization"}"#;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_award_refused_for_no_programme_retires_and_takes_its_points_back() {
+        let _keyring = reservation_keyring();
+        let conn = test_connection();
+        seed_refused_award(&conn);
+        let conn = std::sync::Mutex::new(conn);
+        let (url, mut requests, server) =
+            spawn_mock_http_server(vec![MockResponse::json(400, NO_PROGRAMME)]).await;
+
+        let result = process_queue(&conn, &url, "api-key").await.unwrap();
+        assert_eq!((result.processed, result.failed), (1, 0));
+        let sent = requests.recv().await.unwrap();
+        assert!(sent.request_line.starts_with("POST /api/pos/loyalty/earn "));
+        server.await.unwrap();
+        let db = conn.lock().unwrap();
+        // The office awarded nothing: neither does the till, and nothing is
+        // left to hold the Z.
+        assert_eq!(
+            award_state(&db),
+            (0, 0, Some("LOYALTY_LOCAL_REVERSED".into()), 0)
+        );
+    }
+
+    /// The simulation's row itself: parked `failed` as a bare 400 by the build
+    /// that dropped the office's answer, it held the Z for good.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_refused_award_parked_by_an_older_build_is_asked_once_and_retires() {
+        let _keyring = reservation_keyring();
+        let conn = test_connection();
+        let queue_id = seed_refused_award(&conn);
+        conn.execute(
+            "UPDATE parity_sync_queue SET status = 'failed', attempts = 1,
+                    error_message = 'HTTP_400_CLIENT_ERROR' WHERE id = ?1",
+            [&queue_id],
+        )
+        .unwrap();
+        let conn = std::sync::Mutex::new(conn);
+        // An office before the codes answers with the sentence only.
+        let (url, mut requests, server) = spawn_mock_http_server(vec![MockResponse::json(
+            400,
+            r#"{"success":false,"error":"Loyalty program is not active for this organization"}"#,
+        )])
+        .await;
+
+        let result = process_queue(&conn, &url, "api-key").await.unwrap();
+        assert_eq!((result.processed, result.failed), (1, 0));
+        assert!(requests
+            .recv()
+            .await
+            .unwrap()
+            .request_line
+            .starts_with("POST /api/pos/loyalty/earn "));
+        server.await.unwrap();
+        assert_eq!(
+            award_state(&conn.lock().unwrap()),
+            (0, 0, Some("LOYALTY_LOCAL_REVERSED".into()), 0)
+        );
+    }
+
+    /// Once per row: a refusal of another kind parks the row again, and it is
+    /// not sent again on its own. The move is audited.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_parked_award_is_asked_again_only_once() {
+        let _keyring = reservation_keyring();
+        let conn = test_connection();
+        let queue_id = seed_refused_award(&conn);
+        conn.execute(
+            "UPDATE parity_sync_queue SET status = 'failed', attempts = 1,
+                    error_message = 'HTTP_400_CLIENT_ERROR' WHERE id = ?1",
+            [&queue_id],
+        )
+        .unwrap();
+        let conn = std::sync::Mutex::new(conn);
+        let (url, mut requests, server) = spawn_mock_http_server(vec![MockResponse::json(
+            400,
+            r#"{"success":false,"error":"Customer not found"}"#,
+        )])
+        .await;
+        process_queue(&conn, &url, "api-key").await.unwrap();
+        requests.recv().await.unwrap();
+        server.await.unwrap();
+        {
+            let db = conn.lock().unwrap();
+            let (status, error, _, _) = queue_row(&db, &queue_id);
+            assert_eq!(
+                (status.as_str(), error.as_deref()),
+                ("failed", Some("HTTP_400_CLIENT_ERROR"))
+            );
+            assert_eq!(
+                award_state(&db),
+                (4, 4, Some(LOYALTY_REFUSAL_RECHECKED.into()), 1)
+            );
+            let audits: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_retry_schedule_audit_v1
+                      WHERE queue_id = ?1 AND outcome = 'loyalty_refusal_recheck'",
+                    [&queue_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(audits, 1);
+        }
+
+        // Nothing listens there: a second send would change the row (a
+        // transport failure), so an unchanged row was not sent.
+        let parked = queue_row(&conn.lock().unwrap(), &queue_id);
+        let (url, _requests, server) = spawn_mock_http_server(Vec::new()).await;
+        server.await.unwrap();
+        process_queue(&conn, &url, "api-key").await.unwrap();
+        let db = conn.lock().unwrap();
+        assert_eq!(
+            queue_row(&db, &queue_id),
+            parked,
+            "the row is not sent again"
+        );
+    }
+
+    /// A parked redemption is never sent again on its own: days later it could
+    /// debit points the customer has since spent.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_parked_redemption_is_not_sent_again() {
+        let _keyring = reservation_keyring();
+        let conn = test_connection();
+        let queue_id = seed_refused_award(&conn);
+        conn.execute_batch(&format!(
+            "UPDATE loyalty_transactions SET transaction_type = 'redeem', points = -4 WHERE id = '{AWARD}';
+             UPDATE parity_sync_queue SET status = 'failed', attempts = 1,
+                    error_message = 'HTTP_400_CLIENT_ERROR';"
+        ))
+        .unwrap();
+        let conn = std::sync::Mutex::new(conn);
+        let parked = queue_row(&conn.lock().unwrap(), &queue_id);
+        // Nothing listens there: a send would change the row.
+        let (url, _requests, server) = spawn_mock_http_server(Vec::new()).await;
+        server.await.unwrap();
+        process_queue(&conn, &url, "api-key").await.unwrap();
+        let db = conn.lock().unwrap();
+        assert_eq!(queue_row(&db, &queue_id), parked);
+        let marker: Option<String> = db
+            .query_row(
+                &format!("SELECT sync_last_error FROM loyalty_transactions WHERE id = '{AWARD}'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, None);
+    }
+
+    /// A coded refusal keeps its code, so an older build's bare 400 is the
+    /// only kind the once-more send looks at.
+    #[test]
+    fn a_loyalty_refusal_keeps_the_office_code() {
+        assert_eq!(
+            parity_client_error_code(
+                "loyalty_transactions",
+                400,
+                r#"{"success":false,"code":"INSUFFICIENT_POINTS","error":"Not enough points"}"#
+            ),
+            "HTTP_400_CLIENT_ERROR:INSUFFICIENT_POINTS"
+        );
+    }
+
     /// Ω11 (22/10/2026): a released live redemption goes to the release route
     /// under the checkout key it was debited with, never remapped to an order.
     #[test]
@@ -31282,6 +31981,43 @@ pub(crate) mod tests {
             };
             assert_eq!(request.endpoint, "/api/pos/payments");
             serde_json::from_str(request.body.as_deref().unwrap()).unwrap()
+        }
+
+        /// Salon simulation #77 (29/11/2026): a stylist tip («Υπάλληλος» → Αθηνά) was right on the till
+        /// (`order_payments.tip_recipient_role = 'staff'`) but this request carried no recipient, so the
+        /// server's payment row, other devices and the admin never knew whose tip it was.
+        #[test]
+        fn stylist_tip_recipient_reaches_the_request() {
+            let mut payload = payload();
+            payload["tipRecipientRole"] = json!("staff");
+            payload["tipRecipientStaffId"] = json!("stylist-athina");
+            let body = prepared(&fixture(), &payload);
+            assert_eq!(body["metadata"]["tip_recipient_role"], "staff");
+            assert_eq!(body["metadata"]["tip_recipient_staff_id"], "stylist-athina");
+            assert_eq!(body["tip_amount"], 0.5);
+        }
+
+        #[test]
+        fn stylist_tip_recipient_comes_from_the_recorded_payment_when_the_queued_body_lacks_it() {
+            let conn = fixture();
+            conn.execute("UPDATE order_payments SET tip_recipient_role='staff', tip_recipient_staff_id='stylist-athina'
+                WHERE id='collector-payment'", []).unwrap();
+            let body = prepared(&conn, &payload());
+            assert_eq!(body["metadata"]["tip_recipient_role"], "staff");
+            assert_eq!(body["metadata"]["tip_recipient_staff_id"], "stylist-athina");
+        }
+
+        /// Only the stylist recipient is added: cashier, driver and waiter receipts keep their frozen bodies.
+        #[test]
+        fn other_tip_recipients_are_not_added_to_the_request() {
+            let conn = fixture();
+            conn.execute("UPDATE order_payments SET tip_recipient_role='cashier', tip_recipient_staff_id='recorded-cashier'
+                WHERE id='collector-payment'", []).unwrap();
+            let mut payload = payload();
+            payload["tipRecipientRole"] = json!("cashier");
+            let body = prepared(&conn, &payload);
+            assert!(body["metadata"].get("tip_recipient_role").is_none());
+            assert!(body["metadata"].get("tip_recipient_staff_id").is_none());
         }
 
         #[test]
@@ -45643,3 +46379,23 @@ mod scaling_tests;
 
 #[cfg(test)]
 mod confirmed_queue_tests;
+
+/// «Υπηρεσίες» (founder 29/11/2026): a sale of services keeps its own type in the local queue.
+#[cfg(test)]
+mod service_sale_type_tests {
+    #[test]
+    fn a_service_sale_keeps_its_type_and_a_pickup_stays_a_pickup() {
+        assert_eq!(
+            super::normalize_order_type_for_insert(Some("service")),
+            "service"
+        );
+        assert_eq!(
+            super::normalize_order_type_for_insert(Some("pickup")),
+            "pickup"
+        );
+        assert_eq!(
+            super::normalize_order_type_for_insert(Some("unknown")),
+            "pickup"
+        );
+    }
+}

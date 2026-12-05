@@ -1,4 +1,5 @@
 import { getBridge } from '../../../lib/ipc-adapter'
+import { resolveRepairStaffSessionId } from './shift-actor'
 
 import type {
   RepairAttachmentsSnapshot,
@@ -81,11 +82,13 @@ export class RepairService implements RepairServicePort {
   constructor(private readonly bridge: RepairServiceBridge = getBridge()) {}
 
   private async staffSessionId(): Promise<string> {
+    // #141: the staff member on shift, when native published them as the repair actor.
     const session = await this.bridge.staffAuth.getSession()
-    if (!isSecureSession(session)) {
+    const sessionId = resolveRepairStaffSessionId(isSecureSession(session) ? session : null)
+    if (!sessionId) {
       throw new Error('REPAIR_STAFF_SESSION_REQUIRED')
     }
-    return session.sessionId
+    return sessionId
   }
 
   async list(input: RepairListQuery): Promise<RepairListSnapshot> {

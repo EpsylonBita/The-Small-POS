@@ -1,0 +1,10 @@
+{
+  "modals": {
+    "zReport": {
+      "repairSettlements": "Pagamenti delle riparazioni",
+      "repairCash": "Contanti delle riparazioni",
+      "cashRefunds": "Rimborsi in contanti",
+      "salesDiscounts": "Sconti"
+    }
+  }
+}

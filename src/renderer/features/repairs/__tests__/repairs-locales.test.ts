@@ -45,6 +45,16 @@ const requiredRepairKeys = [
   'intake.searchCustomers',
   'intake.newDevice',
   'intake.saveDevice',
+  // Repair simulation #146, #149, #150 (03/12/2026)
+  'intake.newCustomer',
+  'intake.noCustomerFound',
+  'intake.customerSavedOffline',
+  'intake.defaultDeviceType',
+  'intake.dueDefault',
+  // #147
+  'messages.quickServiceOff',
+  // #153
+  'messages.lineAmountsRequired',
   'sync.synced',
   'sync.pending',
   'sync.conflict',

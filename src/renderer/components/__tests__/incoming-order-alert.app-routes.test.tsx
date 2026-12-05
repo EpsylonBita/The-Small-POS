@@ -502,21 +502,21 @@ describe('incoming platform-order alert on the app routes', () => {
     }
   })
 
-  it('never alerts for an order outside the Orders screen scope', async () => {
+  it('rings for a product order too, because the food Orders screen now offers it (retail simulation #120)', async () => {
     renderApp('/')
     fireEvent.click(await screen.findByRole('button', { name: 'Tables' }))
     await screen.findByText('Restaurant tables')
 
-    // A retail product order: the food Orders screen does not offer it for
-    // approval, so this register must not ring for it either.
+    // Retail simulation #120 (02/12/2026): a café's product sales stay on its dashboard (the catalogue page left
+    // the rail), so the food Orders screen offers a product order for approval and this register rings for it:
+    // the alert keeps following the Orders screen's scope.
     injectPending([
       efoodOrder('retail-1', {
         items: [{ product_id: 'sku-1', product_name: 'Olive oil', quantity: 1, price: 9 }],
       }),
     ])
 
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(alert()).toBeNull()
-    expect(h.playSelectedPlatformSound).not.toHaveBeenCalled()
+    await waitFor(() => expect(alert()).not.toBeNull())
+    expect(h.playSelectedPlatformSound).toHaveBeenCalled()
   })
 })

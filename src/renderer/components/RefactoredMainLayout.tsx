@@ -22,6 +22,13 @@ import { ShiftManager, ShiftManagerRef } from './ShiftManager';
 import { useEndOfDayStatus } from '../hooks/useEndOfDayStatus';
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { clearSecureSession, getSecureSessionSync } from '../lib/secure-session-cache';
+import {
+  clearRepairShiftActor,
+  ensureRepairShiftActor,
+  getRepairShiftActorSession,
+  isRealStaffId,
+  subscribeRepairShiftActorSession,
+} from '../features/repairs/shift-actor';
 import { getOfflinePageBanner } from '../services/offline-page-capabilities';
 import { useEfoodPartner } from '../hooks/useEfoodPartner';
 import { efoodPartnerBridge } from '../services/efoodPartner';
@@ -67,6 +74,7 @@ const StaffScheduleView = lazy(() => import('../pages/verticals/salon/StaffSched
 const ServiceCatalogView = lazy(() => import('../pages/verticals/salon/ServiceCatalogView').then(m => ({ default: m.ServiceCatalogView })));
 const ProductCatalogView = lazy(() => import('../pages/verticals/retail/ProductCatalogView').then(m => ({ default: m.ProductCatalogView })));
 const RepairsView = lazy(() => import('../features/repairs/RepairsView'));
+const DriverPhonesView = lazy(() => import('../features/delivery-dispatch/DriverPhonesView'));
 const EfoodPartnerView = lazy(() => import('./EfoodPartnerView').then(m => ({ default: m.EfoodPartnerView })));
 
 // View components
@@ -185,7 +193,8 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   const bridge = getBridge();
   const { t } = useTranslation();
   const { resolvedTheme } = useTheme();
-  const { enabledModules, lockedModules } = useModules();
+  const { enabledModules, lockedModules, isModuleEnabled } = useModules();
+  const dispatchEnabled = isModuleEnabled('delivery_dispatch');
   const [currentView, setCurrentView] = React.useState<string>('dashboard');
   const [repairIntent, setRepairIntent] = React.useState<RepairIntent | null>(null);
   const [showZReport, setShowZReport] = React.useState(false);
@@ -198,14 +207,32 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   const cashierLocked = useCashierOperationsLocked();
   const rootGate = React.useContext(CashierGateContext);
   const isOperationalShiftActive = useOperationalShift(isShiftActive);
-  const secureRepairSessionId = getSecureSessionSync()?.sessionId ?? null;
+  // #141: the till signs in as a pseudo user, so the repair actor is the staff member on shift. Native publishes
+  // them (active shift on this till + the hosted session of their check-in); the repair readers then use it.
+  const repairShiftActor = React.useSyncExternalStore(
+    subscribeRepairShiftActorSession,
+    getRepairShiftActorSession,
+    getRepairShiftActorSession,
+  );
+  const shiftStaffId = isShiftActive && isRealStaffId(activeShift?.staff_id) ? activeShift!.staff_id : null;
+  // Native alone decides whether the till's own sign-in names a person (then nothing is published): the shift
+  // context's `staff` is the person on shift, not the till login.
+  React.useEffect(() => {
+    if (!shiftStaffId) {
+      clearRepairShiftActor();
+      return;
+    }
+    void ensureRepairShiftActor(bridge, shiftStaffId);
+  }, [bridge, shiftStaffId]);
+  const secureRepairSessionId = repairShiftActor?.sessionId ?? getSecureSessionSync()?.sessionId ?? null;
+  const repairActorStaffId = repairShiftActor?.staffId ?? staff?.staffId;
   const repairActorKey = isShiftActive
     && secureRepairSessionId
-    && staff?.staffId
-    && staff.branchId
+    && repairActorStaffId
+    && staff?.branchId
     && staff.terminalId
     && activeShift?.id
-    ? [secureRepairSessionId, staff.staffId, staff.branchId, staff.terminalId, activeShift.id].join(':')
+    ? [secureRepairSessionId, repairActorStaffId, staff.branchId, staff.terminalId, activeShift.id].join(':')
     : null;
   const { endOfDayStatus, isPendingLocalSubmit, isZIssuedAwaitingFinalization } = useEndOfDayStatus(staff?.branchId || null);
 
@@ -227,6 +254,10 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   // Use useModuleAccess hook for checking current view access
   // This provides centralized access checking for the current view
   const currentViewAccess = useModuleAccess(currentView as any);
+  // Dispatch is a private beta. Use the lost-module redirect without opening a purchase page.
+  const leaveDispatch = React.useCallback(() => {
+    setCurrentView('dashboard');
+  }, []);
 
   // The page on screen, for App-level listeners outside this layout (the
   // incoming-order alert, IncomingOrderAlertManager). Set before paint;
@@ -255,6 +286,10 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
     if (currentView === 'dashboard') {
       return;
     }
+    if (currentView === 'delivery_dispatch') {
+      if (!dispatchEnabled) leaveDispatch();
+      return;
+    }
     if (!isViewAccessDenied(enabledModules, currentView)) {
       return;
     }
@@ -262,7 +297,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
     setCurrentView('dashboard');
     setBlockedModule({ moduleId: currentView, requiredPlan: currentViewAccess.requiredPlan });
     setShowUpgradePrompt(true);
-  }, [currentView, currentViewAccess.requiredPlan, enabledModules]);
+  }, [currentView, currentViewAccess.requiredPlan, dispatchEnabled, enabledModules, leaveDispatch]);
 
   // efood Partner (Live Orders) hosted in the POS: load it parked as soon as
   // the register starts, so efood sees its equipment connected all day, not
@@ -283,6 +318,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   // Users can see locked modules in navigation but cannot access them
   // Attempting to access shows upgrade prompt and redirects to dashboard
   const handleViewChange = (view: string, nextRepairIntent?: RepairIntent) => {
+    if (view === 'delivery_dispatch' && !dispatchEnabled) return;
     console.log('🔄 View change requested:', view);
 
     if (view === 'settings') {
@@ -293,7 +329,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
     // Fail-closed module check (THE-315): deny any module-backed view whose
     // module is not in the enabled list — locked-with-plan AND absent-from-
     // payload alike. requiredPlan (when known) still drives the modal copy.
-    if (isViewAccessDenied(enabledModules, view)) {
+    if (view !== 'delivery_dispatch' && isViewAccessDenied(enabledModules, view)) {
       const access = getModuleAccessStatic(enabledModules, lockedModules, view);
       console.warn('🔒 Access denied to module view:', view);
       setBlockedModule({ moduleId: view, requiredPlan: access.requiredPlan });
@@ -343,7 +379,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
     return () => {
       window.removeEventListener('pos:navigate-view', handleNavigateView as EventListener);
     };
-  }, [enabledModules, lockedModules, isOperationalShiftActive, cashierLocked, onOpenConnectionSettings]);
+  }, [dispatchEnabled, enabledModules, lockedModules, isOperationalShiftActive, cashierLocked, onOpenConnectionSettings]);
 
   useEffect(() => {
     if (!isOperationalShiftActive || cashierLocked) {
@@ -358,6 +394,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
     if (!pendingView || (pendingView === currentView && !pendingIntent?.repairIntent)) {
       return;
     }
+    if (pendingView === 'delivery_dispatch' && !dispatchEnabled) return;
 
     if (pendingView === 'settings') {
       onOpenConnectionSettings?.(null);
@@ -369,7 +406,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
 
     setRepairIntent(pendingView === 'repairs' ? pendingIntent?.repairIntent ?? null : null);
     setCurrentView(pendingView);
-  }, [currentView, enabledModules, isOperationalShiftActive, cashierLocked, onOpenConnectionSettings]);
+  }, [currentView, dispatchEnabled, enabledModules, isOperationalShiftActive, cashierLocked, onOpenConnectionSettings]);
 
   useEffect(() => {
     const handleNetworkState = () => {
@@ -556,9 +593,24 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
             connectivity={repairConnectivity}
             hasActiveShift={isShiftActive}
             actorKey={repairActorKey}
-            currentStaffId={staff?.databaseStaffId ?? null}
+            currentStaffId={repairShiftActor?.staffId ?? staff?.databaseStaffId ?? null}
+            shiftStaffId={shiftStaffId}
+            shiftStaffName={activeShift?.staff_name ?? null}
             organizationId={staff?.organizationId ?? null}
             branchId={staff?.branchId ?? null}
+          />
+        </Suspense>
+      );
+    }
+
+    if (currentView === 'delivery_dispatch') {
+      if (!dispatchEnabled) return null;
+      return (
+        <Suspense fallback={<p role="status" className="m-6">{t('common.loading')}</p>}>
+          <DriverPhonesView
+            key={JSON.stringify([staff?.organizationId, staff?.branchId, staff?.terminalId, staff?.databaseStaffId])}
+            actorStaffId={staff?.databaseStaffId ?? null}
+            onModuleLost={leaveDispatch}
           />
         </Suspense>
       );
@@ -651,7 +703,9 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
                 )}
               </div>
             )}
-            <AnimatePresence mode="wait">
+            {currentView === 'delivery_dispatch' ? (
+              <ErrorBoundary>{renderCurrentView()}</ErrorBoundary>
+            ) : <AnimatePresence mode="wait">
               <PageLoadMotion
                 key={currentView}
                 animationKey={currentView}
@@ -665,7 +719,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
                   {renderCurrentView()}
                 </ErrorBoundary>
               </PageLoadMotion>
-            </AnimatePresence>
+            </AnimatePresence>}
 
           {/* Shift required overlay when no active shift */}
           {rootGate === null && !isOperationalShiftActive && !cashierLocked && isPendingLocalSubmit && (

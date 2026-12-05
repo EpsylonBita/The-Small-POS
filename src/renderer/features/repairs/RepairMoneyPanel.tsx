@@ -1,3 +1,4 @@
+import { repairSettlementMatchesQuote, type RepairDeliveryQuote } from '../../../../../shared/types/repair-estimate-state'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -38,7 +39,11 @@ export interface RepairMoneyPanelProps {
   currency: string
   capabilities: RepairCapabilitiesSnapshot
   allowedTransitions: RepairStatus[]
-  hasAcceptedEstimate: boolean
+  acceptedQuote: RepairDeliveryQuote | null
+  requiresReissue?: boolean
+  pendingEstimateVersion?: number | null
+  rejectedWithoutAcceptance?: boolean
+  onOpenEstimate?: () => void
   repairDepositSupported: boolean
   connectivity: RepairConnectivity
   hasActiveShift: boolean
@@ -64,14 +69,38 @@ function toMinor(value: string): number | null {
   return minor <= MAX_REPAIR_MONEY_MINOR ? minor : null
 }
 
+
+/** #169: tenders in words (the till's own payment words), never the stored key. */
+export const REPAIR_PAYMENT_METHODS = ['cash', 'card', 'digital_wallet', 'other'] as const
+export function repairTenderKey(method: string): string {
+  if (method === 'cash') return 'payment.methods.cash'
+  if (method === 'card') return 'payment.methods.card'
+  if (method === 'digital_wallet') return 'payment.methods.mobile'
+  return 'payment.methods.other'
+}
+
+/** #168 / #172: staff read what to do, never the server's code. */
+export function repairMoneyFailureKey(code: string): string {
+  switch (code) {
+    case 'REPAIR_TERMINAL_NOT_PROVISIONED': return 'repairs.money.terminalNotProvisioned'
+    case 'REPAIR_DELIVERY_BALANCE_DUE': return 'repairs.money.balanceDue'
+    case 'REPAIR_CHECK_QUOTE_AND_PAYMENT': return 'repairs.money.checkQuoteAndPayment'
+    case 'REPAIR_INVALID_STATE': return 'repairs.messages.invalidState'
+    default: return code.startsWith('REPAIR_FINANCIAL_') ? 'repairs.money.loadFailed' : 'repairs.money.actionFailed'
+  }
+}
+
 export function RepairMoneyPanel({
   repairId,
   repairVersion,
   repairStatus,
   currency,
   capabilities,
-  allowedTransitions,
-  hasAcceptedEstimate,
+  acceptedQuote,
+  requiresReissue = false,
+  pendingEstimateVersion = null,
+  rejectedWithoutAcceptance = false,
+  onOpenEstimate,
   repairDepositSupported,
   connectivity,
   hasActiveShift,
@@ -239,7 +268,11 @@ export function RepairMoneyPanel({
       // Keep the complete operation identity for an explicit retry after an
       // ambiguous transport result. The server owns replay detection.
       if (activeRepairId.current === actionRepairId) {
-        setError(actionError instanceof Error ? actionError.message : 'REPAIR_MONEY_ACTION_FAILED')
+        const code = actionError instanceof Error ? actionError.message : 'REPAIR_MONEY_ACTION_FAILED'
+        setError((key.startsWith('delivery:') || key.startsWith('settlement:'))
+          && (code === 'REPAIR_INVALID_STATE' || code === 'REPAIR_VALIDATION_FAILED')
+          ? 'REPAIR_CHECK_QUOTE_AND_PAYMENT'
+          : code)
       }
     } finally {
       setIsRunning(false)
@@ -289,7 +322,8 @@ export function RepairMoneyPanel({
     || paymentOperationalOverride
 
   const paymentMinor = toMinor(paymentAmount)
-  const normalizedProviderReference = providerReference.trim()
+  // #169: a provider reference belongs to card and wallet payments only; a hidden field never travels.
+  const normalizedProviderReference = paymentMethod === 'card' || paymentMethod === 'digital_wallet' ? providerReference.trim() : ''
   const providerReferenceAllowed = normalizedProviderReference.length === 0
     || (normalizedProviderReference.length <= 200
       && PROVIDER_REFERENCE_PATTERN.test(normalizedProviderReference))
@@ -299,7 +333,7 @@ export function RepairMoneyPanel({
     && paymentOrder !== null
     && ['deferred', 'recognized_non_fiscal', 'issued'].includes(paymentOrder.fiscal_state)
     && (!hasFiscalHistory(paymentOrder) || activeReadiness?.fiscalMode === 'fiscal')
-    && hasAcceptedEstimate
+    && Boolean(acceptedQuote)
     && activeProjection !== null
     && paymentMinor !== null
     && paymentMinor <= paymentBalance
@@ -322,12 +356,21 @@ export function RepairMoneyPanel({
     && refundMinor <= selectedPayment.refundable_minor
     && refundReason.trim().length > 0
     && refundReason.trim().length <= 1_000
-  const balanceMinor = activeProjection?.balance_minor ?? null
+  const missingSettlement = acceptedQuote !== null && activeProjection?.orders.length === 0
+  const settlementMismatch = Boolean(acceptedQuote && activeProjection?.orders.length
+    && !repairSettlementMatchesQuote(acceptedQuote, activeProjection))
+  const settledNonFiscal = !settlementMismatch && primaryOrder?.fiscal_state === 'recognized_non_fiscal'
+  const totalMinor = missingSettlement ? acceptedQuote.totalMinor : activeProjection?.total_minor
+  const balanceMinor = missingSettlement ? acceptedQuote.totalMinor : activeProjection?.balance_minor ?? null
   const deliveryHasBalance = balanceMinor !== null && balanceMinor > 0
+  const decisionPending = pendingEstimateVersion !== null
   const deliveryAllowed = onlineActionReady
     && capabilities.update
-    && allowedTransitions.includes('delivered')
     && repairStatus === 'ready'
+    && !decisionPending
+    && !rejectedWithoutAcceptance
+    && !requiresReissue
+    && !settlementMismatch
     && balanceMinor !== null
     && (!deliveryHasBalance
       || (capabilities.overrideDeliveryBalance && deliveryReason.trim().length > 0))
@@ -350,20 +393,36 @@ export function RepairMoneyPanel({
         </p>
       )}
       {isLoading && <p role="status">{t('repairs.money.loading', { defaultValue: 'Loading settlement…' })}</p>}
-      {error && <p role="alert" className="rounded-xl border border-(--pos-s-bad) bg-(--pos-s-bad-bg) p-3 text-sm text-red-800 dark:text-red-200">{error}</p>}
+      {error && <p role="alert" className="rounded-xl border border-(--pos-s-bad) bg-(--pos-s-bad-bg) p-3 text-sm text-red-800 dark:text-red-200">{t(repairMoneyFailureKey(error))}</p>}
 
+      {decisionPending && (
+        <div className="space-y-2" role="status">
+          <p>{t('repairs.money.estimateDecisionPending', { version: pendingEstimateVersion })}</p>
+          {onOpenEstimate && <button type="button" onClick={onOpenEstimate} className="min-h-11 rounded-xl bg-yellow-400 px-4 font-semibold text-slate-950 active:bg-yellow-500">{t('repairs.money.openEstimateDecision')}</button>}
+        </div>
+      )}
+      {requiresReissue && <div className="space-y-2" role="status">
+        <p>{t('repairs.money.reissueAfterTransfer')}</p>
+        {onOpenEstimate && <button type="button" onClick={onOpenEstimate} className="min-h-11 rounded-xl bg-yellow-400 px-4 font-semibold text-slate-950 active:bg-yellow-500">{t('repairs.money.openEstimateDecision')}</button>}
+      </div>}
+      {!requiresReissue && rejectedWithoutAcceptance && <p role="status">{t('repairs.money.estimateRequiredForDelivery')}</p>}
+      {!decisionPending && (settlementMismatch || (missingSettlement && deliveryHasBalance))
+        && <p role="status">{t('repairs.money.settleAcceptedEstimate')}</p>}
+      {repairStatus === 'ready' && deliveryHasBalance && !missingSettlement && !settlementMismatch
+        && !decisionPending && !requiresReissue && !capabilities.overrideDeliveryBalance
+        && <p role="status">{t('repairs.money.balanceDue')}</p>}
       {activeProjection && (
         <dl className="grid gap-3 sm:grid-cols-3">
-          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.money.total', { defaultValue: 'Total' })}</dt><dd className="font-semibold">{formatMoney.format(activeProjection.total_minor / 100)}</dd></div>
-          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.money.paid', { defaultValue: 'Paid' })}</dt><dd className="font-semibold">{formatMoney.format((activeProjection.paid_minor - activeProjection.refunded_minor) / 100)}</dd></div>
-          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.money.balance', { defaultValue: 'Balance' })}</dt><dd className="font-semibold">{formatMoney.format(activeProjection.balance_minor / 100)}</dd></div>
+          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.money.total', { defaultValue: 'Total' })}</dt><dd className={totalMinor === 0 ? "font-semibold text-slate-500" : "font-semibold"}>{formatMoney.format((totalMinor ?? 0) / 100)}</dd></div>
+          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.money.paid', { defaultValue: 'Paid' })}</dt><dd className={activeProjection.paid_minor === activeProjection.refunded_minor ? "font-semibold text-slate-500" : "font-semibold"}>{formatMoney.format((activeProjection.paid_minor - activeProjection.refunded_minor) / 100)}</dd></div>
+          <div><dt className="text-xs font-semibold uppercase text-slate-500">{t('repairs.money.balance', { defaultValue: 'Balance' })}</dt><dd className={balanceMinor === 0 ? "font-semibold text-slate-500" : "font-semibold"}>{formatMoney.format((balanceMinor ?? 0) / 100)}</dd></div>
         </dl>
       )}
 
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={busy || !onlineActionReady || !capabilities.update || !hasAcceptedEstimate}
+          disabled={busy || !onlineActionReady || !capabilities.update || !acceptedQuote || decisionPending || requiresReissue || settledNonFiscal}
           onClick={() => void run(`settlement:${repairVersion}`, (operation) => moneyService.createOrRefreshSettlement({
             ...baseIntent(operation), payload: {},
           }))}
@@ -414,8 +473,8 @@ export function RepairMoneyPanel({
         <legend className="px-1 font-semibold">{t('repairs.money.collect', { defaultValue: 'Collect payment' })}</legend>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="text-sm font-semibold">{t('repairs.money.paymentAmount', { defaultValue: 'Payment amount' })}<CentsMoneyInput aria-label={t('repairs.money.paymentAmount', { defaultValue: 'Payment amount' })} value={paymentAmount} onValueChange={setPaymentAmount} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
-          <label className="text-sm font-semibold">{t('repairs.money.paymentMethod', { defaultValue: 'Payment method' })}<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as typeof paymentMethod)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900"><option value="cash">Cash</option><option value="card">Card</option><option value="digital_wallet">Digital wallet</option><option value="other">Other</option></select></label>
-          <label className="text-sm font-semibold">{t('repairs.money.providerReference', { defaultValue: 'Provider reference' })}<input value={providerReference} onChange={(event) => setProviderReference(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
+          <label className="text-sm font-semibold">{t('repairs.money.paymentMethod', { defaultValue: 'Payment method' })}<select aria-label={t('repairs.money.paymentMethod', { defaultValue: 'Payment method' })} value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as typeof paymentMethod)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900">{REPAIR_PAYMENT_METHODS.map((method) => <option key={method} value={method}>{t(repairTenderKey(method))}</option>)}</select></label>
+          {(paymentMethod === 'card' || paymentMethod === 'digital_wallet') && <label className="text-sm font-semibold">{t('repairs.money.providerReference', { defaultValue: 'Provider reference' })}<input value={providerReference} onChange={(event) => setProviderReference(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>}
         </div>
         {!repairDepositSupported && !paymentOperationalMode && paymentMinor !== null && paymentMinor < paymentBalance && <p className="text-xs text-amber-800 dark:text-amber-200">{t('repairs.money.depositUnsupported', { defaultValue: 'Partial repair deposits are not supported by this fiscal profile.' })}</p>}
         <button
@@ -441,9 +500,9 @@ export function RepairMoneyPanel({
       <fieldset className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
         <legend className="px-1 font-semibold">{t('repairs.money.refund', { defaultValue: 'Refund payment' })}</legend>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-sm font-semibold">{t('repairs.money.refundPayment', { defaultValue: 'Payment to refund' })}<select aria-label={t('repairs.money.refundPayment', { defaultValue: 'Payment to refund' })} value={refundPaymentId} onChange={(event) => setRefundPaymentId(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900"><option value="">—</option>{activeProjection?.payments.filter((payment) => payment.refundable_minor > 0).map((payment) => <option key={payment.id} value={payment.id}>{formatMoney.format(payment.refundable_minor / 100)} · {payment.payment_method}</option>)}</select></label>
+          <label className="text-sm font-semibold">{t('repairs.money.refundPayment', { defaultValue: 'Payment to refund' })}<select aria-label={t('repairs.money.refundPayment', { defaultValue: 'Payment to refund' })} value={refundPaymentId} onChange={(event) => setRefundPaymentId(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900"><option value="">—</option>{activeProjection?.payments.filter((payment) => payment.refundable_minor > 0).map((payment) => <option key={payment.id} value={payment.id}>{formatMoney.format(payment.refundable_minor / 100)} · {t(repairTenderKey(payment.payment_method))}</option>)}</select></label>
           <label className="text-sm font-semibold">{t('repairs.money.refundAmount', { defaultValue: 'Refund amount' })}<CentsMoneyInput aria-label={t('repairs.money.refundAmount', { defaultValue: 'Refund amount' })} value={refundAmount} onValueChange={setRefundAmount} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
-          <label className="text-sm font-semibold">{t('repairs.money.refundMethod', { defaultValue: 'Refund method' })}<select value={refundMethod} onChange={(event) => setRefundMethod(event.target.value as typeof refundMethod)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900"><option value="cash">Cash</option><option value="card">Card</option></select></label>
+          <label className="text-sm font-semibold">{t('repairs.money.refundMethod', { defaultValue: 'Refund method' })}<select value={refundMethod} onChange={(event) => setRefundMethod(event.target.value as typeof refundMethod)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900"><option value="cash">{t(repairTenderKey('cash'))}</option><option value="card">{t(repairTenderKey('card'))}</option></select></label>
           <label className="text-sm font-semibold">{t('repairs.money.refundReason', { defaultValue: 'Refund reason' })}<input aria-label={t('repairs.money.refundReason', { defaultValue: 'Refund reason' })} value={refundReason} onChange={(event) => setRefundReason(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
         </div>
         <button
@@ -469,7 +528,7 @@ export function RepairMoneyPanel({
 
       <fieldset className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
         <legend className="px-1 font-semibold">{t('repairs.money.delivery', { defaultValue: 'Delivery' })}</legend>
-        {deliveryHasBalance && <label className="block text-sm font-semibold">{t('repairs.money.deliveryReason', { defaultValue: 'Delivery override reason' })}<input aria-label={t('repairs.money.deliveryReason', { defaultValue: 'Delivery override reason' })} value={deliveryReason} onChange={(event) => setDeliveryReason(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>}
+        {deliveryHasBalance && capabilities.overrideDeliveryBalance && !decisionPending && !requiresReissue && !settlementMismatch && <label className="block text-sm font-semibold">{t('repairs.money.deliveryReason', { defaultValue: 'Delivery override reason' })}<input aria-label={t('repairs.money.deliveryReason', { defaultValue: 'Delivery override reason' })} value={deliveryReason} onChange={(event) => setDeliveryReason(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>}
         <button
           type="button"
           disabled={busy || !deliveryAllowed}

@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 pub(super) fn handles(action: &Action) -> bool {
     matches!(
@@ -70,10 +70,7 @@ pub(super) fn run(native: &super::Native<'_>, execution: &Execution<'_>) -> Resu
         }
     }
     let _clear = Clear(execution.command.command_id.clone());
-    native
-        .app
-        .emit("support://onsite-request", payload)
-        .map_err(|_| "INTERNAL_ERROR")?;
+    crate::main_thread::emit("support://onsite-request", payload).map_err(|_| "INTERNAL_ERROR")?;
     loop {
         execution.checkpoint()?;
         authorize(native.app)?;

@@ -727,7 +727,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
 
   // --- System health state (eager on modal open) ---
   const [systemHealth, setSystemHealth] =
-    useState<DiagnosticsSystemHealth | null>(null);
+    useState<(DiagnosticsSystemHealth & { recoveryBackupsPaused?: boolean | null }) | null>(null);
   const remoteSupportUnavailable = readRemoteSupportUnavailable(systemHealth);
   const [healthAvailability, setHealthAvailability] =
     useState<HealthAvailability>('loading');
@@ -1488,6 +1488,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   const currentSendState = primaryActionBusy ? 'working' : sendState;
   const cards = buildTillHealthCards({
     issues: focusedIssues, attempts: actions.attempts, problem: simpleHealthSummary.problem, focus,
+    recoveryBackupsPaused: systemHealth?.recoveryBackupsPaused === true,
     printerNeedsAttention: services.printer === 'failed' || (isShiftActive && services.printer === 'attention'),
     canSend: canSend || currentSendState === 'working',
     sendResult: currentSendState ? { state: currentSendState, verifiedAt: sendVerifiedAt } : undefined,

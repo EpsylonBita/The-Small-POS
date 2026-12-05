@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { localeBundles } from '../../src/locales/bundles';
 
 // Regression guards for Greek staff-flow QA findings: payment label wrapping,
 // pending payment-method labels, split-payment strings, and Orders FAB
@@ -168,7 +169,8 @@ test('every splitPayment.* key used by SplitPaymentModal exists in all POS local
   assert.ok(used.size > 0, 'expected SplitPaymentModal to reference splitPayment.* keys');
 
   for (const lng of LOCALES) {
-    const namespace = (get(loadLocale(lng), 'splitPayment') ?? {}) as Record<string, unknown>;
+    // What the till loads: the base file with its word overlays (bundles.ts), where the tip words live.
+    const namespace = (get(localeBundles[lng as keyof typeof localeBundles], 'splitPayment') ?? {}) as Record<string, unknown>;
     for (const key of used) {
       const flat = namespace[key];
       const hasFlat = typeof flat === 'string' && flat.length > 0;

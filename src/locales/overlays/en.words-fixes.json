@@ -1,0 +1,346 @@
+{
+  "common": {
+    "roleNames": {
+      "admin": "Administrator",
+      "super_admin": "Super Admin",
+      "owner": "Owner",
+      "manager": "Manager",
+      "supervisor": "Supervisor",
+      "staff": "General Staff",
+      "customer": "Customer",
+      "cashier": "Cashier",
+      "waiter": "Waiter/Server",
+      "host": "Host/Hostess",
+      "bartender": "Bartender",
+      "barista": "Barista",
+      "head_chef": "Head Chef",
+      "sous_chef": "Sous Chef",
+      "line_cook": "Line Cook",
+      "prep_cook": "Prep Cook",
+      "dishwasher": "Dishwasher",
+      "kitchen_porter": "Kitchen Porter",
+      "kitchen": "Kitchen Staff",
+      "driver": "Driver",
+      "dispatch": "Dispatch Coordinator",
+      "sales_associate": "Sales Associate",
+      "stock_clerk": "Stock Clerk",
+      "visual_merchandiser": "Visual Merchandiser",
+      "loss_prevention": "Loss Prevention",
+      "personal_shopper": "Personal Shopper",
+      "front_desk": "Front Desk Agent",
+      "concierge": "Concierge",
+      "bellhop": "Bellhop/Porter",
+      "housekeeper": "Housekeeper",
+      "housekeeping_supervisor": "Housekeeping Supervisor",
+      "maintenance_tech": "Maintenance Technician",
+      "valet": "Valet Attendant",
+      "room_service": "Room Service Attendant",
+      "night_auditor": "Night Auditor",
+      "hair_stylist": "Hair Stylist",
+      "colorist": "Hair Colorist",
+      "esthetician": "Esthetician",
+      "nail_technician": "Nail Technician",
+      "massage_therapist": "Massage Therapist",
+      "makeup_artist": "Makeup Artist",
+      "receptionist": "Receptionist",
+      "spa_attendant": "Spa Attendant",
+      "medical_receptionist": "Medical Receptionist",
+      "medical_assistant": "Medical Assistant",
+      "nurse": "Nurse",
+      "lab_technician": "Lab Technician",
+      "pharmacy_tech": "Pharmacy Technician",
+      "billing_specialist": "Billing Specialist",
+      "patient_coordinator": "Patient Coordinator",
+      "personal_trainer": "Personal Trainer",
+      "fitness_instructor": "Fitness Instructor",
+      "gym_attendant": "Gym Attendant",
+      "membership_advisor": "Membership Advisor",
+      "locker_room_attendant": "Locker Room Attendant",
+      "office_assistant": "Office Assistant",
+      "account_manager": "Account Manager",
+      "project_coordinator": "Project Coordinator",
+      "consultant": "Consultant",
+      "bookkeeper": "Bookkeeper",
+      "warehouse_associate": "Warehouse Associate",
+      "forklift_operator": "Forklift Operator",
+      "shipping_clerk": "Shipping Clerk",
+      "receiving_clerk": "Receiving Clerk",
+      "inventory_specialist": "Inventory Specialist",
+      "quality_control": "Quality Control Inspector",
+      "shift_lead": "Shift Lead",
+      "team_lead": "Team Lead",
+      "assistant_manager": "Assistant Manager",
+      "branch_manager": "Branch Manager",
+      "trainee": "Trainee",
+      "intern": "Intern",
+      "part_time": "Part-Time Staff",
+      "seasonal": "Seasonal Staff",
+      "delivery_driver": "Driver",
+      "nail_tech": "Nail Technician",
+      "administrator": "Administrator",
+      "server": "Waiter/Server",
+      "cook": "Line Cook",
+      "chef": "Head Chef",
+      "reception": "Receptionist",
+      "front_desk_agent": "Front Desk Agent",
+      "warehouse": "Warehouse Associate"
+    }
+  },
+  "staffDirectoryRoleCatalogue": {
+    "admin": [
+      "Administrator",
+      "Administrator"
+    ],
+    "super_admin": [
+      "Super Admin"
+    ],
+    "owner": [
+      "Owner"
+    ],
+    "manager": [
+      "Manager"
+    ],
+    "supervisor": [
+      "Supervisor"
+    ],
+    "staff": [
+      "General Staff",
+      "Staff Member"
+    ],
+    "customer": [
+      "Customer"
+    ],
+    "cashier": [
+      "Cashier"
+    ],
+    "waiter": [
+      "Waiter/Server"
+    ],
+    "host": [
+      "Host/Hostess"
+    ],
+    "bartender": [
+      "Bartender"
+    ],
+    "barista": [
+      "Barista"
+    ],
+    "head_chef": [
+      "Head Chef"
+    ],
+    "sous_chef": [
+      "Sous Chef"
+    ],
+    "line_cook": [
+      "Line Cook"
+    ],
+    "prep_cook": [
+      "Prep Cook"
+    ],
+    "dishwasher": [
+      "Dishwasher"
+    ],
+    "kitchen_porter": [
+      "Kitchen Porter"
+    ],
+    "kitchen": [
+      "Kitchen Staff"
+    ],
+    "driver": [
+      "Driver",
+      "Delivery Driver"
+    ],
+    "dispatch": [
+      "Dispatch Coordinator"
+    ],
+    "sales_associate": [
+      "Sales Associate"
+    ],
+    "stock_clerk": [
+      "Stock Clerk"
+    ],
+    "visual_merchandiser": [
+      "Visual Merchandiser"
+    ],
+    "loss_prevention": [
+      "Loss Prevention"
+    ],
+    "personal_shopper": [
+      "Personal Shopper"
+    ],
+    "front_desk": [
+      "Front Desk Agent"
+    ],
+    "concierge": [
+      "Concierge"
+    ],
+    "bellhop": [
+      "Bellhop/Porter"
+    ],
+    "housekeeper": [
+      "Housekeeper"
+    ],
+    "housekeeping_supervisor": [
+      "Housekeeping Supervisor"
+    ],
+    "maintenance_tech": [
+      "Maintenance Technician"
+    ],
+    "valet": [
+      "Valet Attendant"
+    ],
+    "room_service": [
+      "Room Service Attendant"
+    ],
+    "night_auditor": [
+      "Night Auditor"
+    ],
+    "hair_stylist": [
+      "Hair Stylist"
+    ],
+    "colorist": [
+      "Hair Colorist"
+    ],
+    "esthetician": [
+      "Esthetician"
+    ],
+    "nail_technician": [
+      "Nail Technician"
+    ],
+    "massage_therapist": [
+      "Massage Therapist"
+    ],
+    "makeup_artist": [
+      "Makeup Artist"
+    ],
+    "receptionist": [
+      "Receptionist"
+    ],
+    "spa_attendant": [
+      "Spa Attendant"
+    ],
+    "medical_receptionist": [
+      "Medical Receptionist"
+    ],
+    "medical_assistant": [
+      "Medical Assistant"
+    ],
+    "nurse": [
+      "Nurse"
+    ],
+    "lab_technician": [
+      "Lab Technician"
+    ],
+    "pharmacy_tech": [
+      "Pharmacy Technician"
+    ],
+    "billing_specialist": [
+      "Billing Specialist"
+    ],
+    "patient_coordinator": [
+      "Patient Coordinator"
+    ],
+    "personal_trainer": [
+      "Personal Trainer"
+    ],
+    "fitness_instructor": [
+      "Fitness Instructor"
+    ],
+    "gym_attendant": [
+      "Gym Attendant"
+    ],
+    "membership_advisor": [
+      "Membership Advisor"
+    ],
+    "locker_room_attendant": [
+      "Locker Room Attendant"
+    ],
+    "office_assistant": [
+      "Office Assistant"
+    ],
+    "account_manager": [
+      "Account Manager"
+    ],
+    "project_coordinator": [
+      "Project Coordinator"
+    ],
+    "consultant": [
+      "Consultant"
+    ],
+    "bookkeeper": [
+      "Bookkeeper"
+    ],
+    "warehouse_associate": [
+      "Warehouse Associate"
+    ],
+    "forklift_operator": [
+      "Forklift Operator"
+    ],
+    "shipping_clerk": [
+      "Shipping Clerk"
+    ],
+    "receiving_clerk": [
+      "Receiving Clerk"
+    ],
+    "inventory_specialist": [
+      "Inventory Specialist"
+    ],
+    "quality_control": [
+      "Quality Control Inspector"
+    ],
+    "shift_lead": [
+      "Shift Lead"
+    ],
+    "team_lead": [
+      "Team Lead"
+    ],
+    "assistant_manager": [
+      "Assistant Manager"
+    ],
+    "branch_manager": [
+      "Branch Manager"
+    ],
+    "trainee": [
+      "Trainee"
+    ],
+    "intern": [
+      "Intern"
+    ],
+    "part_time": [
+      "Part-Time Staff"
+    ],
+    "seasonal": [
+      "Seasonal Staff"
+    ],
+    "delivery_driver": [
+      "Driver",
+      "Delivery Driver"
+    ],
+    "nail_tech": [
+      "Nail Technician"
+    ],
+    "administrator": [
+      "Administrator"
+    ],
+    "server": [
+      "Waiter/Server",
+      "Server",
+      "Waiter/Server"
+    ],
+    "cook": [
+      "Line Cook"
+    ],
+    "chef": [
+      "Head Chef"
+    ],
+    "reception": [
+      "Receptionist"
+    ],
+    "front_desk_agent": [
+      "Front Desk Agent"
+    ],
+    "warehouse": [
+      "Warehouse Associate"
+    ]
+  }
+}

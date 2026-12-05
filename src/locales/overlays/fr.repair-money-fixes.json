@@ -1,0 +1,14 @@
+{
+  "repairs": {
+    "money": {
+      "estimateDecisionPending": "En attente de la décision du client sur le devis v{{version}}.",
+      "openEstimateDecision": "Ouvrir la décision sur le devis",
+      "estimateRequiredForDelivery": "Émettez un nouveau devis et enregistrez l’accord du client avant la remise.",
+      "settleAcceptedEstimate": "Dans Paiements, créez ou mettez à jour l’opération liée au devis accepté. Encaissez le solde éventuel avant la remise.",
+      "reissueAfterTransfer": "Émettez de nouveau le devis dans ce magasin, puis enregistrez la décision du client.",
+      "quoteChangeRefused": "Vérifiez le devis. Si une opération figure déjà dans Paiements, reprenez son total et sa TVA.",
+      "quoteAcceptanceRefused": "Vérifiez le devis. S’il diffère de l’opération enregistrée dans Paiements, refusez cette version pour conserver le devis accepté précédemment.",
+      "checkQuoteAndPayment": "Ouvrez le devis et enregistrez la décision du client. Dans Paiements, vérifiez que l’opération correspond au devis accepté."
+    }
+  }
+}

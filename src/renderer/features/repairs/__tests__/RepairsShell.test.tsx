@@ -9,7 +9,7 @@ import type {
   RepairListItemSnapshot,
   RepairWorkspaceSnapshot,
 } from '../contracts'
-import { RepairsShell } from '../RepairsShell'
+import { formatRepairMoney, RepairsShell } from '../RepairsShell'
 
 const repairs: RepairListItemSnapshot[] = [
   {
@@ -148,15 +148,51 @@ function renderShell(overrides: Partial<React.ComponentProps<typeof RepairsShell
 }
 
 describe('RepairsShell', () => {
-  it('renders a single accessible workspace heading and safe searchable list identity', () => {
-    renderShell()
+  it('shows a short reference in the queue and workspace and finds the repair by either reference', () => {
+    const displayNumber = 'R-BR1796262383-26-000002'
+    const aliases = ['R-OFF-A1B2-000002']
+    renderShell({
+      repairs: [{ ...repairs[0], displayNumber, aliases, safeDeviceLabel: 'Serial ABC1234' }],
+      workspace: { ...workspace, repair: { ...workspace.repair, displayNumber }, aliases },
+      conflicts: [],
+    })
 
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(screen.getByRole('heading', { level: 1, name: 'Repairs' })).toBeVisible()
-    expect(screen.getByRole('searchbox', { name: 'Search repairs' })).toBeVisible()
-    expect(screen.getAllByText('R-ATH-26-000001').length).toBeGreaterThan(0)
-    expect(screen.getByText(/R-OFF-A1B2-000001/)).toBeVisible()
+    const search = screen.getByRole('searchbox', { name: 'Search repairs' })
+    expect(screen.getAllByText('#2')).toHaveLength(2)
+    expect(screen.queryByText(displayNumber)).not.toBeInTheDocument()
+    expect(screen.queryByText(aliases[0])).not.toBeInTheDocument()
     expect(screen.queryByText(repairs[0].id)).not.toBeInTheDocument()
+    for (const term of ['#2', '2', '1234', displayNumber, aliases[0]]) {
+      fireEvent.change(search, { target: { value: term } })
+      expect(screen.getByRole('button', { name: /#2/ })).toBeVisible()
+    }
+    fireEvent.change(search, { target: { value: '#22' } })
+    expect(screen.queryByRole('button', { name: /#2/ })).not.toBeInTheDocument()
+  })
+
+  it('shows the known technician from the refreshed queue while the workspace catches up', () => {
+    const assignedStaffId = '77777777-7777-4777-8777-777777777777'
+    // The queue row was refreshed to the workspace's version (or later): its technician is current.
+    renderShell({
+      repairs: [{ ...repairs[0], assignedStaffId, authoritativeVersion: workspace.repair.version }],
+      workspace,
+      staffNames: { [assignedStaffId]: 'Myrto' },
+    })
+    expect(screen.getAllByText('Myrto')).toHaveLength(2)
+    expect(screen.queryByText(assignedStaffId)).not.toBeInTheDocument()
+  })
+
+  it('keeps the workspace technician when the queue row is older than the workspace', () => {
+    const assignedStaffId = '77777777-7777-4777-8777-777777777777'
+    renderShell({
+      repairs: [{ ...repairs[0], assignedStaffId, authoritativeVersion: workspace.repair.version - 1 }],
+      workspace,
+      staffNames: { [assignedStaffId]: 'Myrto' },
+    })
+    // The queue card shows its own row; the open workspace keeps its newer (unassigned) value.
+    expect(screen.getAllByText('Myrto')).toHaveLength(1)
   })
 
   it('exposes all eight tabs with arrow-key navigation', () => {
@@ -204,7 +240,7 @@ describe('RepairsShell', () => {
   it('offers only server acceptance or rebase for a visible conflict', () => {
     renderShell()
     const conflictRegion = screen.getByRole('region', { name: 'Sync conflicts' })
-    expect(within(conflictRegion).getByText('R-ATH-26-000001')).toBeVisible()
+    expect(within(conflictRegion).getByText('#1')).toBeVisible()
     expect(within(conflictRegion).getByRole('button', { name: 'Use server version' })).toBeVisible()
     expect(within(conflictRegion).getByRole('button', { name: 'Rebase my changes' })).toBeVisible()
     expect(conflictRegion).not.toHaveTextContent(conflicts[0].conflictId)
@@ -235,6 +271,7 @@ describe('RepairsShell', () => {
   })
 
   it('mounts the server-authoritative POS settlement surface for an accepted estimate', async () => {
+    const orderId = '44444444-4444-4444-8444-444444444444'
     const moneyService = {
       getSettlement: vi.fn().mockResolvedValue({
         repair_id: repairs[0].id,
@@ -243,8 +280,15 @@ describe('RepairsShell', () => {
         paid_minor: 4000,
         refunded_minor: 0,
         balance_minor: 6000,
-        orders: [],
-        payments: [],
+        orders: [{
+          id: orderId, order_number: 'ORD-100', role: 'primary',
+          fiscal_state: 'deferred', payment_status: 'partial', total_minor: 10000,
+        }],
+        payments: [{
+          id: '33333333-3333-4333-8333-333333333333', order_id: orderId, payment_method: 'cash',
+          amount_minor: 4000, refunded_minor: 0, refundable_minor: 4000,
+          status: 'completed', created_at: '2026-08-21T10:00:00.000Z',
+        }],
         adjustments: [],
         fiscal_commands: [],
       }),
@@ -256,6 +300,16 @@ describe('RepairsShell', () => {
     }
     const acceptedWorkspace: RepairWorkspaceSnapshot = {
       ...workspace,
+      repair: { ...workspace.repair, version: 8 },
+      timeline: [{
+        id: '88888888-8888-4888-8888-888888888888',
+        aggregateVersion: 8,
+        eventType: 'settlement_linked',
+        repairLineId: null,
+        movementId: null,
+        occurredAt: '2026-08-21T10:00:00.000Z',
+        createdAt: '2026-08-21T10:00:00.000Z',
+      }],
       estimates: [{
         id: '66666666-6666-4666-8666-666666666666',
         version: 1,
@@ -306,6 +360,39 @@ describe('RepairsShell', () => {
 
     expect(await screen.findByRole('region', { name: 'Repair payments' })).toBeVisible()
     expect(await screen.findByText('€60.00')).toBeVisible()
+    expect(screen.queryByText(/create or update the payment record/i)).not.toBeInTheDocument()
     expect(moneyService.getSettlement).toHaveBeenCalledWith(repairs[0].id)
+  })
+
+  // Repair simulation #147 (03/12/2026): with Quick Service off the notice said intake stayed disabled until
+  // valid settings existed, while «New repair» worked.
+  // #154: the empty conflicts card took space from the workspace on a 1280×800 till.
+  it('shows the conflicts card only when there is a conflict', () => {
+    renderShell({ conflicts: [] })
+    expect(screen.queryByRole('region', { name: en.repairs.panels.conflictsTitle })).not.toBeInTheDocument()
+    cleanup()
+    renderShell()
+    expect(screen.getByRole('region', { name: en.repairs.panels.conflictsTitle })).toBeVisible()
+  })
+
+  // #157: every list read marks rows for a workspace reread; «Refresh required» stayed on every card.
+  it('does not show the cache reread note on repair cards', () => {
+    renderShell({ repairs: repairs.map((repair) => ({ ...repair, syncState: 'needs_refetch' as const })) })
+    expect(screen.queryByText(new RegExp(en.repairs.sync.needs_refetch))).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: en.repairs.sync.needs_refetch })).not.toBeInTheDocument()
+  })
+
+  // #155: amounts read «129.00 EUR».
+  it('formats repair amounts in the till language and keeps sub-cent unit prices', () => {
+    expect(formatRepairMoney(129, 'EUR', 'el').replace(/ /g, ' ')).toBe('129,00 €')
+    expect(formatRepairMoney(12.3456, 'EUR', 'el', 4).replace(/ /g, ' ')).toBe('12,3456 €')
+    expect(formatRepairMoney(40, 'EUR', 'el', 4).replace(/ /g, ' ')).toBe('40,00 €')
+  })
+
+  it('says Quick Service is off, not that the settings are missing', () => {
+    renderShell({ quickServiceEnabled: false, canCreateRepair: true, hasActiveShift: true, isOffline: false })
+
+    expect(screen.getByText(en.repairs.messages.quickServiceOff)).toBeVisible()
+    expect(screen.queryByText(en.repairs.messages.settingsUnavailable)).not.toBeInTheDocument()
   })
 })

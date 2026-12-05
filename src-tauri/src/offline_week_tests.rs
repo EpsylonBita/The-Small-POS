@@ -493,9 +493,15 @@ fn check_out(db: &DbState, shift_id: &str, counted_cents: i64, driver: bool) {
 fn close_the_day_without_the_server(db: &DbState, day: u32) -> String {
     let payload = json!({ "branchId": BRANCH_ID });
     // The store's confirmed "no fiscal plugin" answer. The verdict cache is
-    // process-wide and another test's `db::init` clears it, so it is stated
-    // right before the close.
+    // process-wide and another test's `db::init` clears it, even between this
+    // line and the close (day 4 was refused `fiscal_status_unknown` on the
+    // Windows runner, 26/11/2026), so the closeout reads are pinned to it on
+    // this test's thread.
     crate::fiscal::active_cache::update(BRANCH_ID, false);
+    crate::fiscal::active_cache::pin_for_test(
+        BRANCH_ID,
+        crate::fiscal::active_cache::CacheVerdict::Inactive,
+    );
     // Where the offline pre-Z drain hands over to the local close.
     let mut stage: &'static str = "pre_z_sync";
     let closed =

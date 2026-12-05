@@ -45,6 +45,7 @@ export const POS_IMPLEMENTED_MODULES: Set<string> = new Set([
 
   // Delivery capability remains implemented; standalone dispatch navigation is optional metadata.
   'delivery',
+  'delivery_dispatch', // Driver phones, opened from Delivery
   'delivery_zones', // Delivery zone management
 
   // Marketing & Loyalty

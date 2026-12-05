@@ -4,6 +4,7 @@ import { Ban, HandCoins, Loader2, Receipt } from 'lucide-react';
 import { useI18n } from '../../contexts/i18n-context';
 import { formatCurrency } from '../../utils/format';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
+import { ROOM_CHARGE_UNCONFIRMED, type OrderCancelRefusalCode } from '../../utils/orderCancelGuard';
 
 export interface TableReleaseOwedModalProps {
   isOpen: boolean;
@@ -20,7 +21,7 @@ export interface TableReleaseOwedModalProps {
    * again nor cancelled; its record is restored or recorded first.
    * `ORDER_HAS_PAYMENTS`: money was taken on it, so it is not cancelled.
    */
-  cancelRefusal?: 'ORDER_HAS_PAYMENTS' | 'ORDER_PAYMENT_NOT_RECORDED' | null;
+  cancelRefusal?: OrderCancelRefusalCode | null;
   busy?: boolean;
   onCollect: () => void;
   onKeepOpenTab: () => void;
@@ -134,7 +135,15 @@ export function TableReleaseOwedModal({
                     })}
               </span>
             </button>
-            {cancelRefusal === 'ORDER_HAS_PAYMENTS' && !onRequestCancel ? (
+            {cancelRefusal === ROOM_CHARGE_UNCONFIRMED ? (
+              // Hotel simulation #48: a room charge with no known outcome here is neither cancelled nor collected again.
+              <p
+                data-testid="table-release-cancel-refused"
+                className="rounded-2xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-3 text-sm liquid-glass-modal-text-muted"
+              >
+                {t('modals.payment.refusals.roomChargeUnconfirmed')}
+              </p>
+            ) : cancelRefusal === 'ORDER_HAS_PAYMENTS' && !onRequestCancel ? (
               <p
                 data-testid="table-release-cancel-refused"
                 className="rounded-2xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-3 text-sm liquid-glass-modal-text-muted"

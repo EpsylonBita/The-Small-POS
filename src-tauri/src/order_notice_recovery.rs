@@ -3,21 +3,13 @@
 use crate::{order_header_preflight as preflight, sync_queue};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::sync::{
-    atomic::{AtomicI8, Ordering},
-    OnceLock,
-};
-use tauri::Emitter;
+use std::sync::atomic::{AtomicI8, Ordering};
 
-static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static REACHABLE: AtomicI8 = AtomicI8::new(-1);
 #[cfg(test)]
 thread_local! {
     // A reachability test must not change the state seen by parallel payment tests.
     static TEST_REACHABLE: std::cell::Cell<Option<Option<bool>>> = const { std::cell::Cell::new(None) };
-}
-pub(crate) fn install_events(app: tauri::AppHandle) {
-    let _ = APP.set(app);
 }
 pub(crate) fn set_server_reachable(online: bool) {
     REACHABLE.store(i8::from(online), Ordering::Relaxed);
@@ -35,9 +27,7 @@ pub(crate) fn set_test_reachable(online: bool) {
     TEST_REACHABLE.with(|value| value.set(Some(Some(online))));
 }
 pub(crate) fn notify_queue_changed() {
-    if let Some(app) = APP.get() {
-        let _ = app.emit("order_sync_notices_changed", json!({}));
-    }
+    let _ = crate::main_thread::emit("order_sync_notices_changed", json!({}));
 }
 
 pub(crate) const RESEND: &str = "resendOrderCustomerCorrection";

@@ -1,0 +1,139 @@
+.driver-phones {
+  container-type: inline-size;
+  margin: 16px 24px;
+  padding: 24px;
+  border-radius: 20px;
+  background: var(--pos-s-surface);
+  color: var(--pos-s-fg);
+  box-shadow: var(--pos-s-depth-card);
+}
+
+.driver-phones__header,
+.driver-phones__controls,
+.driver-phones__switch,
+.driver-phones__code-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+
+.driver-phones__header {
+  justify-content: space-between;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--pos-s-border);
+}
+
+.driver-phones__header h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.driver-phones__muted {
+  color: var(--pos-s-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+
+.driver-phones__header .driver-phones__muted { margin: 4px 0 0; }
+.driver-phones__switch { gap: 8px; font-weight: 600; }
+.driver-phones__switch label { display: flex; align-items: center; min-height: 48px; }
+.driver-phones .pos-seg__opt { min-width: 48px; min-height: 48px; }
+
+.driver-phones__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 28px;
+  padding-top: 22px;
+}
+
+.driver-phones__lists { display: grid; align-content: start; gap: 28px; }
+.driver-phones__rows { border: 0; border-radius: 0; }
+.driver-phones__rows .pos-group__head { padding: 0 0 4px; }
+.driver-phones__rows .pos-row { padding: 12px 0; flex-wrap: wrap; }
+.driver-phones__rows .pos-row__label { flex: 1 1 180px; overflow-wrap: anywhere; }
+.driver-phones__rows .pos-row__control { max-width: 100%; }
+.driver-phones :is(.pos-row__control, .driver-phones__chips) .pos-solid-btn {
+  min-width: 48px;
+  max-width: 100%;
+  padding: 8px 16px;
+  white-space: normal;
+}
+
+.driver-phones__detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.driver-phones__detail strong { color: var(--pos-s-fg); }
+.driver-phones__detail .driver-phones__state--atStore { color: var(--pos-s-ok); }
+.driver-phones__detail .driver-phones__uncertain { color: var(--pos-s-warn); }
+.driver-phones__detail :is(.driver-phones__state--onBreak, .driver-phones__state--offDuty, .driver-phones__state--noPhone) {
+  color: var(--pos-s-muted);
+  font-weight: 600;
+}
+
+.driver-phones .driver-phones__revoke { color: #e11d48; }
+html.dark .driver-phones .driver-phones__revoke { color: #fb7185; }
+
+.driver-phones__pairing h2,
+.driver-phones__rows .pos-group__title {
+  margin: 0 0 4px;
+  color: var(--pos-s-muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.driver-phones__pair-box {
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  border-radius: 20px;
+  background: var(--pos-s-surface-2);
+}
+
+.driver-phones__chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.driver-phones__chips button[aria-pressed='true'] {
+  background: var(--pos-s-sel-bg);
+  color: var(--pos-s-sel-fg);
+  box-shadow: var(--pos-s-depth-yellow);
+}
+
+.driver-phones__qr { display: block; border-radius: 14px; box-shadow: var(--pos-s-depth-card); }
+.driver-phones__code {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+}
+.driver-phones__code-layout p + .pos-solid-btn,
+.driver-phones__code-layout [data-support-secret] + .pos-solid-btn { margin-top: 8px; }
+.driver-phones__steps { margin: 0; padding-inline-start: 20px; list-style: decimal; color: var(--pos-s-muted); font-size: 14px; }
+.driver-phones__error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-top: 16px; }
+.driver-phones__notice { margin: 24px; color: var(--pos-s-fg); }
+
+.driver-phones-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(32rem, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  margin: auto;
+  padding: 24px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--pos-s-surface);
+  color: var(--pos-s-fg);
+  box-shadow: var(--pos-s-depth-card);
+}
+
+.driver-phones-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+.driver-phones-dialog h2 { margin: 0 0 16px; font-size: 18px; font-weight: 700; }
+.driver-phones-dialog__actions { display: flex; flex-wrap: wrap; gap: 12px; }
+
+@container (max-width: 760px) {
+  .driver-phones__body { grid-template-columns: minmax(0, 1fr); }
+}

@@ -93,7 +93,7 @@ vi.mock('../../../contexts/i18n-context', () => ({
   useI18n: () => ({ t: (key: string) => key, language: 'en', setLanguage: () => undefined }),
 }));
 
-vi.mock('../../../contexts/shift-context', () => ({ useShift: () => mocks.shift }));
+vi.mock('../../../contexts/shift-context', () => ({ useShift: () => mocks.shift, useOptionalShift: () => mocks.shift }));
 
 vi.mock('../../../services/MenuService', () => ({
   menuService: {
@@ -649,11 +649,16 @@ describe('OrderDetailsModal with RefundVoidModal: original-card gift returns', (
         remaining: formatCurrency(6, 'EUR'),
       }),
     );
-    expect(screen.queryByTestId('gift-return-form')).toBeNull();
+    // The form leaves through AnimatePresence's 0.24 s exit: for a few frames after the
+    // completed phase shows, it is still mounted at height 0 and fading (its review button
+    // already refuses outside the ready phase). Wait for the exit instead of reading at once.
+    await waitFor(() => expect(screen.queryByTestId('gift-return-form')).toBeNull());
     expect(await screen.findByTestId('order-details-gift-refresh-failed')).toHaveTextContent(
       tr('modals.refund.gift.orderRefreshFailed'),
     );
     expect(screen.getByTestId('order-details-void-refund')).toBeDisabled();
+    // No fresh form comes back while the parent reread is still failed.
+    expect(screen.queryByTestId('gift-return-form')).toBeNull();
 
     fireEvent.click(screen.getByTestId('gift-return-reread-retry'));
     await screen.findByTestId('gift-return-form');

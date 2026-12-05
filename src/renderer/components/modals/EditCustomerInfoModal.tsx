@@ -492,7 +492,8 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
       return;
     }
 
-    const delivery = customerInfo.orderType !== 'pickup' && customerInfo.orderType !== 'dine-in';
+    // «Υπηρεσίες» (`service`) is a counter sale like a pickup: no delivery floor.
+    const delivery = customerInfo.orderType !== 'pickup' && customerInfo.orderType !== 'dine-in' && customerInfo.orderType !== 'service';
     if (delivery && !customerInfo.delivery_floor?.trim()) {
       toast.error(t('modals.editCustomer.floorRequired'));
       return;

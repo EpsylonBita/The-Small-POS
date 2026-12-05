@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tauri::Emitter;
 
 const ZIP_PREFIX: &str = "thesmall-pos-diagnostics-";
 const MAX_ZIP_BYTES: usize = 2 * 1024 * 1024;
@@ -334,12 +333,7 @@ fn observed_endpoint(db_path: &Path) -> Result<(String, Endpoint), String> {
     Ok((scope, endpoint))
 }
 
-pub(crate) fn start(
-    app: tauri::AppHandle,
-    root: PathBuf,
-    db_path: PathBuf,
-    cancel: tokio_util::sync::CancellationToken,
-) {
+pub(crate) fn start(root: PathBuf, db_path: PathBuf, cancel: tokio_util::sync::CancellationToken) {
     tauri::async_runtime::spawn(async move {
         let mut started = false;
         while !cancel.is_cancelled() {
@@ -395,7 +389,7 @@ pub(crate) fn start(
                 Ok(Ok(changed)) => {
                     started = true;
                     if changed {
-                        let _ = app.emit("diagnostics_reports_changed", json!({}));
+                        let _ = crate::main_thread::emit("diagnostics_reports_changed", json!({}));
                     }
                 }
                 Ok(Err(error)) => tracing::debug!(%error, "Diagnostics outbox will check again"),

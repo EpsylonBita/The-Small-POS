@@ -1,12 +1,10 @@
 use crate::database_lock::run_blocking_command;
 use crate::lan_transport::{self, LanTransportState};
 use serde_json::Value;
-use tauri::Manager;
 
 #[tauri::command]
 pub async fn lan_transport_start(
     arg0: Option<Value>,
-    app: tauri::AppHandle,
     state: tauri::State<'_, LanTransportState>,
 ) -> Result<Value, String> {
     if arg0.as_ref().is_some_and(|value| {
@@ -17,21 +15,20 @@ pub async fn lan_transport_start(
     }) {
         return Err("LAN_FIXED_PORT_REQUIRED".into());
     }
-    lan_transport::enable(app, &state).await
+    lan_transport::enable(&state).await
 }
 #[tauri::command]
 pub async fn lan_transport_stop(
-    app: tauri::AppHandle,
     state: tauri::State<'_, LanTransportState>,
 ) -> Result<Value, String> {
-    lan_transport::disable(&app, &state).await
+    lan_transport::disable(&state).await
 }
 // On the blocking pool, never the window thread or a runtime worker: it takes
 // the receiver's std mutex (Tomikro 20/10/2026, see database_lock.rs).
 #[tauri::command]
-pub async fn lan_transport_status(app: tauri::AppHandle) -> Result<Value, String> {
+pub async fn lan_transport_status() -> Result<Value, String> {
     run_blocking_command("lan_transport_status", move || {
-        let state = app.state::<LanTransportState>();
+        let state = crate::main_thread::state::<LanTransportState>();
         lan_transport::status(&state)
     })
     .await

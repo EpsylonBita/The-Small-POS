@@ -18,6 +18,8 @@ const fixture = vi.hoisted(() => ({
     secureSession: { set: vi.fn(), clear: vi.fn() },
   },
 }));
+// A pending opening is given a short wait for its confirmation here (8 s on the till, salon #90).
+vi.mock('../financialOpeningTiming', () => ({ FINANCIAL_OPENING_CONFIRM_WAIT_MS: 60, FINANCIAL_OPENING_CONFIRM_POLL_MS: 15 }));
 vi.mock('react-i18next', async (original) => ({ ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t: fixture.t }) }));
 vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ language: 'en', setLanguage: vi.fn(), t: fixture.t }) }));
 vi.mock('../../../contexts/shift-context', () => ({ useShift: () => ({ staff: fixture.sessionStaff, activeShift: null, isShiftActive: false,

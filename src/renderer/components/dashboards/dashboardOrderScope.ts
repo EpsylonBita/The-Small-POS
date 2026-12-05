@@ -95,9 +95,14 @@ export function foodOrderFilter(order: Order): boolean {
 /**
  * The order filter the category's dashboard passes to OrderDashboard
  * (`undefined` = every order).
+ *
+ * Retail simulation #120 (founder, 02/12/2026): product sales start from the dashboard's (+) like delivery and
+ * rooms, and the catalogue page left the rail, so every dashboard shows every order: a café's product sales were
+ * kept off the food dashboard for a page that no longer exists. `foodOrderFilter` stays for callers that ask for
+ * the kitchen's own view.
  */
 export function getDashboardOrderFilter(
-  category: BusinessCategory,
+  _category: BusinessCategory,
 ): ((order: Order) => boolean) | undefined {
-  return category === 'food' ? foodOrderFilter : undefined;
+  return undefined;
 }

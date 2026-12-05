@@ -1,0 +1,17 @@
+{
+  "modals": {
+    "staffShift": {
+      "giftClose": {
+        "authRequired": "Enter the original cashier’s PIN to close this shift.",
+        "previewRenewFailed": "The PIN could not be verified. Try again.",
+        "refusedWithoutCode": "The gift card close could not be confirmed."
+      }
+    }
+  },
+  "giftCards": {
+    "funding": {
+      "hostedRenewalRequired": "Renew the cashier’s authorization with their PIN.",
+      "accountingRequired": "Cash funding requires an accounting integration."
+    }
+  }
+}

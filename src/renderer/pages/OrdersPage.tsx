@@ -14,11 +14,14 @@ import {
   Package,
   X,
   RotateCcw,
-  Bed
+  Bed,
+  Scissors
 } from 'lucide-react';
 import TableOrderIcon from '../components/icons/TableOrderIcon';
 import { DeliveryScooterIcon, PickupHandBagIcon } from '../components/icons/OrderTypeGlyphs';
 import { useTheme } from '../contexts/theme-context';
+import { useOptionalModules } from '../contexts/module-context';
+import type { ModuleId } from '../../shared/types/modules';
 import { RECOVERY_ORDER_PAYMENT_TARGET_KEY, OPEN_RECOVERY_ORDER_PAYMENT_EVENT } from '../services/OrderPaymentRoute';
 import { toast } from 'react-hot-toast';
 import OrderDetailsModal from '../components/modals/OrderDetailsModal';
@@ -364,6 +367,11 @@ const OrdersPage: React.FC = () => {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [orderTypeFilter, setOrderTypeFilter] = useState<string>('all');
+  // «Υπηρεσίες» (founder 29/11/2026): a store with appointments can filter its sales of services.
+  const optionalModules = useOptionalModules();
+  const orderTypeFilterOptions: readonly string[] = optionalModules?.isModuleEnabled('appointments' as ModuleId)
+    ? [...ORDER_TYPE_FILTER_OPTIONS, 'service']
+    : ORDER_TYPE_FILTER_OPTIONS;
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -627,6 +635,8 @@ const OrdersPage: React.FC = () => {
     // the pickup bag. Delivery and pickup are the founder's scooter and bag (31/10); dine-in keeps its table.
     const collapsed = String(type || '').trim().toLowerCase().replace(/[\s_-]+/g, '_');
     if (collapsed === 'room_service') return <Bed className="w-6 h-6" />;
+    // «Υπηρεσίες»: a sale of services.
+    if (collapsed === 'service') return <Scissors className="w-6 h-6" />;
     switch (type) {
       case 'delivery': return <DeliveryScooterIcon className="h-7 w-7" />;
       case 'pickup': return pickupRowIcon;
@@ -795,7 +805,7 @@ const OrdersPage: React.FC = () => {
                         className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffaf1] border-(--pos-s-border)'}`}
                       >
                         <option value="all">{t('orders.filters.allTypes', { defaultValue: 'All Types' })}</option>
-                        {ORDER_TYPE_FILTER_OPTIONS.map((type) => (
+                        {orderTypeFilterOptions.map((type) => (
                           <option key={type} value={type}>
                             {getOrderTypeLabel(type)}
                           </option>

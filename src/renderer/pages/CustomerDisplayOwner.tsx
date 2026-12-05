@@ -57,7 +57,8 @@ interface LocalOrdersRead {
 
 const CUSTOMER_DISPLAY_CONTENT_TYPE = 'customer_display';
 // Customers wait at the counter for pickup and takeaway orders; table service is never called here.
-const CUSTOMER_DISPLAY_ORDER_TYPES = new Set(['pickup', 'takeaway']);
+// «Υπηρεσίες» (`service`) shows as the pickup it behaves as.
+const CUSTOMER_DISPLAY_ORDER_TYPES = new Set(['pickup', 'takeaway', 'service']);
 // Native events for local order changes. There is no display API, realtime channel or poll.
 const LOCAL_ORDER_EVENTS = ['order-created', 'order-status-updated', 'order-deleted'];
 const SYNC_REFRESH_INTERVAL_MS = 30000;

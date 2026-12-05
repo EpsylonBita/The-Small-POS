@@ -166,14 +166,14 @@ fn menu_sync_snapshot(result: &serde_json::Value) -> (bool, String, serde_json::
 }
 
 fn emit_menu_sync_event(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     source: &str,
     updated: bool,
     version: &str,
     counts: &serde_json::Value,
     timestamp: &str,
 ) {
-    let _ = app.emit(
+    let _ = crate::main_thread::emit(
         "menu_sync",
         serde_json::json!({
             "source": source,
@@ -186,7 +186,7 @@ fn emit_menu_sync_event(
 }
 
 fn emit_menu_version_checked_event(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     source: &str,
     success: bool,
     updated: bool,
@@ -203,7 +203,7 @@ fn emit_menu_version_checked_event(
         "error": error,
         "checkedAt": Utc::now().to_rfc3339(),
     });
-    let _ = app.emit("menu_version_checked", payload);
+    let _ = crate::main_thread::emit("menu_version_checked", payload);
 }
 
 fn merge_menu_payload_args(
@@ -366,7 +366,7 @@ fn handle_menu_monitor_sync_error(
 }
 
 pub fn start_menu_version_monitor(
-    app: tauri::AppHandle,
+    app: &'static tauri::AppHandle,
     db: Arc<db::DbState>,
     sync_state: Arc<crate::sync::SyncState>,
     interval_secs: u64,

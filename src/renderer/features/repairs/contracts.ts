@@ -88,6 +88,7 @@ export interface RepairListItemSnapshot {
   id: string
   displayNumber: string
   aliases: string[]
+  assignedStaffId?: string | null
   status: RepairStatus
   priority: RepairPriority
   intakeMode: RepairIntakeMode
@@ -642,4 +643,6 @@ export interface RepairBridge {
   resolveConflict(input: RepairResolveConflictInput): Promise<RepairConflictResolutionSnapshot>
   printProjection(input: RepairPrintInput): Promise<RepairPrintSnapshot>
   enqueuePrint(input: RepairEnqueuePrintInput): Promise<RepairEnqueuePrintSnapshot>
+  /** #141: publish the staff member on shift as the desktop repair actor. */
+  publishShiftActor(input: { staffId: string }): Promise<{ published: boolean; session?: unknown }>
 }

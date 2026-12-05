@@ -1,0 +1,10 @@
+{
+  "modals": {
+    "zReport": {
+      "repairSettlements": "Pagesat për riparime",
+      "repairCash": "Para në dorë për riparime",
+      "cashRefunds": "Rimbursime me para në dorë",
+      "salesDiscounts": "Zbritje"
+    }
+  }
+}

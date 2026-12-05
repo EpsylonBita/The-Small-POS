@@ -1,0 +1,10 @@
+{
+  "modals": {
+    "zReport": {
+      "repairSettlements": "Règlements des réparations",
+      "repairCash": "Espèces des réparations",
+      "cashRefunds": "Remboursements en espèces",
+      "salesDiscounts": "Remises"
+    }
+  }
+}

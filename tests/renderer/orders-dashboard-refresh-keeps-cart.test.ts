@@ -25,10 +25,12 @@ test('OrderDashboard shows the skeleton only for the initial load and never over
     /if \(wasLoadingRef\.current && !isLoading\) \{\s*hasCompletedInitialLoadRef\.current = true;\s*\}\s*wasLoadingRef\.current = isLoading;/,
   );
   assert.doesNotMatch(source, /if \(!isLoading\) \{\s*hasCompletedInitialLoadRef\.current = true;/);
-  assert.match(source, /const isOrderEntryOpen = showMenuModal \|\| showEditMenuModal;/);
+  // Salon simulation #75: a service sale in the embedded services tab is order entry too, and orders the shared
+  // store already holds count as a first load.
+  assert.match(source, /const isOrderEntryOpen = showMenuModal \|\| showEditMenuModal \|\| embeddedSaleOpen;/);
   assert.match(
     source,
-    /if \(isLoading && isShiftActive && !hasCompletedInitialLoadRef\.current && !isOrderEntryOpen\) \{\s*return <OrderDashboardSkeleton \/>;/,
+    /if \(isLoading && isShiftActive && !hasCompletedInitialLoadRef\.current && !hasLoadedOrders && !isOrderEntryOpen\) \{\s*return <OrderDashboardSkeleton \/>;/,
   );
   // The bare guard that unmounted MenuModal on every refresh is gone.
   assert.doesNotMatch(source, /if \(isLoading && isShiftActive\) \{\s*return <OrderDashboardSkeleton \/>;/);

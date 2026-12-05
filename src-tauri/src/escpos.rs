@@ -756,6 +756,10 @@ fn unicode_fallback(ch: char) -> Option<u8> {
         '\u{201C}' | '\u{201D}' => Some(b'"'),  // "" smart quotes
         '\u{2026}' => Some(b'.'),               // … ellipsis (single dot)
         '\u{00B7}' => Some(b'.'),               // · middle dot
+        // Classic Z, shift and kitchen slips draw their block rule with box lines. Outside
+        // Greek mode (CP737 has them) they printed a row of «?» (Swiss sim, 03/12/2026).
+        '\u{2500}' | '\u{2501}' => Some(b'-'), // ─ ━ horizontal box line
+        '\u{2550}' => Some(b'='),              // ═ double horizontal box line
         _ => None,
     }
 }
@@ -978,6 +982,19 @@ mod tests {
             b.build()
         };
         assert_eq!(data, b"Cmimi i pergjithshem ueo\n".to_vec());
+        assert!(!data.contains(&b'?'));
+    }
+
+    #[test]
+    fn test_box_rule_prints_as_dashes_outside_greek_mode() {
+        // Swiss sim 03/12/2026: every French Z printed «????????????????????????» as its first
+        // line, because the classic Z block rule is U+2500 and only CP737 carries it.
+        let data = {
+            let mut b = EscPosBuilder::new();
+            b.text("\u{2500}\u{2500}\u{2500}|\u{2550}\n");
+            b.build()
+        };
+        assert_eq!(data, b"---|=\n".to_vec());
         assert!(!data.contains(&b'?'));
     }
 

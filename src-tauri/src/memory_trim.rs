@@ -24,17 +24,16 @@ const UNFOCUSED_GRACE: Duration = Duration::from_secs(30);
 struct MemoryPolicyState(std::sync::Mutex<WindowActivityPolicy>);
 
 #[cfg(windows)]
-pub fn start_activity_policy(app: AppHandle) {
+pub fn start_activity_policy(app: &AppHandle) {
     use tauri::{Manager, WindowEvent};
 
     app.manage(MemoryPolicyState::default());
     // `get_window`, not `get_webview_window`: the main window also hosts the
     // efood Partner child webview, so it is not a single-webview window.
     if let Some(window) = app.get_window("main") {
-        let event_app = app.clone();
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Focused(_) | WindowEvent::Resized(_)) {
-                if let Err(error) = reconcile_memory_target(&event_app) {
+                if let Err(error) = reconcile_memory_target() {
                     warn!("memory policy: window activity update failed: {error}");
                 }
             }
@@ -47,24 +46,27 @@ pub fn start_activity_policy(app: AppHandle) {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            if app.get_window("main").is_none() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if crate::main_thread::run(move |app| {
+                let _ = tx.send(reconcile_memory_target_on_main(app));
+            })
+            .is_err()
+                || !rx.await.unwrap_or(false)
+            {
                 break;
-            }
-            if let Err(error) = reconcile_memory_target(&app) {
-                warn!("memory policy: activity check failed: {error}");
             }
         }
     });
 }
 
 #[cfg(not(windows))]
-pub fn start_activity_policy(_app: AppHandle) {}
+pub fn start_activity_policy(_app: &AppHandle) {}
 
 /// Keep the existing bridge channel compatible. A request now reconciles the
 /// current activity policy; it cannot force Low during an active order.
 #[tauri::command]
-pub async fn memory_trim_webview(app: AppHandle) -> Result<(), String> {
-    reconcile_memory_target(&app)
+pub async fn memory_trim_webview() -> Result<(), String> {
+    reconcile_memory_target()
 }
 
 #[cfg(any(windows, test))]
@@ -115,34 +117,39 @@ impl WindowActivityPolicy {
 }
 
 #[cfg(windows)]
-fn reconcile_memory_target(app: &AppHandle) -> Result<(), String> {
+fn reconcile_memory_target_on_main(app: &AppHandle) -> bool {
     use tauri::Manager;
 
-    let activity_app = app.clone();
     // Decide inside the main-thread task, not when it is queued. A timer or
     // legacy IPC request queued before focus returns cannot apply stale Low.
     // There are no delayed restores or overlapping Low/Normal sleep cycles.
-    app.run_on_main_thread(move || {
-        let Some(window) = activity_app.get_window("main") else {
-            return;
-        };
-        let target = activity_app
-            .try_state::<MemoryPolicyState>()
-            .and_then(|state| {
-                let mut policy = state.0.lock().ok()?;
-                Some(policy.target_for_window(
-                    window.is_focused().ok(),
-                    window.is_visible().ok(),
-                    window.is_minimized().ok(),
-                    Instant::now(),
-                ))
-            })
-            .unwrap_or(MemoryTarget::Normal);
-        // Every webview in the window: the POS shell and, when hosted, the
-        // efood Partner page.
-        for webview in window.webviews() {
-            apply_memory_target(&webview, target);
-        }
+    let Some(window) = app.get_window("main") else {
+        return false;
+    };
+    let target = app
+        .try_state::<MemoryPolicyState>()
+        .and_then(|state| {
+            let mut policy = state.0.lock().ok()?;
+            Some(policy.target_for_window(
+                window.is_focused().ok(),
+                window.is_visible().ok(),
+                window.is_minimized().ok(),
+                Instant::now(),
+            ))
+        })
+        .unwrap_or(MemoryTarget::Normal);
+    // Every webview in the window: the POS shell and, when hosted, the
+    // efood Partner page.
+    for webview in window.webviews() {
+        apply_memory_target(&webview, target);
+    }
+    true
+}
+
+#[cfg(windows)]
+fn reconcile_memory_target() -> Result<(), String> {
+    crate::main_thread::run(|app| {
+        reconcile_memory_target_on_main(app);
     })
     .map_err(|error| error.to_string())
 }
@@ -198,7 +205,7 @@ fn apply_memory_target(webview_handle: &tauri::Webview, target: MemoryTarget) {
 }
 
 #[cfg(not(windows))]
-fn reconcile_memory_target(_app: &AppHandle) -> Result<(), String> {
+fn reconcile_memory_target() -> Result<(), String> {
     Ok(())
 }
 

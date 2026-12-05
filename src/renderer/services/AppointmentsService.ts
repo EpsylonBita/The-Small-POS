@@ -59,6 +59,8 @@ export interface AppointmentResource {
 
 export interface Appointment {
   id: string;
+  /** The till's own id for a booking it made (`local-appointment-…`); the server keeps it as client_request_id. */
+  clientRequestId?: string | null;
   organizationId: string;
   branchId: string;
   customerId: string | null;
@@ -107,6 +109,8 @@ export interface AppointmentStats {
 
 export interface CreateAppointmentInput {
   clientRequestId?: string;
+  /** Salon #84: the staff member at the till confirmed the schedule warning of this time (who: on-shift staff). */
+  scheduleOverride?: { confirmedByStaffId?: string | null };
   customerId?: string | null;
   customerName?: string;
   customerPhone?: string;
@@ -193,6 +197,7 @@ function transformFromAPI(data: any): Appointment {
 
   return {
     id: data.id,
+    clientRequestId: data.client_request_id ?? null,
     organizationId: data.organization_id,
     branchId: data.branch_id,
     customerId: data.customer_id,
@@ -386,6 +391,9 @@ class AppointmentsService {
         customer_phone: data.customerPhone || null,
         customer_email: data.customerEmail || null,
         notes: data.notes || null,
+        ...(data.scheduleOverride
+          ? { schedule_override: { confirmed: true, confirmed_by_staff_id: data.scheduleOverride.confirmedByStaffId ?? null } }
+          : {}),
       };
 
       if (isMultiService) {

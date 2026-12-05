@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     branchId: 'branch-1',
     terminalId: 'terminal-1',
   } as Record<string, unknown> | null,
+  activeShift: null as Record<string, unknown> | null,
   loadPurchaseOrderSnapshot: vi.fn(),
   syncPurchaseOrderSnapshot: vi.fn(async () => ({
     purchaseOrders: [],
@@ -84,7 +85,7 @@ vi.mock('../../../contexts/module-context', () => ({
 }));
 
 vi.mock('../../../contexts/shift-context', () => ({
-  useShift: () => ({ staff: mocks.staff }),
+  useShift: () => ({ staff: mocks.staff, activeShift: mocks.activeShift }),
 }));
 
 vi.mock('../../../../lib', () => ({
@@ -126,7 +127,7 @@ vi.mock('../../../services/ParitySyncCoordinator', () => ({
   PARITY_QUEUE_STATUS_EVENT: 'parity-queue:status',
 }));
 
-import PurchaseOrdersTab, { classifyReceiveFailure } from '../PurchaseOrdersTab';
+import PurchaseOrdersTab, { classifyReceiveFailure, resolveReceiptStaffId } from '../PurchaseOrdersTab';
 
 function snapshotWithPo(overrides: Record<string, unknown> = {}) {
   return {
@@ -303,6 +304,70 @@ describe('PurchaseOrdersTab', () => {
     // Exactly-once under retry: identical capture-time key. [R11.4]
     expect(queuedPayload.idempotencyKey).toBe(postBody.idempotencyKey);
     expect(queuedPayload.recordedAt).toBe(postBody.recordedAt);
+  });
+
+  // Repair simulation #165 (03/12/2026): the owner, signed in with the admin PIN (`admin-user`), could never
+  // receive a delivery: the server refused «Invalid GUID» and the dialog printed that text.
+  describe('till signed in without a staff record (#165)', () => {
+    const adminStaff = mocks.staff;
+    afterEach(() => {
+      mocks.staff = adminStaff;
+      mocks.activeShift = null;
+    });
+
+    it('records the receipt for the staff member whose shift is open on this till', async () => {
+      mocks.staff = { staffId: 'admin-user', databaseStaffId: null, name: 'Administrator', role: 'admin' };
+      mocks.activeShift = { id: 'shift-1', staff_id: '9c8b5321-71a2-4c41-b2a7-099781e253df', status: 'active' };
+      mocks.posApiPost.mockResolvedValueOnce({
+        success: true,
+        data: { success: true, receiptId: 'r-1', wasReplay: false },
+        status: 201,
+      });
+      render(<PurchaseOrdersTab />);
+      await openDetailAndReceive();
+
+      fireEvent.click(screen.getByText('Record receipt'));
+
+      await waitFor(() => expect(mocks.posApiPost).toHaveBeenCalledTimes(1));
+      expect(mocks.posApiPost.mock.calls[0][1].staffId).toBe('9c8b5321-71a2-4c41-b2a7-099781e253df');
+    });
+
+    it('asks for a staff PIN instead of sending an identity the server cannot accept', async () => {
+      mocks.staff = { staffId: 'admin-user', databaseStaffId: null, name: 'Administrator', role: 'admin' };
+      render(<PurchaseOrdersTab />);
+      await openDetailAndReceive();
+
+      fireEvent.click(screen.getByText('Record receipt'));
+
+      await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+      expect(mocks.posApiPost).not.toHaveBeenCalled();
+      expect(mocks.offlineCommitPoReceipt).not.toHaveBeenCalled();
+    });
+
+    it('never shows the server text of a refused receipt', async () => {
+      mocks.posApiPost.mockResolvedValueOnce({
+        success: false,
+        status: 400,
+        error: 'Invalid GUID (HTTP 400): {"fieldErrors":{"staffId":["Invalid GUID"]},"formErrors":[]}',
+      });
+      render(<PurchaseOrdersTab />);
+      await openDetailAndReceive();
+
+      fireEvent.click(screen.getByText('Record receipt'));
+
+      expect(await screen.findByText('Failed to record the receipt.')).toBeTruthy();
+      expect(screen.queryByText(/Invalid GUID|fieldErrors/)).toBeNull();
+    });
+
+    it('picks only real staff ids', () => {
+      expect(resolveReceiptStaffId({ databaseStaffId: null, staffId: 'admin-user' }, null)).toBeNull();
+      expect(resolveReceiptStaffId(
+        { staffId: 'admin-user' },
+        { staff_id: '9c8b5321-71a2-4c41-b2a7-099781e253df', status: 'closed' },
+      )).toBeNull();
+      expect(resolveReceiptStaffId({ staffId: '44444444-4444-4444-8444-444444444444' }, null))
+        .toBe('44444444-4444-4444-8444-444444444444');
+    });
   });
 
   it('surfaces a PO state conflict outcome without dropping the dialog state', async () => {

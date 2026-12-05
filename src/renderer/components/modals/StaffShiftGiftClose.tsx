@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatCurrency } from '../../utils/format';
 import type {
   GiftFundingDrawerView,
   ShiftFinancialClosingRecoveryView,
@@ -148,10 +149,8 @@ export function formatGiftCloseCents(
   signed = false,
 ): string {
   if (!isSafeCents(cents)) return '—';
-  const sign = cents < 0 ? '-' : signed && cents > 0 ? '+' : '';
-  const absolute = Math.abs(cents);
-  const amount = `${sign}${Math.floor(absolute / 100)},${String(absolute % 100).padStart(2, '0')}`;
-  return currency ? `${amount} ${currency}` : amount;
+  const sign = signed && cents > 0 ? '+' : '';
+  return sign + formatCurrency(cents / 100, currency ?? null);
 }
 
 export function formatGiftCloseTime(value: string | null | undefined): string {
@@ -339,7 +338,7 @@ export function giftCloseCodeText(code: string, count?: number): GiftCloseText {
     case 'TERMINAL_SCOPE_UNAVAILABLE':
       return giftCloseText('localUnavailable', 'This terminal could not read the retained close. Try again.');
     default:
-      return giftCloseText('refused', 'The gift card close was refused ({{code}}).', { code });
+      return giftCloseText('refusedWithoutCode', 'The gift card close could not be confirmed.');
   }
 }
 
@@ -366,9 +365,9 @@ export function GiftCloseAmount({ testId, label, cents, currency, signed = false
       className="flex items-baseline justify-between gap-4"
     >
       <dt className="text-sm text-slate-600 dark:text-slate-300/80">{label}</dt>
-      <dd className={strong
-        ? 'text-2xl font-black text-slate-900 dark:text-white'
-        : 'text-base font-semibold text-slate-900 dark:text-white'}
+      <dd className={`${strong ? 'text-2xl font-black' : 'text-base font-semibold'} ${
+        cents === 0 ? 'text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-white'
+      }`}
       >
         {formatGiftCloseCents(cents, currency, signed)}
       </dd>
@@ -403,6 +402,7 @@ export function GiftCloseRecoveryPanel({ bridge, target, isCurrent, print, onDon
   const mounted = useRef(false);
   const generation = useRef(0);
   const printed = useRef(false);
+  const pollUntil = useRef(0);
   const lastPreview = useRef<GiftCloseTerms | null>(target.initial?.localPreview ?? null);
   const currentRef = useRef(isCurrent);
   currentRef.current = isCurrent;
@@ -484,6 +484,7 @@ export function GiftCloseRecoveryPanel({ bridge, target, isCurrent, print, onDon
       setNotice({ tone: 'error', entry: giftCloseCodeText(code) });
       return;
     }
+    pollUntil.current = Date.now() + 8_000;
     // Queued is never confirmation: read the retained original back.
     setNotice({
       tone: 'info',
@@ -540,6 +541,7 @@ export function GiftCloseRecoveryPanel({ bridge, target, isCurrent, print, onDon
 
   useEffect(() => {
     mounted.current = true;
+    pollUntil.current = Date.now() + 8_000;
     readStatus();
     return () => {
       mounted.current = false;
@@ -548,6 +550,12 @@ export function GiftCloseRecoveryPanel({ bridge, target, isCurrent, print, onDon
   }, []);
 
   const state = view?.state ?? null;
+  // The native outbox may confirm shortly after local close returns.
+  useEffect(() => {
+    if (state !== 'pending' || busy || needsAuth || Date.now() >= pollUntil.current) return;
+    const timer = setTimeout(readStatus, 500);
+    return () => clearTimeout(timer);
+  }, [state, busy, needsAuth]);
   const currency = view?.currency ?? target.currency;
   const retainedCount = view?.countedCents ?? target.retainedCountedCents;
   const canonical = state === 'confirmed' ? view?.canonical ?? null : null;

@@ -6,5 +6,6 @@ it('accepts convenience_store as the convenience retail alias for module resolut
   expect(normalizeBusinessTypeAlias('restaurant')).toBe('restaurant');
   expect(getBusinessCategory('convenience_store')).toBe('product');
   expect(getDashboardOrderFilter(getBusinessCategory('convenience_store'))).toBeUndefined();
-  expect(getDashboardOrderFilter(getBusinessCategory('restaurant'))!({ items: [{ retail_product_id: 'product' }] } as any)).toBe(false);
+  // Retail simulation #120: a café's product sales stay on its dashboard (the catalogue page left the rail).
+  expect(getDashboardOrderFilter(getBusinessCategory('restaurant'))).toBeUndefined();
 });

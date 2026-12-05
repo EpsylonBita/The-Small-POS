@@ -137,14 +137,13 @@ where
 static CALL_LOG_SINK: OnceLock<CallLogSink> = OnceLock::new();
 
 /// The till's one call record queue, started on first use.
-pub(crate) fn sink(app_handle: &tauri::AppHandle) -> CallLogSink {
+pub(crate) fn sink(_app_handle: &tauri::AppHandle) -> CallLogSink {
     CALL_LOG_SINK
         .get_or_init(|| {
-            let app = app_handle.clone();
             let (sink, writer) = call_log_queue(CALL_LOG_QUEUE_CAPACITY, move |entry| {
                 // `state` panics when the database is not managed yet, and a
                 // panic here would only be a quiet warning per call.
-                let Some(db) = app.try_state::<DbState>() else {
+                let Some(db) = crate::main_thread::shared().try_state::<DbState>() else {
                     warn!("Caller ID call could not be recorded: the database is not ready");
                     return;
                 };
@@ -464,21 +463,18 @@ pub(crate) fn record_order_started(
 
 /// Starts the daily purge. It runs whether or not Caller ID is active: rows
 /// must expire after the plugin is switched off too.
-pub(crate) fn start_purge_worker(app_handle: tauri::AppHandle, cancel: CancellationToken) {
+pub(crate) fn start_purge_worker(cancel: CancellationToken) {
     tauri::async_runtime::spawn(run_purge_loop(
-        move || {
-            let app = app_handle.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let Some(db) = app.try_state::<DbState>() else {
-                        return Err("the database is not ready".to_string());
-                    };
-                    let conn = db.conn.lock().map_err(|e| format!("db lock: {e}"))?;
-                    purge_expired(&conn, Utc::now())
-                })
-                .await
-                .map_err(|e| format!("purge task: {e}"))?
-            }
+        move || async move {
+            tokio::task::spawn_blocking(move || {
+                let Some(db) = crate::main_thread::shared().try_state::<DbState>() else {
+                    return Err("the database is not ready".to_string());
+                };
+                let conn = db.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+                purge_expired(&conn, Utc::now())
+            })
+            .await
+            .map_err(|e| format!("purge task: {e}"))?
         },
         CALL_LOG_PURGE_INTERVAL,
         cancel,

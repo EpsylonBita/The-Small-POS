@@ -68,7 +68,8 @@
       "keepExplanation": "The order keeps the details you see now and the case is closed.",
       "offline": "This action needs an internet connection.",
       "sendFailed": "The changes could not be sent.",
-      "sendChecked": "Sending check completed."
+      "sendChecked": "Sending check completed.",
+      "confirmAndSend": "Confirm and send"
     },
     "phase": {
       "working": "Saving",
@@ -359,6 +360,10 @@
       "crash": {
         "title": "The till closed unexpectedly",
         "detail": "Check the last order before entering it again."
+      },
+      "appointmentSchedule": {
+        "title": "A booking outside the schedule was not sent",
+        "detail": "{{customer}} {{time}}: booked without a connection, outside the staff schedule. It is sent once the staff member on shift confirms it."
       }
     }
   }

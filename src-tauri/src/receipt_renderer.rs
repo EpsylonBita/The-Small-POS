@@ -419,6 +419,110 @@ pub struct RepairLabelDoc {
     pub branch_contact: Option<String>,
 }
 
+/// Invoice with the customer's details for a paid sale (founder, 03/12/2026). The rows
+/// are laid out once by `shared/pos/sale-invoice.ts` (`saleInvoiceRows`) from the
+/// invoice the server issued, and frozen with the print job: this renderer only
+/// prints them, so Android, Windows and the admin print the same document.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaleInvoiceDoc {
+    pub invoice_id: String,
+    pub invoice_number: String,
+    pub rows: Vec<SaleInvoiceRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SaleInvoiceRow {
+    Title {
+        text: String,
+    },
+    Center {
+        text: String,
+        #[serde(default)]
+        bold: bool,
+    },
+    Text {
+        text: String,
+        #[serde(default)]
+        bold: bool,
+    },
+    Pair {
+        label: String,
+        value: String,
+        #[serde(default)]
+        bold: bool,
+    },
+    Rule,
+}
+
+const SALE_INVOICE_MAX_ROWS: usize = 400;
+const SALE_INVOICE_MAX_TEXT: usize = 240;
+
+fn sanitize_sale_invoice_text(value: &str) -> Result<String, String> {
+    // Keep leading spaces (indented sub-rows); fold control characters and runs.
+    let leading = value.chars().take_while(|ch| *ch == ' ').count().min(4);
+    let cleaned = value
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.chars().count() > SALE_INVOICE_MAX_TEXT {
+        return Err("invoice print text is too long".to_string());
+    }
+    Ok(format!("{}{}", " ".repeat(leading), cleaned))
+}
+
+/// The frozen invoice as it may print: bounded, no control characters, a title and a number.
+pub fn normalize_sale_invoice_doc(doc: &SaleInvoiceDoc) -> Result<SaleInvoiceDoc, String> {
+    let invoice_id = doc.invoice_id.trim();
+    let invoice_number = sanitize_sale_invoice_text(&doc.invoice_number)?;
+    if invoice_id.is_empty() || invoice_id.len() > 64 || invoice_number.trim().is_empty() {
+        return Err("invoice print identity is invalid".to_string());
+    }
+    if doc.rows.is_empty() || doc.rows.len() > SALE_INVOICE_MAX_ROWS {
+        return Err("invoice print rows are invalid".to_string());
+    }
+    let rows = doc
+        .rows
+        .iter()
+        .map(|row| {
+            Ok(match row {
+                SaleInvoiceRow::Title { text } => SaleInvoiceRow::Title {
+                    text: sanitize_sale_invoice_text(text)?,
+                },
+                SaleInvoiceRow::Center { text, bold } => SaleInvoiceRow::Center {
+                    text: sanitize_sale_invoice_text(text)?,
+                    bold: *bold,
+                },
+                SaleInvoiceRow::Text { text, bold } => SaleInvoiceRow::Text {
+                    text: sanitize_sale_invoice_text(text)?,
+                    bold: *bold,
+                },
+                SaleInvoiceRow::Pair { label, value, bold } => SaleInvoiceRow::Pair {
+                    label: sanitize_sale_invoice_text(label)?,
+                    value: sanitize_sale_invoice_text(value)?,
+                    bold: *bold,
+                },
+                SaleInvoiceRow::Rule => SaleInvoiceRow::Rule,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if !rows
+        .iter()
+        .any(|row| matches!(row, SaleInvoiceRow::Title { text } if !text.trim().is_empty()))
+    {
+        return Err("invoice print has no title".to_string());
+    }
+    Ok(SaleInvoiceDoc {
+        invoice_id: invoice_id.to_string(),
+        invoice_number,
+        rows,
+    })
+}
+
 fn sanitize_repair_print_text(value: &str, max_len: usize) -> Result<String, String> {
     let cleaned = value
         .chars()
@@ -1085,6 +1189,7 @@ pub enum ReceiptDocument {
     KitchenTicket(KitchenTicketDoc),
     RepairIntake(RepairIntakeDoc),
     RepairLabel(RepairLabelDoc),
+    SaleInvoice(SaleInvoiceDoc),
     ShiftCheckout(ShiftCheckoutDoc),
     ZReport(ZReportDoc),
     DeliverySlip(OrderReceiptDoc),
@@ -1099,6 +1204,7 @@ pub struct LayoutConfig {
     pub store_address: Option<String>,
     pub store_phone: Option<String>,
     pub vat_number: Option<String>,
+    pub vat_country: Option<String>,
     pub tax_office: Option<String>,
     pub footer_text: Option<String>,
     pub show_qr_code: bool,
@@ -1145,6 +1251,7 @@ impl Default for LayoutConfig {
             store_address: None,
             store_phone: None,
             vat_number: None,
+            vat_country: None,
             tax_office: None,
             footer_text: Some("Thank you".to_string()),
             show_qr_code: false,
@@ -1175,6 +1282,22 @@ impl Default for LayoutConfig {
             store_time_zone: None,
         }
     }
+}
+
+fn receipt_vat_number(cfg: &LayoutConfig, number: &str) -> String {
+    let lang = cfg.language.as_str();
+    if cfg.vat_country.as_deref() == Some("CH") {
+        let label = match lang.split(['-', '_']).next().unwrap_or(lang) {
+            "de" => "MWST-Nr.",
+            "fr" => "N° TVA",
+            "it" => "IVA",
+            "el" => "ΑΦΜ",
+            "sq" => "Nr. i TVSH-së",
+            _ => "VAT No.",
+        };
+        return format!("{label} {number}");
+    }
+    format!("{}: {number}", receipt_label(lang, "VAT"))
 }
 
 /// Translate a receipt label to the given language.
@@ -1260,6 +1383,7 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
         return label;
     }
     let hotel_label = match (lang, key) {
+        ("en", "Services") => Some("Services"),
         ("en", "Room service") => Some("Room service"),
         ("en", "Drive-through") => Some("Drive-through"),
         ("en", "Charged to room") => Some("Charged to room"),
@@ -1301,26 +1425,31 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
         ("sq", "Rate not recorded") => Some("Norma nuk është regjistruar"),
         ("sq", "Tips outside VAT") => Some("Bakshishe jashtë TVSH"),
         ("en", "Accommodation tax") => Some("Accommodation tax"),
+        ("el", "Services") => Some("Υπηρεσίες"),
         ("el", "Room service") => Some("Υπηρεσία δωματίου"),
         ("el", "Drive-through") => Some("Εξυπηρέτηση αυτοκινήτου"),
         ("el", "Charged to room") => Some("Χρέωση στο δωμάτιο"),
         ("el", "Room charges collected") => Some("Εισπράξεις χρεώσεων δωματίου"),
         ("el", "Accommodation tax") => Some("Τέλος διαμονής"),
+        ("de", "Services") => Some("Dienstleistungen"),
         ("de", "Room service") => Some("Zimmerservice"),
         ("de", "Drive-through") => Some("Drive-through"),
         ("de", "Charged to room") => Some("Auf das Zimmer gebucht"),
         ("de", "Room charges collected") => Some("Eingezogene Zimmerbuchungen"),
         ("de", "Accommodation tax") => Some("Beherbergungsabgabe"),
+        ("fr", "Services") => Some("Prestations"),
         ("fr", "Room service") => Some("Service en chambre"),
         ("fr", "Drive-through") => Some("Service au volant"),
         ("fr", "Charged to room") => Some("Porté sur la chambre"),
         ("fr", "Room charges collected") => Some("Encaissements des charges de chambre"),
         ("fr", "Accommodation tax") => Some("Taxe de séjour"),
+        ("it", "Services") => Some("Servizi"),
         ("it", "Room service") => Some("Servizio in camera"),
         ("it", "Drive-through") => Some("Servizio in auto"),
         ("it", "Charged to room") => Some("Addebitato alla camera"),
         ("it", "Room charges collected") => Some("Addebiti camera incassati"),
         ("it", "Accommodation tax") => Some("Imposta di soggiorno"),
+        ("sq", "Services") => Some("Shërbime"),
         ("sq", "Room service") => Some("Shërbim në dhomë"),
         ("sq", "Drive-through") => Some("Shërbim në makinë"),
         ("sq", "Charged to room") => Some("Ngarkuar në dhomë"),
@@ -2596,6 +2725,18 @@ fn is_opaque_shift_reference(value: &str) -> bool {
 /// to the configured receipt language. Returns an owned uppercase string.
 fn translate_order_type(lang: &str, order_type: &str) -> String {
     let normalized = order_type.trim().to_ascii_lowercase().replace('-', "_");
+    // «Υπηρεσίες» (founder 29/11/2026): a sale of services, in every receipt language.
+    if normalized == "service" {
+        return match lang {
+            "el" => "\u{03A5}\u{03A0}\u{0397}\u{03A1}\u{0395}\u{03A3}\u{0399}\u{0395}\u{03A3}", // ΥΠΗΡΕΣΙΕΣ
+            "de" => "DIENSTLEISTUNGEN",
+            "fr" => "PRESTATIONS",
+            "it" => "SERVIZI",
+            "sq" => "SHËRBIME",
+            _ => "SERVICES",
+        }
+        .to_string();
+    }
     let translated = match lang {
         "el" => match normalized.as_str() {
             "pickup" => "\u{03A0}\u{0391}\u{03A1}\u{0391}\u{039B}\u{0391}\u{0392}\u{0397}", // ΠΑΡΑΛΑΒΗ
@@ -2903,6 +3044,27 @@ fn z_report_order_type_rows(doc: &ZReportDoc) -> Vec<(&'static str, i64, f64)> {
             doc.repair_sales,
             doc.repair_orders > 0 || has_print_money(doc.repair_sales),
         ),
+        (
+            // «Υπηρεσίες»: only a day with service sales prints it.
+            "Services",
+            doc.hotel_report
+                .pointer("/sales/serviceOrders")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            doc.hotel_report
+                .pointer("/sales/serviceSales")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0),
+            doc.hotel_report
+                .pointer("/sales/serviceOrders")
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|count| count > 0)
+                || doc
+                    .hotel_report
+                    .pointer("/sales/serviceSales")
+                    .and_then(serde_json::Value::as_f64)
+                    .is_some_and(has_print_money),
+        ),
     ]
     .into_iter()
     .filter(|(_, _, _, visible)| *visible)
@@ -3202,6 +3364,8 @@ pub(crate) fn z_report_print_comparable_lines(doc: &ZReportDoc) -> Vec<(&'static
             "Repairs" => "orderTypes.repairs",
             "Room service" => "orderTypes.roomService",
             "Drive-through" => "orderTypes.driveThrough",
+            // «Υπηρεσίες»: the shared document's `orderTypes.services`.
+            "Services" => "orderTypes.services",
             other => panic!("order type row {other:?} has no comparable key"),
         };
         lines.push((key, cents(amount)));
@@ -3570,6 +3734,7 @@ fn append_html_header_block(
     cfg: &LayoutConfig,
     lang: &str,
     include_logo_placeholder: bool,
+    customer_receipt: bool,
 ) {
     // Logo area
     if include_logo_placeholder && cfg.show_logo {
@@ -3667,18 +3832,24 @@ fn append_html_header_block(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let vat_number_text = |number| {
+        if customer_receipt {
+            receipt_vat_number(cfg, number)
+        } else {
+            format!("{}: {number}", receipt_label(lang, "VAT"))
+        }
+    };
     match (vat, tax) {
         (Some(v), Some(t)) => {
             detail_parts.push(format!(
-                "{}: {} &nbsp;|&nbsp; {}: {}",
-                esc(receipt_label(lang, "VAT")),
-                esc(v),
+                "{} &nbsp;|&nbsp; {}: {}",
+                esc(&vat_number_text(v)),
                 esc(receipt_label(lang, "TAX_OFFICE")),
                 esc(t)
             ));
         }
         (Some(v), None) => {
-            detail_parts.push(format!("{}: {}", esc(receipt_label(lang, "VAT")), esc(v)));
+            detail_parts.push(esc(&vat_number_text(v)));
         }
         (None, Some(t)) => {
             detail_parts.push(format!(
@@ -5450,7 +5621,7 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
             let banner = build_status_banner_html(doc, lang);
             body.push_str(&banner);
             append_box_logo_html(&mut body, doc, lang);
-            append_html_header_block(&mut body, cfg, lang, cfg.show_logo);
+            append_html_header_block(&mut body, cfg, lang, cfg.show_logo, true);
 
             if is_modern {
                 // ── Modern layout ──
@@ -6008,10 +6179,41 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
             }
             html_shell("Non-fiscal Repair Label", &body, cfg)
         }
+        ReceiptDocument::SaleInvoice(doc) => {
+            let mut body = String::new();
+            for row in &doc.rows {
+                match row {
+                    SaleInvoiceRow::Title { text } => body.push_str(&format!(
+                        "<div class=\"sec-head\" style=\"font-size:1.3em\">{}</div>",
+                        esc(text)
+                    )),
+                    SaleInvoiceRow::Center { text, bold } => body.push_str(&format!(
+                        "<div class=\"center\">{}{}{}</div>",
+                        if *bold { "<strong>" } else { "" },
+                        esc(text),
+                        if *bold { "</strong>" } else { "" }
+                    )),
+                    SaleInvoiceRow::Text { text, bold } => body.push_str(&format!(
+                        "<div style=\"white-space:pre-wrap\">{}{}{}</div>",
+                        if *bold { "<strong>" } else { "" },
+                        esc(text),
+                        if *bold { "</strong>" } else { "" }
+                    )),
+                    SaleInvoiceRow::Pair { label, value, bold } => body.push_str(&format!(
+                        "<table style=\"width:100%\"><tr{}><td>{}</td><td class=\"r\">{}</td></tr></table>",
+                        if *bold { " class=\"grand\"" } else { "" },
+                        esc(label),
+                        esc(value)
+                    )),
+                    SaleInvoiceRow::Rule => body.push_str("<hr class=\"thin\">"),
+                }
+            }
+            html_shell("Invoice", &body, cfg)
+        }
         ReceiptDocument::KitchenTicket(doc) => {
             let lang = cfg.language.as_str();
             let mut body = String::new();
-            append_html_header_block(&mut body, cfg, lang, cfg.show_logo);
+            append_html_header_block(&mut body, cfg, lang, cfg.show_logo, false);
             // Title
             body.push_str(&format!(
                 "<div class=\"center\"><strong>{}</strong></div>",
@@ -6215,7 +6417,7 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
             let banner = build_status_banner_html(doc, lang);
             body.push_str(&banner);
             append_box_logo_html(&mut body, doc, lang);
-            append_html_header_block(&mut body, cfg, lang, cfg.show_logo);
+            append_html_header_block(&mut body, cfg, lang, cfg.show_logo, true);
             // Order info block
             body.push_str(&format!(
                 "<div class=\"section\">\
@@ -7437,6 +7639,13 @@ fn emit_header(
     doc_target: EscPosDocumentTarget,
     warnings: &mut Vec<RenderWarning>,
 ) {
+    let vat_number_text = |number| {
+        if doc_target.is_customer_receipt() {
+            receipt_vat_number(cfg, number)
+        } else {
+            format!("{}: {number}", receipt_label(&cfg.language, "VAT"))
+        }
+    };
     if cfg.show_logo
         && cfg
             .logo_url
@@ -7495,7 +7704,7 @@ fn emit_header(
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty());
-        let vat_label = receipt_label(&cfg.language, "VAT");
+
         let office_label = receipt_label(&cfg.language, "TAX_OFFICE");
         let phone_val = cfg
             .store_phone
@@ -7510,11 +7719,14 @@ fn emit_header(
         match (vat_val, office_val) {
             (Some(vat), Some(office)) => {
                 builder
-                    .text(&format!("{vat_label}: {vat}   {office_label}: {office}"))
+                    .text(&format!(
+                        "{}   {office_label}: {office}",
+                        vat_number_text(vat)
+                    ))
                     .lf();
             }
             (Some(vat), None) => {
-                builder.text(&format!("{vat_label}: {vat}")).lf();
+                builder.text(&vat_number_text(vat)).lf();
             }
             (None, Some(office)) => {
                 builder.text(&format!("{office_label}: {office}")).lf();
@@ -7567,7 +7779,7 @@ fn emit_header(
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| !v.is_empty());
-            let vat_label = receipt_label(&cfg.language, "VAT");
+
             let office_label = receipt_label(&cfg.language, "TAX_OFFICE");
             builder.left();
             if let Some(phone) = phone_val {
@@ -7577,11 +7789,14 @@ fn emit_header(
             match (vat_val, office_val) {
                 (Some(vat), Some(office)) => {
                     builder
-                        .text(&format!("{vat_label}: {vat}   {office_label}: {office}"))
+                        .text(&format!(
+                            "{}   {office_label}: {office}",
+                            vat_number_text(vat)
+                        ))
                         .lf();
                 }
                 (Some(vat), None) => {
-                    builder.text(&format!("{vat_label}: {vat}")).lf();
+                    builder.text(&vat_number_text(vat)).lf();
                 }
                 (None, Some(office)) => {
                     builder.text(&format!("{office_label}: {office}")).lf();
@@ -7657,15 +7872,15 @@ fn emit_header(
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| !v.is_empty());
-            let vat_label = receipt_label(&cfg.language, "VAT");
+
             let office_label = receipt_label(&cfg.language, "TAX_OFFICE");
             match (vat_val, office_val) {
                 (Some(vat), Some(office)) => {
-                    let combined = format!("{vat_label}: {vat}   {office_label}: {office}");
+                    let combined = format!("{}   {office_label}: {office}", vat_number_text(vat));
                     emit_centered_wrapped(builder, &combined, header_width);
                 }
                 (Some(vat), None) => {
-                    emit_centered_wrapped(builder, &format!("{vat_label}: {vat}"), header_width);
+                    emit_centered_wrapped(builder, &vat_number_text(vat), header_width);
                 }
                 (None, Some(office)) => {
                     emit_centered_wrapped(
@@ -9335,19 +9550,22 @@ fn render_classic_customer_raster_exact_ttf(
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty());
-    let vat_label = receipt_label(lang, "VAT");
+
     let office_label = receipt_label(lang, "TAX_OFFICE");
     match (vat_val, office_val) {
         (Some(vat), Some(office)) => {
             canvas.draw_wrapped(
-                &format!("{vat_label}: {vat}   {office_label}: {office}"),
+                &format!(
+                    "{}   {office_label}: {office}",
+                    receipt_vat_number(cfg, vat)
+                ),
                 BitmapAlign::Left,
                 preset.contact_style,
             );
         }
         (Some(vat), None) => {
             canvas.draw_wrapped(
-                &format!("{vat_label}: {vat}"),
+                &receipt_vat_number(cfg, vat),
                 BitmapAlign::Left,
                 preset.contact_style,
             );
@@ -9696,18 +9914,21 @@ fn render_classic_customer_raster_exact_bitmap(
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty());
-    let vat_label = receipt_label(lang, "VAT");
+
     let office_label = receipt_label(lang, "TAX_OFFICE");
     match (vat_val, office_val) {
         (Some(vat), Some(office)) => {
             canvas.draw_left_wrapped(
-                &format!("{vat_label}: {vat}   {office_label}: {office}"),
+                &format!(
+                    "{}   {office_label}: {office}",
+                    receipt_vat_number(cfg, vat)
+                ),
                 false,
                 canvas.normal_scale,
             );
         }
         (Some(vat), None) => {
-            canvas.draw_left_wrapped(&format!("{vat_label}: {vat}"), false, canvas.normal_scale);
+            canvas.draw_left_wrapped(&receipt_vat_number(cfg, vat), false, canvas.normal_scale);
         }
         (None, Some(office)) => {
             canvas.draw_left_wrapped(
@@ -10201,7 +10422,9 @@ fn render_classic_non_customer_raster_exact_ttf(
 
     if !matches!(
         document,
-        ReceiptDocument::RepairIntake(_) | ReceiptDocument::RepairLabel(_)
+        ReceiptDocument::RepairIntake(_)
+            | ReceiptDocument::RepairLabel(_)
+            | ReceiptDocument::SaleInvoice(_)
     ) {
         emit_raster_common_header(&mut canvas, cfg, lang, preset);
     }
@@ -10293,6 +10516,43 @@ fn render_classic_non_customer_raster_exact_ttf(
                 preset.section_style,
             );
             canvas.draw_repair_barcode(&doc.repair_id)?;
+        }
+        ReceiptDocument::SaleInvoice(doc) => {
+            for row in &doc.rows {
+                match row {
+                    SaleInvoiceRow::Title { text } => {
+                        canvas.draw_wrapped(text, BitmapAlign::Center, preset.total_style)
+                    }
+                    SaleInvoiceRow::Center { text, bold } => canvas.draw_wrapped(
+                        text,
+                        BitmapAlign::Center,
+                        if *bold {
+                            preset.section_style
+                        } else {
+                            preset.meta_style
+                        },
+                    ),
+                    SaleInvoiceRow::Text { text, bold } => canvas.draw_wrapped(
+                        text,
+                        BitmapAlign::Left,
+                        if *bold {
+                            preset.section_style
+                        } else {
+                            preset.item_style
+                        },
+                    ),
+                    SaleInvoiceRow::Pair { label, value, bold } => canvas.draw_pair(
+                        label,
+                        value,
+                        if *bold {
+                            preset.section_style
+                        } else {
+                            preset.item_style
+                        },
+                    ),
+                    SaleInvoiceRow::Rule => canvas.draw_rule(),
+                }
+            }
         }
         ReceiptDocument::KitchenTicket(doc) => {
             let title = receipt_label(lang, "KITCHEN TICKET").to_uppercase();
@@ -11071,6 +11331,7 @@ fn render_classic_non_customer_raster_exact_ttf(
             | ReceiptDocument::ShiftCheckout(_)
             | ReceiptDocument::RepairIntake(_)
             | ReceiptDocument::RepairLabel(_)
+            | ReceiptDocument::SaleInvoice(_)
     );
     if !skip_footer {
         emit_raster_common_footer(&mut canvas, cfg, lang, preset);
@@ -11092,6 +11353,7 @@ fn render_classic_raster_exact(
         ReceiptDocument::KitchenTicket(_)
         | ReceiptDocument::RepairIntake(_)
         | ReceiptDocument::RepairLabel(_)
+        | ReceiptDocument::SaleInvoice(_)
         | ReceiptDocument::ShiftCheckout(_)
         | ReceiptDocument::ZReport(_) => {
             let image = render_classic_non_customer_raster_exact_ttf(document, cfg)?;
@@ -11119,6 +11381,7 @@ pub fn render_classic_raster_exact_preview_data_url(
         ReceiptDocument::KitchenTicket(_)
         | ReceiptDocument::RepairIntake(_)
         | ReceiptDocument::RepairLabel(_)
+        | ReceiptDocument::SaleInvoice(_)
         | ReceiptDocument::ShiftCheckout(_)
         | ReceiptDocument::ZReport(_) => {
             render_classic_non_customer_raster_exact_ttf(document, cfg)?
@@ -11457,6 +11720,7 @@ fn platform_order_type_caption(lang: &str, order_type: &str) -> String {
     if lang == "el" {
         match normalized.as_str() {
             "pickup" => return "Παραλαβή".to_string(),
+            "service" => return "Υπηρεσίες".to_string(),
             "delivery" => return "Παράδοση".to_string(),
             "dine_in" => return "Επιτόπου".to_string(),
             "takeaway" => return "Take away".to_string(),
@@ -12252,7 +12516,9 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
     };
     if !matches!(
         document,
-        ReceiptDocument::RepairIntake(_) | ReceiptDocument::RepairLabel(_)
+        ReceiptDocument::RepairIntake(_)
+            | ReceiptDocument::RepairLabel(_)
+            | ReceiptDocument::SaleInvoice(_)
     ) {
         emit_header(&mut builder, cfg, style, doc_target, &mut warnings);
     }
@@ -12921,6 +13187,37 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
                 emit_centered_wrapped(&mut builder, value, width);
             }
             builder.qr(&format!("repair:{}", doc.repair_id)).lf().left();
+        }
+        ReceiptDocument::SaleInvoice(doc) => {
+            builder.left();
+            for row in &doc.rows {
+                match row {
+                    SaleInvoiceRow::Title { text } => {
+                        // The layout's own text size stays (classic prints 2x2 at half width).
+                        builder.center().bold(true);
+                        emit_centered_wrapped(&mut builder, text, width);
+                        builder.bold(false).left();
+                    }
+                    SaleInvoiceRow::Center { text, bold } => {
+                        builder.center().bold(*bold);
+                        emit_centered_wrapped(&mut builder, text, width);
+                        builder.bold(false).left();
+                    }
+                    SaleInvoiceRow::Text { text, bold } => {
+                        builder.bold(*bold);
+                        emit_wrapped(&mut builder, text, width);
+                        builder.bold(false);
+                    }
+                    SaleInvoiceRow::Pair { label, value, bold } => {
+                        if *bold {
+                            emit_pair_bold(&mut builder, label, value, width);
+                        } else {
+                            emit_pair(&mut builder, label, value, width);
+                        }
+                    }
+                    SaleInvoiceRow::Rule => emit_rule(&mut builder, width, '-'),
+                }
+            }
         }
         ReceiptDocument::KitchenTicket(doc) => {
             let title = receipt_label(lang, "KITCHEN TICKET");
@@ -14042,7 +14339,9 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
 
     if !matches!(
         document,
-        ReceiptDocument::RepairIntake(_) | ReceiptDocument::RepairLabel(_)
+        ReceiptDocument::RepairIntake(_)
+            | ReceiptDocument::RepairLabel(_)
+            | ReceiptDocument::SaleInvoice(_)
     ) {
         if let Some(footer) = cfg
             .footer_text
@@ -14107,7 +14406,124 @@ mod box_tip_slip_goldens;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swiss_vat_number_heading_uses_store_country_and_receipt_language() {
+        let number = "CHE-123.456.789 MWST";
+        for (language, label) in [("de", "MWST-Nr."), ("fr", "N° TVA"), ("it", "IVA")] {
+            let cfg = LayoutConfig {
+                vat_country: Some("CH".into()),
+                vat_number: Some(number.into()),
+                language: language.into(),
+                ..LayoutConfig::default()
+            };
+            let mut header = String::new();
+            append_html_header_block(&mut header, &cfg, language, false, true);
+            assert!(header.contains(&format!("{label} {number}")), "{header}");
+        }
+        let cfg = LayoutConfig {
+            vat_country: Some("DE".into()),
+            language: "de".into(),
+            ..LayoutConfig::default()
+        };
+        assert_eq!(receipt_vat_number(&cfg, "DE123"), "USt-IdNr.: DE123");
+    }
+
     use super::*;
+
+    /// The rows shared/pos/sale-invoice.ts lays out, as the Windows job freezes them.
+    fn sale_invoice_vector_doc() -> SaleInvoiceDoc {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../shared/pos/__fixtures__/sale-invoice-vectors.json"
+        ))
+        .expect("sale invoice vectors");
+        SaleInvoiceDoc {
+            invoice_id: vectors["registeredRow"]["id"].as_str().unwrap().to_string(),
+            invoice_number: vectors["registeredRow"]["invoice_number"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            rows: serde_json::from_value(vectors["registeredRows"].clone())
+                .expect("the shared rows deserialize as SaleInvoiceRow"),
+        }
+    }
+
+    #[test]
+    fn sale_invoice_prints_the_shared_rows_without_the_receipt_header_or_footer() {
+        let doc = normalize_sale_invoice_doc(&sale_invoice_vector_doc()).unwrap();
+        assert_eq!(doc.rows.len(), 29);
+        assert_eq!(
+            doc.rows[19],
+            SaleInvoiceRow::Text {
+                text: "  Rabais -1.00".into(),
+                bold: false
+            },
+            "an indented sub-row keeps its indentation"
+        );
+        let cfg = LayoutConfig {
+            language: "fr".into(),
+            organization_name: "LIVE SETTINGS NAME".into(),
+            footer_text: Some("Merci de votre visite".into()),
+            ..Default::default()
+        };
+        let document = ReceiptDocument::SaleInvoice(doc);
+        let html = render_html(&document, &cfg);
+        for expected in [
+            "FACTURE",
+            "2026-00001",
+            "03.12.2026 10:55",
+            "Dupont SA",
+            "No TVA CHE-123.456.789 TVA",
+            "A TVA 8.1%",
+            "Payé CHF",
+        ] {
+            assert!(html.contains(&esc(expected)), "html lacks {expected}");
+        }
+        // The frozen store block prints, never the live settings header or footer.
+        assert!(!html.contains("LIVE SETTINGS NAME"));
+        assert!(!html.contains("Merci de votre visite"));
+        let text = String::from_utf8_lossy(&render_escpos(&document, &cfg).bytes).to_string();
+        for expected in ["2026-00001", "Dupont SA", "19.00", "20.00", "Lausanne"] {
+            assert!(text.contains(expected), "ESC/POS lacks {expected}");
+        }
+        // The invoice number and the sale's date and time identify it; no raw order UUID is printed.
+        assert!(text.contains("03.12.2026 10:55"));
+        assert!(!text.contains("6f1d2c3b-0000-4000-8000-00000000b001"));
+        assert!(!text.contains("A-12"));
+        assert!(!text.contains("LIVE SETTINGS NAME"));
+        assert!(!text.contains("Merci de votre visite"));
+    }
+
+    #[test]
+    fn sale_invoice_refuses_a_document_it_cannot_print_safely() {
+        let mut untitled = sale_invoice_vector_doc();
+        untitled
+            .rows
+            .retain(|row| !matches!(row, SaleInvoiceRow::Title { .. }));
+        assert!(normalize_sale_invoice_doc(&untitled).is_err());
+        let mut long = sale_invoice_vector_doc();
+        long.rows.push(SaleInvoiceRow::Text {
+            text: "x".repeat(241),
+            bold: false,
+        });
+        assert!(normalize_sale_invoice_doc(&long).is_err());
+        let mut control = sale_invoice_vector_doc();
+        control.rows.push(SaleInvoiceRow::Text {
+            text: "a\u{1b}@b".into(),
+            bold: false,
+        });
+        assert_eq!(
+            normalize_sale_invoice_doc(&control).unwrap().rows.last(),
+            Some(&SaleInvoiceRow::Text {
+                text: "a @b".into(),
+                bold: false
+            }),
+            "a printer command in a customer field prints as text"
+        );
+        assert!(serde_json::from_value::<SaleInvoiceDoc>(serde_json::json!({
+            "invoiceId": "x", "invoiceNumber": "1", "rows": [{"kind": "title", "text": "T"}], "storeVatNumber": "x"
+        }))
+        .is_err());
+    }
 
     fn safe_repair_intake_doc() -> RepairIntakeDoc {
         RepairIntakeDoc {
@@ -20504,6 +20920,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Opening", "Till Cash Sales"]
         );
+    }
+
+    /// «Υπηρεσίες» (founder 29/11/2026): its own printed Z line in every receipt language, only on a day with
+    /// service sales, and the slip names the sale as one.
+    #[test]
+    fn service_sales_print_their_own_z_line_and_slip_caption() {
+        for (lang, word) in [
+            ("en", "Services"),
+            ("el", "Υπηρεσίες"),
+            ("de", "Dienstleistungen"),
+            ("fr", "Prestations"),
+            ("it", "Servizi"),
+            ("sq", "Shërbime"),
+        ] {
+            let mut doc = lpp_z_report();
+            doc.hotel_report = serde_json::json!({"sales":{"serviceOrders":2,"serviceSales":55.0}});
+            assert!(z_report_order_type_rows(&doc).contains(&("Services", 2, 55.0)));
+            assert!(z_report_print_comparable_lines(&doc).contains(&("orderTypes.services", 5500)));
+            // The slip in the store's language; the thermal text encodes Greek for the printer, so it is read in
+            // English there.
+            let html = render_html(
+                &ReceiptDocument::ZReport(doc.clone()),
+                &slip_cfg(lang, "EUR"),
+            );
+            assert!(
+                html.contains(&format!("{word} (2)")),
+                "{lang}: missing {word}"
+            );
+            if lang == "en" {
+                assert!(
+                    escpos_text(&ReceiptDocument::ZReport(doc), &slip_cfg(lang, "EUR"))
+                        .contains("Services (2)")
+                );
+            }
+        }
+        let mut empty = lpp_z_report();
+        empty.hotel_report = serde_json::json!({"sales":{"serviceOrders":0,"serviceSales":0}});
+        assert!(z_report_order_type_rows(&empty)
+            .iter()
+            .all(|(label, _, _)| *label != "Services"));
+        assert_eq!(translate_order_type("el", "service"), "ΥΠΗΡΕΣΙΕΣ");
+        assert_eq!(translate_order_type("en", "service"), "SERVICES");
+        assert_eq!(translate_order_type("de", "service"), "DIENSTLEISTUNGEN");
     }
 
     #[test]

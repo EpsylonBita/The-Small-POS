@@ -532,13 +532,13 @@ pub trait SupportApi: Send + Sync {
         })
     }
 }
-struct NativeApi {
-    app: tauri::AppHandle,
+struct NativeApi<'a> {
+    app: &'a tauri::AppHandle,
 }
-impl SupportApi for NativeApi {
+impl SupportApi for NativeApi<'_> {
     fn post_result(&self, body: Value) -> ResultDeliveryFuture<'_> {
         Box::pin(request_detailed(
-            &self.app,
+            self.app,
             "/api/pos/support/results",
             "POST",
             Some(body),
@@ -546,7 +546,7 @@ impl SupportApi for NativeApi {
         ))
     }
     fn request<'a>(&'a self, path: &'a str, method: &'a str, body: Option<Value>) -> ApiFuture<'a> {
-        Box::pin(request(&self.app, path, method, body))
+        Box::pin(request(self.app, path, method, body))
     }
     fn consent_decline<'a>(&'a self, body: Value, staff: &'a str) -> DeclineFuture<'a> {
         Box::pin(async move {
@@ -573,25 +573,24 @@ impl SupportApi for NativeApi {
         })
     }
     fn baseline(&self) -> ApiFuture<'_> {
-        let app = self.app.clone();
+        use tauri::Manager;
+        let path = self.app.state::<crate::db::DbState>().db_path.clone();
         Box::pin(async move {
-            use tauri::Manager;
-            let path = app.state::<crate::db::DbState>().db_path.clone();
             tokio::task::spawn_blocking(move || collect_baseline(&path))
                 .await
                 .map_err(|_| "INTERNAL_ERROR".to_string())
         })
     }
     fn visible(&self) -> bool {
-        super::dispatch::window_visible(&self.app)
+        super::dispatch::window_visible()
     }
 }
 
-pub async fn run(app: tauri::AppHandle, rt: std::sync::Arc<super::session::Runtime>) {
+pub async fn run(rt: std::sync::Arc<super::session::Runtime>) {
+    let app = crate::main_thread::shared();
     let rotation_rt = rt.clone();
-    let rotation_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let sender = super::key_rotation::NativeSender { app: rotation_app };
+        let sender = super::key_rotation::NativeSender { app };
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -604,36 +603,28 @@ pub async fn run(app: tauri::AppHandle, rt: std::sync::Arc<super::session::Runti
     // Status runs independently of command/result requests. A slow request on
     // those lanes cannot postpone the next liveness/kill-switch observation.
     let status_rt = rt.clone();
-    let status_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let api = NativeApi { app: status_app };
+        let api = NativeApi { app };
         status_lane(&api, &status_rt).await;
     });
     let delivery_rt = rt.clone();
-    let delivery_app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let api = NativeApi { app };
         let mut ticker = tokio::time::interval(Duration::from_secs(3));
         loop {
             ticker.tick().await;
-            let _ = flush(
-                &NativeApi {
-                    app: delivery_app.clone(),
-                },
-                &delivery_rt,
-            )
-            .await;
+            let _ = flush(&api, &delivery_rt).await;
         }
     });
     let dispatch_rt = rt.clone();
-    let dispatch_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         loop {
             ticker.tick().await;
-            super::dispatch::drive(&dispatch_app, &dispatch_rt).await;
+            super::dispatch::drive(&dispatch_rt).await;
         }
     });
-    let api = NativeApi { app: app.clone() };
+    let api = NativeApi { app };
     let mut ticker = tokio::time::interval(Duration::from_millis(500));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -976,10 +967,10 @@ pub(super) async fn deliver_notices(
     app: &tauri::AppHandle,
     rt: &super::session::Runtime,
 ) -> Result<(), String> {
-    flush(&NativeApi { app: app.clone() }, rt).await
+    flush(&NativeApi { app }, rt).await
 }
 pub(super) async fn flush_results(app: &tauri::AppHandle, rt: &super::session::Runtime) {
-    let api = NativeApi { app: app.clone() };
+    let api = NativeApi { app };
     let _ = tokio::time::timeout(REQUEST_TIMEOUT, flush(&api, rt)).await;
 }
 

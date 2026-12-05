@@ -20,3 +20,14 @@ export const formatTableDisplayNumber = (value: unknown): string => {
       ? `#${raw}`
       : `#T${raw}`;
 };
+
+const tableNumberCollator = new Intl.Collator('en', { numeric: true });
+
+export const compareTablesByNumber = (
+  left: { tableNumber: string | number },
+  right: { tableNumber: string | number },
+): number => {
+  const leftLabel = String(left.tableNumber);
+  const rightLabel = String(right.tableNumber);
+  return tableNumberCollator.compare(leftLabel, rightLabel) || leftLabel.localeCompare(rightLabel, 'en');
+};

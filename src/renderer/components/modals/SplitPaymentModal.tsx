@@ -93,9 +93,26 @@ export interface SplitPaymentCollectionMode {
   description?: string;
 }
 
+/**
+ * Salon simulation #80 (29/11/2026): the tip of a split order. The order's total keeps it, as a single payment's
+ * amount does; the window shows it as the tip, never as an item or «Adjustment», and the first portion that covers
+ * it carries it on its payment with its recipient. A payment of the order that already carries a tip places it.
+ */
+/** Who a tip goes to, as the payment records it. */
+export type SplitTipRecipientRole = 'waiter' | 'cashier' | 'driver' | 'staff';
+
+export interface SplitTip {
+  amount: number;
+  recipientRole?: SplitTipRecipientRole | null;
+  recipientStaffId?: string | null;
+  recipientStaffShiftId?: string | null;
+}
+
 /** The first portion of a split that has no order yet: the order is created with exactly this payment. */
 export interface SplitFirstPayment {
   method: 'cash' | 'card'; amount: number; discountAmount: number; cashReceived?: number; changeGiven?: number;
+  /** The order's tip, when this portion carries it (`SplitTip`). */
+  tipAmount?: number; tipRecipientRole?: SplitTipRecipientRole; tipRecipientStaffId?: string; tipRecipientStaffShiftId?: string;
   transactionRef?: string; paymentOrigin: PaymentOrigin; terminalApproved: boolean; terminalDeviceId?: string;
   collectedBy?: 'cashier_drawer' | 'driver_shift';
   items?: Array<{ itemIndex: number; itemName: string; itemQuantity: number; itemAmount: number }>;
@@ -123,6 +140,8 @@ interface SplitPaymentModalProps {
   allowDiscounts?: boolean; isReconciliationPending?: boolean;
   /** Existing-order ordinary collection scope of this terminal; when set (null fails closed) every charge and confirm runs under the order's ordinary claim. */
   collectionScope?: OrdinaryCollectionScope | null;
+  /** The order's tip (salon #80): carried by one portion's payment, never split as an item. */
+  tip?: SplitTip;
 }
 
 type OrderFinancialState = SplitOrderFinancials;
@@ -170,10 +189,13 @@ const extractTransactionDetails = (raw: any) => {
 // effective part follows the gross. Digit entry passes through 0,02 / 0,25 /
 // 2,50 on the way to 25,00; clamping the stored discount at each keystroke
 // turned a 5,00 discount into 0,02 for good.
-const applyPortionFinancials = (portion: SplitPortion, grossAmount: number, requestedDiscount = portion.requestedDiscountAmount ?? portion.discountAmount): SplitPortion => {
+export const applyPortionFinancials = (portion: SplitPortion, grossAmount: number, requestedDiscount = portion.requestedDiscountAmount ?? portion.discountAmount): SplitPortion => {
   const gross = round2(Math.max(0, grossAmount));
   const requested = round2(Math.max(0, Number.isFinite(requestedDiscount) ? requestedDiscount : 0));
-  const discount = round2(Math.min(requested, gross));
+  // A tip is not discounted (review 04/12/2026): a portion holding the tip line keeps at least its tip, or the
+  // payment would carry a tip larger than the money received and the till would refuse it.
+  const tipInPortion = round2(portion.items.reduce((sum, item) => sum + (item.isTip ? Math.max(0, Number(item.totalPrice) || 0) : 0), 0));
+  const discount = round2(Math.min(requested, Math.max(0, gross - tipInPortion)));
   return { ...portion, grossAmount: gross, requestedDiscountAmount: requested, discountAmount: discount, amount: round2(gross - discount) };
 };
 // C1 (06/10/2026): only a terminal reply with the exact transaction and a
@@ -225,7 +247,7 @@ const SplitAmountInput: React.FC<{
 const PaymentNoticeContent: React.FC<React.PropsWithChildren> = ({ children }) =>
   useIsPresent() ? children : null;
 
-export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, onClose: onPaymentClose, orderId, orderTotal, items, onSplitComplete, existingPayments = EMPTY_EXISTING_PAYMENTS, initialMode = 'by-amount', isGhostOrder = false, collectionMode, allowDiscounts = true, isReconciliationPending = false, collectionScope, initialTender, currency, draft }) => {
+export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, onClose: onPaymentClose, orderId, orderTotal, items, onSplitComplete, existingPayments = EMPTY_EXISTING_PAYMENTS, initialMode = 'by-amount', isGhostOrder = false, collectionMode, allowDiscounts = true, isReconciliationPending = false, collectionScope, initialTender, currency, draft, tip }) => {
   const formatCurrency = (value: number) => formatMoney(value, currency ?? getStoreCurrency());
   const { t } = useTranslation();
   const reduceMotion = useReducedMotion();
@@ -336,14 +358,23 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     [completedPayments],
   );
   const paidItemIndexSet = useMemo(() => new Set(paidItemIndices), [paidItemIndices]);
+  // The tip still to place (#80): read from the payments the window holds (the ledger, then its own records), so a
+  // closed, recovered or reopened window never places it twice.
+  const tipPlaced = useMemo(() => completedPayments.some((payment) => Number(payment?.tipAmount ?? payment?.tip_amount ?? 0) > 0.009), [completedPayments]);
+  const pendingTip = useMemo(() => (tip && tip.amount > 0.009 && !tipPlaced ? round2(tip.amount) : 0), [tip, tipPlaced]);
+  // Set when this window sends the tip; cleared only if that write fails (several portions record in one confirm).
+  const tipTakenRef = useRef(false);
   const availableItems = useMemo(() => {
     const unpaidItems = normalizedItems.filter((item) => !paidItemIndexSet.has(Number(item.itemIndex ?? 0)));
     const unpaidTotal = round2(unpaidItems.reduce((sum, item) => sum + item.totalPrice, 0));
     const persistedOutstanding = round2(Math.max(0, orderFinancials.totalAmount - alreadyPaidAmount));
-    const adjustment = round2(persistedOutstanding - unpaidTotal);
-    if (Math.abs(adjustment) >= 0.01) unpaidItems.push({ name: adjustment < 0 ? t('splitPayment.priorPayments', 'Prior Payments') : t('splitPayment.balanceAdjustment', 'Balance Adjustment'), quantity: 1, price: adjustment, totalPrice: adjustment, itemIndex: unpaidItems.reduce((max, item) => Math.max(max, Number(item.itemIndex ?? 0)), -1) + 1, isSynthetic: true });
+    const adjustment = round2(persistedOutstanding - pendingTip - unpaidTotal);
+    const nextIndex = () => unpaidItems.reduce((max, item) => Math.max(max, Number(item.itemIndex ?? 0)), -1) + 1;
+    if (Math.abs(adjustment) >= 0.01) unpaidItems.push({ name: adjustment < 0 ? t('splitPayment.priorPayments', 'Prior Payments') : t('splitPayment.balanceAdjustment', 'Balance Adjustment'), quantity: 1, price: adjustment, totalPrice: adjustment, itemIndex: nextIndex(), isSynthetic: true });
+    // The tip is given to a person like a line here, so its share is covered; it never reaches the paid items.
+    if (pendingTip > 0) unpaidItems.push({ name: t('splitPayment.tip', 'Tip'), quantity: 1, price: pendingTip, totalPrice: pendingTip, itemIndex: nextIndex(), isSynthetic: true, isTip: true });
     return unpaidItems;
-  }, [alreadyPaidAmount, normalizedItems, orderFinancials.totalAmount, paidItemIndexSet, t]);
+  }, [alreadyPaidAmount, normalizedItems, orderFinancials.totalAmount, paidItemIndexSet, pendingTip, t]);
   const persistedOutstanding = useMemo(() => round2(Math.max(0, orderFinancials.totalAmount - alreadyPaidAmount)), [alreadyPaidAmount, orderFinancials.totalAmount]);
   const processingPortionId = useMemo(() => portions.find((portion) => portion.status === 'processing')?.id ?? null, [portions]);
   // Money the platform is holding (prepaid online, or COD its own rider
@@ -511,10 +542,10 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
   const saveDiscount = useCallback((portionId: string) => { const portion = getPortion(portionId); if (!portion || portion.status !== 'draft') return; updatePortion(portionId, (current) => applyPortionFinancials(current, current.grossAmount, round2(Number.parseFloat(discountDraftValue) || 0))); setDiscountEditorPortionId(null); setDiscountDraftValue(''); }, [discountDraftValue, getPortion, updatePortion]);
   const assignItem = useCallback((itemIndex: number, portionId: string | null) => { setItemAssignments((current) => { const next = { ...current }; if (portionId) next[itemIndex] = portionId; else delete next[itemIndex]; return next; }); setOpenAssignmentItemIndex(null); }, []);
 
-  const appendCompletedPayment = useCallback((portion: SplitPortion, paymentId: string, paymentOrigin: PaymentOrigin, transactionRef?: string, terminalDeviceId?: string) => {
+  const appendCompletedPayment = useCallback((portion: SplitPortion, paymentId: string, paymentOrigin: PaymentOrigin, transactionRef?: string, terminalDeviceId?: string, tipAmount?: number) => {
     const createdAt = new Date().toISOString();
-    const paymentItems = portion.items.map((item) => ({ itemIndex: Number(item.itemIndex ?? 0), itemName: item.name, itemQuantity: item.quantity, itemAmount: item.totalPrice, createdAt }));
-    setCompletedPayments((current) => [{ id: paymentId, orderId: orderIdRef.current, method: portion.method, amount: portion.amount, discountAmount: portion.discountAmount, status: 'completed', createdAt, updatedAt: createdAt, transactionRef, paymentOrigin, terminalApproved: paymentOrigin === 'terminal', terminalDeviceId, items: paymentItems }, ...current]);
+    const paymentItems = portion.items.filter((item) => !item.isTip).map((item) => ({ itemIndex: Number(item.itemIndex ?? 0), itemName: item.name, itemQuantity: item.quantity, itemAmount: item.totalPrice, createdAt }));
+    setCompletedPayments((current) => [{ id: paymentId, orderId: orderIdRef.current, method: portion.method, amount: portion.amount, discountAmount: portion.discountAmount, status: 'completed', createdAt, updatedAt: createdAt, transactionRef, paymentOrigin, terminalApproved: paymentOrigin === 'terminal', terminalDeviceId, items: paymentItems, ...(tipAmount ? { tipAmount } : {}) }, ...current]);
     if (paymentItems.length > 0) setPaidItemIndices((current) => Array.from(new Set([...current, ...paymentItems.map((item) => item.itemIndex)])));
     setPortions((current) => current.map((currentPortion) => currentPortion.id === portion.id ? { ...currentPortion, status: 'paid', paymentId, paymentOrigin, transactionRef, terminalDeviceId, paidAt: createdAt } : currentPortion));
   }, []);
@@ -540,13 +571,25 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     try { const fiscalResult: any = await bridge.ecr.fiscalPrint(finalOrderId); if (fiscalResult?.skipped) return; } catch (error) { console.warn('[SplitPaymentModal] Fiscal print failed:', error); toast.error(t('orderDashboard.fiscalPrintFailed', { defaultValue: 'Cash register print failed' })); }
   }, [askForPaymentPrint, bridge, isGhostOrder, orderFinancials.totalAmount, t]);
   const recordPortionPayment = useCallback(async (portion: SplitPortion, paymentOrigin: PaymentOrigin, transactionRef?: string, terminalDeviceId?: string, onReply?: (raw: unknown, threw: boolean) => void, metadata?: ManualCardAdmissionMetadata) => {
-    const paymentItems = activeTab === 'by-items' ? portion.items.map((item) => ({ itemIndex: Number(item.itemIndex ?? 0), itemName: item.name, itemQuantity: item.quantity, itemAmount: item.totalPrice })) : undefined;
+    const paymentItems = activeTab === 'by-items' ? portion.items.filter((item) => !item.isTip).map((item) => ({ itemIndex: Number(item.itemIndex ?? 0), itemName: item.name, itemQuantity: item.quantity, itemAmount: item.totalPrice })) : undefined;
+    // #80: the portion given the tip (by items), or the first portion that covers it, carries it with its recipient.
+    const carriesTip = pendingTip > 0 && !tipTakenRef.current && tip != null
+      && (activeTab === 'by-items' ? portion.items.some((item) => item.isTip) : portion.amount + 0.001 >= pendingTip);
+    const tipFields = carriesTip && tip ? {
+      tipAmount: pendingTip,
+      tipRecipientRole: tip.recipientRole ?? undefined,
+      tipRecipientStaffId: tip.recipientStaffId ?? undefined,
+      tipRecipientStaffShiftId: tip.recipientStaffShiftId ?? undefined,
+    } : {};
+    if (carriesTip) tipTakenRef.current = true;
+    let portionRecorded = false;
+    try {
     if (!orderIdRef.current && draft) {
       // No order yet: it is saved now, together with this payment (a charged card's failed save is held by native
       // under the checkout and comes back as the typed «not saved» error).
       let createdId: string;
       try {
-        createdId = await draft.createOrder({ method: portion.method, amount: portion.amount, discountAmount: portion.discountAmount, cashReceived: portion.method === 'cash' ? portion.amount : undefined, changeGiven: portion.method === 'cash' ? 0 : undefined, transactionRef, paymentOrigin, terminalApproved: paymentOrigin === 'terminal', terminalDeviceId, collectedBy: portion.collectedBy ?? defaultCollectedBy, items: paymentItems, ...(metadata ? { metadata } : {}) });
+        createdId = await draft.createOrder({ method: portion.method, amount: portion.amount, discountAmount: portion.discountAmount, cashReceived: portion.method === 'cash' ? portion.amount : undefined, changeGiven: portion.method === 'cash' ? 0 : undefined, transactionRef, paymentOrigin, terminalApproved: paymentOrigin === 'terminal', terminalDeviceId, collectedBy: portion.collectedBy ?? defaultCollectedBy, items: paymentItems, ...tipFields, ...(metadata ? { metadata } : {}) });
       } catch (error) { onReply?.(undefined, true); throw error; }
       orderIdRef.current = createdId;
       setCreatedOrderId(createdId);
@@ -556,10 +599,11 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
       const paymentId: string | undefined = recorded?.id ?? recorded?.paymentId;
       if (!paymentId) throw new Error('Missing paymentId after creating the split order');
       onReply?.({ success: true, paymentId, paymentPersisted: true }, false);
-      appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId);
+      appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId, carriesTip ? pendingTip : undefined);
+      portionRecorded = true;
       return paymentId;
     }
-    const result: any = await bridge.payments.recordPayment({ orderId: orderIdRef.current, method: portion.method, amount: portion.amount, discountAmount: portion.discountAmount, cashReceived: portion.method === 'cash' ? portion.amount : undefined, changeGiven: portion.method === 'cash' ? 0 : undefined, transactionRef, paymentOrigin, terminalApproved: paymentOrigin === 'terminal', terminalDeviceId, collectedBy: portion.collectedBy ?? defaultCollectedBy, items: paymentItems, ...(metadata ? { metadata } : {}) });
+    const result: any = await bridge.payments.recordPayment({ orderId: orderIdRef.current, method: portion.method, amount: portion.amount, discountAmount: portion.discountAmount, cashReceived: portion.method === 'cash' ? portion.amount : undefined, changeGiven: portion.method === 'cash' ? 0 : undefined, transactionRef, paymentOrigin, terminalApproved: paymentOrigin === 'terminal', terminalDeviceId, collectedBy: portion.collectedBy ?? defaultCollectedBy, items: paymentItems, ...tipFields, ...(metadata ? { metadata } : {}) });
     onReply?.(result, false);
     // A charged card whose payment could not be saved: kept, never a draft.
     throwIfPaymentNotSaved(result, t, formatCurrency);
@@ -567,9 +611,14 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     // aside for a manager to give back: never a collected portion.
     throwIfPaymentSetAside(result, t, formatCurrency);
     const paymentId = extractPaymentId(result); if (result?.success === false || !paymentId) throw new Error(result?.error || 'Missing paymentId after recording split payment');
-    appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId);
+    appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId, carriesTip ? pendingTip : undefined);
+    portionRecorded = true;
     return paymentId;
-  }, [activeTab, appendCompletedPayment, bridge, defaultCollectedBy, draft, t]);
+    } finally {
+      // A tip whose payment was not recorded is free again for the next portion.
+      if (carriesTip && !portionRecorded) tipTakenRef.current = false;
+    }
+  }, [activeTab, appendCompletedPayment, bridge, defaultCollectedBy, draft, pendingTip, t, tip]);
 
   const completeAndClose = useCallback(async (recordedPortions: SplitPortion[], paymentIds: string[], updatedOrderTotal: number, recordedAmount: number) => {
     const remainingAmount = round2(Math.max(0, updatedOrderTotal - (alreadyPaidAmount + recordedAmount)));
@@ -1432,6 +1481,15 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
             {formatCurrency(assignedDraftAmount)}
           </span>
         </span>
+        {pendingTip > 0 && (
+          <span className="liquid-glass-modal-text-muted" data-testid="split-tip-row">
+            {t("splitPayment.tip", "Tip")}:{" "}
+            <span className="font-bold liquid-glass-modal-text">{formatCurrency(pendingTip)}</span>
+            {activeTab !== "by-items" && (
+              <span> · {t("splitPayment.tipWithFirstPortion", "goes with the first payment that covers it")}</span>
+            )}
+          </span>
+        )}
         <span className="liquid-glass-modal-text-muted">
           {t("splitPayment.remaining", "Remaining")}:{" "}
           <span

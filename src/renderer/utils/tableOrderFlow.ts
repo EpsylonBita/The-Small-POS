@@ -21,6 +21,8 @@ interface TableLike {
     paid_total?: number | string | null;
     outstanding_balance?: number | string | null;
     payment_status?: string | null;
+    /** Hotel simulation #49: the active order's own status, from the server. */
+    order_status?: string | null;
   } | null;
 }
 
@@ -293,7 +295,21 @@ export function isHandledByTablesWorkspace(
   order: OrderLike,
   options: OrderLaneVisibilityOptions,
 ): boolean {
-  return options.tablesModuleAvailable && isTableServiceOrder(order);
+  // Hotel simulation #42 (28/11/2026): a dine-in order with no table (a room-service order from
+  // the till's «Room order», dine-in for its prices) has no tile on the Tables tab, so leaving it
+  // to that tab lost it from every lane: it could never be delivered and stayed pending.
+  return options.tablesModuleAvailable && isTableServiceOrder(order) && hasTableReference(order);
+}
+
+function hasTableReference(order: OrderLike): boolean {
+  return (
+    hasValue(order.table_id) ||
+    hasValue(order.tableId) ||
+    hasValue(order.table_session_id) ||
+    hasValue(order.tableSessionId) ||
+    hasValue(order.table_number) ||
+    hasValue(order.tableNumber)
+  );
 }
 
 export function shouldShowInStandardOrderLane(
@@ -456,10 +472,29 @@ export function tableHasOpenCheckReference(table: TableLike | null | undefined):
   );
 }
 
+/**
+ * Hotel simulation #49 (28/11/2026): a table order charged to a guest's room is paid when it is
+ * placed. Its open session still holds the order (the food is still to come), but «paid» read as
+ * «free»: the Main showed the table available and the order nowhere. While the server says the
+ * table's session order is not final, the table stays occupied (the phone already shows it so).
+ */
+function tableOrderStillOpen(table: TableLike | null | undefined): boolean {
+  if (!table) return false;
+  const record = table as Record<string, unknown>;
+  const orderStatus = String(table.balance?.order_status ?? (record.balance as Record<string, unknown> | null | undefined)?.order_status ?? '').trim().toLowerCase();
+  const hasSession = hasValue(table.tableSessionId) || hasValue(table.table_session_id);
+  return hasSession && ['pending', 'confirmed', 'preparing', 'ready'].includes(orderStatus);
+}
+
+/** An open check, or (hotel simulation #49) a paid order still to be served: the table is in use. */
+export function tableHoldsOpenWork(table: TableLike | null | undefined): boolean {
+  return tableHasOpenCheckReference(table) || tableOrderStillOpen(table);
+}
+
 export function resolveTableDisplayStatus(table: TableLike | null | undefined): TableStatus {
   const status = normalizeTableStatus(table?.status);
 
-  if (status === 'occupied' && !tableHasOpenCheckReference(table)) {
+  if (status === 'occupied' && !tableHasOpenCheckReference(table) && !tableOrderStillOpen(table)) {
     return 'available';
   }
 

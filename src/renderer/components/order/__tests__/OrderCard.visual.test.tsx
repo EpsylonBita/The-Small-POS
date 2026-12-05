@@ -18,7 +18,7 @@
  */
 
 import React from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -27,8 +27,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', async () => {
   const { useTranslationEn } = await import('../../../test/en-translate');
+  const { default: i18next } = await import('i18next');
+  const { Trans } = await vi.importActual<typeof import('react-i18next')>('react-i18next');
+  const instance = i18next.createInstance();
+  await instance.init({ lng: 'en', resources: { en: { translation: (await import('../../../../locales/en.json')).default } } });
   return {
     useTranslation: useTranslationEn,
+    Trans: (props: React.ComponentProps<typeof Trans>) => <Trans {...props} i18n={instance} />,
     // `src/lib/i18n.ts` (pulled in via utils/format) registers this plugin at
     // import time; a no-op 3rd-party plugin keeps that side effect harmless.
     initReactI18next: { type: '3rdParty', init: () => {} },
@@ -59,6 +64,71 @@ vi.mock('../OrderStatusControls', () => ({
 }));
 
 import OrderCard from '../OrderCard';
+import { driverReturnTime } from '../../../types/driverReturn';
+import { resetDriverAcceptance, setDriverAssignmentRead, tickDriverAcceptance } from '../../../features/delivery-dispatch/driver-acceptance-store';
+
+it('shows live acceptance under the active order and colours the state words only', () => {
+  vi.useFakeTimers();
+  const received = new Date('2026-12-03T15:04:59Z');
+  const order = makeOrder({
+    status: 'out_for_delivery', supabase_id: 'remote-order', driver_id: 'driver', driver_name: 'Stelios',
+  });
+  const assignment = {
+    order_id: 'remote-order', earning_id: 'earning', driver_staff_id: 'driver', staff_shift_id: 'shift',
+    assigned_at: '2026-12-03T15:03:00Z', accepted_at: null, has_live_device: true,
+  };
+  const snapshot = {
+    server_time: '2026-12-03T14:04:59Z', received_at_ms: received.getTime(), assignments: [assignment],
+  };
+  const firstSeen = new Date('2026-12-03T15:03:20Z');
+  vi.setSystemTime(firstSeen);
+  setDriverAssignmentRead({ ...snapshot, server_time: '2026-12-03T14:03:20Z', received_at_ms: firstSeen.getTime() });
+  vi.setSystemTime(received);
+  setDriverAssignmentRead(snapshot);
+  const view = render(<OrderCard order={order} isSelected={false} onSelect={() => {}} />);
+  expect(view.getByText('Waiting for acceptance · 1:59').parentElement?.textContent).toContain('Stelios');
+
+  act(() => {
+    vi.advanceTimersByTime(1000);
+    tickDriverAcceptance();
+  });
+  const overdue = view.getByText('Not accepted');
+  expect(overdue).toHaveClass('text-amber-800');
+  expect(overdue.parentElement).not.toHaveClass('text-amber-800');
+  expect(overdue.parentElement?.textContent).toBe('Not accepted · 2:00');
+
+  const acceptedAt = '2026-12-03T14:05:00Z';
+  act(() => setDriverAssignmentRead({ ...snapshot, assignments: [{ ...assignment, accepted_at: acceptedAt }] }));
+  const accepted = view.getByText('Accepted');
+  expect(accepted).toHaveClass('text-green-800');
+  expect(accepted.parentElement?.textContent).toBe(`Accepted ${driverReturnTime(acceptedAt)}`);
+
+  act(() => setDriverAssignmentRead({ ...snapshot, assignments: [{ ...assignment, has_live_device: false }] }));
+  expect(view.queryByText('Accepted')).toBeNull();
+  expect(view.queryByText('Stelios')).toBeNull();
+});
+
+it('shows the returned driver, reason and local time below the address until assigned or closed', () => {
+  const returnedAt = '2026-11-26T14:24:00Z';
+  const order = makeOrder({
+    status: 'preparing',
+    driver_return: { driver: 'Nikos', reason: 'wrong_assignment', returnedAt },
+  });
+  const card = (extra: Record<string, unknown> = {}) => (
+    <OrderCard order={{ ...order, ...extra }} isSelected={false} onSelect={() => {}} />
+  );
+  const display = render(card());
+  const text = `Returned · Nikos · Wrong assignment · ${driverReturnTime(returnedAt)}`;
+  const line = display.getByText(text);
+  expect(line.previousElementSibling?.textContent).toContain('Iliados 10');
+  expect(line.className).toContain('text-amber-800');
+  expect(line.className).not.toContain('rounded');
+
+  display.rerender(card({ driver_id: 'another-driver' }));
+  expect(display.queryByText(text)).toBeNull();
+  display.rerender(card({ status: 'completed' }));
+  expect(display.queryByText(text)).toBeNull();
+});
 
 describe('BOX sandbox order badge', () => {
   it.each([
@@ -109,6 +179,8 @@ function renderCardClasses(order: Record<string, unknown>): string {
 // clean up explicitly so cards don't pile up across tests.
 afterEach(() => {
   cleanup();
+  resetDriverAcceptance();
+  vi.useRealTimers();
   mocks.resolvedTheme = 'dark';
 });
 

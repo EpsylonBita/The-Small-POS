@@ -1,3 +1,5 @@
+import roleWords from '../../locales/overlays/en.words-fixes.json';
+
 /**
  * Shared role-label helpers.
  *
@@ -61,4 +63,32 @@ export const translateRoleName = (
   }
 
   return humanizeRoleSlug(normalized);
+};
+
+/** The staff directory projects a custom role onto its catalogue base key. */
+export const translateStaffDirectoryRoleName = (
+  t: TranslateFn,
+  roleName: string,
+  displayName?: string | null,
+  isCustom?: boolean | null,
+): string => {
+  const key = roleName.trim().toLowerCase() || 'staff';
+  if (isCustom === true || isCustom === null) return displayName || translateRoleName(t, 'staff');
+  const catalogue = roleWords.staffDirectoryRoleCatalogue as Record<string, readonly string[]>;
+  const names = Object.prototype.hasOwnProperty.call(catalogue, key) ? catalogue[key] : undefined;
+  // Existing callers omit provenance. A mapped directory entry passes null when it is unknown.
+  if (isCustom === undefined && displayName?.trim() && !names?.includes(displayName)) return displayName;
+  return names ? translateRoleName(t, key) : translateRoleName(t, 'staff');
+};
+
+/**
+ * A loyalty tier in the till's language (salon #82: the redemption window showed the server's «bronze»). Tiers
+ * are `loyalty.tier.<tier>`; an unknown tier keeps the server's word rather than a raw key.
+ */
+export const loyaltyTierLabel = (t: TranslateFn, tier: string): string => {
+  const normalized = (tier || '').trim().toLowerCase();
+  if (!normalized) return '';
+  const key = `loyalty.tier.${normalized}`;
+  const translated = t(key);
+  return typeof translated === 'string' && translated && translated !== key ? translated : tier;
 };

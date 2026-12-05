@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use tauri::Manager;
 use tracing::warn;
 
 use crate::database_lock::run_blocking_command;
@@ -90,14 +89,13 @@ fn parse_zreport_list_payload(arg0: Option<serde_json::Value>) -> serde_json::Va
 #[tauri::command]
 pub async fn zreport_generate(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let _support_critical = crate::support::critical_op::begin_critical(
         crate::support::critical_op::CriticalKind::ZClose,
     );
     run_blocking_command("zreport_generate", move || {
         let _support_critical = _support_critical;
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_zreport_generate_payload(arg0);
 
         let has_shift_id = payload.get("shiftId").and_then(|v| v.as_str()).is_some()
@@ -148,12 +146,9 @@ pub async fn zreport_generate(
 }
 
 #[tauri::command]
-pub async fn zreport_get(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn zreport_get(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("zreport_get", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = serde_json::json!({
             "zReportId": parse_zreport_id_payload(arg0)?
         });
@@ -163,12 +158,9 @@ pub async fn zreport_get(
 }
 
 #[tauri::command]
-pub async fn zreport_list(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn zreport_list(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("zreport_list", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_zreport_list_payload(arg0);
         zreport::list_z_reports(&db, &payload)
     })
@@ -176,16 +168,13 @@ pub async fn zreport_list(
 }
 
 #[tauri::command]
-pub async fn zreport_print(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn zreport_print(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("zreport_print", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = serde_json::json!({
             "zReportId": parse_zreport_id_payload(arg0)?
         });
-        zreport::print_z_report(&db, &payload, &app)
+        zreport::print_z_report(&db, &payload, crate::main_thread::shared())
     })
     .await
 }
@@ -193,10 +182,9 @@ pub async fn zreport_print(
 #[tauri::command]
 pub async fn repair_reporting_projection_apply(
     projection: zreport::RepairReportingProjection,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("repair_reporting_projection_apply", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         zreport::apply_repair_reporting_projection(&db, &projection)
     })
     .await
@@ -205,10 +193,9 @@ pub async fn repair_reporting_projection_apply(
 #[tauri::command]
 pub async fn repair_reporting_projection_invalidate(
     staff_shift_id: Option<String>,
-    app: tauri::AppHandle,
 ) -> Result<bool, String> {
     run_blocking_command("repair_reporting_projection_invalidate", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         zreport::invalidate_repair_reporting_projection(&db, staff_shift_id.as_deref())
     })
     .await

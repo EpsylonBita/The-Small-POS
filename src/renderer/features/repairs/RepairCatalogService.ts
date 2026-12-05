@@ -5,6 +5,11 @@ import {
   type ProductVariant,
 } from '../../services/ProductCatalogService'
 import { servicesService, type Service } from '../../services/ServicesService'
+import {
+  resolveOrderVatLinePolicy,
+  type GreeceOrderVatSettings,
+} from '../../../../../shared/services/GreeceOrderVat'
+import { resolveVatCategoryRate } from '../../../../../shared/services/GreeceVatService'
 
 export type RepairCatalogKind = 'part' | 'labour'
 
@@ -27,12 +32,15 @@ export interface RepairCatalogSearchInput {
   branchId: string
   kind: RepairCatalogKind
   query: string
+  /** The branch VAT profile this till holds (`readBranchVatSettings`). */
+  vatSettings?: GreeceOrderVatSettings | null
 }
 
 export interface RepairCatalogBarcodeInput {
   organizationId: string
   branchId: string
   barcode: string
+  vatSettings?: GreeceOrderVatSettings | null
 }
 
 interface ProductCatalogDependency {
@@ -46,18 +54,6 @@ interface ServiceCatalogDependency {
   setContext(branchId: string, organizationId: string): void
   fetchServices(filters: { searchTerm: string; activeFilter: true }): Promise<Service[]>
 }
-
-const VAT_RATE_BY_CATEGORY: Readonly<Record<string, number>> = Object.freeze({
-  gr_standard_24: 24,
-  gr_reduced_13: 13,
-  gr_super_reduced_6: 6,
-  gr_island_reduced_17: 17,
-  gr_island_super_reduced_9: 9,
-  gr_island_ultra_reduced_4: 4,
-  gr_exempt: 0,
-  gr_out_of_scope: 0,
-  gr_article_39_small_business: 0,
-})
 
 function canonicalUuid(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -94,11 +90,26 @@ function variantInScope(variant: ProductVariant, productId: string, productPrice
     && safeMoney(adjustedPrice) !== null
 }
 
-function projectProduct(product: Product, variant: ProductVariant | null = null): RepairCatalogItem {
+// Repair simulation #153 (03/12/2026): a line's rate follows the same branch policy as an order line
+// (its own category, else the class or branch default; 0 % when the branch is not VAT-registered).
+// Labour from the service catalogue had no rate at all, so «Add line» stayed disabled without a word.
+export function repairCatalogVatRate(
+  code: string | null | undefined,
+  vatClass: string | null | undefined,
+  vatSettings: GreeceOrderVatSettings | null | undefined,
+): number {
+  const policy = resolveOrderVatLinePolicy(vatSettings ?? null)
+  const category = policy.itemCategory(code ?? null, vatClass ?? null)
+  return resolveVatCategoryRate(category, policy.country, policy.vatRegionProfile).rate
+}
+
+function projectProduct(
+  product: Product,
+  variant: ProductVariant | null = null,
+  vatSettings: GreeceOrderVatSettings | null = null,
+): RepairCatalogItem {
   const price = product.price + (variant?.priceAdjustment ?? 0)
-  const explicitVatRate = product.vatCategoryCode
-    ? VAT_RATE_BY_CATEGORY[product.vatCategoryCode] ?? null
-    : null
+  const explicitVatRate = repairCatalogVatRate(product.vatCategoryCode, product.vatClass, vatSettings)
   return {
     key: variant ? `${product.id}:${variant.id}` : product.id,
     kind: 'part',
@@ -114,7 +125,12 @@ function projectProduct(product: Product, variant: ProductVariant | null = null)
   }
 }
 
-function projectService(service: Service, organizationId: string, branchId: string): RepairCatalogItem | null {
+function projectService(
+  service: Service,
+  organizationId: string,
+  branchId: string,
+  vatSettings: GreeceOrderVatSettings | null = null,
+): RepairCatalogItem | null {
   if (canonicalUuid(service.id) === null
     || service.organizationId !== organizationId
     || service.branchId !== branchId
@@ -135,7 +151,7 @@ function projectService(service: Service, organizationId: string, branchId: stri
     description: service.description?.trim() || null,
     unitCostSnapshot: null,
     unitPriceSnapshot: service.price,
-    vatRateSnapshot: null,
+    vatRateSnapshot: repairCatalogVatRate(service.vatCategoryCode, service.vatClass, vatSettings),
   }
 }
 
@@ -158,15 +174,15 @@ export class RepairCatalogService {
         if (!productInScope(product, organizationId, branchId)) return []
         const variants = (product.variants ?? [])
           .filter((variant) => variantInScope(variant, product.id, product.price))
-          .map((variant) => projectProduct(product, variant))
-        return [projectProduct(product), ...variants]
+          .map((variant) => projectProduct(product, variant, input.vatSettings ?? null))
+        return [projectProduct(product, null, input.vatSettings ?? null), ...variants]
       })
     }
 
     this.services.setContext(branchId, organizationId)
     const services = await this.services.fetchServices({ searchTerm: query, activeFilter: true })
     return services.flatMap((service) => {
-      const projected = projectService(service, organizationId, branchId)
+      const projected = projectService(service, organizationId, branchId, input.vatSettings ?? null)
       return projected ? [projected] : []
     })
   }
@@ -180,14 +196,14 @@ export class RepairCatalogService {
     this.products.setContext(branchId, organizationId)
     const scan = await this.products.fetchBarcodeScanResult(barcode)
     if (!scan || !productInScope(scan.product, organizationId, branchId)) return null
-    if (!scan.variantId) return projectProduct(scan.product)
+    if (!scan.variantId) return projectProduct(scan.product, null, input.vatSettings ?? null)
 
     const variantId = canonicalUuid(scan.variantId)
     if (!variantId) return null
     const variants = await this.products.fetchProductVariants(scan.product.id)
     const variant = variants.find((candidate) => candidate.id === variantId
       && variantInScope(candidate, scan.product.id, scan.product.price))
-    return variant ? projectProduct(scan.product, variant) : null
+    return variant ? projectProduct(scan.product, variant, input.vatSettings ?? null) : null
   }
 }
 

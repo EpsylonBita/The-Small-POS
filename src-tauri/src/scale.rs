@@ -210,12 +210,7 @@ pub fn parse_weight_line(line: &str, protocol: &ScaleProtocol) -> Option<WeightR
 /// Connect to a scale and start the background reader.
 ///
 /// The reader emits `scale_weight_changed` Tauri events when the weight changes.
-pub fn connect(
-    port: &str,
-    baud_rate: u32,
-    protocol: &str,
-    app: tauri::AppHandle,
-) -> Result<Value, String> {
+pub fn connect(port: &str, baud_rate: u32, protocol: &str) -> Result<Value, String> {
     if SCALE_RUNNING.load(Ordering::SeqCst) {
         return Err("Scale already connected — disconnect first".to_string());
     }
@@ -304,8 +299,7 @@ pub fn connect(
 
                                     if changed {
                                         // Emit Tauri event
-                                        use tauri::Emitter;
-                                        let _ = app.emit(
+                                        let _ = crate::main_thread::emit(
                                             "scale_weight_changed",
                                             serde_json::json!({
                                                 "weight": reading.weight,

@@ -108,9 +108,11 @@ test('Round 310: OrderCancellationModal uses unframed footer actions -- red conf
 });
 
 test('both order-edit modals preserve LiquidGlassModal title props + business callbacks (visual-only round)', () => {
+  // Issue 31 (28/11): the title names the order as its card does («#00001»), so a label that already carries
+  // its «#» is not prefixed again.
   assert.match(
     editPayment,
-    /title=\{orderNumber \? `\$\{t\('modals\.editPaymentMethod\.title'\)\} - #\$\{orderNumber\}` : t\('modals\.editPaymentMethod\.title'\)\}/,
+    /title=\{orderNumber \? `\$\{t\('modals\.editPaymentMethod\.title'\)\} - \$\{orderNumber\.includes\('#'\) \? orderNumber : `#\$\{orderNumber\}`\}` : t\('modals\.editPaymentMethod\.title'\)\}/,
   );
   assert.match(cancellation, /title=\{t\('modals\.orderCancellation\.title'\)\}/);
 

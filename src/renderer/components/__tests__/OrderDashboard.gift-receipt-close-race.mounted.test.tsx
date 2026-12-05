@@ -243,7 +243,7 @@ const h = vi.hoisted(() => {
     translate,
     hold,
     pickupCards,
-    modules: { hasDeliveryModule: false, hasTablesModule: false },
+    modules: { hasDeliveryModule: false, hasTablesModule: false, hasProductCatalog: false },
     identity: { current: { branchId: 'branch-1', organizationId: 'org-1', terminalId: 'term-1' } },
     toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
     getSetting: (_category: string, _key: string, fallback: unknown) => fallback,
@@ -319,7 +319,7 @@ vi.mock('../../hooks/useAcquiredModules', async (importOriginal) => {
     hasRoomsModule: false,
     hasAppointmentsModule: false,
     hasServiceCatalogModule: false,
-    hasModule: (id: string) => id === actual.MODULE_IDS.GIFT_CARDS,
+    hasModule: (id: string) => id === actual.MODULE_IDS.GIFT_CARDS || (id === 'product_catalog' && h.modules.hasProductCatalog),
   };
   return { ...actual, useAcquiredModules: () => value };
 });
@@ -451,6 +451,43 @@ vi.mock('../ui/FloatingActionButton', () => ({
   FloatingActionButton: ({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) => (
     <button type="button" data-testid="new-order" onClick={onClick} disabled={disabled}>new order</button>
   ),
+}));
+// Retail simulation #113: the product window a product business sells from (stub: one cash sale of a variant).
+const productWindow = vi.hoisted(() => ({
+  props: null as any,
+  extraLines: [] as Array<Record<string, unknown>>,
+  sale: () => ({
+    items: [...productWindow.extraLines, {
+      id: '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+      menu_item_id: '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+      product_id: '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+      retail_product_id: '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+      retail_variant_id: '0b1c2d3e-4f5a-4b6c-8d7e-8f9a0b1c2d3e',
+      product_name: 'Φόρεμα λινό - Λευκό M',
+      name: 'Φόρεμα λινό - Λευκό M',
+      quantity: 1,
+      price: 59.9,
+      vat_class: 'standard',
+      vat_category_code: 'gr_standard_24',
+      price_includes_vat: true,
+      customizations: null,
+    }],
+    total: 59.9,
+    orderType: 'pickup',
+    paymentData: { method: 'cash', cashReceived: 60, change: 0.1 },
+    discountPercentage: 0,
+    discountAmount: 0,
+    deliveryFee: 0,
+  }),
+}));
+vi.mock('../modals/ProductCatalogModal', () => ({
+  ProductCatalogModal: (props: any) => {
+    if (props.isOpen) productWindow.props = props;
+    return props.isOpen
+      ? <><button type="button" data-testid="product-sale-complete" onClick={() => { void props.onOrderComplete(productWindow.sale()); }}>sell</button>
+        <button type="button" data-testid="product-close" onClick={props.onClose}>close products</button></>
+      : null;
+  },
 }));
 vi.mock('../modals/MenuModal', () => ({
   MenuModal: (props: any) => { if (props.isOpen) h.state.menuProps = props; const { isOpen, onOrderComplete, onEditComplete, onClose, onDraftRestore, editMode } = props;
@@ -707,6 +744,29 @@ describe('OrderDashboard gift receipt kept across an early Close (mounted host)'
   // Tomikro #19 (02/11/2026): a stored correction reopened on every new order.
   // An edit draft now returns only through its own order's edit; the till, not
   // the screen, names who collects its money (edit-money-drawer-owner.test.ts).
+  /**
+   * Salon simulation #75 (29/11/2026): «Διαχωρισμός» in a service sale saved its order, the order store
+   * refreshed, and the whole dashboard was swapped for the first-load skeleton: the services tab, its sale
+   * and the split window unmounted and the reception was left with an unpaid order and no window. The
+   * skeleton guard armed only on a loading → idle transition it saw itself; orders loaded before this
+   * dashboard mounted never armed it.
+   */
+  it('never swaps the screen for the first-load skeleton once orders were loaded, even before it mounted', async () => {
+    const store = h.store as typeof h.store & { hasLoadedOrders?: boolean };
+    store.hasLoadedOrders = true;
+    try {
+      const { rerender } = render(<OrderDashboard />);
+      expect(screen.queryByTestId('dashboard-skeleton')).toBeNull();
+      store.isLoading = true;
+      // A new prop forces the render a store change would cause (the store here is a plain stub).
+      rerender(<OrderDashboard className="refreshing" />);
+      expect(screen.queryByTestId('dashboard-skeleton')).toBeNull();
+    } finally {
+      store.isLoading = false;
+      delete store.hasLoadedOrders;
+    }
+  });
+
   it('never reopens a stored delivery edit by itself', async () => {
     targetOrder('cashier-delivery-edit');
     h.state.checkoutDraft = { draftId: 'delivery-edit', checkoutRequestId: 'delivery-edit-event', phase: 'editing', cartItems: [{}],
@@ -1278,5 +1338,128 @@ describe('OrderDashboard completion history without delivery (mounted host)', ()
     rerender(<OrderDashboard className="tables-revoked" />);
     await expectHistory();
     expect(screen.queryByRole('tab', { name: /Tables/ })).toBeNull();
+  });
+});
+
+// Retail simulation #113 (02/12/2026): in a boutique the dashboard's (+) → pickup opened the food menu, which
+// knows no retail products («Δεν βρέθηκαν προϊόντα»). A product business sells from the product window, with the
+// dashboard's own customer and completion; every other business keeps its menu.
+describe('OrderDashboard (+) pickup by business category (mounted host)', () => {
+  let moduleValue: { businessType: string | null };
+  let views: string[];
+  const recordView = (event: Event) => { views.push((event as CustomEvent<{ view?: string }>).detail?.view ?? ''); };
+
+  beforeEach(async () => {
+    const { useModules } = await import('../../contexts/module-context');
+    moduleValue = useModules() as unknown as { businessType: string | null };
+    Object.assign(h.modules, { hasDeliveryModule: false, hasTablesModule: false, hasProductCatalog: true });
+    h.pickupCards.splice(0, h.pickupCards.length, { id: 'pickup', enabled: true });
+    Object.assign(h.state, { menuProps: null, checkoutDraft: null, orders: [], orderId: 'retail-order-1', showFreshCardCheckout: false });
+    h.identity.current = { branchId: 'branch-1', organizationId: 'org-1', terminalId: 'term-1' };
+    h.store.createOrder.mockClear();
+    h.store.updateOrderStatusDetailed.mockClear();
+    Object.assign(h.state, { menuSubmission: null });
+    productWindow.props = null;
+    productWindow.extraLines = [];
+    views = [];
+    window.addEventListener('pos:navigate-view', recordView);
+  });
+
+  afterEach(() => {
+    window.removeEventListener('pos:navigate-view', recordView);
+    moduleValue.businessType = 'restaurant';
+    h.modules.hasProductCatalog = false;
+    h.pickupCards.splice(0, h.pickupCards.length, { id: 'pickup', enabled: true });
+    cleanup();
+  });
+
+  it('a boutique without the product catalogue module keeps the menu (retail simulation #120)', async () => {
+    moduleValue.businessType = 'boutique';
+    h.modules.hasProductCatalog = false;
+    render(<OrderDashboard />);
+    fireEvent.click(screen.getByTestId('new-order'));
+    expect(await screen.findByTestId('menu-complete')).toBeInTheDocument();
+    expect(productWindow.props).toBeNull();
+  });
+
+  it('a café with the catalogue sells products from its card once, then pickup is the menu again (retail simulation #120)', async () => {
+    moduleValue.businessType = 'cafe';
+    h.pickupCards.splice(0, h.pickupCards.length, { id: 'retail', enabled: true });
+    const view = render(<OrderDashboard />);
+    fireEvent.click(screen.getByTestId('new-order'));
+    expect(await screen.findByTestId('product-sale-complete')).toBeInTheDocument();
+    expect(productWindow.props.orderType).toBe('pickup');
+    expect(screen.queryByTestId('menu-complete')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('product-close'));
+    await waitFor(() => expect(screen.queryByTestId('product-sale-complete')).toBeNull());
+    h.pickupCards.splice(0, h.pickupCards.length, { id: 'pickup', enabled: true });
+    view.rerender(<OrderDashboard className="pickup-again" />);
+    fireEvent.click(screen.getByTestId('new-order'));
+    expect(await screen.findByTestId('menu-complete')).toBeInTheDocument();
+    expect(screen.queryByTestId('product-sale-complete')).toBeNull();
+  });
+
+  it.each(['boutique', 'retail', 'grocery', 'convenience', 'convenience_store'])(
+    'a %s sells from the product window and saves the sale with its payment',
+    async businessType => {
+      moduleValue.businessType = businessType;
+      render(<OrderDashboard />);
+      fireEvent.click(screen.getByTestId('new-order'));
+
+      fireEvent.click(await screen.findByTestId('product-sale-complete'));
+      expect(productWindow.props.orderType).toBe('pickup');
+      expect(screen.queryByTestId('menu-complete')).toBeNull();
+      expect(h.state.menuProps).toBeNull();
+      expect(views).toEqual([]);
+
+      await waitFor(() => expect(h.store.createOrder).toHaveBeenCalledOnce());
+      expect(h.store.createOrder).toHaveBeenCalledWith(expect.objectContaining({
+        order_type: 'pickup',
+        total_amount: 59.9,
+        items: [expect.objectContaining({
+          retail_variant_id: '0b1c2d3e-4f5a-4b6c-8d7e-8f9a0b1c2d3e',
+          vat_category_code: 'gr_standard_24',
+          quantity: 1,
+        })],
+        initialPayment: expect.objectContaining({ method: 'cash', amount: 59.9 }),
+      }));
+      // Retail simulation #114: paid in full at the counter, the sale ends there like «Παραδόθηκε».
+      await waitFor(() => expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledWith('retail-order-1', 'completed'));
+    },
+  );
+
+  it('a product sale mixed with a kitchen line stays active (retail simulation #114)', async () => {
+    moduleValue.businessType = 'boutique';
+    productWindow.extraLines = [{ id: 'menu-line', menu_item_id: '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', name: 'Coffee', quantity: 1, price: 2 }];
+    render(<OrderDashboard />);
+    fireEvent.click(screen.getByTestId('new-order'));
+    fireEvent.click(await screen.findByTestId('product-sale-complete'));
+    await waitFor(() => expect(h.store.createOrder).toHaveBeenCalledOnce());
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(h.store.updateOrderStatusDetailed).not.toHaveBeenCalled();
+  });
+
+  it('a paid restaurant pickup from the menu stays active for its kitchen (retail simulation #114)', async () => {
+    moduleValue.businessType = 'restaurant';
+    h.state.menuSubmission = { paymentData: { method: 'cash', cashReceived: 20, change: 7.5 } };
+    render(<OrderDashboard />);
+    fireEvent.click(screen.getByTestId('new-order'));
+    fireEvent.click(await screen.findByTestId('menu-complete'));
+    await waitFor(() => expect(h.store.createOrder).toHaveBeenCalledOnce());
+    expect(h.store.createOrder).toHaveBeenCalledWith(expect.objectContaining({
+      initialPayment: expect.objectContaining({ method: 'cash' }),
+    }));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(h.store.updateOrderStatusDetailed).not.toHaveBeenCalled();
+  });
+
+  it.each(['restaurant', 'salon', 'hotel', null])('a %s keeps its menu on pickup', async businessType => {
+    moduleValue.businessType = businessType;
+    render(<OrderDashboard />);
+    fireEvent.click(screen.getByTestId('new-order'));
+    expect(await screen.findByTestId('menu-complete')).toBeInTheDocument();
+    expect(h.state.menuProps.orderType).toBe('pickup');
+    expect(productWindow.props).toBeNull();
   });
 });

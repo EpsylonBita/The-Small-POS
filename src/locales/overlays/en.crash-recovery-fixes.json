@@ -1,0 +1,10 @@
+{
+  "tillHealth": {
+    "families": {
+      "recoveryBackupsPaused": {
+        "title": "Backups are paused",
+        "detail": "This till has repair records that its automatic backups can’t safely protect. Ask your manager to contact support about backing up this till."
+      }
+    }
+  }
+}

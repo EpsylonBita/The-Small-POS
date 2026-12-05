@@ -3,7 +3,7 @@ import i18next from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import en from '../../../../locales/en.json'
+import { localeBundles } from '../../../../locales/bundles'
 import type { RepairCapabilitiesSnapshot } from '../contracts'
 import type { RepairFiscalReadiness } from '../../../services/RepairMoneyApiService'
 
@@ -16,7 +16,7 @@ vi.mock('../secure-id', () => ({
   createSecureRepairId: mocks.createSecureRepairId,
 }))
 
-import { RepairMoneyPanel } from '../RepairMoneyPanel'
+import { RepairMoneyPanel, repairMoneyFailureKey, repairTenderKey } from '../RepairMoneyPanel'
 
 const REPAIR_ID = '11111111-1111-4111-8111-111111111111'
 const SESSION_ID = '22222222-2222-4222-8222-222222222222'
@@ -108,16 +108,23 @@ function createMoneyService() {
   }
 }
 
+const acceptedQuote = {
+  totalMinor: 10000,
+  taxMinor: 1935,
+  acceptedQuotes: [{ totalMinor: 10000, taxMinor: 1935, approvedAtVersion: 3 }],
+  settlementEventVersions: [4],
+}
+
 function renderPanel(overrides: Partial<React.ComponentProps<typeof RepairMoneyPanel>> = {}) {
   const instance = i18next.createInstance()
-  void instance.init({ lng: 'en', resources: { en: { translation: en } } })
+  void instance.init({ lng: 'en', resources: { en: { translation: localeBundles.en } } })
   const moneyService = createMoneyService()
   const props: React.ComponentProps<typeof RepairMoneyPanel> = {
     repairId: REPAIR_ID,
     repairVersion: 7,
     repairStatus: 'ready',
     currency: 'EUR',
-    hasAcceptedEstimate: true,
+    acceptedQuote,
     capabilities,
     allowedTransitions: ['delivered'],
     repairDepositSupported: true,
@@ -171,7 +178,7 @@ describe('RepairMoneyPanel', () => {
     moneyService.getSettlement.mockResolvedValueOnce({ ...projection, currency: 'USD' })
     renderPanel({ moneyService })
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('REPAIR_FINANCIAL_CURRENCY_MISMATCH')
+    expect(await screen.findByRole('alert')).toHaveTextContent('The repair payments could not be loaded.')
     expect(screen.queryByText('€60.00')).not.toBeInTheDocument()
   })
 
@@ -219,7 +226,9 @@ describe('RepairMoneyPanel', () => {
       target: { value: '60.00' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Network timeout')
+    // #168: staff read a sentence, never the transport's or the server's own words.
+    expect(await screen.findByRole('alert')).toHaveTextContent('The payment action did not finish.')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Network timeout')
 
     fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
     await waitFor(() => expect(moneyService.recordPayment).toHaveBeenCalledTimes(2))
@@ -269,6 +278,8 @@ describe('RepairMoneyPanel', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), {
       target: { value: '60.00' },
     })
+    // #169: the provider reference belongs to card and wallet payments only.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Payment method' }), { target: { value: 'card' } })
     fireEvent.change(screen.getByRole('textbox', { name: 'Provider reference' }), {
       target: { value: 'not a canonical reference' },
     })
@@ -278,6 +289,111 @@ describe('RepairMoneyPanel', () => {
       target: { value: 'terminal:txn-100' },
     })
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeEnabled()
+  })
+
+  // Repair simulation #168 (03/12/2026): «Create settlement» printed «REPAIR_ACCESS_DENIED» on a till nobody could
+  // set up for repair payments.
+  it('tells staff the till is not set up for repair payments and where the manager sets it', async () => {
+    const moneyService = createMoneyService()
+    moneyService.createOrRefreshSettlement.mockResolvedValueOnce({ success: false, error: 'REPAIR_TERMINAL_NOT_PROVISIONED' })
+    renderPanel({ moneyService })
+    await screen.findByText('€60.00')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create settlement' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('This till is not set up for repair payments.')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('REPAIR_')
+  })
+
+  it('blocks zero-balance handover and sends the cashier to the v2 decision', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({ ...projection, paid_minor: 10000, balance_minor: 0 })
+    const onOpenEstimate = vi.fn()
+    renderPanel({ moneyService, pendingEstimateVersion: 2, onOpenEstimate })
+    await screen.findByText('€0.00')
+    expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Create settlement' })).toBeDisabled()
+    expect(screen.getByText('Waiting for the customer’s decision on estimate v2.')).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open estimate decision' }))
+    expect(onOpenEstimate).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a balance is still owed when delivery is refused for it', async () => {
+    expect(repairMoneyFailureKey('REPAIR_DELIVERY_BALANCE_DUE')).toBe('repairs.money.balanceDue')
+    expect(repairMoneyFailureKey('REPAIR_ACCESS_DENIED')).toBe('repairs.money.actionFailed')
+  })
+
+  // Repair simulation #173 (03/12/2026): the server never lists «delivered» among status transitions, and Windows
+  // required it, so a paid, ready repair could never be handed over from the Windows till.
+  it('hands over a ready, fully paid repair although delivery is not a status transition', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({ ...projection, paid_minor: 10000, balance_minor: 0 })
+    renderPanel({ moneyService, allowedTransitions: [] })
+    await screen.findByText('€0.00')
+
+    const deliver = screen.getByRole('button', { name: 'Deliver repair' })
+    await waitFor(() => expect(deliver).toBeEnabled())
+    fireEvent.click(deliver)
+    await waitFor(() => expect(moneyService.deliver).toHaveBeenCalledTimes(1))
+  })
+
+  // Repair simulation #172 (03/12/2026): before its settlement existed, an approved repair showed a zero balance and
+  // could be handed over unpaid.
+  it('waits for the settlement before delivering an approved repair', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({ ...projection, total_minor: 0, paid_minor: 0, balance_minor: 0, orders: [], payments: [] })
+    renderPanel({ moneyService, allowedTransitions: [], capabilities: { ...capabilities, overrideDeliveryBalance: false } })
+    await waitFor(() => expect(moneyService.getSettlement).toHaveBeenCalled())
+    await screen.findAllByText('€0.00')
+
+    expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
+  })
+
+  it('keeps handover closed when the earlier paid quote has the same gross and different VAT', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({
+      ...projection, paid_minor: 10000, balance_minor: 0,
+      orders: [{ ...projection.orders[0], fiscal_state: 'recognized_non_fiscal' }],
+    })
+    renderPanel({
+      moneyService,
+      acceptedQuote: {
+        ...acceptedQuote, taxMinor: 0,
+        acceptedQuotes: [...acceptedQuote.acceptedQuotes, { totalMinor: 10000, taxMinor: 0, approvedAtVersion: 5 }],
+        settlementEventVersions: [4, 6],
+      },
+    })
+    await screen.findByText(/create or update the payment record/i)
+    expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
+  })
+
+  it('lets a manager enter an override reason for the accepted balance before a settlement exists', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({ ...projection, total_minor: 0, paid_minor: 0, balance_minor: 0, orders: [], payments: [] })
+    renderPanel({ moneyService })
+
+    const reason = await screen.findByRole('textbox', { name: 'Delivery override reason' })
+    const delivery = screen.getByRole('button', { name: 'Deliver repair' })
+    expect(delivery).toBeDisabled()
+    fireEvent.change(reason, { target: { value: 'Account customer' } })
+    fireEvent.click(delivery)
+    await waitFor(() => expect(moneyService.deliver).toHaveBeenCalledWith(expect.objectContaining({
+      payload: { reason: 'Account customer' },
+    })))
+  })
+
+  // Repair simulation #169 (03/12/2026): «Cash», «Card», «Digital wallet», «Other» in English on a Greek till.
+  it('names tenders in the till language and asks for a provider reference only for card and wallet', async () => {
+    renderPanel()
+    await screen.findByText('€60.00')
+
+    const method = screen.getByRole('combobox', { name: 'Payment method' })
+    expect([...method.querySelectorAll('option')].map((option) => option.value))
+      .toEqual(['cash', 'card', 'digital_wallet', 'other'])
+    expect(repairTenderKey('digital_wallet')).toBe('payment.methods.mobile')
+    expect(screen.queryByRole('textbox', { name: 'Provider reference' })).not.toBeInTheDocument()
+    fireEvent.change(method, { target: { value: 'card' } })
+    expect(screen.getByRole('textbox', { name: 'Provider reference' })).toBeInTheDocument()
   })
 
   it('blocks partial deposit, money, fiscal and delivery actions when their online gates are not satisfied', async () => {

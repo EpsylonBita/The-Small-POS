@@ -47,6 +47,8 @@ export function resolveIngredientTierPrice(
     case 'dine-in':
       return dineIn ?? pickup ?? base ?? 0;
     case 'pickup':
+    // «Υπηρεσίες» is priced as the pickup it behaves as.
+    case 'service':
       return pickup ?? base ?? 0;
     default:
       return base ?? 0;

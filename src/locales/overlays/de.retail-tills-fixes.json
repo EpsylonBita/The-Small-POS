@@ -1,0 +1,17 @@
+{
+  "modals": {
+    "staffShift": {
+      "giftClose": {
+        "authRequired": "Geben Sie zum Schließen die PIN der Person ein, die die Schicht eröffnet hat.",
+        "previewRenewFailed": "Die PIN konnte nicht geprüft werden. Versuchen Sie es erneut.",
+        "refusedWithoutCode": "Der Gutscheinabschluss konnte nicht bestätigt werden."
+      }
+    }
+  },
+  "giftCards": {
+    "funding": {
+      "hostedRenewalRequired": "Erneuern Sie die Kassenberechtigung mit der PIN.",
+      "accountingRequired": "Eine Baraufladung erfordert eine Anbindung an die Buchhaltung."
+    }
+  }
+}

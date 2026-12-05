@@ -138,3 +138,24 @@ describe('remote Health execution', () => {
     expect(mocks.on).toHaveBeenCalledWith('till_list_remedies', expect.any(Function)); await Promise.resolve(); stop(); expect(mocks.off).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('salon #95: a pre-empted Health snapshot is taken again', () => {
+  const confirm = { ...action, id: 'confirmAppointmentScheduleAndResend', recipeId: undefined, recipeVersion: undefined };
+  const run = () => executeHealthRecoveryAction({ request: buildRecoveryActionRequest(issue, confirm), action: confirm,
+    stale: () => false, authorize: ({ action: go }) => go(), t: key => key });
+
+  it('retries a snapshot a parity sync run pre-empted, then runs the action once', async () => {
+    mocks.snapshot.mockRejectedValueOnce(new Error('PREEMPTED_BY_CRITICAL_OPERATION')).mockResolvedValueOnce({ id: 'second-snapshot' });
+    await run();
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(mocks.execute).toHaveBeenCalledOnce();
+    expect(mocks.execute).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'confirmAppointmentScheduleAndResend', snapshotPointId: 'second-snapshot' }));
+  });
+
+  it('gives up after three pre-empted snapshots and runs nothing', async () => {
+    mocks.snapshot.mockRejectedValue(new Error('PREEMPTED_BY_CRITICAL_OPERATION'));
+    await expect(run()).rejects.toThrow('PREEMPTED_BY_CRITICAL_OPERATION');
+    expect(mocks.snapshot).toHaveBeenCalledTimes(3);
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+});

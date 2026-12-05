@@ -146,9 +146,11 @@ test('Appointment create modal seeds visible date/time state from formData.date 
   // time — so the enabling state is the visible slot, not a hidden default. Round 307 nests that selectedDay
   // gate inside the staff+service branch (`) : selectedDay ? (`), so the grid still needs a seeded day.
   assert.match(viewSource, /\{selectedDay && \(/);
+  // Salon #84: a time outside the schedule also keeps «Create» off while nobody is on shift to confirm it.
+  assert.match(viewSource, /disabled=\{isSubmitting[^}]*\|\| Boolean\(formData\.scheduleWarning && !canConfirmSchedule\)\}/);
   assert.match(
     viewSource,
-    /disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime\}/,
+    /disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime(?: \|\| [^}]+)?\}/,
   );
 
   // Round 285 follow-up (live QA): the create form starts with NO pre-selected time (startTime: ''),
@@ -504,7 +506,7 @@ test('Round 355: the appointment modal is an animated translucent glass dialog w
   assert.match(viewSource, /onClick=\{handleCreateAppointment\}[\s\S]*?bg-\(--pos-s-yellow\) text-black border border-\(--pos-s-yellow\)/);
   assert.match(
     viewSource,
-    /onClick=\{handleCreateAppointment\}\s*\n\s*disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime\}[\s\S]*?disabled:bg-\(--pos-s-surface-2\)[\s\S]*?disabled:cursor-not-allowed/,
+    /onClick=\{handleCreateAppointment\}\s*\n\s*disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime(?: \|\| [^}]+)?\}[\s\S]*?disabled:bg-\(--pos-s-surface-2\)[\s\S]*?disabled:cursor-not-allowed/,
   );
 
   // Behaviour preserved: the hub still opens Create via openCreateSignal; touch-first (no hover / native title).
@@ -623,7 +625,7 @@ test('Round 248: disabled Create is neutral/muted glass while enabled Create sta
   assert.doesNotMatch(createBtn, /disabled:bg-emerald/);
 
   // Disabled logic and touch behaviour preserved.
-  assert.match(viewSource, /disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime\}/);
+  assert.match(viewSource, /disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime(?: \|\| [^}]+)?\}/);
   assert.match(createBtn, /disabled:cursor-not-allowed disabled:active:scale-100/);
 
   // Cancel stays soft-destructive red (unchanged by this round).
@@ -841,7 +843,7 @@ test('Round 285/307: New Appointment slots stay gated on staff + service (in-con
   assert.match(viewSource, /availabilityResult/);
   assert.match(
     viewSource,
-    /disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime\}/,
+    /disabled=\{isSubmitting \|\| !formData\.staffId \|\| !formData\.serviceId \|\| !formData\.startTime(?: \|\| [^}]+)?\}/,
   );
 });
 

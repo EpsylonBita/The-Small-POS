@@ -186,7 +186,13 @@ const GiftCardFundingPanel: React.FC<GiftCardFundingPanelProps> = ({
   );
 
   const say = (tone: Tone, message: string, detail: string | null = null) => setNotice({ tone, message, detail });
-  const detailOf = (code: string | null | undefined) => (code ? t('giftCards.errors.details', { code }) : null);
+  const detailOf = (code: string | null | undefined) => {
+    if (code === 'HOSTED_REAUTH_REQUIRED' || code === 'HOSTED_SESSION_EXPIRED') {
+      return t('giftCards.funding.hostedRenewalRequired');
+    }
+    if (code === 'ACCOUNTING_INTEGRATION_REQUIRED') return t('giftCards.funding.accountingRequired');
+    return null;
+  };
 
   const exclusive = async (task: () => Promise<void>): Promise<void> => {
     // A ref, not state, so a second press in the same frame is already refused.
@@ -652,7 +658,7 @@ const GiftCardFundingPanel: React.FC<GiftCardFundingPanelProps> = ({
   const status = statusLine();
 
   const withReason = (label: string, code: string | null) =>
-    code ? `${label} ${t('giftCards.funding.mode.reason', { reason: code })}` : label;
+    [label, detailOf(code)].filter(Boolean).join(' ');
 
   const modeNote = (candidate: GiftFundingMode): string | null => {
     if (candidate === 'manager_grant') return t('giftCards.funding.mode.grantHint');

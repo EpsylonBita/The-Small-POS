@@ -59,7 +59,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tracing::{debug, error, info, trace, warn};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -2885,6 +2885,7 @@ pub(crate) fn get_all_orders_since_utc(
     let financial_status = payments::financial_payment_status_sql(&conn, "op")?;
     let platform_payment = payments::platform_settlement_row_sql("op");
     let placeholder_payment = payments::placeholder_payment_sql("op");
+    let return_metadata = crate::delivery_dispatch::ORDER_METADATA;
     let mut stmt = conn
         .prepare(
             &format!("SELECT id, order_number, display_order_number, customer_name, customer_phone, customer_email, customer_id,
@@ -2925,7 +2926,12 @@ pub(crate) fn get_all_orders_since_utc(
                               AND NULLIF(TRIM(orders.table_session_id),'') IS NOT NULL
                          THEN COALESCE(receipt_totals.receipts, '[]') ELSE '[]' END,
                     COALESCE(receipt_totals.received_cents, 0),
-                    COALESCE(refund_totals.refunded_cents, 0)
+                    COALESCE(refund_totals.refunded_cents, 0),
+                    CASE WHEN orders.status IN ('pending','confirmed','preparing','ready','out_for_delivery')
+                              AND NULLIF(TRIM(orders.driver_id),'') IS NULL
+                         THEN (SELECT setting_value FROM local_settings
+                               WHERE setting_category='{return_metadata}' AND setting_key=orders.id)
+                    END
              FROM orders
              LEFT JOIN (
                  SELECT op.order_id AS receipt_order_id,
@@ -3073,6 +3079,8 @@ pub(crate) fn get_all_orders_since_utc(
                 "receivedAmountCents": row.get::<_, i64>(66)?,
                 "refunded_amount_cents": row.get::<_, i64>(67)?,
                 "refundedAmountCents": row.get::<_, i64>(67)?,
+                "driver_return": row.get::<_, Option<String>>(68)?
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
                 "payment_receipts": serde_json::from_str::<Value>(&row.get::<_, String>(65)?)
                     .unwrap_or_else(|_| serde_json::json!([])),
             }))
@@ -4588,13 +4596,13 @@ pub async fn send_terminal_heartbeat_now(
 }
 
 pub fn start_terminal_heartbeat_loop(
-    app: AppHandle,
     db: Arc<DbState>,
     sync_state: Arc<SyncState>,
     interval_secs: u64,
     cancel: tokio_util::sync::CancellationToken,
 ) {
     tauri::async_runtime::spawn(async move {
+        let app = crate::main_thread::shared();
         info!("Terminal heartbeat loop started (interval: {interval_secs}s)");
         let mut should_wait = false;
         // ECR device admission (founder rule 08/10/2026) is re-read after a
@@ -4630,7 +4638,7 @@ pub fn start_terminal_heartbeat_loop(
             match send_terminal_heartbeat_with_auth_guard(
                 db.as_ref(),
                 sync_state.as_ref(),
-                &app,
+                app,
                 "terminal_heartbeat_loop",
             )
             .await
@@ -4642,7 +4650,7 @@ pub fn start_terminal_heartbeat_loop(
                     {
                         last_admission_refresh = Some(std::time::Instant::now());
                         if let Err(error) =
-                            crate::device_admission::refresh_and_publish(&app, db.as_ref()).await
+                            crate::device_admission::refresh_and_publish(db.as_ref()).await
                         {
                             warn!(error = %error, "ECR device admission refresh failed");
                         }
@@ -4673,7 +4681,6 @@ pub fn start_terminal_heartbeat_loop(
 /// Start the background sync loop. Spawns a tokio task that runs every
 /// `interval` seconds, processing pending sync_queue entries in batches.
 pub fn start_sync_loop(
-    app: AppHandle,
     db: Arc<DbState>,
     sync_state: Arc<SyncState>,
     interval_secs: u64,
@@ -4685,6 +4692,7 @@ pub fn start_sync_loop(
     is_running.store(true, Ordering::SeqCst);
 
     tauri::async_runtime::spawn(async move {
+        let app = crate::main_thread::shared();
         info!("Sync loop started (interval: {interval_secs}s)");
         let mut previous_network_online: Option<bool> = None;
         // Hysteresis: a single failed probe shouldn't flip the UI badge to
@@ -4696,6 +4704,8 @@ pub fn start_sync_loop(
         // crosses the warning threshold, then keep emitting the renderer
         // event every tick while it stays there.
         let mut parity_capacity_warning_active = false;
+        let mut dispatch_tick = crate::delivery_dispatch::DispatchTick::default();
+        let mut dispatch_task: Option<tokio::task::JoinHandle<_>> = None;
 
         loop {
             if cancel.is_cancelled() || !is_running.load(Ordering::SeqCst) {
@@ -4742,29 +4752,29 @@ pub fn start_sync_loop(
             } else {
                 serde_json::json!({ "isOnline": network_is_online })
             };
-            let _ = app.emit("network_status", &network_status_for_ui);
+            let _ = crate::main_thread::emit("network_status", network_status_for_ui);
             crate::order_notice_recovery::set_server_reachable(network_is_online);
 
             // Parity-queue capacity early warning. Runs on every tick --
             // including offline and auth-paused ticks, which is exactly when
             // the backlog grows -- so staff see "sync backlog growing" long
             // before the enqueue cap fail-closes domain writes at checkout.
-            emit_parity_queue_capacity_warning(&db, &app, &mut parity_capacity_warning_active);
+            emit_parity_queue_capacity_warning(&db, app, &mut parity_capacity_warning_active);
 
             // If terminal is not configured yet, still emit sync status so
             // UI state remains consistent.
             if !storage::is_configured() {
                 previous_network_online = None;
                 let status = get_sync_status_for_event(&db, sync_state.as_ref(), network_is_online);
-                let _ = app.emit("sync_status", &status);
-                let _ = app.emit("sync-status-changed", &status);
+                let _ = crate::main_thread::emit("sync_status", status.clone());
+                let _ = crate::main_thread::emit("sync-status-changed", status);
                 continue;
             }
 
             if sync_state.is_remote_auth_paused() {
                 let status = get_sync_status_for_event(&db, sync_state.as_ref(), network_is_online);
-                let _ = app.emit("sync_status", &status);
-                let _ = app.emit("sync-status-changed", &status);
+                let _ = crate::main_thread::emit("sync_status", status.clone());
+                let _ = crate::main_thread::emit("sync-status-changed", status);
                 continue;
             }
 
@@ -4792,8 +4802,8 @@ pub fn start_sync_loop(
 
                 if !actionable_remote_work {
                     let status = get_sync_status_for_event(&db, sync_state.as_ref(), false);
-                    let _ = app.emit("sync_status", &status);
-                    let _ = app.emit("sync-status-changed", &status);
+                    let _ = crate::main_thread::emit("sync_status", status.clone());
+                    let _ = crate::main_thread::emit("sync-status-changed", status);
                     continue;
                 }
             } else {
@@ -4814,12 +4824,12 @@ pub fn start_sync_loop(
             }
 
             let guarded_legacy_outcome =
-                run_sync_cycle_with_auth_guard(&db, sync_state.as_ref(), &app, "sync_loop").await;
+                run_sync_cycle_with_auth_guard(&db, sync_state.as_ref(), app, "sync_loop").await;
             match complete_native_background_sync_tick(guarded_legacy_outcome, |auth_attempt| {
                 force_parity_sync_once(
                     &db,
                     sync_state.as_ref(),
-                    &app,
+                    app,
                     Some(&cancel),
                     "sync_loop",
                     auth_attempt,
@@ -4873,12 +4883,35 @@ pub fn start_sync_loop(
                 }
             }
 
+            // Dispatch HTTP and its debounce do not hold up the native queue.
+            if raw_probe_online && !sync_state.is_remote_auth_paused() {
+                if dispatch_task
+                    .as_ref()
+                    .is_some_and(|task| task.is_finished())
+                {
+                    if let Some(task) = dispatch_task.take() {
+                        dispatch_tick = task.await.unwrap_or_default();
+                    }
+                }
+                if dispatch_task.is_none() {
+                    let mut tick = std::mem::take(&mut dispatch_tick);
+                    let (app, db, cancel) = (app.clone(), db.clone(), cancel.clone());
+                    dispatch_task = Some(tokio::spawn(async move {
+                        tokio::select! {
+                            _ = tick.run(&app, &db) => {}
+                            _ = cancel.cancelled() => {}
+                        }
+                        tick
+                    }));
+                }
+            }
+
             // Emit sync status events to frontend.
             // `sync_status` is the canonical Tauri event consumed by the
             // event bridge; keep `sync-status-changed` for backward compatibility.
             let status = get_sync_status_for_event(&db, sync_state.as_ref(), network_is_online);
-            let _ = app.emit("sync_status", &status);
-            let _ = app.emit("sync-status-changed", &status);
+            let _ = crate::main_thread::emit("sync_status", status.clone());
+            let _ = crate::main_thread::emit("sync-status-changed", status);
         }
     });
 }
@@ -6564,7 +6597,7 @@ pub(crate) async fn process_renderer_parity_queue_guarded(
 /// tick while pressure persists (state broadcast, like `sync_status`), but
 /// the warn! log fires only on the rising edge so a long offline stretch
 /// does not flood the log.
-fn emit_parity_queue_capacity_warning(db: &DbState, app: &AppHandle, warning_active: &mut bool) {
+fn emit_parity_queue_capacity_warning(db: &DbState, _app: &AppHandle, warning_active: &mut bool) {
     let warning = {
         let conn = match db.conn.lock() {
             Ok(conn) => conn,
@@ -6591,7 +6624,7 @@ fn emit_parity_queue_capacity_warning(db: &DbState, app: &AppHandle, warning_act
                 );
             }
             *warning_active = true;
-            let _ = app.emit("sync:queue-capacity-warning", &warning);
+            let _ = crate::main_thread::emit("sync:queue-capacity-warning", warning);
         }
         None => {
             if *warning_active {
@@ -6599,7 +6632,10 @@ fn emit_parity_queue_capacity_warning(db: &DbState, app: &AppHandle, warning_act
                 // Falling-edge clear: a single null payload tells the
                 // renderer to drop its warning state without needing a
                 // staleness timer tuned to the sync-loop interval.
-                let _ = app.emit("sync:queue-capacity-warning", serde_json::Value::Null);
+                let _ = crate::main_thread::emit(
+                    "sync:queue-capacity-warning",
+                    serde_json::Value::Null,
+                );
             }
             *warning_active = false;
         }
@@ -14642,15 +14678,33 @@ fn apply_remote_orders_page_inner(
                 .ok()
                 .flatten();
 
-            let should_update = if force == Some(local_id.as_str()) {
-                true
-            } else if updated_at.is_empty() {
+            // Salon simulation #79 (29/11/2026): the server's order version decides, as on Android. A server change
+            // made inside this till's own push carries the server's clock, before the stamp the till writes after
+            // that push; compared by clock it read as «stale» and was skipped for good. The clocks still decide
+            // between equal versions, and when either side has no version.
+            let local_remote_version: Option<i64> = conn
+                .query_row(
+                    "SELECT remote_version FROM orders WHERE id = ?1",
+                    params![local_id],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            let incoming_version = remote_order.get("version").and_then(Value::as_i64);
+            let clock_says_newer = if updated_at.is_empty() {
                 local_updated_at.is_none()
             } else {
                 local_updated_at
                     .as_ref()
                     .map(|local| updated_at >= *local)
                     .unwrap_or(true)
+            };
+            let should_update = if force == Some(local_id.as_str()) {
+                true
+            } else if let (Some(incoming), Some(known)) = (incoming_version, local_remote_version) {
+                incoming > known || (incoming == known && clock_says_newer)
+            } else {
+                clock_says_newer
             };
 
             if should_update {
@@ -16217,6 +16271,43 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
     if remote_order_is_repair_settlement(remote_order) {
         return Err(REPAIR_SETTLEMENT_ROUTE_REQUIRED.to_string());
     }
+    // Hotel simulation #54 (28/11/2026): a folio settlement belongs to its import
+    // (hotel_folio::import). Its lines and money are fixed, and the generic refresh
+    // rewrote `items` in the server's serialization, which the settlement guard
+    // (folio_settlement_fixed_lines) refused: every checkout at the till stopped at
+    // «payments are still being restored» (PAYMENT_MIRROR_PENDING).
+    let local_is_folio_settlement: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM orders WHERE id = ?1 AND order_context = 'folio_settlement')",
+            [local_order_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("read folio settlement context: {error}"))?;
+    if local_is_folio_settlement {
+        // Its lines and money stay as imported; only a later cancel from the server arrives here,
+        // by the import's own rule (hotel_folio::import_scoped): status only, and only when this
+        // till took no money for it. Payments and refunds arrive through the payment mirror.
+        let remote_cancelled = remote_order
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| {
+                matches!(
+                    status.trim().to_ascii_lowercase().as_str(),
+                    "cancelled" | "canceled"
+                )
+            });
+        if remote_cancelled
+            && crate::payments::load_store_taken_net_paid_cents(conn, local_order_id)? <= 0
+        {
+            return conn
+                .execute(
+                    "UPDATE orders SET status = 'cancelled' WHERE id = ?1 AND status <> 'cancelled'",
+                    [local_order_id],
+                )
+                .map_err(|error| format!("cancel folio settlement {local_order_id}: {error}"));
+        }
+        return Ok(0);
+    }
     let remote_order_id = str_any(remote_order, &["id"]);
     if !match captured {
         Some(captured) => remote_order_visible_in_scope(
@@ -16483,7 +16574,18 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
              delivery_fee_cents = COALESCE(CAST(ROUND(?35 * 100) AS INTEGER), delivery_fee_cents),
               is_ghost = COALESCE(?36, is_ghost),
               ghost_source = COALESCE(?37, ghost_source),
-              ghost_metadata = COALESCE(?38, ghost_metadata),
+              -- Hotel simulation #48: the server keeps no room-charge outcome in its copy, so a
+              -- refreshed snapshot erased the one this till had recorded ('applied') and the
+              -- order stayed «unconfirmed» for good: it could be neither paid nor cancelled.
+              ghost_metadata = CASE
+                WHEN ?38 IS NULL THEN ghost_metadata
+                WHEN json_valid(?38) AND json_valid(ghost_metadata)
+                     AND json_type(?38, '$.room_charge') = 'object'
+                     AND json_type(?38, '$.room_charge.applied') IS NULL
+                     AND json_type(ghost_metadata, '$.room_charge.applied') IN ('true', 'false')
+                  THEN json_set(?38, '$.room_charge.applied', json(json_type(ghost_metadata, '$.room_charge.applied')))
+                ELSE ?38
+              END,
               delivery_address_id = COALESCE(?39, delivery_address_id),
               delivery_latitude = COALESCE(?40, delivery_latitude),
               delivery_longitude = COALESCE(?41, delivery_longitude),
@@ -19269,6 +19371,8 @@ fn normalize_order_type_for_sync(raw_type: Option<&str>) -> String {
         "drive_through" | "drive-through" => "drive-through".to_string(),
         "takeaway" => "takeaway".to_string(),
         "takeout" | "pickup" | "take-away" | "take_away" => "pickup".to_string(),
+        // «Υπηρεσίες» (founder 29/11/2026): a sale of services keeps its own type.
+        "service" => "service".to_string(),
         _ => "pickup".to_string(),
     }
 }
@@ -20229,7 +20333,9 @@ async fn sync_order_batch_via_direct_api(
         let raw_order_type =
             str_any(&data, &["order_type"]).unwrap_or_else(|| "pickup".to_string());
         let order_type_normalized = match raw_order_type.to_lowercase().as_str() {
-            "dine-in" | "pickup" | "delivery" | "drive-through" | "takeaway" => raw_order_type,
+            "dine-in" | "pickup" | "delivery" | "drive-through" | "takeaway" | "service" => {
+                raw_order_type
+            }
             "dine_in" | "dinein" => "dine-in".to_string(),
             "take_away" | "take-away" => "takeaway".to_string(),
             "drive_through" | "drivethrough" => "drive-through".to_string(),
@@ -23628,9 +23734,25 @@ pub(crate) async fn dispatch_pending_z_reports_for_test(
 }
 
 fn loyalty_order_ended_error(error: &api::AdminFetchError) -> bool {
-    error.status() == Some(409)
+    (error.status() == Some(409)
         && error.code() == Some("LOYALTY_ORDER_ENDED")
-        && error.app_error_field("success").and_then(Value::as_bool) == Some(false)
+        && error.app_error_field("success").and_then(Value::as_bool) == Some(false))
+        || loyalty_programme_refusal_error(error)
+}
+
+/// The office's final «no points here» (no active programme, or an order its
+/// programme gives nothing), which the parity queue retires the same way
+/// (`sync_queue::is_loyalty_programme_refusal`, retail simulation 03/12/2026).
+fn loyalty_programme_refusal_error(error: &api::AdminFetchError) -> bool {
+    let Some(status) = error.status() else {
+        return false;
+    };
+    let body = serde_json::json!({
+        "success": error.app_error_field("success").cloned().unwrap_or(Value::Null),
+        "code": error.app_error_field("code").cloned().unwrap_or(Value::Null),
+        "error": error.app_error_field("error").cloned().unwrap_or(Value::Null),
+    });
+    crate::sync_queue::is_loyalty_programme_refusal(status, Some(&body))
 }
 
 /// Sync a single loyalty transaction to the admin dashboard.
@@ -26050,6 +26172,31 @@ mod tests {
         ));
     }
 
+    /// Retail simulation (02/12/2026): the office's final «no points here»
+    /// retires a legacy queued loyalty row too, coded or in the sentence of an
+    /// office before the codes.
+    #[test]
+    fn legacy_loyalty_programme_refusal_retires_the_row() {
+        for body in [
+            r#"{"success":false,"code":"LOYALTY_PROGRAM_INACTIVE","error":"Loyalty program is not active for this organization"}"#,
+            r#"{"success":false,"error":"Loyalty program is not active for this organization"}"#,
+            r#"{"success":false,"code":"LOYALTY_NO_POINTS","error":"Purchase amount too small to earn points"}"#,
+        ] {
+            let refused = api::AdminFetchError::from_http_response_for_test(400, body);
+            assert!(loyalty_order_ended_error(&refused), "{body}");
+        }
+        for (status, body) in [
+            (400, r#"{"success":false,"error":"Customer not found"}"#),
+            (
+                500,
+                r#"{"success":false,"code":"LOYALTY_PROGRAM_INACTIVE"}"#,
+            ),
+        ] {
+            let other = api::AdminFetchError::from_http_response_for_test(status, body);
+            assert!(!loyalty_order_ended_error(&other), "{status} {body}");
+        }
+    }
+
     fn payment_sync_metadata_fixture(data: &Value) -> Value {
         merge_recorded_payment_sync_metadata(
             data,
@@ -27542,7 +27689,7 @@ mod tests {
     }
 
     #[test]
-    fn renderer_replay_inventory_routes_all_thirteen_calls_through_guarded_orchestrator() {
+    fn renderer_replay_inventory_routes_all_fourteen_calls_through_guarded_orchestrator() {
         let no_op = ["process_queue_renderer_", "safe("].concat();
         let guarded = ["process_renderer_parity_queue_", "guarded("].concat();
         let sources = [
@@ -27582,9 +27729,11 @@ mod tests {
             direct_command_calls, 2,
             "both direct renderer commands stay guarded"
         );
+        // Salon simulation #95 added the seventh: «Επιβεβαίωση και αποστολή» for a booking outside the
+        // staff schedule (recovery:confirm_appointment_schedule), sent through the same guarded retry.
         assert_eq!(
-            recovery_calls, 6,
-            "the six direct recovery replay actions stay guarded"
+            recovery_calls, 7,
+            "the seven direct recovery replay actions stay guarded"
         );
         assert_eq!(
             order_recovery_passes, 5,
@@ -27592,7 +27741,7 @@ mod tests {
         );
         assert_eq!(
             direct_command_calls + recovery_calls + order_recovery_passes,
-            13
+            14
         );
     }
 
@@ -28241,7 +28390,8 @@ mod tests {
             .unwrap(),
             0
         );
-        assert!(crate::commands::ecr::direct_sale_admission(&conn, id, None).is_err());
+        // Hotel simulation #48: an unknown room charge outcome no longer refuses the sale.
+        assert!(crate::commands::ecr::direct_sale_admission(&conn, id, None).is_ok());
         conn.execute("UPDATE orders SET ghost_metadata=json_set(ghost_metadata,'$.room_charge.applied',json('false')) WHERE id=?1", [id]).unwrap();
         assert!(crate::commands::ecr::direct_sale_admission(&conn, id, None).is_ok());
         conn.execute("UPDATE orders SET payment_status='paid' WHERE id=?1", [id])
@@ -28273,8 +28423,10 @@ mod tests {
         {
             let conn = db.conn.lock().unwrap();
             persist_room_charge_response(&conn, id, &serde_json::json!({"success":true})).unwrap();
-            assert!(crate::commands::ecr::direct_sale_admission(&conn, id, None).is_err());
-            assert_eq!(
+            // Hotel simulation #48: an unknown room charge outcome refuses neither the sale nor the
+            // cancel (repo-core: never stop a till from taking a payment; the server owns the outcome).
+            assert!(crate::commands::ecr::direct_sale_admission(&conn, id, None).is_ok());
+            assert_ne!(
                 crate::commands::orders::cancel_refusal_code(&conn, id).unwrap(),
                 Some("FOLIO_CHARGE_RECONCILIATION_REQUIRED")
             );
@@ -29034,6 +29186,136 @@ mod tests {
             !has_outstanding_local_order_queue(&conn, "ord-mixed"),
             "payments-table rows must not be confused with orders-table rows"
         );
+    }
+
+    #[test]
+    fn refreshed_snapshot_keeps_the_recorded_room_charge_outcome() {
+        // Hotel simulation #48: the server's copy has no outcome; the refresh must not erase
+        // the till's own, or the order can be neither paid nor cancelled.
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        db::set_setting(&conn, "terminal", "organization_id", "org-test").expect("set org setting");
+        conn.execute(
+            "INSERT INTO orders (
+                 id, supabase_id, order_number, items,
+                 total_amount, total_amount_cents, subtotal, subtotal_cents,
+                 tax_amount, tax_amount_cents, order_type, status, sync_status, payment_status,
+                 ghost_metadata, folio_charged, created_at, updated_at
+             ) VALUES (
+                 'room-order-48', 'remote-room-order-48', 'ORD-ROOM-48',
+                 '[{\"name\":\"Freddo\",\"quantity\":1,\"unit_price\":11,\"total_price\":11}]',
+                 11, 1100, 11, 1100, 1.74, 174, 'dine-in', 'pending', 'synced', 'pending',
+                 '{\"room_charge\":{\"currency\":\"EUR\",\"folio_id\":\"folio-101\",\"applied\":false}}', 0,
+                 datetime('now'), datetime('now')
+             )",
+            [],
+        )
+        .expect("insert refused room-charge order");
+        assert_eq!(
+            crate::commands::orders::cancel_refusal_code(&conn, "room-order-48").unwrap(),
+            None,
+            "a refused room charge is known: the order may be cancelled"
+        );
+
+        let remote_order = serde_json::json!({
+            "id": "remote-room-order-48",
+            "order_type": "dine-in",
+            "status": "pending",
+            "payment_status": "pending",
+            "total_amount": 11.0,
+            "ghost_metadata": {"room_charge": {"currency": "EUR"}},
+            "updated_at": "2026-11-28T11:20:00Z"
+        });
+        sync_remote_order_snapshot_into_local(
+            &conn,
+            "room-order-48",
+            &remote_order,
+            "2026-11-28T11:21:00Z",
+        )
+        .expect("refresh the snapshot");
+
+        let applied: Option<String> = conn
+            .query_row("SELECT json_type(ghost_metadata, '$.room_charge.applied') FROM orders WHERE id = 'room-order-48'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(applied.as_deref(), Some("false"));
+        assert_eq!(
+            crate::commands::orders::cancel_refusal_code(&conn, "room-order-48").unwrap(),
+            None,
+            "the refresh kept the outcome, so the order is not trapped"
+        );
+    }
+
+    fn insert_room_order_with_outcome(
+        conn: &Connection,
+        id: &str,
+        applied: &str,
+        folio_charged: i64,
+        payment_status: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO orders (
+                 id, supabase_id, order_number, items,
+                 total_amount, total_amount_cents, subtotal, subtotal_cents,
+                 tax_amount, tax_amount_cents, order_type, status, sync_status, payment_status,
+                 ghost_metadata, folio_charged, created_at, updated_at
+             ) VALUES (
+                 ?1, 'remote-' || ?1, 'ORD-' || ?1,
+                 '[{\"name\":\"Freddo\",\"quantity\":1,\"unit_price\":11,\"total_price\":11}]',
+                 11, 1100, 11, 1100, 1.74, 174, 'dine-in', 'pending', 'synced', ?4,
+                 json_object('room_charge', json_object('currency', 'EUR', 'folio_id', 'folio-101', 'applied', json(?2))), ?3,
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+             )",
+            params![id, applied, folio_charged, payment_status],
+        )
+        .expect("insert room order");
+    }
+
+    fn room_outcome(conn: &Connection, id: &str) -> (Option<String>, i64, String) {
+        conn.query_row(
+            "SELECT json_type(ghost_metadata, '$.room_charge.applied'), COALESCE(folio_charged, 0), COALESCE(payment_status, '') FROM orders WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn server_room_charge_outcome_wins_over_the_tills() {
+        // Hotel simulation #48: the server owns the outcome (folio_charge_order records it). A
+        // till that wrote «not charged» learns «charged» from the server, and the reverse.
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        db::set_setting(&conn, "terminal", "organization_id", "org-test").expect("set org setting");
+
+        insert_room_order_with_outcome(&conn, "room-up", "false", 0, "pending");
+        let charged = serde_json::json!({
+            "id": "remote-room-up", "order_type": "dine-in", "status": "pending",
+            "payment_status": "paid", "payment_method": "room_charge", "total_amount": 11.0,
+            "ghost_metadata": {"room_charge": {"currency": "EUR", "folio_id": "folio-101", "applied": true}},
+            "updated_at": "2026-11-28T16:20:00Z"
+        });
+        sync_remote_order_snapshot_into_local(&conn, "room-up", &charged, "2026-11-28T16:21:00Z")
+            .expect("refresh charged");
+        stamp_remote_folio_charge(&conn, "room-up", &charged).expect("stamp charged");
+        assert_eq!(
+            room_outcome(&conn, "room-up"),
+            (Some("true".to_string()), 1, "paid".to_string())
+        );
+
+        insert_room_order_with_outcome(&conn, "room-down", "true", 1, "paid");
+        let refused = serde_json::json!({
+            "id": "remote-room-down", "order_type": "dine-in", "status": "pending",
+            "payment_status": "pending", "payment_method": null, "total_amount": 11.0,
+            "ghost_metadata": {"room_charge": {"currency": "EUR", "folio_id": "folio-101", "applied": false}},
+            "updated_at": "2026-11-28T16:20:00Z"
+        });
+        sync_remote_order_snapshot_into_local(&conn, "room-down", &refused, "2026-11-28T16:21:00Z")
+            .expect("refresh refused");
+        stamp_remote_folio_charge(&conn, "room-down", &refused).expect("stamp refused");
+        let (applied, folio_charged, _) = room_outcome(&conn, "room-down");
+        assert_eq!(applied.as_deref(), Some("false"));
+        assert_eq!(folio_charged, 0, "the server says the room was not charged");
+        assert!(crate::commands::ecr::direct_sale_admission(&conn, "room-down", None).is_ok());
     }
 
     #[test]
@@ -44725,6 +45007,74 @@ mod tests {
         assert!(!kept.iter().any(|entity_type| entity_type == "menu_items"));
     }
 
+    /// Salon simulation #79 (29/11/2026, sampled live): a server change made inside the till's own push (the
+    /// server completes a paid service sale in the payment's transaction) carries the server's clock, before the
+    /// stamp the till writes after that push. The pull judged it «stale» by comparing the two clocks, skipped it,
+    /// and moved its cursor past it: the till kept the order pending at version 2 while the server was at 5.
+    /// The server's order version decides instead, as on Android; a lower version never overwrites.
+    #[test]
+    fn a_newer_server_version_applies_even_when_its_clock_is_behind_the_till() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let mut row = b449_list_row_for_test();
+        row["id"] = json!("r79-remote");
+        row["order_number"] = json!("ORD-29112026-00079");
+        row["platform"] = Value::Null;
+        row["ghost_metadata"] = Value::Null;
+        row["order_type"] = json!("pickup");
+        row["status"] = json!("pending");
+        row["version"] = json!(2);
+        row["updated_at"] = json!("2026-11-29T03:38:16.794Z");
+        assert!(apply_remote_orders_page(&conn, vec![row.clone()])
+            .error
+            .is_none());
+        let local_id: String = conn
+            .query_row(
+                "SELECT id FROM orders WHERE supabase_id='r79-remote'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // The till stamps its copy after its own push (its clock, later than the server's change).
+        conn.execute(
+            "UPDATE orders SET updated_at='2026-11-29T03:38:32.417+00:00' WHERE id=?1",
+            params![local_id],
+        )
+        .unwrap();
+
+        let mut completed = row.clone();
+        completed["status"] = json!("completed");
+        completed["version"] = json!(5);
+        completed["updated_at"] = json!("2026-11-29T03:38:32.329Z");
+        assert!(apply_remote_orders_page(&conn, vec![completed])
+            .error
+            .is_none());
+        let (status, remote_version): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, remote_version FROM orders WHERE id=?1",
+                params![local_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "completed");
+        assert_eq!(remote_version, Some(5));
+
+        // An older server version never overwrites what the till has, whatever its clock says.
+        let mut older = row;
+        older["status"] = json!("ready");
+        older["version"] = json!(4);
+        older["updated_at"] = json!("2026-11-29T04:00:00Z");
+        assert!(apply_remote_orders_page(&conn, vec![older]).error.is_none());
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM orders WHERE id=?1",
+                params![local_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "completed");
+    }
+
     /// Release 1.4.124 (06/10/2026): legacy shift retries, the revival of a
     /// parent-wait escalation, the legacy reconciliation refusal and the
     /// pulled order's cents.
@@ -45014,3 +45364,27 @@ mod admission_regression_tests;
 #[cfg(test)]
 #[path = "support/tests/heartbeat_availability_tests.rs"]
 mod heartbeat_availability_tests;
+
+/// «Υπηρεσίες» (founder 29/11/2026): a sale of services keeps its own type on the way to the server.
+#[cfg(test)]
+mod service_sale_type_tests {
+    #[test]
+    fn a_service_sale_keeps_its_type_and_a_pickup_stays_a_pickup() {
+        assert_eq!(
+            super::normalize_order_type_for_sync(Some("service")),
+            "service"
+        );
+        assert_eq!(
+            super::normalize_order_type_for_sync(Some("takeaway")),
+            "takeaway"
+        );
+        assert_eq!(
+            super::normalize_order_type_for_sync(Some("pickup")),
+            "pickup"
+        );
+        assert_eq!(
+            super::normalize_order_type_for_sync(Some("unknown")),
+            "pickup"
+        );
+    }
+}

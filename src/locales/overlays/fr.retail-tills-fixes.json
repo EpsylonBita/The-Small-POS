@@ -1,0 +1,17 @@
+{
+  "modals": {
+    "staffShift": {
+      "giftClose": {
+        "authRequired": "Pour clôturer ce service, saisissez le code PIN de la personne qui l’a ouvert.",
+        "previewRenewFailed": "Le code PIN n’a pas pu être vérifié. Réessayez.",
+        "refusedWithoutCode": "La clôture des cartes-cadeaux n’a pas pu être confirmée."
+      }
+    }
+  },
+  "giftCards": {
+    "funding": {
+      "hostedRenewalRequired": "Renouvelez l’autorisation de caisse avec le code PIN.",
+      "accountingRequired": "Le chargement en espèces nécessite une intégration comptable."
+    }
+  }
+}

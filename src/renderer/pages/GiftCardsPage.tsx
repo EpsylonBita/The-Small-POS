@@ -206,8 +206,13 @@ const GiftCardsPage: React.FC = () => {
   }, []);
   const identity = useTerminalIdentity(invalidate);
 
-  const staffId = text(staff?.staffId);
+  // Salon simulation #83 (29/11/2026): the open shift's own cashier funds the card, not whoever unlocked the till
+  // (after an unlock that was «Administrator», refused as INVALID_STAFF_ID with no opening to renew).
+  const shiftOwnerId = isShiftActive ? text(activeShift?.staff_id) : null;
+  const staffId = shiftOwnerId ?? text(staff?.staffId);
   const shiftId = isShiftActive ? text(activeShift?.id) : null;
+  const cashierName = shiftOwnerId && shiftOwnerId !== text(staff?.staffId)
+    ? text(activeShift?.staff_name) : text(staff?.name);
   const organizationId = identity.organizationId ?? text(staff?.organizationId);
   const branchId = identity.branchId ?? text(staff?.branchId);
   const terminalId = identity.terminalId ?? text(staff?.terminalId);
@@ -592,7 +597,7 @@ const GiftCardsPage: React.FC = () => {
                 key={fundingKey}
                 actor={fundingActor}
                 shiftId={shiftId}
-                cashierName={text(staff?.name) ?? fundingActor.staffId}
+                cashierName={cashierName ?? fundingActor.staffId}
                 card={card}
                 online={online}
                 isCurrent={isFundingCurrent}

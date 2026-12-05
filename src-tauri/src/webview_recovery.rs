@@ -118,6 +118,18 @@ pub fn reason_name(reason: i32) -> &'static str {
     }
 }
 
+#[cfg(windows)]
+async fn reload_main_webview() -> Result<(), String> {
+    use tauri::Manager;
+    crate::main_thread::call(|app| {
+        app.get_webview("main")
+            .ok_or_else(|| "Main webview unavailable".to_string())?
+            .reload()
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
 /// Listen for failed WebView2 processes of the POS webview. Call once, after the main window
 /// exists.
 #[cfg(windows)]
@@ -131,7 +143,6 @@ pub fn install(app: &tauri::AppHandle) {
         warn!(target: "webview_recovery", "main webview not found: a lost render process will not be recovered");
         return;
     };
-    let reload_handle = webview.clone();
     let result = webview.with_webview(move |platform| {
         use tracing::{error, info};
         use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -184,9 +195,8 @@ pub fn install(app: &tauri::AppHandle) {
                         kind_name(kind.0),
                     );
                     // After this callback returns, never inside it.
-                    let webview = reload_handle.clone();
                     tauri::async_runtime::spawn(async move {
-                        match webview.reload() {
+                        match reload_main_webview().await {
                             Ok(()) => info!(target: "webview_recovery", "WEBVIEW_RELOAD_REQUESTED after its render process exited"),
                             Err(error) => error!(target: "webview_recovery", "WEBVIEW_RELOAD_FAILED {error}"),
                         }
@@ -200,10 +210,9 @@ pub fn install(app: &tauri::AppHandle) {
                         wait.as_secs(),
                         RELOAD_WINDOW.as_secs(),
                     );
-                    let webview = reload_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         tokio::time::sleep(wait).await;
-                        match webview.reload() {
+                        match reload_main_webview().await {
                             Ok(()) => info!(target: "webview_recovery", "WEBVIEW_RELOAD_REQUESTED after waiting for the reload budget"),
                             Err(error) => error!(target: "webview_recovery", "WEBVIEW_RELOAD_FAILED {error}"),
                         }

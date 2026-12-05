@@ -17,6 +17,7 @@ import type { resolveTauriPrimaryActions } from './primary-actions';
 export type NewWorkCardId =
   | 'delivery'
   | 'pickup'
+  | 'retail'
   | 'table'
   | 'room'
   | 'service'
@@ -38,6 +39,10 @@ export interface ResolveNewWorkCardsInput {
   hasTablesModule: boolean;
   hasRoomsModule: boolean;
   hasServicesModule: boolean;
+  /** The product catalogue module (retail simulation #120). */
+  hasProductCatalogModule?: boolean;
+  /** A shop (retail, shop, boutique, convenience, grocery): its pickup already sells from the catalogue. */
+  isProductBusiness?: boolean;
   primaryActions: ReturnType<typeof resolveTauriPrimaryActions>;
   isShiftActive: boolean;
 }
@@ -46,6 +51,7 @@ export interface ResolveNewWorkCardsInput {
 const SHIFT_REQUIRED: ReadonlySet<NewWorkCardId> = new Set([
   'delivery',
   'pickup',
+  'retail',
   'table',
   'room',
   'repair',
@@ -60,6 +66,14 @@ export function resolveNewWorkCards(input: ResolveNewWorkCardsInput): NewWorkCar
     { id: 'delivery', visible: input.hasDeliveryModule, entitled: true },
     // Pickup is the plain sale; without the orders module there is no sale.
     { id: 'pickup', visible: input.hasOrdersModule, entitled: true },
+    // Retail simulation #120 (founder, 02/12/2026: retail belongs with delivery and rooms, on the dashboard, not on
+    // a page of its own): a business with the product catalogue sells products from here. A shop's pickup already
+    // opens the catalogue, so it gets no second card that opens the same window.
+    {
+      id: 'retail',
+      visible: Boolean(input.hasProductCatalogModule) && !input.isProductBusiness,
+      entitled: true,
+    },
     { id: 'table', visible: input.hasTablesModule, entitled: true },
     { id: 'room', visible: input.hasRoomsModule, entitled: true },
     { id: 'service', visible: input.hasServicesModule, entitled: true },

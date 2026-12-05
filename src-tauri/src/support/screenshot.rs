@@ -3,19 +3,12 @@ use super::{contracts, critical_op::SupportPermit, evidence};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use tauri::Manager;
 
 static READY: AtomicBool = AtomicBool::new(false);
-fn app_slot() -> &'static Mutex<Option<tauri::AppHandle>> {
-    static APP: OnceLock<Mutex<Option<tauri::AppHandle>>> = OnceLock::new();
-    APP.get_or_init(Default::default)
-}
 /// The POS's own webview carries the window's label. Any other webview of the window is a child (a
 /// delivery platform's partner page) that sits parked at 2x2 logical pixels while it is hidden.
 fn main_view(window: &tauri::Window) -> Option<tauri::Webview> {
@@ -38,25 +31,21 @@ fn child_showing(window: &tauri::Window) -> bool {
 }
 /// Parked children are 2 logical pixels; this leaves room for display scaling up to 400%.
 const PARKED_CHILD_MAX_PX: u32 = 8;
-pub fn install(app: &tauri::AppHandle) {
-    if let Ok(mut slot) = app_slot().lock() {
-        if READY.load(Ordering::Acquire) {
-            return;
-        }
-        *slot = Some(app.clone());
+pub fn install() {
+    if READY.load(Ordering::Acquire) {
+        return;
     }
     #[cfg(windows)]
-    if let Some(view) = app.get_window("main").and_then(|window| main_view(&window)) {
-        let _ = view.with_webview(|native| {
-            READY.store(
-                unsafe { native.controller().CoreWebView2() }.is_ok(),
-                Ordering::Release,
-            );
-        });
-    }
-}
-pub fn application() -> Option<tauri::AppHandle> {
-    app_slot().lock().ok().and_then(|s| s.clone())
+    let _ = crate::main_thread::run(|app| {
+        if let Some(view) = app.get_window("main").and_then(|window| main_view(&window)) {
+            let _ = view.with_webview(|native| {
+                READY.store(
+                    unsafe { native.controller().CoreWebView2() }.is_ok(),
+                    Ordering::Release,
+                );
+            });
+        }
+    });
 }
 pub fn available() -> bool {
     READY.load(Ordering::Acquire)
@@ -103,15 +92,25 @@ fn receive<T>(
         }
     }
 }
-fn script(
-    view: &tauri::Webview,
-    code: &str,
-    permit: &SupportPermit,
-    deadline: Instant,
-) -> Result<String, String> {
+fn visible_view(app: &tauri::AppHandle) -> Option<tauri::Webview> {
+    let window = app.get_window("main")?;
+    if !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(true)
+        || child_showing(&window)
+    {
+        return None;
+    }
+    main_view(&window)
+}
+
+fn script(code: &'static str, permit: &SupportPermit, deadline: Instant) -> Result<String, String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    view.eval_with_callback(code, move |s| {
-        let _ = tx.send(s);
+    crate::main_thread::run(move |app| {
+        if let Some(view) = visible_view(app) {
+            let _ = view.eval_with_callback(code, move |s| {
+                let _ = tx.send(s);
+            });
+        }
     })
     .map_err(|_| evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
     serde_json::from_str(&receive(rx, permit, deadline)?)
@@ -128,36 +127,29 @@ pub fn capture(max_edge: u32, permit: &SupportPermit) -> Result<Value, String> {
     if !available() {
         return Err(evidence::error("SCREEN_CAPTURE_UNAVAILABLE"));
     }
-    let app = app_slot()
-        .lock()
-        .ok()
-        .and_then(|a| a.clone())
-        .ok_or_else(|| evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
-    let window = app
-        .get_window("main")
-        .ok_or_else(|| evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
-    if !window.is_visible().unwrap_or(false)
-        || window.is_minimized().unwrap_or(true)
-        || child_showing(&window)
-    {
-        return Err(evidence::error("SCREEN_CAPTURE_UNAVAILABLE"));
-    }
-    let view = main_view(&window).ok_or_else(|| evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
-    struct Cleanup<'a>(&'a tauri::Webview);
-    impl Drop for Cleanup<'_> {
+    struct Cleanup;
+    impl Drop for Cleanup {
         fn drop(&mut self) {
-            let _=self.0.eval("window.__supportCaptureGuard?.observer.disconnect(); delete window.__supportCaptureGuard;");
+            let _ = crate::main_thread::run(|app| {
+                if let Some(view) = app.get_window("main").and_then(|window| main_view(&window)) {
+                    let _ = view.eval("window.__supportCaptureGuard?.observer.disconnect(); delete window.__supportCaptureGuard;");
+                }
+            });
         }
     }
-    let _cleanup = Cleanup(&view);
+    let _cleanup = Cleanup;
     let deadline = Instant::now() + Duration::from_secs(5);
-    let before = script(&view, include_str!("screenshot_guard.js"), permit, deadline)?;
+    let before = script(include_str!("screenshot_guard.js"), permit, deadline)?;
     guard_result(&before)?;
-    let pixels = native_capture(&view, permit, deadline);
-    let after = script(&view,"(() => { const g=window.__supportCaptureGuard; if (!g) return false; g.observer.disconnect(); delete window.__supportCaptureGuard; return g.changed || !g.safe() ? 'changed' : 'ready'; })()",permit,deadline)?;
+    let pixels = native_capture(permit, deadline);
+    let after = script("(() => { const g=window.__supportCaptureGuard; if (!g) return false; g.observer.disconnect(); delete window.__supportCaptureGuard; return g.changed || !g.safe() ? 'changed' : 'ready'; })()",permit,deadline)?;
     guard_result(&after)?;
-    // A child that came on screen during the capture makes the picture stale.
-    if child_showing(&window) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::main_thread::run(move |app| {
+        let _ = tx.send(visible_view(app).is_some());
+    })
+    .map_err(|_| evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
+    if !receive(rx, permit, deadline)? {
         return Err(evidence::error("SCREEN_CAPTURE_UNAVAILABLE"));
     }
     let bytes = pixels?;
@@ -174,11 +166,7 @@ pub fn capture(max_edge: u32, permit: &SupportPermit) -> Result<Value, String> {
     encode(image, max_edge, permit, deadline)
 }
 #[cfg(windows)]
-fn native_capture(
-    view: &tauri::Webview,
-    permit: &SupportPermit,
-    deadline: Instant,
-) -> Result<Vec<u8>, String> {
+fn native_capture(permit: &SupportPermit, deadline: Instant) -> Result<Vec<u8>, String> {
     use webview2_com::{
         CapturePreviewCompletedHandler,
         Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
@@ -189,39 +177,44 @@ fn native_capture(
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = permit.cancelled.clone();
-    view.with_webview(move |native| {
-        let result = (|| -> windows::core::Result<()> {
-            unsafe {
-                let core = native.controller().CoreWebView2()?;
-                let stream = CreateStreamOnHGlobal(Default::default(), true)?;
-                let output = stream.clone();
-                let sender = tx.clone();
-                core.CapturePreview(
-                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-                    &stream,
-                    &CapturePreviewCompletedHandler::create(Box::new(move |status| {
-                        let result = (|| {
-                            status?;
-                            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-                                return Err(windows::core::Error::from_hresult(
-                                    windows::core::HRESULT(0x80004004u32 as i32),
-                                ));
-                            }
-                            // Only a marshalled stream reference crosses the UI boundary.
-                            // All byte copying, decoding, scaling and encoding run on the worker.
-                            windows::core::AgileReference::new(&output)
-                        })()
-                        .map_err(|_| evidence::error("SCREEN_CAPTURE_FAILED"));
-                        let _ = sender.send(result);
-                        Ok(())
-                    })),
-                )?;
-                Ok(())
+    crate::main_thread::run(move |app| {
+        let Some(view) = visible_view(app) else {
+            return;
+        };
+        let _ = view.with_webview(move |native| {
+            let result = (|| -> windows::core::Result<()> {
+                unsafe {
+                    let core = native.controller().CoreWebView2()?;
+                    let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+                    let output = stream.clone();
+                    let sender = tx.clone();
+                    core.CapturePreview(
+                        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                        &stream,
+                        &CapturePreviewCompletedHandler::create(Box::new(move |status| {
+                            let result = (|| {
+                                status?;
+                                if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                                    return Err(windows::core::Error::from_hresult(
+                                        windows::core::HRESULT(0x80004004u32 as i32),
+                                    ));
+                                }
+                                // Only a marshalled stream reference crosses the UI boundary.
+                                // All byte copying, decoding, scaling and encoding run on the worker.
+                                windows::core::AgileReference::new(&output)
+                            })()
+                            .map_err(|_| evidence::error("SCREEN_CAPTURE_FAILED"));
+                            let _ = sender.send(result);
+                            Ok(())
+                        })),
+                    )?;
+                    Ok(())
+                }
+            })();
+            if result.is_err() {
+                let _ = tx.send(Err(evidence::error("SCREEN_CAPTURE_FAILED")));
             }
-        })();
-        if result.is_err() {
-            let _ = tx.send(Err(evidence::error("SCREEN_CAPTURE_FAILED")));
-        }
+        });
     })
     .map_err(|_| evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))?;
     let stream = receive(rx, permit, deadline)??;
@@ -263,7 +256,7 @@ fn native_capture(
     result.map_err(|_| evidence::error("SCREEN_CAPTURE_FAILED"))
 }
 #[cfg(not(windows))]
-fn native_capture(_: &tauri::Webview, _: &SupportPermit, _: Instant) -> Result<Vec<u8>, String> {
+fn native_capture(_: &SupportPermit, _: Instant) -> Result<Vec<u8>, String> {
     Err(evidence::error("SCREEN_CAPTURE_UNAVAILABLE"))
 }
 pub fn encode(

@@ -1,3 +1,34 @@
+import enRetailTills from './overlays/en.retail-tills-fixes.json';
+import elRetailTills from './overlays/el.retail-tills-fixes.json';
+import deRetailTills from './overlays/de.retail-tills-fixes.json';
+import frRetailTills from './overlays/fr.retail-tills-fixes.json';
+import itRetailTills from './overlays/it.retail-tills-fixes.json';
+import sqRetailTills from './overlays/sq.retail-tills-fixes.json';
+import enCrashRecoveryFixes from './overlays/en.crash-recovery-fixes.json';
+import elCrashRecoveryFixes from './overlays/el.crash-recovery-fixes.json';
+import deCrashRecoveryFixes from './overlays/de.crash-recovery-fixes.json';
+import frCrashRecoveryFixes from './overlays/fr.crash-recovery-fixes.json';
+import itCrashRecoveryFixes from './overlays/it.crash-recovery-fixes.json';
+import sqCrashRecoveryFixes from './overlays/sq.crash-recovery-fixes.json';
+import enRepairMoney from './overlays/en.repair-money-fixes.json';
+import elRepairMoney from './overlays/el.repair-money-fixes.json';
+import deRepairMoney from './overlays/de.repair-money-fixes.json';
+import frRepairMoney from './overlays/fr.repair-money-fixes.json';
+import itRepairMoney from './overlays/it.repair-money-fixes.json';
+import sqRepairMoney from './overlays/sq.repair-money-fixes.json';
+import enZDrawerFixes from './overlays/en.z-drawer-fixes.json';
+import elZDrawerFixes from './overlays/el.z-drawer-fixes.json';
+import deZDrawerFixes from './overlays/de.z-drawer-fixes.json';
+import frZDrawerFixes from './overlays/fr.z-drawer-fixes.json';
+import itZDrawerFixes from './overlays/it.z-drawer-fixes.json';
+import sqZDrawerFixes from './overlays/sq.z-drawer-fixes.json';
+import enWordsFixes from './overlays/en.words-fixes.json';
+import elWordsFixes from './overlays/el.words-fixes.json';
+import deWordsFixes from './overlays/de.words-fixes.json';
+import frWordsFixes from './overlays/fr.words-fixes.json';
+import itWordsFixes from './overlays/it.words-fixes.json';
+import sqWordsFixes from './overlays/sq.words-fixes.json';
+import saleInvoiceUi from '../../../shared/pos/sale-invoice-ui.json';
 import enTillHealth from './overlays/en.till-health.json';
 import elTillHealth from './overlays/el.till-health.json';
 import deTillHealth from './overlays/de.till-health.json';
@@ -124,10 +155,10 @@ const mergeLocaleLayers = (...layers: unknown[]): LocaleBundle =>
   layers.reduce(mergeLocaleBundle) as LocaleBundle;
 
 export const localeBundles = {
-  en: mergeLocaleLayers(enBase, enHotfix, enTableCheck, { support: enSupport }, enSettingsWorkflow, enOnboarding, enShiftWorkflow, enRoomWorkflow, enScheduleWorkflow, enWorkflowAudit, enPlatforms, enCafeLan, enCheckoutRecovery, enOfflineCheckIn, enPhoneShiftHandover, enTillHealth),
-  el: mergeLocaleLayers(elBase, elHotfix, elTableCheck, { support: elSupport }, elSettingsWorkflow, elOnboarding, elShiftWorkflow, elRoomWorkflow, elScheduleWorkflow, elWorkflowAudit, elPlatforms, elCafeLan, elCheckoutRecovery, elOfflineCheckIn, elPhoneShiftHandover, elTillHealth),
-  de: mergeLocaleLayers(deBase, deHotfix, deTableCheck, { support: deSupport }, deSettingsWorkflow, deOnboarding, deShiftWorkflow, deRoomWorkflow, deScheduleWorkflow, deWorkflowAudit, dePlatforms, deCafeLan, deCheckoutRecovery, deOfflineCheckIn, dePhoneShiftHandover, deTillHealth),
-  fr: mergeLocaleLayers(frBase, frHotfix, frTableCheck, { support: frSupport }, frSettingsWorkflow, frOnboarding, frShiftWorkflow, frRoomWorkflow, frScheduleWorkflow, frWorkflowAudit, frPlatforms, frCafeLan, frCheckoutRecovery, frOfflineCheckIn, frPhoneShiftHandover, frTillHealth),
-  it: mergeLocaleLayers(itBase, itHotfix, itTableCheck, { support: itSupport }, itSettingsWorkflow, itOnboarding, itShiftWorkflow, itRoomWorkflow, itScheduleWorkflow, itWorkflowAudit, itPlatforms, itCafeLan, itCheckoutRecovery, itOfflineCheckIn, itPhoneShiftHandover, itTillHealth),
-  sq: mergeLocaleLayers(sqBase, sqHotfix, sqTableCheck, { support: sqSupport }, sqSettingsWorkflow, sqOnboarding, sqShiftWorkflow, sqRoomWorkflow, sqScheduleWorkflow, sqWorkflowAudit, sqPlatforms, sqCafeLan, sqCheckoutRecovery, sqOfflineCheckIn, sqPhoneShiftHandover, sqTillHealth),
+  en: mergeLocaleLayers(enBase, enHotfix, enTableCheck, { support: enSupport }, enSettingsWorkflow, enOnboarding, enShiftWorkflow, enRoomWorkflow, enScheduleWorkflow, enWorkflowAudit, enPlatforms, enCafeLan, enCheckoutRecovery, enOfflineCheckIn, enPhoneShiftHandover, enTillHealth, enRepairMoney, enZDrawerFixes, { saleInvoice: saleInvoiceUi.en }, enWordsFixes, enCrashRecoveryFixes, enRetailTills),
+  el: mergeLocaleLayers(elBase, elHotfix, elTableCheck, { support: elSupport }, elSettingsWorkflow, elOnboarding, elShiftWorkflow, elRoomWorkflow, elScheduleWorkflow, elWorkflowAudit, elPlatforms, elCafeLan, elCheckoutRecovery, elOfflineCheckIn, elPhoneShiftHandover, elTillHealth, elRepairMoney, elZDrawerFixes, { saleInvoice: saleInvoiceUi.el }, elWordsFixes, elCrashRecoveryFixes, elRetailTills),
+  de: mergeLocaleLayers(deBase, deHotfix, deTableCheck, { support: deSupport }, deSettingsWorkflow, deOnboarding, deShiftWorkflow, deRoomWorkflow, deScheduleWorkflow, deWorkflowAudit, dePlatforms, deCafeLan, deCheckoutRecovery, deOfflineCheckIn, dePhoneShiftHandover, deTillHealth, deRepairMoney, deZDrawerFixes, { saleInvoice: saleInvoiceUi.de }, deWordsFixes, deCrashRecoveryFixes, deRetailTills),
+  fr: mergeLocaleLayers(frBase, frHotfix, frTableCheck, { support: frSupport }, frSettingsWorkflow, frOnboarding, frShiftWorkflow, frRoomWorkflow, frScheduleWorkflow, frWorkflowAudit, frPlatforms, frCafeLan, frCheckoutRecovery, frOfflineCheckIn, frPhoneShiftHandover, frTillHealth, frRepairMoney, frZDrawerFixes, { saleInvoice: saleInvoiceUi.fr }, frWordsFixes, frCrashRecoveryFixes, frRetailTills),
+  it: mergeLocaleLayers(itBase, itHotfix, itTableCheck, { support: itSupport }, itSettingsWorkflow, itOnboarding, itShiftWorkflow, itRoomWorkflow, itScheduleWorkflow, itWorkflowAudit, itPlatforms, itCafeLan, itCheckoutRecovery, itOfflineCheckIn, itPhoneShiftHandover, itTillHealth, itRepairMoney, itZDrawerFixes, { saleInvoice: saleInvoiceUi.it }, itWordsFixes, itCrashRecoveryFixes, itRetailTills),
+  sq: mergeLocaleLayers(sqBase, sqHotfix, sqTableCheck, { support: sqSupport }, sqSettingsWorkflow, sqOnboarding, sqShiftWorkflow, sqRoomWorkflow, sqScheduleWorkflow, sqWorkflowAudit, sqPlatforms, sqCafeLan, sqCheckoutRecovery, sqOfflineCheckIn, sqPhoneShiftHandover, sqTillHealth, sqRepairMoney, sqZDrawerFixes, { saleInvoice: saleInvoiceUi.sq }, sqWordsFixes, sqCrashRecoveryFixes, sqRetailTills),
 } as const;

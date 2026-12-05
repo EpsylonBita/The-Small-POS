@@ -2114,6 +2114,7 @@ test('OrderDashboard order-type chooser adapts its width/grid for up to five car
   assert.doesNotMatch(source, /lg:col-start-2|lg:grid-cols-6/);
   assert.match(source, /orderTypeCardSpanClass\(deliveryCardVisibleIndex\)/);
   assert.match(source, /orderTypeCardSpanClass\(pickupCardVisibleIndex\)/);
+  assert.match(source, /orderTypeCardSpanClass\(retailCardVisibleIndex\)/);
   assert.match(source, /orderTypeCardSpanClass\(tableCardVisibleIndex\)/);
   assert.match(source, /orderTypeCardSpanClass\(roomCardVisibleIndex\)/);
   assert.match(source, /orderTypeCardSpanClass\(serviceCardVisibleIndex\)/);
@@ -2142,8 +2143,9 @@ test('OrderDashboard order-type chooser adapts its width/grid for up to five car
   assert.match(source, /<DeliveryScooterIcon className="w-full h-full text-yellow-800 dark:text-yellow-400" \/>/);
   assert.equal(
     (source.match(/rounded-2xl border-2 border-\(--pos-s-border\) bg-\(--pos-s-surface\) transition-transform duration-150 active:scale-95/g) || []).length,
-    7,
-    'all seven order-type cards are solid kit cards',
+    8,
+    // Retail simulation #120 (02/12/2026): «Πώληση προϊόντων» is the eighth card.
+    'all eight order-type cards are solid kit cards',
   );
   assert.doesNotMatch(source, /border-\[#[0-9a-f]{6}\]\/45/);
   assert.doesNotMatch(source, /bg-\[linear-gradient\(135deg,rgba/);
@@ -3083,7 +3085,8 @@ test('dashboard cancellation prepares paid returns and preserves protected-order
     /for \(const orderId of preflightIds\) \{\s*try \{\s*plans\[orderId\] = await prepareManualOrderCancellation\(bridge, orderId\);\s*\} catch \(error\) \{[\s\S]*?protectedOrders\.push\(orderId\);/,
     'paid and table orders must obtain native plans; failed preflight remains protected',
   );
-  assert.match(prepare, /const cancellable = orderIds\.filter\(id => !refusals\.notRecorded\.includes\(id\) && !protectedOrders\.includes\(id\)\);/);
+  // Hotel simulation: a room-charge order whose charge the room has not confirmed is refused too.
+  assert.match(prepare, /const cancellable = orderIds\.filter\(id => !refusals\.notRecorded\.includes\(id\) && !refusals\.roomChargeUnconfirmed\.includes\(id\) && !protectedOrders\.includes\(id\)\);/);
   assert.match(prepare, /if \(cancellable\.length === 0\) return true;/);
   assert.match(prepare, /setManualCancelPlans\(plans\);\s*setPendingCancelOrders\(cancellable\);\s*setShowCancelModal\(true\);/);
   assert.ok(prepare.indexOf('await prepareManualOrderCancellation(') < prepare.indexOf('setShowCancelModal(true)'), 'preflight must finish before the reason opens');

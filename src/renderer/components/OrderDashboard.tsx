@@ -45,6 +45,7 @@ import OrderTabsBar, { type TabId } from "./OrderTabsBar";
 import { TableWorkspaceToolbar, TableWorkspaceCard, WorkspaceGroup } from "./tables/TableWorkspace";
 import BulkActionsBar from "./BulkActionsBar";
 import DriverAssignmentModal from "./modals/DriverAssignmentModal";
+import { DriverChangeDialog, type DriverChangeTarget } from "./modals/DriverChangeDialog";
 import OrderCancellationModal, { type CancellationReturnChannel } from "./modals/OrderCancellationModal";
 import { prepareManualOrderCancellation, applyPreparedOrderCancellation, type ManualCancellationPlan, manualCancellationFailureKey, manualCancellationFailureOptions } from "../services/ManualOrderCancellation";
 import { releaseRefusedTableCancellation } from "../services/TableManualCancellation";
@@ -61,6 +62,7 @@ import { CustomerSearchModal } from "./modals/CustomerSearchModal";
 import { CustomerInfoModal } from "./modals/CustomerInfoModal";
 import { AddCustomerModal } from "./modals/AddCustomerModal";
 import { MenuModal, type MenuSplitCheckoutSession } from "./modals/MenuModal";
+import { ProductCatalogModal } from "./modals/ProductCatalogModal";
 import { EditOrderRefundSettlementModal } from "./modals/EditOrderRefundSettlementModal";
 import {
   EditSettlementDeltaModal,
@@ -113,6 +115,7 @@ import {
   Pencil,
   Plus,
   ReceiptText,
+  ShoppingBag,
   ShoppingCart,
   UserCheck,
   Users,
@@ -129,7 +132,6 @@ import { debugLog } from "../utils/debugLog";
 import {
   canChangeOrderDriver,
   currentOrderDriver,
-  driverChangeErrorKey,
 } from "../utils/driverChange";
 import {
   reservationsService,
@@ -147,6 +149,8 @@ import { useRooms } from "../hooks/useRooms";
 import { getRoomEffectiveStatus, type Room } from "../services/RoomsService";
 import type { RoomChargeContext } from "./modals/PaymentModal";
 import { useModules } from "../contexts/module-context";
+import { getBusinessCategory } from "./dashboards/dashboardOrderScope";
+import { endsAtTheCounterWhenPaid } from "../utils/paidCounterSale";
 import toast from "react-hot-toast";
 import { paymentRefusalMessage } from "../utils/paymentRefusalMessage";
 import { OrderDashboardSkeleton } from "./skeletons";
@@ -173,6 +177,7 @@ import {
 } from "../services/caller-id-order-flow";
 import { openExternalUrl } from "../utils/external-url";
 import { formatCompactOrderNumberForDisplay, getVisibleOrderNumber } from "../utils/orderNumberUtils";
+import { formatGridOrderNumber } from "../utils/gridOrderNumber";
 import { resolveTauriPrimaryActions } from "../primary-actions";
 import {
   hasLaunchableNewWork,
@@ -182,7 +187,7 @@ import {
 } from "../new-work-cards";
 import { repairStore, useRepairStore } from "../features/repairs/store";
 import { getSecureSessionSync } from "../lib/secure-session-cache";
-import { formatTableDisplayNumber } from "../utils/table-display";
+import { compareTablesByNumber, formatTableDisplayNumber } from "../utils/table-display";
 import { sumTableCheckDue } from "../utils/table-check-total";
 import {
   buildSingleDeliveryRouteStop,
@@ -303,6 +308,7 @@ import {
   shouldShowInCompletedOrderLane,
   shouldShowInStandardOrderLane,
   tableHasOpenCheckReference,
+  tableHoldsOpenWork,
 } from "../utils/tableOrderFlow";
 import {
   enqueueTableSessionOpen,
@@ -571,6 +577,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       filter,
       setFilter,
       isLoading,
+      hasLoadedOrders,
       updateOrderStatusDetailed,
       loadOrders,
       silentRefresh,
@@ -683,7 +690,12 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     } = useDeliveryValidation();
 
     // Get organizationId from module context (with terminal cache fallback)
-    const { organizationId: moduleOrgId } = useModules();
+    const { organizationId: moduleOrgId, businessType } = useModules();
+    // Retail simulation #113/#120: a shop with the product catalogue sells from it on pickup and delivery; any
+    // other business with the catalogue sells products from its own (+) card («Πώληση προϊόντων»).
+    const hasProductCatalogModule = hasModule("product_catalog");
+    const isProductBusiness = getBusinessCategory(businessType) === "product";
+    const [productSaleIntent, setProductSaleIntent] = useState(false);
     const {
       branchId: resolvedIdentityBranchId,
       organizationId: resolvedIdentityOrganizationId,
@@ -1018,6 +1030,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         const floor = getTableFloorValue(table);
         groups.set(floor, [...(groups.get(floor) ?? []), table]);
       }
+      for (const tablesOnFloor of groups.values()) tablesOnFloor.sort(compareTablesByNumber);
       return Array.from(groups.entries());
     }, [visibleTableCards]);
 
@@ -1042,13 +1055,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
 
     // "Change driver" from the Edit options (founder request, Tomikro
     // 26/10/2026): the order whose driver is being corrected.
-    const [driverChangeTarget, setDriverChangeTarget] = useState<{
-      orderId: string;
-      orderNumber?: string;
-      currentDriverId: string | null;
-      currentDriverName: string | null;
-    } | null>(null);
-    const [isChangingDriver, setIsChangingDriver] = useState(false);
+    const [driverChangeTarget, setDriverChangeTarget] = useState<DriverChangeTarget | null>(null);
 
     // State for edit modals
     const [showEditOptionsModal, setShowEditOptionsModal] = useState(false);
@@ -1128,6 +1135,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     // own effect (which runs after ours), so the ref arms on a loading ->
     // idle transition, never on the idle mount render.
     const hasCompletedInitialLoadRef = React.useRef(false);
+    // An open service sale in the embedded services tab (salon simulation #75).
+    const [embeddedSaleOpen, setEmbeddedSaleOpen] = useState(false);
     const wasLoadingRef = React.useRef(false);
     useEffect(() => {
       if (wasLoadingRef.current && !isLoading) {
@@ -1200,6 +1209,10 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     // checkout create that its first portion ran (the order id, or a charged card held as not saved).
     const splitCheckoutRef = useRef<MenuSplitCheckoutSession | null>(null);
     const splitFirstOrderRef = useRef<{ orderId?: string; notSaved?: unknown; failure?: { errorCode?: string; error?: string } } | null>(null);
+    // The split window closes itself through the `onClose` it held when Confirm was pressed, before its first portion
+    // saved the order (seen live 29/11 on the salon sale): the close reads the split as it is now.
+    const splitPaymentDataRef = useRef(splitPaymentData);
+    splitPaymentDataRef.current = splitPaymentData;
     const [outstandingPaymentData, setOutstandingPaymentData] = useState<{
       orderId: string;
       orderTotal: number;
@@ -1799,6 +1812,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       hasTablesModule,
       hasRoomsModule,
       hasServicesModule,
+      hasProductCatalogModule,
+      isProductBusiness,
       primaryActions,
       isShiftActive: isOperationalShiftActive,
     });
@@ -1843,6 +1858,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     // helper is correct for any module combination without card-name math.
     const deliveryCardVisibleIndex = newWorkCard("delivery")?.visibleIndex ?? 0;
     const pickupCardVisibleIndex = newWorkCard("pickup")?.visibleIndex ?? 0;
+    const retailCardVisibleIndex = newWorkCard("retail")?.visibleIndex ?? 0;
     const tableCardVisibleIndex = newWorkCard("table")?.visibleIndex ?? 0;
     const roomCardVisibleIndex = newWorkCard("room")?.visibleIndex ?? 0;
     const serviceCardVisibleIndex = newWorkCard("service")?.visibleIndex ?? 0;
@@ -2021,7 +2037,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       setFilteredOrders(filtered);
 
       // Calculate order counts for tabs
-      const openTableCount = displayTables.filter(tableHasOpenCheckReference).length;
+      const openTableCount = displayTables.filter(tableHoldsOpenWork).length;
       const counts = {
         orders: 0,
         delivered: 0,
@@ -2087,7 +2103,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     // Update tables count when tables data changes
     useEffect(() => {
       if (displayTables) {
-        const openTableCount = displayTables.filter(tableHasOpenCheckReference).length;
+        const openTableCount = displayTables.filter(tableHoldsOpenWork).length;
         setOrderCounts((prev) => ({
           ...prev,
           tables: openTableCount,
@@ -2356,6 +2372,11 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         case "quick_service":
           handleSelectRepairFlow("quick_service");
           return;
+        case "retail":
+          // A sale of products at the counter: the product window, once (reset when it closes).
+          setProductSaleIntent(true);
+          void handleOrderTypeSelect(NEW_WORK_ORDER_TYPES.pickup);
+          return;
         default:
           void handleOrderTypeSelect(NEW_WORK_ORDER_TYPES[id]);
       }
@@ -2365,6 +2386,9 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     const handleRoomFlowOrder = () => {
       setShowRoomFlowModal(false);
       setRoomOrderFloor("all");
+      // Hotel simulation #40: the snapshot has no realtime and a check-in from the Rooms tab
+      // does not refresh it, so read the rooms again whenever the picker opens.
+      void Promise.resolve(refetchHubRooms()).catch(() => undefined);
       setShowRoomOrderSelector(true);
     };
 
@@ -2426,8 +2450,9 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       setShowMenuModal(true);
     };
 
+    // Hotel simulation #49: a table whose paid order is still to be served opens its check too.
     const tableHasOpenCheck = useCallback(
-      (table: RestaurantTable) => tableHasOpenCheckReference(table),
+      (table: RestaurantTable) => tableHoldsOpenWork(table),
       [],
     );
 
@@ -3822,6 +3847,19 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       useCheckoutRequestId();
 
     const [restoredCheckoutContext, setRestoredCheckoutContext] = useState<Record<string, any> | null>(null);
+    // Retail simulation #113: see the product window at the menu's place in the render.
+    const sellsFromProductCatalog =
+      hasProductCatalogModule &&
+      (productSaleIntent || isProductBusiness) &&
+      (selectedOrderType === "pickup" || selectedOrderType === "delivery") &&
+      !selectedTable &&
+      !tableNumber?.trim() &&
+      !roomChargeContext &&
+      !restoredCheckoutContext;
+    // The «Πώληση προϊόντων» card's intent lasts one window: closed or completed, the next pickup is the menu's.
+    useEffect(() => {
+      if (!showMenuModal) setProductSaleIntent(false);
+    }, [showMenuModal]);
     const restoreCheckoutContext = useCallback((context: Record<string, any>, renewal?: { previousCheckoutRequestId: string }) => {
       if (!["pickup", "delivery", "dine-in"].includes(context.orderType)) return;
       restoreCheckoutRequestId(context.checkoutRequestId, { phase: context.checkoutPhase, editMode: context.editMode, renewedFrom: renewal?.previousCheckoutRequestId });
@@ -4181,7 +4219,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         // Calculate totals
         // Note: item.totalPrice already includes quantity (from MenuModal), so don't multiply again
         // If item.totalPrice is not available, use (price * quantity) as fallback
-        const subtotal =
+        const subtotal = orderData.subtotal ?? (
           orderData.items?.reduce((sum: number, item: any) => {
             if (item.totalPrice !== undefined && item.totalPrice !== null) {
               // totalPrice already includes quantity
@@ -4191,7 +4229,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
             return sum + (item.price || 0) * (item.quantity || 1);
           }, 0) ||
           orderData.total ||
-          0;
+          0);
         const manualDiscountAmount = Number(orderData.discountAmount || 0);
         const couponDiscountAmount = Math.max(
           0,
@@ -4512,7 +4550,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
               itemIndex: item.itemIndex ?? index,
             }),
           ),
-          orderTotal: total,
+          // The tip is the order's, carried by one portion (#80): it is not split as a line or «Adjustment».
+          orderTotal: total - tipAmount,
           deliveryFee,
           discountAmount: totalDiscountAmount,
           deliveryFeeLabel: t("payment.fields.deliveryFee", {
@@ -4835,6 +4874,17 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                   err,
                 );
               });
+              // Retail simulation #114: a shop's sale paid in full at the counter ends there, like «Παραδόθηκε»
+              // (`utils/paidCounterSale.ts`, the same rule as OrderFlow and the Android `isRetailCounterSale`).
+              if (
+                !isGhostOrder &&
+                !isRoomChargePayment &&
+                endsAtTheCounterWhenPaid(orderToCreate.order_type, orderToCreate.items)
+              ) {
+                void Promise.resolve(
+                  updateOrderStatusDetailed(result.orderId, "completed"),
+                ).catch(() => {});
+              }
             }
             finalizeCreatedOrderPayment(result.orderId, isGhostOrder, {
               askBeforePrint: askBeforeReceiptPrint,
@@ -5556,7 +5606,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     }, [editSettlementDeltaPrompt]);
 
     const handleSplitPaymentClose = useCallback(async () => {
-      const closingSplitPayment = splitPaymentData;
+      const closingSplitPayment = splitPaymentDataRef.current;
       const completionResult = splitPaymentCompletedRef.current;
       splitPaymentCompletedRef.current = null;
 
@@ -6383,6 +6433,9 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       if (platformCashAuto && announcePlatformBlock(preflightIds)) return true;
       if (refundHandoff && refusals.notRecorded.length > 0) throw new Error("ORDER_PAYMENT_NOT_RECORDED");
       if (refusals.notRecorded.length > 0) announceCancelRefusedNotRecorded(refusals.notRecorded);
+      // Hotel simulation #48: told in words before the reason is asked, instead of the till's refusal
+      // reaching the error screen after it.
+      if (refusals.roomChargeUnconfirmed.length > 0) announceCancelRefusedRoomCharge(refusals.roomChargeUnconfirmed);
       const plans: Record<string, ManualCancellationPlan> = {};
       const protectedOrders: string[] = [];
       for (const orderId of preflightIds) {
@@ -6398,7 +6451,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           toast.error(t(manualCancellationFailureKey(error), { orderNumber: describeOrderNumbers([orderId]), ...manualCancellationFailureOptions(error) }), { duration: 9000 });
         }
       }
-      const cancellable = orderIds.filter(id => !refusals.notRecorded.includes(id) && !protectedOrders.includes(id));
+      const cancellable = orderIds.filter(id => !refusals.notRecorded.includes(id) && !refusals.roomChargeUnconfirmed.includes(id) && !protectedOrders.includes(id));
       if (cancellable.length === 0) return true;
       if (Object.values(plans).some(plan => plan.pending) && cancellable.length > 1) {
         toast.error(t("paymentIntegrity.fixCodes.table_cancellation_not_saved"));
@@ -6843,6 +6896,17 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     // An order labelled paid whose payment is not recorded on this till is
     // never cancelled (founder rule 30/09 and 01/10/2026): its record is
     // restored from the server or recorded first, never charged again.
+    const announceCancelRefusedRoomCharge = (orderIds: readonly string[]) => {
+      toast.error(
+        t("orderDashboard.cancelRefusedRoomCharge", {
+          orderNumber: describeOrderNumbers(orderIds),
+          defaultValue:
+            "Order {{orderNumber}} was not cancelled: this till does not know whether it was charged to the room. Check the room's bill in Guest Billing and call support.",
+        }),
+        { id: "order-cancel-refused-room-charge", duration: 10000 },
+      );
+    };
+
     const announceCancelRefusedNotRecorded = (orderIds: readonly string[]) => {
       toast.error(
         t("orderDashboard.cancelRefusedNotRecorded", {
@@ -7133,7 +7197,9 @@ export const OrderDashboard = memo<OrderDashboardProps>(
 
         setEditPaymentTarget({
           orderId: editablePaymentOrder.id,
+          // The number staff see on the order card («#00001»), never the technical ORD-… reference (issue 31).
           orderNumber:
+            formatGridOrderNumber(editablePaymentOrder) ||
             editablePaymentOrder.order_number ||
             editablePaymentOrder.orderNumber,
           currentMethod: route.currentMethod,
@@ -7471,48 +7537,15 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     };
 
     const handleDriverChangeClose = () => {
-      if (isChangingDriver) return;
       setDriverChangeTarget(null);
       setPendingEditOrders([]);
       setEditingSingleOrder(null);
     };
 
-    const handleDriverChangeSelect = async (driver: { id: string; name: string }) => {
-      const target = driverChangeTarget;
-      if (!target || isChangingDriver) return;
-      setIsChangingDriver(true);
-      try {
-        const result: any = await runTableReleaseApproval({
-          scope: "cash_drawer_control",
-          action: () =>
-            bridge.orders.changeDriver({ orderId: target.orderId, driverId: driver.id }),
-          title: t("orderDashboard.driverChange.approvalTitle"),
-          approvalSubtitle: t("orderDashboard.driverChange.approvalSubtitle"),
-        });
-        if (result?.success !== true) {
-          throw new Error(result?.error || "DRIVER_CHANGE_FAILED");
-        }
-        if (isOrderOpenNoticeRefusal(result)) {
-          const order = [...orders, ...pendingExternalOrders].find(order => order.id === target.orderId);
-          announceOrderNoticeMoveRefusal([{ id: target.orderId, number: order ? formatCompactOrderNumberForDisplay(getVisibleOrderNumber(order)) || target.orderId : target.orderId, errorCode: orderNoticeRefusalCode(result) }], t);
-        } else toast.success(
-          t("orderDashboard.driverChange.success", {
-            name: result?.data?.driverName || driver.name,
-          }),
-        );
-        setDriverChangeTarget(null);
-        setPendingEditOrders([]);
-        setEditingSingleOrder(null);
-        clearBulkSelection();
-        await loadOrders();
-      } catch (error) {
-        const message = extractOrderDashboardErrorMessage(error) || String(error ?? "");
-        if (/confirmation cancelled/i.test(message)) return;
-        console.error("Failed to change the driver:", error);
-        toast.error(t(driverChangeErrorKey(error)), { id: "driver-change-error", duration: 8000 });
-      } finally {
-        setIsChangingDriver(false);
-      }
+    const handleDriverChanged = async () => {
+      handleDriverChangeClose();
+      clearBulkSelection();
+      await loadOrders();
     };
 
     const handleEditPaymentClose = () => {
@@ -7789,8 +7822,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       const firstOrder = orders.find(
         (order) => order.id === pendingEditOrders[0],
       );
-      // Handle both snake_case and camelCase field names
-      return firstOrder?.order_number || firstOrder?.orderNumber;
+      // The number staff see on the order card (issue 31); the technical reference only as a fallback.
+      return formatGridOrderNumber(firstOrder) || firstOrder?.order_number || firstOrder?.orderNumber;
     };
 
     // Get error from store
@@ -7826,8 +7859,11 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     // moment staff accepted an incoming efood order (live 06/09/2026, Το
     // Μικρό Παρίσι). The skeleton is for the very first load only; later
     // refreshes (and errors) render in place while order entry is open.
-    const isOrderEntryOpen = showMenuModal || showEditMenuModal;
-    if (isLoading && isShiftActive && !hasCompletedInitialLoadRef.current && !isOrderEntryOpen) {
+    // Salon simulation #75 (29/11/2026): a service sale runs inside the embedded services tab, so it counts as
+    // order entry too; and orders loaded before this dashboard mounted (the store is shared) were a first load
+    // all the same. Either way a refresh never unmounts an open sale and its split window again.
+    const isOrderEntryOpen = showMenuModal || showEditMenuModal || embeddedSaleOpen;
+    if (isLoading && isShiftActive && !hasCompletedInitialLoadRef.current && !hasLoadedOrders && !isOrderEntryOpen) {
       return <OrderDashboardSkeleton />;
     }
 
@@ -8073,6 +8109,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                 embedded
                 openCreateSignal={servicesOpenCreateSignal}
                 onCreateRequestSettled={handleServicesCreateSettled}
+                onSaleOpenChange={setEmbeddedSaleOpen}
               />
             </Suspense>
           </div>
@@ -8123,6 +8160,10 @@ export const OrderDashboard = memo<OrderDashboardProps>(
               const pickupTitle = t("orderFlow.pickupOrder") || "Pickup Order";
               const pickupDescription = t("modals.orderTypeSelection.pickupDescription", {
                 defaultValue: "Pickup at store",
+              });
+              const retailTitle = t("modals.orderTypeSelection.retailSale", { defaultValue: "Product sale" });
+              const retailDescription = t("modals.orderTypeSelection.retailSaleDescription", {
+                defaultValue: "Scan or pick products",
               });
               const tableTitle = t("orderFlow.tableOrder") || "Table Order";
               const tableDescription = t("orderFlow.tableDescription") || "Dine-in order";
@@ -8184,6 +8225,33 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                       </h3>
                       <p className="text-sm leading-snug text-(--pos-s-muted)">
                         {pickupDescription}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+                )}
+
+                {/* Retail simulation #120: «Πώληση προϊόντων», for a business with the product catalogue that is not a shop
+                    (a shop's pickup already sells from the catalogue). */}
+                {newWorkCard("retail") && (
+                <button
+                  type="button"
+                  data-order-type-card="retail"
+                  disabled={!newWorkCard("retail")?.enabled}
+                  onClick={() => launchNewWorkCard("retail")}
+                  aria-label={composeOrderTypeAriaLabel(retailTitle, retailDescription)}
+                  className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(retailCardVisibleIndex)}${newWorkCardStateClass("retail")}`}
+                >
+                  <div className="flex flex-col items-center gap-3">
+                    <div className="w-16 h-16 flex items-center justify-center">
+                      <ShoppingBag className="w-12 h-12 text-sky-800 dark:text-sky-300" aria-hidden />
+                    </div>
+                    <div className="text-center">
+                      <h3 className="text-lg font-bold text-sky-800 dark:text-sky-300 mb-1">
+                        {retailTitle}
+                      </h3>
+                      <p className="text-sm leading-snug text-(--pos-s-muted)">
+                        {retailDescription}
                       </p>
                     </div>
                   </div>
@@ -8719,7 +8787,25 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           />
         )}
 
-        {/* Menu Modal */}
+        {/* Retail simulation #113: a product business (retail, shop, boutique, convenience, grocery) sells
+          from the product catalogue. The food menu knows no retail products, so the (+) on the retail
+          dashboard and on the «Κατάλογος προϊόντων» page showed «Δεν βρέθηκαν προϊόντα». A new pickup or
+          delivery sale opens the product window here with the same customer, address and completion as the
+          menu; tables, room charges, restored menu checkouts and edits keep the menu. (The Android till sends
+          a product shop's pickup to its ProductCatalog screen.) */}
+        {sellsFromProductCatalog ? (
+          <ProductCatalogModal
+            key={menuSessionKey}
+            isOpen={showMenuModal}
+            onClose={() => { setRestoredCheckoutContext(null); handleMenuModalClose(); }}
+            selectedCustomer={getCustomerForMenu()}
+            selectedAddress={getSelectedAddress()}
+            orderType={selectedOrderType === "delivery" ? "delivery" : "pickup"}
+            deliveryZoneInfo={deliveryZoneInfo}
+            onRepickDeliveryAddress={handleRepickDeliveryAddress}
+            onOrderComplete={handleOrderComplete}
+          />
+        ) : (
         <MenuModal
           key={menuSessionKey}
           isOpen={showMenuModal}
@@ -8740,6 +8826,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           onRecoveredOrder={acceptRecoveredCheckout}
           onCheckoutParked={releaseParkedCheckout}
         />
+        )}
 
         {/* Split Payment Modal — rendered at OrderDashboard level so it
           survives MenuModal closing after order creation */}
@@ -8751,6 +8838,12 @@ export const OrderDashboard = memo<OrderDashboardProps>(
             onClose={handleSplitPaymentClose}
             orderId={splitPaymentData.orderId}
             draft={splitDraft}
+            tip={splitPaymentData.kind === "new-order" && splitPaymentData.tipAmount ? {
+              amount: splitPaymentData.tipAmount,
+              recipientRole: splitPaymentData.tipRecipientRole,
+              recipientStaffId: splitPaymentData.tipRecipientStaffId,
+              recipientStaffShiftId: splitPaymentData.tipRecipientStaffShiftId,
+            } : undefined}
             orderTotal={splitPaymentData.orderTotal}
             existingPayments={splitPaymentData.existingPayments}
             items={splitPaymentData.items}
@@ -9021,16 +9114,13 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           onClose={handleDriverModalClose}
         />
 
-        <DriverAssignmentModal
-          isOpen={Boolean(driverChangeTarget)}
-          mode="change"
-          orderCount={1}
-          currentDriverId={driverChangeTarget?.currentDriverId}
-          currentDriverName={driverChangeTarget?.currentDriverName}
-          isSaving={isChangingDriver}
-          onDriverAssign={handleDriverChangeSelect}
-          onClose={handleDriverChangeClose}
-        />
+        {driverChangeTarget && (
+          <DriverChangeDialog
+            target={driverChangeTarget}
+            onClose={handleDriverChangeClose}
+            onChanged={handleDriverChanged}
+          />
+        )}
 
         <OrderCancellationModal
           isOpen={showCancelModal}

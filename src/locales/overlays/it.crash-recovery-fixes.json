@@ -1,0 +1,10 @@
+{
+  "tillHealth": {
+    "families": {
+      "recoveryBackupsPaused": {
+        "title": "I backup sono sospesi",
+        "detail": "Questa cassa contiene dati sulle riparazioni che i backup automatici non possono proteggere in modo sicuro. Chiedi al responsabile di contattare l’assistenza per salvare i dati della cassa."
+      }
+    }
+  }
+}

@@ -1488,6 +1488,22 @@ fn missing_identity_binding_with_existing_state(
 
 pub(crate) fn terminal_connection_rebind_pending(db: &db::DbState) -> Result<bool, String> {
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
+    let local_pending = read_terminal_connection_rebind_markers(&conn)?;
+    drop(conn);
+    terminal_connection_rebind_or_recovery_pending(local_pending)
+}
+
+/// Background dispatch yields when the business connection is occupied.
+pub(crate) fn try_terminal_connection_stable(db: &db::DbState) -> bool {
+    let Ok(conn) = db.conn.try_lock() else {
+        return false;
+    };
+    let local_pending = read_terminal_connection_rebind_markers(&conn);
+    drop(conn);
+    local_pending.and_then(terminal_connection_rebind_or_recovery_pending) == Ok(false)
+}
+
+fn read_terminal_connection_rebind_markers(conn: &rusqlite::Connection) -> Result<bool, String> {
     let marker: Option<String> = conn
         .query_row(
             "SELECT setting_value FROM local_settings
@@ -1507,10 +1523,11 @@ pub(crate) fn terminal_connection_rebind_pending(db: &db::DbState) -> Result<boo
             |row| row.get(0),
         )
         .map_err(|error| format!("read terminal rebind candidate marker: {error}"))?;
-    let marker_pending = marker.as_deref() == Some("1");
-    drop(conn);
-    Ok(marker_pending
-        || candidate_present
+    Ok(marker.as_deref() == Some("1") || candidate_present)
+}
+
+fn terminal_connection_rebind_or_recovery_pending(local_pending: bool) -> Result<bool, String> {
+    Ok(local_pending
         || crate::repairs::operational_clear_transition_pending()?
         || crate::repairs::terminal_identity_rollback_publication_pending()?)
 }
@@ -2539,6 +2556,28 @@ fn read_runtime_setting(db: &db::DbState, category: &str, key: &str) -> Option<S
     db::get_setting(&conn, category, key)
 }
 
+/// The store's business type for this till (retail simulation #113, 02/12/2026).
+///
+/// Nothing has written the `business_type` credential or setting since pairing moved to the
+/// terminal settings feed: the admin sends the store's type as `branch_info.group_business_type`
+/// (the store group's type, which is the organisation's type for a single store), cached as
+/// `terminal.group_business_type`. Without it every newly paired till answered "food": a boutique
+/// or a grocery got the food dashboard and its «+» sold from the (empty) menu. The server's
+/// value comes first, as on Android (`resolveBusinessType` reads the shared scope first); a
+/// legacy credential or setting is kept as a fallback for tills paired before the feed.
+pub(crate) fn resolve_store_business_type(db: &db::DbState) -> String {
+    let non_empty = |value: Option<String>| {
+        value
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    non_empty(read_runtime_setting(db, "terminal", "group_business_type"))
+        .or_else(|| non_empty(storage::get_credential("business_type")))
+        .or_else(|| non_empty(read_runtime_setting(db, "terminal", "business_type")))
+        .or_else(|| non_empty(read_runtime_setting(db, "general", "business_type")))
+        .unwrap_or_else(|| "food".to_string())
+}
+
 pub(crate) fn build_terminal_runtime_config(db: &db::DbState) -> Value {
     let strict_terminal = storage::get_credential_strict("terminal_id");
     let strict_admin = storage::get_credential_strict("admin_dashboard_url");
@@ -2555,12 +2594,7 @@ pub(crate) fn build_terminal_runtime_config(db: &db::DbState) -> Value {
     let branch_id = strict_branch.ok().flatten().map(|value| value.to_string());
     let organization_id = strict_org.ok().flatten().map(|value| value.to_string());
     let admin_dashboard_url = strict_admin.ok().flatten().map(|value| value.to_string());
-    let business_type = storage::get_credential_strict("business_type")
-        .ok()
-        .flatten()
-        .map(|value| value.to_string())
-        .or_else(|| read_runtime_setting(db, "general", "business_type"))
-        .unwrap_or_else(|| "food".to_string());
+    let business_type = resolve_store_business_type(db);
     let terminal_type = read_runtime_setting(db, "terminal", "terminal_type");
     let parent_terminal_id = read_runtime_setting(db, "terminal", "parent_terminal_id");
     let owner_terminal_id = read_runtime_setting(db, "terminal", "owner_terminal_id");
@@ -3854,10 +3888,7 @@ pub async fn terminal_config_get_organization_id(app: tauri::AppHandle) -> Resul
 pub async fn terminal_config_get_business_type(app: tauri::AppHandle) -> Result<String, String> {
     run_blocking_command("terminal_config_get_business_type", move || {
         let db = app.state::<db::DbState>();
-        Ok(storage::get_credential("business_type")
-            .or_else(|| crate::read_local_setting(&db, "terminal", "business_type"))
-            .or_else(|| crate::read_local_setting(&db, "general", "business_type"))
-            .unwrap_or_else(|| "food".into()))
+        Ok(resolve_store_business_type(&db))
     })
     .await
 }
@@ -3991,15 +4022,16 @@ mod dto_tests {
     }
 
     use super::{
-        api_key_digest, choose_rebind_recovery_generation, clear_terminal_connection_lifecycle,
-        credential_status_projection, finish_terminal_connection_rebind,
-        missing_identity_binding_with_existing_state, normalized_admin_url_for_switch,
-        parse_settings_set_payload, parse_settings_update_local_payload,
-        parse_terminal_config_get_setting_payload, payload_admin_url_for_switch,
-        payload_terminal_id_for_switch, persist_terminal_rebind_candidate,
-        prepare_terminal_connection_rebind, prepare_terminal_connection_rebind_with_recovery,
-        publish_terminal_binding_checked, read_terminal_transition_journal,
-        reconcile_startup_terminal_binding, resolve_strict_terminal_authority,
+        api_key_digest, build_terminal_runtime_config, choose_rebind_recovery_generation,
+        clear_terminal_connection_lifecycle, credential_status_projection,
+        finish_terminal_connection_rebind, missing_identity_binding_with_existing_state,
+        normalized_admin_url_for_switch, parse_settings_set_payload,
+        parse_settings_update_local_payload, parse_terminal_config_get_setting_payload,
+        payload_admin_url_for_switch, payload_terminal_id_for_switch,
+        persist_terminal_rebind_candidate, prepare_terminal_connection_rebind,
+        prepare_terminal_connection_rebind_with_recovery, publish_terminal_binding_checked,
+        read_terminal_transition_journal, reconcile_startup_terminal_binding,
+        resolve_store_business_type, resolve_strict_terminal_authority,
         run_process_reset_with_recovery, scoped_identity_changed, terminal_connection_changed,
         terminal_connection_rebind_pending, terminal_runtime_emit_signature,
         update_terminal_transition_phase, validate_terminal_binding_candidate, RecoveryGeneration,
@@ -4247,6 +4279,57 @@ mod dto_tests {
             remaining["printer"]["profile.paper_width"],
             serde_json::json!("80")
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn store_business_type_comes_from_the_settings_feed_before_the_food_fallback() {
+        // #113: a till paired through the settings feed has only `terminal.group_business_type`.
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let database = crate::tests::harness::TestDb::open();
+        assert_eq!(resolve_store_business_type(&database.state), "food");
+        {
+            let connection = database.state.conn.lock().expect("seed feed type");
+            crate::db::set_setting(&connection, "terminal", "group_business_type", "boutique")
+                .expect("seed group business type");
+        }
+        assert_eq!(resolve_store_business_type(&database.state), "boutique");
+        assert_eq!(
+            build_terminal_runtime_config(&database.state)["business_type"],
+            serde_json::json!("boutique")
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_settings_feed_type_wins_over_a_stale_legacy_credential() {
+        let _keyring =
+            crate::tests::fake_keyring::install_seeded([("business_type", "restaurant")]);
+        let database = crate::tests::harness::TestDb::open();
+        assert_eq!(resolve_store_business_type(&database.state), "restaurant");
+        {
+            let connection = database.state.conn.lock().expect("seed feed type");
+            crate::db::set_setting(&connection, "terminal", "group_business_type", "grocery")
+                .expect("seed group business type");
+            crate::db::set_setting(&connection, "terminal", "business_type", "restaurant")
+                .expect("seed legacy mirror");
+        }
+        assert_eq!(resolve_store_business_type(&database.state), "grocery");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_empty_settings_feed_type_falls_back_to_the_legacy_value() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let database = crate::tests::harness::TestDb::open();
+        {
+            let connection = database.state.conn.lock().expect("seed rows");
+            crate::db::set_setting(&connection, "terminal", "group_business_type", "  ")
+                .expect("seed empty feed type");
+            crate::db::set_setting(&connection, "general", "business_type", "salon")
+                .expect("seed general type");
+        }
+        assert_eq!(resolve_store_business_type(&database.state), "salon");
     }
 
     #[test]

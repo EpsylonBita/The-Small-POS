@@ -903,6 +903,31 @@ export function formatZReportOfflineMessage(value: unknown, t: TFunction): strin
   return null;
 }
 
+/** The native Z refusal while this till's queued records are held back (commands/analytics.rs). */
+const Z_REPORT_SYNC_FAILED_PREFIX = "Cannot close day: pre-Z-report sync failed";
+
+/**
+ * The cashier's sentence for a Z the native close refused because records of
+ * this till have not reached the server («Cannot close day: pre-Z-report sync
+ * failed: PARITY_SYNC_PARTIAL», retail simulation 02/12/2026, shown to a Greek
+ * cashier in English), in the operator's language with what to do; `null` for
+ * any other answer. The offline refusal has its own sentence.
+ */
+export function formatZReportSyncBlockedMessage(value: unknown, t: TFunction): string | null {
+  const texts: unknown[] = [value, value instanceof Error ? value.message : undefined];
+  for (const candidate of collectCandidateRecords(value)) {
+    texts.push(candidate.error, candidate.message, candidate.reason);
+  }
+  const refused = texts.some(
+    (text) => typeof text === "string" && text.trim().startsWith(Z_REPORT_SYNC_FAILED_PREFIX),
+  );
+  if (!refused) return null;
+  return t("zReportSyncBlocked.refusal", {
+    defaultValue:
+      "The day can't be closed yet: some records of this till have not reached the server. Press Sync Now and close the day again. If it still doesn't close, open Sync health to see which records are waiting.",
+  });
+}
+
 /**
  * The cashier's sentence for a card charged but not saved
  * (`PAYMENT_NOT_SAVED`), or for a tender refused because one is not saved
@@ -978,6 +1003,11 @@ export function formatOperatorFacingError(
   const syncCloseoutMessage = formatSyncCloseoutError(value, "", t);
   if (syncCloseoutMessage.trim()) {
     return syncCloseoutMessage.trim();
+  }
+
+  const zReportSyncBlockedMessage = formatZReportSyncBlockedMessage(value, t);
+  if (zReportSyncBlockedMessage?.trim()) {
+    return zReportSyncBlockedMessage.trim();
   }
 
   const paymentIntegrityMessage = formatPaymentIntegrityError(value, "", t);

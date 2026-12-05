@@ -1,3 +1,4 @@
+import { isRepairEstimateOpen, repairEstimateState } from '../../../../../shared/types/repair-estimate-state'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Camera, FilePlus2, Lock, StickyNote } from 'lucide-react'
@@ -63,6 +64,21 @@ function commandAllowed(
 function nullable(value: string): string | null {
   const trimmed = value.trim()
   return trimmed ? trimmed : null
+}
+
+
+/** #162: staff read what to do, never the server's code; unknown failures keep the generic sentence. */
+export function repairCommandFailureKey(failure: unknown): string {
+  const code = typeof failure === 'string'
+    ? failure
+    : failure instanceof Error
+      ? failure.message
+      : typeof (failure as { code?: unknown } | null)?.code === 'string'
+        ? (failure as { code: string }).code
+        : ''
+  if (code === 'REPAIR_PART_OUT_OF_STOCK') return 'repairs.messages.partOutOfStock'
+  if (code === 'REPAIR_INVALID_STATE') return 'repairs.messages.invalidState'
+  return 'repairs.messages.commandFailed'
 }
 
 export function RepairWorkspaceActions({
@@ -142,16 +158,28 @@ export function RepairWorkspaceActions({
     return () => offEvent<RepairBarcodeScannedEvent>('barcode_scanned_serial', handleSerialScan)
   }, [applyCatalogItem, connectivity, onCatalogBarcodeLookup, t, tab])
 
-  const run = async (command: RepairCommand) => {
+  const run = async (command: RepairCommand): Promise<boolean> => {
     setError(null)
     try {
       await onExecuteCommand(command)
-    } catch {
-      setError(t('repairs.messages.commandFailed'))
+      return true
+    } catch (failure) {
+      const key = repairCommandFailureKey(failure)
+      const quoteKey = command.command === 'create_estimate'
+        ? 'repairs.money.quoteChangeRefused'
+        : command.command === 'record_approval' && command.payload.decision === 'accepted'
+          ? 'repairs.money.quoteAcceptanceRefused'
+          : null
+      setError(t(key === 'repairs.messages.invalidState' && quoteKey ? quoteKey : key))
+      return false
     }
   }
 
-  const transitionCommands = useMemo(() => workspace.allowedTransitions.map((status) => ({
+  const lastTransferVersion = Math.max(0, ...workspace.timeline
+    .filter(event => event.eventType === 'branch_transferred').map(event => event.aggregateVersion))
+  const estimateState = repairEstimateState(workspace.estimates, workspace.approvals, lastTransferVersion)
+  const transitionCommands = useMemo(() => workspace.allowedTransitions
+    .map((status) => ({
     status,
     command: {
       command: 'transition_status' as const,
@@ -247,7 +275,7 @@ export function RepairWorkspaceActions({
               {workspace.allowedTransitions.includes('cancelled') && <label className="flex min-h-11 items-center gap-2 self-end text-sm"><input type="checkbox" checked={remainConsumed} onChange={(event) => setRemainConsumed(event.target.checked)} />{t('repairs.actions.remainConsumed')}</label>}
             </div>
           )}
-          {workspace.allowedTransitions.includes('approved') && (
+          {estimateState.pendingVersion === null && workspace.allowedTransitions.includes('approved') && (
             <p className="mt-2 flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200"><Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('repairs.locked.approvalTransition')}</p>
           )}
           {workspace.allowedTransitions.includes('delivered') && (
@@ -264,7 +292,7 @@ export function RepairWorkspaceActions({
           <label htmlFor="repair-internal-note" className="text-sm font-semibold">{t('repairs.actions.addNote')}</label>
           <div className="mt-1 flex gap-2">
             <textarea id="repair-internal-note" value={note} onChange={(event) => setNote(event.target.value)} rows={2} maxLength={5000} className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-transparent p-3 dark:border-white/15" />
-            <button type="button" disabled={isBusy || !canAddNote} onClick={() => void run(noteCommand).then(() => setNote(''))} className="inline-flex min-h-11 items-center gap-2 self-end rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45">
+            <button type="button" disabled={isBusy || !canAddNote} onClick={() => void run(noteCommand).then((saved) => { if (saved) setNote('') })} className="inline-flex min-h-11 items-center gap-2 self-end rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45">
               <StickyNote aria-hidden className="h-4 w-4" />
               {t('repairs.actions.addNote')}
             </button>
@@ -420,7 +448,9 @@ export function RepairWorkspaceActions({
           <label className="text-sm font-semibold">{t('repairs.actions.unitPrice')}<input type="number" min="0" step="0.01" value={linePrice} onChange={(event) => { clearCatalogSelection(); setLinePrice(event.target.value) }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
           <label className="text-sm font-semibold">{t('repairs.actions.vatRate')}<input type="number" min="0" step="0.01" value={lineVat} onChange={(event) => { clearCatalogSelection(); setLineVat(event.target.value) }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
         </div>
-        <button type="button" disabled={isBusy || !canPlan} onClick={() => command && void run(command).then(() => setLineName(''))} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45"><FilePlus2 aria-hidden className="h-4 w-4" />{t('repairs.actions.planLine')}</button>
+        <button type="button" disabled={isBusy || !canPlan} onClick={() => command && void run(command).then((saved) => { if (saved) setLineName('') })} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45"><FilePlus2 aria-hidden className="h-4 w-4" />{t('repairs.actions.planLine')}</button>
+        {/* #153: say why «Add line» is closed when the price or the VAT rate is empty. */}
+        {lineName.trim() && (!linePrice.trim() || !lineVat.trim()) && <p role="status" className="text-sm text-slate-700 dark:text-zinc-300">{t('repairs.messages.lineAmountsRequired')}</p>}
         {!hasSecureId && <p role="alert" className="text-sm text-red-700 dark:text-red-200">{t('repairs.messages.secureIdUnavailable')}</p>}
         {(!onCatalogSearch || connectivity !== 'online') && <p className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200"><Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{onCatalogSearch ? t('repairs.messages.onlineActionRequired') : t('repairs.locked.catalog')}</p>}
         {errorNode}
@@ -430,7 +460,9 @@ export function RepairWorkspaceActions({
 
   if (tab === 'estimateApproval') {
     const estimateId = createSecureRepairId()
-    const lineIds = workspace.lines.map(() => createSecureRepairId())
+    // #175: a part returned to stock is not fitted, so it is never priced to the customer.
+    const billableLines = workspace.lines.filter((line) => line.partState !== 'reversed')
+    const lineIds = billableLines.map(() => createSecureRepairId())
     const command: RepairCommand | null = estimateId && lineIds.every(Boolean) ? {
       command: 'create_estimate',
       payload: {
@@ -439,7 +471,7 @@ export function RepairWorkspaceActions({
         discount_amount: estimateDiscount,
         valid_until: estimateValidUntil ? new Date(estimateValidUntil).toISOString() : null,
         note: nullable(estimateNote),
-        lines: workspace.lines.map((line, index) => ({
+        lines: billableLines.map((line, index) => ({
           id: lineIds[index]!,
           repair_line_id: line.id,
           line_type: line.lineType,
@@ -451,20 +483,25 @@ export function RepairWorkspaceActions({
         })),
       },
     } : null
-    const canCreateEstimate = Boolean(command && workspace.lines.length > 0 && commandAllowed(command, connectivity, workspace.capabilities.update, hasActiveShift))
-    const latestEstimate = workspace.estimates[workspace.estimates.length - 1]
+    const canCreateEstimate = Boolean(command && billableLines.length > 0 && commandAllowed(command, connectivity, workspace.capabilities.update, hasActiveShift))
+    const { latest: latestEstimate, latestDecision, pendingVersion } = estimateState
+    const open = isRepairEstimateOpen(workspace.repair.status)
+    const canDecide = open && pendingVersion !== null
     const approvalId = createSecureRepairId()
-    const approvalCommand: RepairCommand | null = latestEstimate && approvalId ? {
+    const decisionCommand = (decision: 'accepted' | 'rejected'): RepairCommand | null => latestEstimate && approvalId ? {
       command: 'record_approval',
       payload: {
         approval_id: approvalId,
         estimate_id: latestEstimate.id,
-        decision: 'accepted',
+        decision,
         decision_source: 'in_person',
         reason: null,
       },
     } : null
-    const canApprove = Boolean(approvalCommand && commandAllowed(approvalCommand, connectivity, workspace.capabilities.approve, hasActiveShift))
+    const approvalCommand = decisionCommand('accepted')
+    const rejectionCommand = decisionCommand('rejected')
+    const canApprove = Boolean(canDecide && approvalCommand && commandAllowed(approvalCommand, connectivity, workspace.capabilities.approve, hasActiveShift))
+    const canReject = Boolean(canDecide && rejectionCommand && commandAllowed(rejectionCommand, connectivity, workspace.capabilities.approve, hasActiveShift))
     return (
       <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-white/10">
         <div className="grid gap-3 sm:grid-cols-3">
@@ -473,9 +510,19 @@ export function RepairWorkspaceActions({
           <label className="text-sm font-semibold">{t('repairs.actions.estimateNote')}<input value={estimateNote} onChange={(event) => setEstimateNote(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={isBusy || !canCreateEstimate} onClick={() => command && void run(command)} className="min-h-11 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45">{t('repairs.actions.createEstimate')}</button>
-          <button type="button" disabled={isBusy || !canApprove} onClick={() => approvalCommand && void run(approvalCommand)} className="min-h-11 rounded-xl border border-emerald-500 px-4 font-semibold text-emerald-700 disabled:opacity-45 dark:text-emerald-200">{t('repairs.actions.recordApproval')}</button>
+          <button type="button" disabled={isBusy || !open || !canCreateEstimate} onClick={() => command && void run(command).then((created) => {
+            // #171: a created estimate takes its discount, validity and note with it; the next one starts clean.
+            if (!created) return
+            setEstimateDiscount('0.00')
+            setEstimateValidUntil('')
+            setEstimateNote('')
+          })} className="min-h-11 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45">{t('repairs.actions.createEstimate')}</button>
+          {canDecide && <button type="button" disabled={isBusy || !canApprove} onClick={() => approvalCommand && void run(approvalCommand)} className="min-h-11 rounded-xl border border-emerald-500 px-4 font-semibold text-emerald-700 disabled:opacity-45 dark:text-emerald-200">{t('repairs.actions.recordApproval')}</button>}
+          {canDecide && <button type="button" disabled={isBusy || !canReject} onClick={() => rejectionCommand && void run(rejectionCommand)} className="min-h-11 rounded-xl border border-slate-400 px-4 font-semibold disabled:opacity-45">{t('repairs.actions.recordRejection')}</button>}
         </div>
+        {estimateState.requiresReissue && <p role="status">{t('repairs.money.reissueAfterTransfer')}</p>}
+        {canDecide && <p role="status" className="text-sm text-slate-700 dark:text-zinc-300">{t('repairs.money.estimateDecisionPending', { version: pendingVersion })}</p>}
+        {latestDecision && <p role="status" className="text-sm font-semibold">{t(latestDecision === 'accepted' ? 'repairs.messages.estimateAccepted' : 'repairs.messages.estimateRejected', { version: latestEstimate?.version })}</p>}
         {connectivity !== 'online' && <p className="text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.estimateOnline')}</p>}
         {workspace.lines.length === 0 && <p className="text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.estimateNeedsLines')}</p>}
         {!hasSecureId && <p role="alert" className="text-sm text-red-700 dark:text-red-200">{t('repairs.messages.secureIdUnavailable')}</p>}

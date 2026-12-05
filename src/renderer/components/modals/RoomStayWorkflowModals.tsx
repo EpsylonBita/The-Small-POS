@@ -308,7 +308,7 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
   const { isModuleEnabled } = useModules();
   const hasGuestBilling = isModuleEnabled('guest_billing' as any);
   const hasReservations = isModuleEnabled('reservations' as any);
-  const { timeZone, clock } = useHotelClock();
+  const { timeZone, settingsLoaded, clock } = useHotelClock();
 
   const [name, setName] = useState(() => roomGuestName(room) || '');
   const [phone, setPhone] = useState('');
@@ -336,16 +336,20 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
   useEffect(() => {
     let disposed = false;
     if (!hasReservations && !initialReservation) { setLoadingBooking(false); return; }
+    // Hotel simulation #38: the first render comes before the terminal settings are read, so the
+    // store clock is not known yet. Wait for them instead of showing «no connection», which stayed
+    // on screen after the booking had loaded.
+    if (!initialReservation && !settingsLoaded) { setLoadingBooking(true); return; }
     reservationsService.setContext(branchId, organizationId);
     setLoadingBooking(true);
     const load = initialReservation
       ? Promise.resolve(initialReservation)
       : Promise.resolve().then(() => reservationsService.getActiveRoomReservation(room.id, clock().date));
-    void load.then((value) => { if (!disposed) hydrateBooking(value); })
+    void load.then((value) => { if (!disposed) { setFailure(''); hydrateBooking(value); } })
       .catch((error) => { if (!disposed) setFailure(roomWorkflowError(error, t)); })
       .finally(() => { if (!disposed) setLoadingBooking(false); });
     return () => { disposed = true; };
-  }, [room.id, branchId, organizationId, hasReservations, initialReservation, t, timeZone]);
+  }, [room.id, branchId, organizationId, hasReservations, initialReservation, t, timeZone, settingsLoaded]);
 
   const totalAmount = useMemo(
     () => (room.ratePerNight || 0) * Math.max(1, nights),

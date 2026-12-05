@@ -716,9 +716,11 @@ describe('table order flow helpers', () => {
       orders.filter((order) => shouldShowInStandardOrderLane(order, WITHOUT_TABLES)).map((o) => o.id),
       ['a', 'b', 'c', 'g'],
     )
+    // Hotel simulation #42: a dine-in order with no table ('g') has no tile on the Tables tab, so it stays in the
+    // order lane even with the module.
     assert.deepEqual(
       orders.filter((order) => shouldShowInStandardOrderLane(order, WITH_TABLES)).map((o) => o.id),
-      ['a', 'b'],
+      ['a', 'b', 'g'],
     )
     assert.deepEqual(
       orders.filter((order) => shouldShowInCompletedOrderLane(order)).map((o) => o.id),

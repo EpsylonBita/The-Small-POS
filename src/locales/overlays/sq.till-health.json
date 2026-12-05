@@ -68,7 +68,8 @@
       "keepExplanation": "Porosia mban të dhënat që shihni tani dhe çështja mbyllet.",
       "offline": "Ky veprim kërkon lidhje me internetin.",
       "sendFailed": "Ndryshimet nuk u dërguan.",
-      "sendChecked": "Kontrolli i dërgimit përfundoi."
+      "sendChecked": "Kontrolli i dërgimit përfundoi.",
+      "confirmAndSend": "Konfirmo dhe dërgo"
     },
     "phase": {
       "working": "Po ruhet",
@@ -359,6 +360,10 @@
       "crash": {
         "title": "Arka u mbyll papritur",
         "detail": "Kontrollojeni porosinë e fundit para se ta regjistroni sërish."
+      },
+      "appointmentSchedule": {
+        "title": "Një termin jashtë orarit nuk u dërgua",
+        "detail": "{{customer}} {{time}}: u rezervua pa lidhje, jashtë orarit. Dërgohet sapo ta konfirmojë punonjësi në turn."
       }
     }
   }

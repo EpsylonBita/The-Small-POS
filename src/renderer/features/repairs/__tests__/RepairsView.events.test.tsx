@@ -68,7 +68,11 @@ vi.mock('../RepairsShell', () => ({
   },
 }))
 vi.mock('../RepairIntakeDialog', () => ({ RepairIntakeDialog: () => null }))
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+vi.mock('../../../hooks/useTerminalSettings', () => ({ useTerminalSettings: () => ({ getSetting: () => undefined }) }))
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key
+  return { useTranslation: () => ({ t }) }
+})
 
 afterEach(() => {
   cleanup()
@@ -76,6 +80,7 @@ afterEach(() => {
 })
 
 beforeEach(() => {
+  mocks.state.repairs = []
   mocks.state.workspace = null
   mocks.state.selectedRepairId = 'repair-1'
   mocks.state.scopeToken = 'scope-a'
@@ -94,6 +99,43 @@ beforeEach(() => {
 })
 
 describe('RepairsView native cache event integration', () => {
+  it('reads the queue on open and manual refresh, without polling for new assignments', async () => {
+    vi.useFakeTimers()
+    try {
+      const row = { id: 'repair-1', authoritativeVersion: 10, assignedStaffId: null }
+      mocks.state.repairs = [row]
+      mocks.state.loadWorkspace.mockImplementation(async () => {
+        const current = mocks.state.repairs[0]
+        mocks.state.workspace = {
+          repair: { id: current.id, version: current.authoritativeVersion, assignedStaffId: current.assignedStaffId },
+        }
+        return true
+      })
+      await act(async () => { render(<RepairsView connectivity="online" hasActiveShift actorKey="actor-a" />) })
+      expect(mocks.state.workspace.repair.assignedStaffId).toBeNull()
+      expect(mocks.state.loadRepairs).toHaveBeenCalledTimes(1)
+      mocks.state.loadRepairs.mockClear()
+      mocks.state.loadWorkspace.mockClear()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(90_000) })
+      expect(mocks.state.loadRepairs).not.toHaveBeenCalled()
+      expect(mocks.state.loadWorkspace).not.toHaveBeenCalled()
+
+      mocks.state.loadRepairs.mockImplementationOnce(async () => {
+        mocks.state.repairs = [{ ...row, authoritativeVersion: 11, assignedStaffId: 'technician-2' }]
+        return true
+      })
+      await act(async () => { mocks.shellProps?.onRefresh() })
+      expect(mocks.state.loadRepairs).toHaveBeenCalledTimes(1)
+      expect(mocks.state.loadWorkspace).toHaveBeenCalledTimes(1)
+      expect(mocks.state.loadWorkspace).toHaveBeenCalledWith(row.id)
+      expect(mocks.state.workspace.repair.assignedStaffId).toBe('technician-2')
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores authoritative read events and performs one bounded refresh for a mutation event', async () => {
     render(<RepairsView connectivity="online" hasActiveShift actorKey="actor-a" />)
     await waitFor(() => expect(mocks.state.loadAttachments).toHaveBeenCalled())
@@ -150,9 +192,9 @@ describe('RepairsView native cache event integration', () => {
     await waitFor(() => expect(mocks.state.loadAttachments).toHaveBeenCalled())
     vi.clearAllMocks()
 
-    let releaseFirstRefresh: (() => void) | undefined
+    let releaseFirstRefresh: ((loaded: boolean) => void) | undefined
     mocks.state.loadRepairs
-      .mockImplementationOnce(() => new Promise<void>((resolve) => {
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => {
         releaseFirstRefresh = resolve
       }))
       .mockResolvedValue(true)
@@ -176,7 +218,7 @@ describe('RepairsView native cache event integration', () => {
     expect(mocks.state.loadRepairs).toHaveBeenCalledTimes(1)
 
     await act(async () => {
-      releaseFirstRefresh?.()
+      releaseFirstRefresh?.(true)
     })
 
     await waitFor(() => expect(mocks.state.loadRepairs).toHaveBeenCalledTimes(2))
@@ -214,6 +256,8 @@ describe('RepairsView native cache event integration', () => {
       branchId,
       kind: 'part',
       query: 'screen',
+      // #153: the branch VAT policy this till holds rides along with every catalogue lookup.
+      vatSettings: expect.objectContaining({ defaultVatCategoryCode: null, vatRegistered: null }),
     })
 
     await mocks.shellProps?.onPrintRepair('repair_intake')

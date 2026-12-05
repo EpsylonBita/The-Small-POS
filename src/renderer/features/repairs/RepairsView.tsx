@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { getBridge } from '../../../lib/ipc-adapter'
 import { offEvent, onEvent } from '../../../lib/event-bridge'
 import type {
   RepairCacheChangedEvent,
@@ -25,10 +26,14 @@ import {
   validateRepairIntakePolicy,
 } from './policy'
 import { RepairsShell } from './RepairsShell'
+import { RepairShiftActorRenewal } from './RepairShiftActorRenewal'
+import { getRepairShiftActorError, subscribeRepairShiftActorSession } from './shift-actor'
 import { createSecureRepairId } from './secure-id'
 import { repairService, type RepairListQuery } from './service'
 import { repairStore, useRepairStore } from './store'
 import { normalizeUuid } from '../../utils/staffAttribution'
+import { useTerminalSettings } from '../../hooks/useTerminalSettings'
+import { readBranchVatSettings } from '../../utils/branchVatSettings'
 import {
   repairCatalogService,
   type RepairCatalogKind,
@@ -43,9 +48,15 @@ export interface RepairsViewProps {
   currentStaffId?: string | null
   organizationId?: string | null
   branchId?: string | null
+  /** #141: the staff member on shift, who acts in Repairs on a till signed in as a pseudo user. */
+  shiftStaffId?: string | null
+  shiftStaffName?: string | null
 }
 
-const LIST_QUERY = { status: null, search: null, limit: 100, offset: 0 } as const
+// Repair simulation #144: the shared contract (`posRepairListQuerySchema`) and native accept 1..=50 per page; 100
+// made every list read fail with REPAIR_ONLINE_INPUT_INVALID.
+export const REPAIR_LIST_PAGE_SIZE = 50
+const LIST_QUERY = { status: null, search: null, limit: REPAIR_LIST_PAGE_SIZE, offset: 0 } as const
 
 function hasString(value: unknown, key: string): value is Record<string, string> {
   return typeof value === 'object'
@@ -74,8 +85,21 @@ export default function RepairsView({
   currentStaffId = null,
   organizationId = null,
   branchId = null,
+  shiftStaffId = null,
+  shiftStaffName = null,
 }: RepairsViewProps) {
   const { t } = useTranslation()
+  // #153: catalogue lines take the branch VAT policy this till holds, as order lines do.
+  const { getSetting } = useTerminalSettings()
+  const branchVatSettings = readBranchVatSettings(getSetting)
+  const shiftActorError = useSyncExternalStore(
+    subscribeRepairShiftActorSession,
+    getRepairShiftActorError,
+    getRepairShiftActorError,
+  )
+  const needsShiftActorPin = hasActiveShift
+    && Boolean(shiftStaffId && branchId)
+    && shiftActorError === 'REPAIR_SHIFT_SESSION_UNAVAILABLE'
   const repairs = useRepairStore((state) => state.repairs)
   const pagination = useRepairStore((state) => state.pagination)
   const workspace = useRepairStore((state) => state.workspace)
@@ -102,9 +126,45 @@ export default function RepairsView({
   const connectivityRef = useRef<RepairConnectivity>(connectivity)
   activeActorRef.current = activeActorKey
   connectivityRef.current = connectivity
+  const [staffDirectory, setStaffDirectory] = useState<{
+    branchId: string
+    names: Record<string, string>
+  } | null>(null)
   const settings = settingsSnapshot?.settings ?? null
   const scopedOrganizationId = normalizeUuid(organizationId) ?? null
   const scopedBranchId = normalizeUuid(branchId) ?? null
+
+  useEffect(() => {
+    if (!scopedBranchId || !activeActorKey) return
+    let cancelled = false
+    const loadDirectory = async () => {
+      try {
+        const raw = await getBridge().settings.get({
+          category: 'staff_auth_cache',
+          key: `branch_${scopedBranchId}`,
+          defaultValue: '',
+        })
+        if (!raw || typeof raw !== 'string' || cancelled) return
+        const directory = JSON.parse(raw) as {
+          branch_id?: string
+          staff?: Array<{ id?: string; name?: string; first_name?: string; last_name?: string }>
+        }
+        if (directory.branch_id && directory.branch_id !== scopedBranchId) return
+        if (!Array.isArray(directory.staff)) return
+        const names: Record<string, string> = {}
+        for (const member of directory.staff) {
+          const id = normalizeUuid(member?.id)
+          const name = member?.name?.trim() || [member?.first_name, member?.last_name].filter(Boolean).join(' ').trim()
+          if (id && name) names[id] = name
+        }
+        setStaffDirectory({ branchId: scopedBranchId, names })
+      } catch {
+        // The queue can still distinguish assigned from unassigned without a local name.
+      }
+    }
+    void loadDirectory()
+    return () => { cancelled = true }
+  }, [activeActorKey, scopedBranchId])
 
   const refresh = useCallback(async (showLoading = true) => {
     const actorAtStart = activeActorRef.current
@@ -180,10 +240,14 @@ export default function RepairsView({
           eventRefreshRepairIds.current = new Set()
           const current = repairStore.getState()
           try {
-            await current.loadRepairs(current.lastListQuery ?? LIST_QUERY)
+            const loaded = await current.loadRepairs(current.lastListQuery ?? LIST_QUERY)
             const refreshed = repairStore.getState()
+            if (!loaded || activeActorRef.current !== activeActorKey || refreshed.epoch !== current.epoch) return
             const repairId = refreshed.selectedRepairId
-            if (repairId && repairIds.has(repairId)) {
+            const selectedRow = refreshed.repairs.find(row => row.id === repairId)
+            const loadedVersion = refreshed.workspace?.repair.version ?? 0
+            const workspaceOutdated = selectedRow && selectedRow.authoritativeVersion > loadedVersion
+            if (repairId && (repairIds.has(repairId) || workspaceOutdated)) {
               await Promise.allSettled([
                 refreshed.loadWorkspace(repairId),
                 refreshed.loadAttachments(repairId),
@@ -467,6 +531,7 @@ export default function RepairsView({
       branchId: scopedBranchId,
       kind,
       query,
+      vatSettings: branchVatSettings,
     })
     const after = repairStore.getState()
     return activeActorRef.current === actorAtStart
@@ -489,6 +554,7 @@ export default function RepairsView({
       organizationId: scopedOrganizationId,
       branchId: scopedBranchId,
       barcode,
+      vatSettings: branchVatSettings,
     })
     const after = repairStore.getState()
     return activeActorRef.current === actorAtStart
@@ -599,13 +665,17 @@ export default function RepairsView({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {error && <div role="alert" className="mx-4 mt-3 shrink-0 rounded-xl border border-(--pos-s-bad) bg-(--pos-s-bad-bg) p-3 text-sm text-red-800 dark:text-red-200">{error}</div>}
+      {needsShiftActorPin && shiftStaffId && branchId ? (
+        <RepairShiftActorRenewal staffId={shiftStaffId} staffName={shiftStaffName} branchId={branchId} />
+      ) : null}
+      {error && !needsShiftActorPin && <div role="alert" className="mx-4 mt-3 shrink-0 rounded-xl border border-(--pos-s-bad) bg-(--pos-s-bad-bg) p-3 text-sm text-red-800 dark:text-red-200">{error}</div>}
       <div className="min-h-0 flex-1">
         <RepairsShell
           key={`${scopedOrganizationId ?? 'no-org'}:${scopedBranchId ?? 'no-branch'}:${activeActorKey ?? 'no-actor'}`}
           repairs={repairs}
           pagination={pagination}
           workspace={visibleWorkspace}
+          staffNames={staffDirectory?.branchId === scopedBranchId ? staffDirectory?.names : undefined}
           attachments={selectedAttachments}
           conflicts={conflicts}
           isLoading={isLoading}

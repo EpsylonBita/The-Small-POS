@@ -1,0 +1,14 @@
+{
+  "repairs": {
+    "money": {
+      "estimateDecisionPending": "Die Entscheidung des Kunden zu Kostenvoranschlag v{{version}} steht noch aus.",
+      "openEstimateDecision": "Entscheidung zum Kostenvoranschlag öffnen",
+      "estimateRequiredForDelivery": "Erstellen Sie einen neuen Kostenvoranschlag und erfassen Sie vor der Übergabe die Zustimmung des Kunden.",
+      "settleAcceptedEstimate": "Erstellen oder aktualisieren Sie unter Zahlungen den Eintrag für den angenommenen Kostenvoranschlag. Ziehen Sie vor der Übergabe den offenen Betrag ein.",
+      "reissueAfterTransfer": "Erstellen Sie den Kostenvoranschlag in dieser Filiale erneut und erfassen Sie dann die Entscheidung des Kunden.",
+      "quoteChangeRefused": "Prüfen Sie den Kostenvoranschlag. Falls bereits ein Zahlungseintrag besteht, übernehmen Sie dessen Gesamtbetrag und Mehrwertsteuer.",
+      "quoteAcceptanceRefused": "Prüfen Sie den Kostenvoranschlag. Falls er vom Zahlungseintrag abweicht, lehnen Sie diese Fassung ab, damit die zuvor angenommene gilt.",
+      "checkQuoteAndPayment": "Öffnen Sie den Kostenvoranschlag und erfassen Sie die Entscheidung des Kunden. Prüfen Sie unter Zahlungen, ob der Eintrag zum angenommenen Kostenvoranschlag passt."
+    }
+  }
+}

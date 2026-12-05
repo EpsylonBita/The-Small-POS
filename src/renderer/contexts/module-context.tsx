@@ -1133,6 +1133,9 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
 // HOOKS
 // =============================================
 
+/** The module context, or null outside a ModuleProvider (a page that also renders alone, e.g. in tests). */
+export const useOptionalModules = (): ModuleContextType | null => useContext(ModuleContext) ?? null;
+
 /**
  * Hook to access the full module context
  */

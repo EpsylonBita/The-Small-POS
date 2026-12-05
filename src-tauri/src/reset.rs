@@ -995,10 +995,9 @@ pub fn launch_reset(
             info!("Reset launch: starting best-effort device shutdown");
             device_manager.shutdown();
 
-            let app_to_exit = app.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(APP_EXIT_DELAY_MS)).await;
-                app_to_exit.exit(0);
+                let _ = crate::main_thread::run(|app| app.exit(0));
             });
         },
     )

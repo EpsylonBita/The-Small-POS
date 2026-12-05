@@ -68,7 +68,8 @@
       "keepExplanation": "L’ordine conserva i dati che vedi ora e la segnalazione si chiude.",
       "offline": "Per questa azione serve una connessione a Internet.",
       "sendFailed": "Non è stato possibile inviare le modifiche.",
-      "sendChecked": "Il controllo dell’invio è terminato."
+      "sendChecked": "Il controllo dell’invio è terminato.",
+      "confirmAndSend": "Conferma e invia"
     },
     "phase": {
       "working": "Salvataggio",
@@ -359,6 +360,10 @@
       "crash": {
         "title": "La cassa si è chiusa inaspettatamente",
         "detail": "Controlla l’ultimo ordine prima di inserirlo di nuovo."
+      },
+      "appointmentSchedule": {
+        "title": "Un appuntamento fuori orario non è stato inviato",
+        "detail": "{{customer}} {{time}}: prenotato senza connessione, fuori orario. Viene inviato quando chi è in turno lo conferma."
       }
     }
   }

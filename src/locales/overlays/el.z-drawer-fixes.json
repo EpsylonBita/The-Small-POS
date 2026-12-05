@@ -1,0 +1,10 @@
+{
+  "modals": {
+    "zReport": {
+      "repairSettlements": "Εκκαθαρίσεις επισκευών",
+      "repairCash": "Μετρητά επισκευών",
+      "cashRefunds": "Επιστροφές μετρητών",
+      "salesDiscounts": "Εκπτώσεις"
+    }
+  }
+}

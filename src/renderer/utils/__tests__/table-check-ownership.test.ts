@@ -43,6 +43,27 @@ describe('split table check ownership', () => {
     expect(sumTableCheckLineTotals(items)).toBe(8);
   });
 
+  it('uses the refreshed allocation cents after a transferred check receives a discount', () => {
+    const stale = [
+      { id: 'main', name: 'Main', quantity: 1, unit_price: 11, total_price: 11 },
+      { id: 'beer', name: 'Beer', quantity: 3, unit_price: 4.5, total_price: 13.5 },
+      { id: 'cola', name: 'Cola', quantity: 1, unit_price: 2.5, total_price: 2.5 },
+    ];
+    const current = [
+      { ...stale[0], unit_price: 10, total_price: 10, original_unit_price: 11, is_price_overridden: true },
+      { ...stale[1], quantity: 1, total_price: 4.5 },
+      stale[2],
+    ];
+    const items = hydrateTableCheckItems(current, stale, [
+      { order_item_id: 'main', quantity: 1, status: 'open', item_total_cents: 1000, metadata: { effective_unit_price: 11 } },
+      { order_item_id: 'beer', quantity: 1, status: 'open', item_total_cents: 450 },
+      { order_item_id: 'beer', quantity: 2, status: 'transferred', item_total_cents: 900 },
+      { order_item_id: 'cola', quantity: 1, status: 'open', item_total_cents: 250 },
+    ]);
+    expect(sumTableCheckLineTotals(items)).toBe(17);
+    expect(items[0]).toMatchObject({ unit_price: 10, original_unit_price: 11, is_price_overridden: true });
+  });
+
   it('attributes explicit and legacy receipts to only their owning check', () => {
     const payments = [{ table_session_id: 'source', amount: 15 }, { tableSessionId: 'source', amount: 15 }, { amount: 4 }];
     expect(payments.filter(payment => paymentBelongsToTableSession(payment, 'target', 'source'))).toEqual([]);

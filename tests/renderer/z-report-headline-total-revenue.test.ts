@@ -50,7 +50,8 @@ test('Z modal headline is the money collected in the whole day (store + platform
   // Founder 31/10: the headline in the one money ink (it was brown), said once -- the overview card that
   // repeated it beside the headline is gone.
   // Founder 01/11: the takings read green, like the check-out and expenses windows.
-  assert.match(source, /sm:text-5xl \$\{moneyInTone\}`\}>\s*\{formatMoney\(collectedTotal\)\}/);
+  // Founder 26/11: a zero amount reads grey on both tills, so the green goes through amountTone.
+  assert.match(source, /sm:text-5xl \$\{amountTone\(collectedTotal, moneyInTone\)\}`\}>\s*\{formatMoney\(collectedTotal\)\}/);
   assert.match(source, /data-z-report-earned-source[\s\S]*?\{t\('modals\.zReport\.orders', \{ defaultValue: 'Orders' \}\)\}: \{totalOrders\}/);
   assert.doesNotMatch(source, /key: 'earned',/);
   // The old staff-subset override is gone for good, and the headline never
@@ -114,10 +115,13 @@ test('Z money colours follow the check-out: in green, out red, payouts yellow; c
   const source = modalSource();
   assert.match(source, /const moneyInTone = 'text-emerald-600 dark:text-emerald-300';/);
   assert.match(source, /const moneyOutTone = 'text-rose-600 dark:text-rose-300';/);
-  assert.match(source, /key: 'cash', label: t\('modals\.zReport\.cashSales'\), value: `\+\$\{formatMoney\(drawerCashNet\)\}`, tone: moneyInTone/);
+  // The drawer terms carry signed amounts (repair cash on its own line, simulation fixes 04/12); the money
+  // flow rows add the «+» and pick the tone, grey for a zero amount (founder 26/11).
+  assert.match(source, /key: 'cash', label: t\('modals\.zReport\.cashSales'\), amount: drawerReceipts - drawerRepairCash, tone: moneyInTone/);
+  assert.match(source, /value: `\$\{row\.key !== 'start' && amount > 0 \? '\+' : ''\}\$\{formatMoney\(amount\)\}`,\s*tone: amountTone\(amount, row\.tone\)/);
   assert.match(source, /key: 'staff', label: t\('modals\.zReport\.staffPayments'\), value: drawer\.staffPayments, tone: payoutTone/);
-  assert.match(source, /key: 'cash', label: t\('modals\.zReport\.cashInTill'\), value: formatMoney\(cashCollected\), Glyph: CashHandIcon/);
-  assert.match(source, /key: 'card', label: t\('modals\.zReport\.cardTotalLabel'\), value: formatMoney\(cardCollected\), Glyph: CardsIcon/);
+  assert.match(source, /key: 'cash', label: t\('modals\.zReport\.cashInTill'\), value: formatMoney\(cashCollected\), amount: cashCollected, Glyph: CashHandIcon/);
+  assert.match(source, /key: 'card', label: t\('modals\.zReport\.cardTotalLabel'\), value: formatMoney\(cardCollected\), amount: cardCollected, Glyph: CardsIcon/);
   assert.match(source, /<span data-z-tab-count className=/);
   assert.doesNotMatch(source, /rounded-full px-2 py-0\.5 text-\[11px\] font-bold \$\{activeTab === tab\.key/);
 });

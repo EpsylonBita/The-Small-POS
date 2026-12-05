@@ -1584,7 +1584,6 @@ const ORDER_PLATFORM_ACK_EVENT: &str = "order_platform_ack";
 
 /// The till's own accept, whose server answer goes back to the renderer.
 struct AcceptAnswerListener {
-    app: tauri::AppHandle,
     /// The order id the renderer accepted with, echoed so it can match.
     order_id: String,
 }
@@ -2253,7 +2252,8 @@ fn spawn_immediate_order_status_patches(
                                 if let Some(payload) =
                                     platform_ack_event_payload(&listener.order_id, &answer)
                                 {
-                                    let _ = listener.app.emit(ORDER_PLATFORM_ACK_EVENT, payload);
+                                    let _ =
+                                        crate::main_thread::emit(ORDER_PLATFORM_ACK_EVENT, payload);
                                 }
                             }
                             Err(error) => {
@@ -3778,7 +3778,7 @@ fn apply_edit_settlement_order_updates(
     // order_type is required-string-only (no null/clear semantic).
     if let Some(order_type) = updates.order_type.as_deref() {
         let trimmed = order_type.trim();
-        if !matches!(trimmed, "pickup" | "delivery" | "dine-in") {
+        if !matches!(trimmed, "pickup" | "delivery" | "dine-in" | "service") {
             return Err("EDIT_INVALID_ORDER_TYPE".into());
         }
         if !trimmed.is_empty() {
@@ -8203,7 +8203,7 @@ pub async fn orders_refresh_from_server(
 ) -> Result<serde_json::Value, String> {
     let request = arg0.unwrap_or_else(|| serde_json::json!({}));
     let result = match value_str(&request, &["orderId", "order_id"]) {
-        Some(order) => refresh_order_from_server(order, app.clone()).await,
+        Some(order) => refresh_order_from_server(order, &app).await,
         None => Err(EditRefusal::from("Missing orderId")),
     };
     match &result {
@@ -8249,14 +8249,14 @@ pub async fn orders_report_edit_refusal(
 
 async fn refresh_order_from_server(
     order_raw: String,
-    app: tauri::AppHandle,
+    app: &tauri::AppHandle,
 ) -> Result<serde_json::Value, EditRefusal> {
     {
         let db = app.state::<db::DbState>();
         restore_payment_ledger_before_payment_decision(&db, &order_raw, LedgerRestoreStep::Write)
             .await;
     }
-    let lookup = app.clone();
+    let lookup = crate::main_thread::shared();
     let (order, remote, verified) = run_blocking_command(
         "orders_refresh_from_server",
         move || -> Result<(String, String, crate::table_session_cache::Scope), EditRefusal> {
@@ -8308,7 +8308,7 @@ async fn refresh_order_from_server(
             Some("items"),
         ));
     }
-    let apply = app.clone();
+    let apply = crate::main_thread::shared();
     run_blocking_command(
         "orders_refresh_from_server",
         move || -> Result<serde_json::Value, EditRefusal> {
@@ -8809,13 +8809,21 @@ pub(crate) async fn save_remote_order(
         if order_data.get("status").and_then(Value::as_str) != Some("cancelled") {
             // The import label never stands in for money. Resume restores the
             // canonical receipts through the existing ledger mirror owner.
+            // Hotel simulation: the cause used to be dropped here, so a blocked folio
+            // checkout («payments are still being restored») left nothing to diagnose.
             tokio::time::timeout(
                 Duration::from_secs(15),
                 sync::repair_local_payment_mirrors_for_orders(db, &[local_id.clone()]),
             )
             .await
-            .map_err(|_| "PAYMENT_MIRROR_PENDING".to_string())?
-            .map_err(|_| "PAYMENT_MIRROR_PENDING".to_string())?;
+            .map_err(|_| {
+                tracing::warn!(order_id = %local_id, "Folio settlement import: payment mirror repair timed out");
+                "PAYMENT_MIRROR_PENDING".to_string()
+            })?
+            .map_err(|error| {
+                tracing::warn!(order_id = %local_id, %error, "Folio settlement import: payment mirror repair failed");
+                "PAYMENT_MIRROR_PENDING".to_string()
+            })?;
         }
         return Ok(serde_json::json!({"success":true,"orderId":local_id}));
     }
@@ -10421,7 +10429,6 @@ pub async fn order_approve(
             &db,
             build_order_status_patch_body(remote_order_id, "confirmed", estimated_time, None, None),
             AcceptAnswerListener {
-                app: app.clone(),
                 order_id: order_id_raw.clone(),
             },
         );
@@ -10633,9 +10640,9 @@ pub(crate) fn cancel_refusal_code(
     conn: &rusqlite::Connection,
     local_order_id: &str,
 ) -> Result<Option<&'static str>, String> {
-    if room_charge_is_unconfirmed(conn, local_order_id)? {
-        return Ok(Some("FOLIO_CHARGE_RECONCILIATION_REQUIRED"));
-    }
+    // Hotel simulation #48: a cancel no longer waits for the room charge outcome. The server
+    // releases the folio charge of a cancelled order (release_room_charge_on_order_cancel), so a
+    // cancel is safe whether or not the charge happened.
     if !crate::staff_cash_returns::plan(conn, local_order_id)?.is_empty()
         && payments::load_store_taken_net_paid_cents(conn, local_order_id)? <= 0
     {
@@ -11630,6 +11637,7 @@ pub(crate) fn assign_driver_locally_with_platform_cash(
                             order_ownership::load_order_attribution_snapshot(conn, &order_id)?;
                         let paid_assignment = order_ownership::DriverOwnershipAssignment {
                             completion_refusal: None,
+                            pre_assignment_status: assignment.pre_assignment_status.clone(),
                             driver_shift_id: assignment.driver_shift_id.clone(),
                             branch_id: paid.branch_id,
                             delivery_fee: paid.delivery_fee,
@@ -12143,6 +12151,7 @@ fn move_order_to_driver(
                 true,
                 now,
             )?;
+            db::delete_setting(tx, crate::delivery_dispatch::ORDER_METADATA, &plan.order_id)?;
             tx.execute(
                 "UPDATE driver_earnings
                  SET driver_id = ?1,
@@ -12452,11 +12461,12 @@ fn reset_order_row_to_active(
     conn: &rusqlite::Connection,
     order_id: &str,
     order_type: &str,
+    target_status: &str,
     now: &str,
 ) -> Result<usize, String> {
     conn.execute(
         "UPDATE orders
-         SET status = 'pending',
+         SET status = ?4,
              order_type = ?1,
              driver_id = NULL,
              driver_name = NULL,
@@ -12464,7 +12474,7 @@ fn reset_order_row_to_active(
              sync_status = 'pending',
              updated_at = ?2
          WHERE id = ?3",
-        rusqlite::params![order_type, now, order_id],
+        rusqlite::params![order_type, now, order_id, target_status],
     )
     .map_err(|e| format!("reset order to active: {e}"))
 }
@@ -12517,8 +12527,9 @@ pub(crate) fn reset_order_to_active_locally(
     order_id_raw: &str,
     now: &str,
 ) -> Result<(String, String, bool, bool), String> {
+    let target_status = "pending";
     let order_id = resolve_renderer_order_id(conn, order_id_raw)?;
-    ensure_box_order_mutation_allowed(conn, &order_id, "pending", BoxOrderMutation::Generic)?;
+    ensure_box_order_mutation_allowed(conn, &order_id, target_status, BoxOrderMutation::Generic)?;
     let (current_status, order_type, current_driver_id): (String, String, Option<String>) = conn
         .query_row(
             "SELECT
@@ -12550,37 +12561,74 @@ pub(crate) fn reset_order_to_active_locally(
     let tx = crate::db::immediate_transaction(&conn)
         .map_err(|e| format!("begin order reset transaction: {e}"))?;
 
+    let earning_removed = reset_order_to_active_in_transaction(
+        &tx,
+        &order_id,
+        &order_type,
+        target_status,
+        acting_terminal_id.as_deref(),
+        now,
+        false,
+    )?;
+    let _ = db::delete_setting(&tx, crate::delivery_dispatch::ORDER_METADATA, &order_id);
+    tx.commit()
+        .map_err(|e| format!("commit order reset transaction: {e}"))?;
+
+    Ok((
+        order_id,
+        order_type,
+        current_driver_id.is_some(),
+        earning_removed,
+    ))
+}
+
+pub(crate) fn driver_return_reset_allowed(
+    conn: &rusqlite::Connection,
+    order_id: &str,
+    target_status: &str,
+) -> Result<(), String> {
+    ensure_renderer_order_is_not_repair_settlement(conn, order_id)?;
+    ensure_box_order_mutation_allowed(conn, order_id, target_status, BoxOrderMutation::Generic)
+}
+
+pub(crate) fn reset_order_to_active_in_transaction(
+    tx: &rusqlite::Connection,
+    order_id: &str,
+    order_type: &str,
+    target_status: &str,
+    acting_terminal_id: Option<&str>,
+    now: &str,
+    require_queue_cleanup: bool,
+) -> Result<bool, String> {
     // Driver assignment moves the completed payment/drawer ownership to
     // the driver's shift. RESET must move that attribution back to the
     // cashier before clearing the driver, while preserving delivery as
     // the actual order type.
     if order_type.eq_ignore_ascii_case("delivery") {
-        order_ownership::assign_order_to_cashier_pickup(
-            &tx,
-            &order_id,
-            acting_terminal_id.as_deref(),
-            now,
-        )?;
+        order_ownership::assign_order_to_cashier_pickup(tx, order_id, acting_terminal_id, now)?;
     }
 
-    let removed_driver_earning = order_ownership::remove_driver_earning_for_order(&tx, &order_id)?;
+    let removed_driver_earning = order_ownership::remove_driver_earning_for_order(tx, order_id)?;
     if let Some(ref removed) = removed_driver_earning {
-        let _ = sync::clear_non_repair_unsynced_parity_items(
-            &tx,
+        let cleaned = sync::clear_non_repair_unsynced_parity_items(
+            tx,
             "driver_earnings",
             removed.id.as_str(),
         );
+        if require_queue_cleanup {
+            cleaned?;
+        }
 
         if removed.supabase_id.is_some() {
             let mut driver_sync_payload = serde_json::json!({
                 "id": removed.id.clone(),
                 "supabase_id": removed.supabase_id.clone(),
-                "order_id": order_id.clone(),
+                "order_id": order_id,
                 "deleted_at": now,
             });
-            order_ownership::add_order_organization(&tx, &order_id, &mut driver_sync_payload);
+            order_ownership::add_order_organization(tx, order_id, &mut driver_sync_payload);
             crate::sync_queue::enqueue_payload_item(
-                &tx,
+                tx,
                 "driver_earnings",
                 &removed.id,
                 "DELETE",
@@ -12594,29 +12642,20 @@ pub(crate) fn reset_order_to_active_locally(
         }
     }
 
-    clear_delivery_tip_recipients_for_reset(&tx, &order_id, now)?;
+    clear_delivery_tip_recipients_for_reset(tx, order_id, now)?;
 
-    reset_order_row_to_active(&tx, &order_id, &order_type, now)?;
+    reset_order_row_to_active(tx, order_id, order_type, target_status, now)?;
 
     let sync_payload = serde_json::json!({
         "orderId": order_id,
         "orderType": order_type,
-        "status": "pending",
+        "status": target_status,
         "driverId": serde_json::Value::Null,
         "driverName": serde_json::Value::Null,
         "resetToActive": true,
     });
-    enqueue_order_sync_payload(&tx, &order_id, &sync_payload)?;
-
-    tx.commit()
-        .map_err(|e| format!("commit order reset transaction: {e}"))?;
-
-    Ok((
-        order_id,
-        order_type,
-        current_driver_id.is_some(),
-        removed_driver_earning.is_some(),
-    ))
+    enqueue_order_sync_payload(tx, order_id, &sync_payload)?;
+    Ok(removed_driver_earning.is_some())
 }
 
 /// What Ready on a platform order found before writing anything (item D8,
@@ -13779,9 +13818,14 @@ mod dto_tests {
         )
         .expect("create deployed orders schema");
 
-        let updated =
-            reset_order_row_to_active(&conn, "order-1", "delivery", "2026-07-30T20:00:00Z")
-                .expect("reset should not require a completed_at column");
+        let updated = reset_order_row_to_active(
+            &conn,
+            "order-1",
+            "delivery",
+            "pending",
+            "2026-07-30T20:00:00Z",
+        )
+        .expect("reset should not require a completed_at column");
         assert_eq!(updated, 1);
 
         let row: (

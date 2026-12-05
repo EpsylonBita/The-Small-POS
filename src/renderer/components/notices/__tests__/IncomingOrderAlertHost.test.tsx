@@ -424,15 +424,14 @@ describe('IncomingOrderAlertHost', () => {
     expect(h.playSelectedPlatformSound).not.toHaveBeenCalled()
   })
 
-  it('never alerts for an order the Orders screen does not offer for approval', () => {
+  it('a food Orders screen offers product orders too, so it alerts for the same order (retail simulation #120)', () => {
+    // Retail simulation #120 (02/12/2026): a café's product sales stay on its dashboard (the catalogue page left
+    // the rail), so the register that shows them also rings for them: the alert follows the Orders screen.
     renderAlert('tables')
-    // Food scope: a retail product order is not this register's to approve.
     setPending([retailOrder('retail-1')])
-    advance(INCOMING_ORDER_WATCHDOG_MS * 2)
 
-    expect(alertDialog()).toBeNull()
-    expect(h.playSelectedPlatformSound).not.toHaveBeenCalled()
-    expect(readIncomingOrderAlertLog()).toEqual([])
+    expect(alertDialog()).not.toBeNull()
+    expect(h.playSelectedPlatformSound).toHaveBeenCalledTimes(1)
   })
 
   it('a service business Orders screen offers every order, so it alerts for the same order', () => {

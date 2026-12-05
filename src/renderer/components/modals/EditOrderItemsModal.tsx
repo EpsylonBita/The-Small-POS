@@ -190,7 +190,7 @@ export const EditOrderItemsModal: React.FC<EditOrderItemsModalProps> = ({
     <LiquidGlassModal
       isOpen={isOpen}
       onClose={handleClose}
-      title={orderNumber ? `${t('modals.editOrderItems.title')} - #${orderNumber}` : t('modals.editOrderItems.title')}
+      title={orderNumber ? `${t('modals.editOrderItems.title')} - ${orderNumber.includes('#') ? orderNumber : `#${orderNumber}`}` : t('modals.editOrderItems.title')}
       size="lg"
       closeOnBackdrop={false}
       closeOnEscape={true}

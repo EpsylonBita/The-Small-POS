@@ -17,7 +17,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -1410,7 +1410,7 @@ impl OfflineLeaseGrace {
 }
 
 pub fn start_connector_supervisor(
-    app_handle: tauri::AppHandle,
+    app_handle: &'static tauri::AppHandle,
     manager: Arc<CallerIdManager>,
     root_cancel: CancellationToken,
 ) -> impl Future<Output = Option<u64>> + Send + 'static {
@@ -1511,7 +1511,7 @@ async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
 }
 
 async fn run_connector_supervisor(
-    app_handle: tauri::AppHandle,
+    app_handle: &'static tauri::AppHandle,
     manager: Arc<CallerIdManager>,
     generation: u64,
     cancel: CancellationToken,
@@ -1924,13 +1924,21 @@ async fn reconcile_active_lines(
         let worker_stopped = CancellationToken::new();
         let (event_sender, event_receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let publisher_stopped = worker_stopped.clone();
-        let publisher_app = app_handle.clone();
         let publisher_call_log = call_log::sink(app_handle);
         let publisher_line = line.clone();
         let publisher_cancel = line_cancel.clone();
         let publisher_task = tauri::async_runtime::spawn(async move {
             run_event_publisher(
-                move |payload| publisher_app.emit(LOCAL_CALL_EVENT, payload).is_ok(),
+                |payload| async move {
+                    crate::main_thread::call(move |app| {
+                        // Method form, so the parity gate sees this emit of LOCAL_CALL_EVENT.
+                        use tauri::Emitter;
+                        app.emit(LOCAL_CALL_EVENT, payload)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                    .is_ok()
+                },
                 move |entry| publisher_call_log.offer(entry),
                 publisher_line,
                 event_receiver,
@@ -2243,14 +2251,15 @@ async fn run_udp_line(
 /// `record_local` keeps the till's own record of the call (`call_log`). It runs
 /// after the event has been emitted, whatever the emit returned, and must not
 /// wait: the next call's popup is behind it in this loop.
-async fn run_event_publisher<E, R>(
+async fn run_event_publisher<E, F, R>(
     emit_local: E,
     record_local: R,
     line: GrandstreamFxoSourceLine,
     mut events: mpsc::Receiver<PendingEvent>,
     cancel: CancellationToken,
 ) where
-    E: Fn(Value) -> bool + Send + 'static,
+    E: Fn(Value) -> F + Send + 'static,
+    F: std::future::Future<Output = bool> + Send,
     R: Fn(CallLogEntry) + Send + 'static,
 {
     loop {
@@ -2260,7 +2269,7 @@ async fn run_event_publisher<E, R>(
                 let Some(pending) = pending else {
                     return;
                 };
-                if !emit_local(build_local_event_body(&line, &pending)) {
+                if !emit_local(build_local_event_body(&line, &pending)).await {
                     warn!(
                         line_id = %line.source.line_id,
                         "Validated local Caller ID event could not reach the renderer"
@@ -2623,7 +2632,7 @@ mod tests {
     fn connector_start_wrapper_preserves_manager_install_outcome() {
         fn assert_install_outcome<F, Fut>(_start: F)
         where
-            F: FnOnce(tauri::AppHandle, Arc<CallerIdManager>, CancellationToken) -> Fut,
+            F: FnOnce(&'static tauri::AppHandle, Arc<CallerIdManager>, CancellationToken) -> Fut,
             Fut: Future<Output = Option<u64>>,
         {
         }
@@ -3997,7 +4006,7 @@ mod tests {
         let publisher = tokio::spawn(run_event_publisher(
             move |payload| {
                 recorder.lock().unwrap().push(payload);
-                true
+                std::future::ready(true)
             },
             |_| {},
             source_only,
@@ -4120,7 +4129,7 @@ mod tests {
                 let emitted = Arc::clone(&emitted);
                 move |payload| {
                     emitted.lock().unwrap().push(payload);
-                    true
+                    std::future::ready(true)
                 }
             },
             record_local,
@@ -4344,7 +4353,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let publisher = tokio::spawn(run_event_publisher(
             // The window is closing: the event cannot be delivered.
-            |_payload| false,
+            |_payload| std::future::ready(false),
             {
                 let recorded = Arc::clone(&recorded);
                 move |entry| recorded.lock().unwrap().push(entry)

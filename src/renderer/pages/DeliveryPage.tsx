@@ -50,6 +50,7 @@ import {
   X,
 } from 'lucide-react';
 import { DeliveryScooterIcon } from '../components/icons/OrderTypeGlyphs';
+import { DriverAcceptanceLine } from '../features/delivery-dispatch/DriverAcceptanceLine';
 
 // ============================================================
 // TYPES
@@ -67,6 +68,7 @@ interface DeliveryAddress {
 
 interface Delivery {
   id: string;
+  supabaseId?: string;
   orderId: string;
   orderNumber: string;
   status: DeliveryStatus;
@@ -231,6 +233,7 @@ const mapOrderToDelivery = (order: Record<string, any>): Delivery | null => {
 
   return {
     id,
+    supabaseId: order.supabase_id || order.supabaseId,
     orderId: id,
     orderNumber: String(getVisibleOrderNumber(order) || order.order_id || id),
     status: normalizeDeliveryStatus(order.status),
@@ -422,6 +425,10 @@ const DeliveryCard = memo<DeliveryCardProps>(({
             <DeliveryScooterIcon className={`h-5 w-5 ${isDark ? 'text-zinc-300' : 'text-gray-700'}`} />
             <span className={`text-sm font-medium ${isDark ? 'text-zinc-200' : 'text-gray-800'}`}>{delivery.driverName}</span>
           </div>
+        )}
+
+        {delivery.driverId && (
+          <DriverAcceptanceLine order={{ ...delivery, orderType: 'delivery' }} />
         )}
 
         {/* Quick Action Button */}

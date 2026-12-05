@@ -7,6 +7,7 @@ use crate::money::Cents;
 
 pub struct DriverOwnershipAssignment {
     pub completion_refusal: Option<String>,
+    pub pre_assignment_status: String,
     pub driver_shift_id: String,
     pub branch_id: String,
     pub delivery_fee: f64,
@@ -319,6 +320,7 @@ pub fn assign_order_to_driver_shift(
         true,
         now,
     )?;
+    crate::db::delete_setting(conn, crate::delivery_dispatch::ORDER_METADATA, order_id)?;
     // Tomikro 21/10/2026: the courier's money is read after the receipts moved
     // to the driver's shift. Read before, a receipt the cashier recorded before
     // assigning still counted as cashier custody and the earning was saved
@@ -340,6 +342,7 @@ pub fn assign_order_to_driver_shift(
 
     Ok(DriverOwnershipAssignment {
         completion_refusal,
+        pre_assignment_status: current.status,
         driver_shift_id: driver_shift_id.to_string(),
         branch_id: applied.branch_id,
         delivery_fee: applied.delivery_fee,
@@ -448,8 +451,8 @@ pub fn upsert_driver_earning(
                 cash_collected, cash_collected_cents,
                 card_amount, card_amount_cents,
                 cash_to_return, cash_to_return_cents,
-                settled, created_at, updated_at, currency
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0, ?19, ?19, ?20)",
+                settled, created_at, updated_at, currency, order_details
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0, ?19, ?19, ?20, ?21)",
             params![
                 earning_id,
                 driver_id,
@@ -470,7 +473,9 @@ pub fn upsert_driver_earning(
                 cash_to_return,
                 cash_to_return_cents,
                 now,
-                currency
+                currency,
+                serde_json::json!({"pre_assignment_status": assignment.pre_assignment_status})
+                    .to_string()
             ],
         )
         .map_err(|e| format!("insert driver earning: {e}"))?;

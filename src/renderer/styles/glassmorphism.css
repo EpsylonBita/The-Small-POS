@@ -2558,6 +2558,8 @@ html.dark {
 .pos-glow-wine { box-shadow: 0 0 16px -3px #9f1239, 0 12px 28px -10px #9f1239; }
 .dark .pos-glow-wine { box-shadow: 0 0 16px -3px #be123c, 0 12px 28px -10px #be123c; }
 :is(.liquid-glass-modal-shell, .pos-glass-panel) :is(.pos-row, .pos-disclosure, .pos-queue__list, .pos-queue__foot, .pos-queue__empty, .pos-queue__list > li + li) { border-color: var(--modal-glass-line); }
+/* Shift checkout footer floats over the scrolling cash breakdown: opaque in both themes, as every floating checkout action (pos-parity rule; restaurant simulation 27/11 saw «Αναμενόμενα στο ταμείο» printed over the driver rows). */
+.pos-checkout-foot { background: var(--modal-surface, #ffffff); border-top: 1px solid var(--modal-glass-line, rgba(0, 0, 0, 0.08)); box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.08); }
 /* Wave 7Δ2: the unsaved-changes bar sticks over scrolling rows, so it is opaque (frost let the rows under it read through). */
 :is(.liquid-glass-modal-shell, .pos-glass-panel) .pos-dirty-foot { border-color: var(--modal-glass-line); background: var(--modal-surface); box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.08); }
 :is(.liquid-glass-modal-shell, .pos-glass-panel) .pos-rail-item.is-active { background: var(--modal-glass-selected); }

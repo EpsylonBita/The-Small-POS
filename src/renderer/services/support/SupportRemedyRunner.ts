@@ -120,12 +120,25 @@ export async function executeHealthRecoveryAction(options: {
   }
   let snapshotPointId: string | null = null;
   if (action.requiresSnapshot) {
-    const snapshot = await getBridge().recovery.createPreActionSnapshot().catch(error => {
-      if (['PREEMPTED_BY_CRITICAL_OPERATION', 'CONCURRENT_OPERATION'].includes(recoveryFailureCode(error))) {
-        throw error;
+    // Salon #95: while a parked row keeps the parity sync retrying, a sync run can pre-empt the (read-only)
+    // snapshot; the staff member pressed once, so a pre-empted snapshot is taken again, at most 3 times.
+    const takeSnapshot = async (attempt: number): Promise<Awaited<ReturnType<ReturnType<typeof getBridge>['recovery']['createPreActionSnapshot']>>> => {
+      try {
+        return await getBridge().recovery.createPreActionSnapshot();
+      } catch (error) {
+        const code = recoveryFailureCode(error);
+        if (['PREEMPTED_BY_CRITICAL_OPERATION', 'CONCURRENT_OPERATION'].includes(code)) {
+          if (attempt < 3) {
+            await new Promise(resolve => setTimeout(resolve, 800));
+            check();
+            return takeSnapshot(attempt + 1);
+          }
+          throw error;
+        }
+        throw correction ? new Error('SNAPSHOT_FAILED') : error;
       }
-      throw correction ? new Error('SNAPSHOT_FAILED') : error;
-    });
+    };
+    const snapshot = await takeSnapshot(1);
     if (!snapshot?.id) { throw new Error(correction ? 'SNAPSHOT_FAILED' : 'Recovery snapshot was not confirmed'); }
     options.onSnapshot?.(snapshot.id);
     snapshotPointId = snapshot.id;

@@ -11,13 +11,18 @@ export const ORDER_HAS_PAYMENTS = 'ORDER_HAS_PAYMENTS';
  */
 export const ORDER_PAYMENT_NOT_RECORDED = 'ORDER_PAYMENT_NOT_RECORDED';
 
-export type OrderCancelRefusalCode = typeof ORDER_HAS_PAYMENTS | typeof ORDER_PAYMENT_NOT_RECORDED;
+/** Hotel simulation #48: its room charge outcome is not known on this till. */
+export const ROOM_CHARGE_UNCONFIRMED = 'FOLIO_CHARGE_RECONCILIATION_REQUIRED';
+
+export type OrderCancelRefusalCode = typeof ORDER_HAS_PAYMENTS | typeof ORDER_PAYMENT_NOT_RECORDED | typeof ROOM_CHARGE_UNCONFIRMED;
 
 export interface OrderCancelRefusals {
   /** Money was taken on them: void or refund it first, or collect the rest. */
   hasPayments: string[];
   /** Labelled paid with no payment record here: restore or record it first. */
   notRecorded: string[];
+  /** Charged to a room with no known outcome here (hotel simulation #48). */
+  roomChargeUnconfirmed: string[];
 }
 
 export function isPlatformDriverCashAutoEnabled(raw: unknown): boolean {
@@ -59,6 +64,7 @@ export function hasTableServiceEvidence(order: unknown): boolean {
 /** The refusal code a till error carries, if any. */
 export function cancelRefusalCodeFromError(errorText: string): OrderCancelRefusalCode | null {
   if (errorText.includes(ORDER_PAYMENT_NOT_RECORDED)) return ORDER_PAYMENT_NOT_RECORDED;
+  if (errorText.includes(ROOM_CHARGE_UNCONFIRMED)) return ROOM_CHARGE_UNCONFIRMED;
   if (errorText.includes('STAFF_CASH_RETURN_REQUIRED')) return ORDER_HAS_PAYMENTS;
   if (errorText.includes(ORDER_HAS_PAYMENTS)) return ORDER_HAS_PAYMENTS;
   return null;
@@ -75,6 +81,7 @@ export function cancelRefusalFromSnapshot(snapshot: unknown): OrderCancelRefusal
   const record = (snapshot ?? {}) as { cancelRefusal?: unknown; netPaid?: unknown };
   if (Object.prototype.hasOwnProperty.call(record, 'cancelRefusal')) {
     if (record.cancelRefusal === ORDER_PAYMENT_NOT_RECORDED) return ORDER_PAYMENT_NOT_RECORDED;
+    if (record.cancelRefusal === ROOM_CHARGE_UNCONFIRMED) return ROOM_CHARGE_UNCONFIRMED;
     if (record.cancelRefusal === 'STAFF_CASH_RETURN_REQUIRED') return ORDER_HAS_PAYMENTS;
     if (record.cancelRefusal === ORDER_HAS_PAYMENTS) return ORDER_HAS_PAYMENTS;
     if (record.cancelRefusal === null) return null;
@@ -93,13 +100,15 @@ export function cancelRefusalFromSnapshot(snapshot: unknown): OrderCancelRefusal
  */
 export async function findCancelRefusals(orderIds: readonly string[]): Promise<OrderCancelRefusals> {
   const bridge = getBridge();
-  const refusals: OrderCancelRefusals = { hasPayments: [], notRecorded: [] };
+  const refusals: OrderCancelRefusals = { hasPayments: [], notRecorded: [], roomChargeUnconfirmed: [] };
   for (const orderId of orderIds) {
     try {
       const snapshot = await bridge.payments.getSettlementSnapshot(orderId);
       const refusal = cancelRefusalFromSnapshot(snapshot);
       if (refusal === ORDER_PAYMENT_NOT_RECORDED) {
         refusals.notRecorded.push(orderId);
+      } else if (refusal === ROOM_CHARGE_UNCONFIRMED) {
+        refusals.roomChargeUnconfirmed.push(orderId);
       } else if (refusal === ORDER_HAS_PAYMENTS) {
         refusals.hasPayments.push(orderId);
       }

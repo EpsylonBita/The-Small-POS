@@ -1,0 +1,17 @@
+{
+  "modals": {
+    "staffShift": {
+      "giftClose": {
+        "authRequired": "Per chiudere il turno, inserisci il PIN di chi lo ha aperto.",
+        "previewRenewFailed": "Non è stato possibile verificare il PIN. Riprova.",
+        "refusedWithoutCode": "Non è stato possibile confermare la chiusura delle carte regalo."
+      }
+    }
+  },
+  "giftCards": {
+    "funding": {
+      "hostedRenewalRequired": "Rinnova l’autorizzazione di cassa con il PIN.",
+      "accountingRequired": "Per la ricarica in contanti serve un’integrazione con la contabilità."
+    }
+  }
+}

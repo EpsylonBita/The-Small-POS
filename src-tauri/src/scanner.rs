@@ -32,7 +32,7 @@ static LAST_SCAN: Mutex<Option<String>> = Mutex::new(None);
 ///
 /// Opens the COM port and spawns a tokio task that reads newline-terminated
 /// barcodes and emits `barcode_scanned_serial` Tauri events.
-pub fn start(port: &str, baud_rate: u32, app: tauri::AppHandle) -> Result<Value, String> {
+pub fn start(port: &str, baud_rate: u32) -> Result<Value, String> {
     if SCANNER_RUNNING.load(Ordering::SeqCst) {
         return Err("Serial scanner already running — stop first".to_string());
     }
@@ -91,8 +91,7 @@ pub fn start(port: &str, baud_rate: u32, app: tauri::AppHandle) -> Result<Value,
                                     }
 
                                     // Emit Tauri event
-                                    use tauri::Emitter;
-                                    let _ = app.emit(
+                                    let _ = crate::main_thread::emit(
                                         "barcode_scanned_serial",
                                         serde_json::json!({
                                             "barcode": barcode,

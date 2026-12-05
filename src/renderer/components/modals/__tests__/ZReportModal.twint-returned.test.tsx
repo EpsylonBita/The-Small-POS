@@ -179,7 +179,7 @@ const renderModal = async (lng: Lng) => {
   return i18n;
 };
 
-describe('ZReportModal TWINT receipt returned outside the POS', { timeout: 20_000 }, () => {
+describe('ZReportModal payment and cash review', { timeout: 20_000 }, () => {
   beforeEach(() => {
     mock.generateZReport.mockReset();
     mock.resolveReturned.mockReset();
@@ -188,6 +188,39 @@ describe('ZReportModal TWINT receipt returned outside the POS', { timeout: 20_00
   });
 
   afterEach(() => cleanup());
+
+  it('shows the driver float and return separately when there are no expenses', async () => {
+    const response = reportWith([]);
+    mock.generateZReport.mockResolvedValue({ ...response, data: { ...response.data,
+      currency: 'EUR',
+      cashDrawer: { ...response.data.cashDrawer, driverCashGiven: 20, driverCashReturned: 49.2 },
+      driverEarnings: { unsettledCount: 0 },
+    } });
+    const i18n = await renderModal('el');
+    const flowTitle = await screen.findByText(i18n.t('modals.zReport.cashFlow'));
+    const flow = flowTitle.closest<HTMLElement>('[data-z-report-cash-flow]')!;
+    const float = within(flow).getByText('Μετρητά σε οδηγό');
+    expect(float.nextElementSibling?.textContent).toMatch(/[-−].*20[.,]00/);
+    const returned = within(flow).getByText('Επιστροφή μετρητών οδηγού');
+    expect(returned.nextElementSibling?.textContent).toMatch(/\+.*49[.,]20/);
+    expect(within(flow).queryByText('Σύνολο εξόδων')).toBeNull();
+    expect(screen.queryByText(i18n.t('modals.zReport.driverCheckoutTitle'))).toBeNull();
+  });
+
+  it.each([true, false])('lists one driver checkout issue even when names are unavailable (%s)', async (named) => {
+    const response = reportWith([]);
+    mock.generateZReport.mockResolvedValue({ ...response, data: { ...response.data,
+      driverEarnings: {
+        unsettledCount: 2,
+        breakdown: named ? [{ driverId: 'driver-1', name: 'Νίκος', unsettled: true }] : [],
+      },
+    } });
+    const i18n = await renderModal('el');
+    const title = await screen.findByText(i18n.t('modals.zReport.driverCheckoutTitle'));
+    const tab = screen.getByText(i18n.t('modals.zReport.clarity.tabReview')).closest('button');
+    expect(tab?.querySelector('[data-z-tab-count]')?.textContent).toBe('1');
+    if (named) expect(within(title.parentElement!).getByText('Νίκος')).toBeTruthy();
+  });
 
   it('shows stored received, refunded and kept cents, including a negative cash day', async () => {
     const response = reportWith([]);

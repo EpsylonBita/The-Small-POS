@@ -8,10 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex},
+    future::Future,
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -21,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub const PORT: u16 = 8765;
+const ACCEPT_RETRY_INITIAL: Duration = Duration::from_millis(100);
+const ACCEPT_RETRY_MAX: Duration = Duration::from_secs(2);
 const MAX_FRAME: usize = 1_100_000;
 const MAX_PLAIN: usize = 256 * 1024;
 const KEY_PREFIX: &str = "cafe_lan_pair_v1:";
@@ -50,7 +57,13 @@ pub struct LanTransportState {
 }
 struct Running {
     cancel: CancellationToken,
+    bound: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
+}
+impl Running {
+    fn is_active(&self) -> bool {
+        !self.cancel.is_cancelled() && !self.task.is_finished()
+    }
 }
 const ENABLED_SETTING: &str = "cafe_lan_receiver_enabled";
 
@@ -722,9 +735,29 @@ fn client() -> Result<reqwest::Client, String> {
         .build()
         .map_err(|_| "LAN_HTTPS_CLIENT_FAILED".into())
 }
+/// Debug builds of the local restaurant simulation only (keyring namespace
+/// `the-small-pos-sim*`): the relay may reach a loopback `http://localhost`
+/// admin, the same loopback exception `api.rs` makes for the till's own calls.
+/// Every other build, tests included, keeps HTTPS-only.
+fn sim_loopback_http(url: &reqwest::Url) -> bool {
+    if !cfg!(all(debug_assertions, not(test))) || url.scheme() != "http" {
+        return false;
+    }
+    let sim = std::env::var("THE_SMALL_POS_KEYRING_SERVICE")
+        .map(|value| value.trim().starts_with("the-small-pos-sim"))
+        .unwrap_or(false);
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    };
+    sim && loopback
+}
+
 fn endpoint(origin: &str, path: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(origin).map_err(|_| "LAN_MAIN_ORIGIN_INVALID")?;
-    if url.scheme() != "https"
+    if (url.scheme() != "https" && !sim_loopback_http(&url))
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -821,8 +854,9 @@ async fn http(
     );
     Ok((status, value))
 }
-async fn main_authority(app: &tauri::AppHandle) -> Result<(String, String, String, Value), String> {
-    let db = app.state::<crate::db::DbState>();
+async fn main_authority(
+    db: &crate::db::DbState,
+) -> Result<(String, String, String, Value), String> {
     let (origin, key) = crate::resolve_admin_endpoint(Some(&db))
         .await
         .map_err(|_| "LAN_MAIN_BINDING_UNAVAILABLE")?;
@@ -880,7 +914,7 @@ pub async fn pair(app: &tauri::AppHandle, child: &str) -> Result<Value, String> 
     let _transition = state.transitions.lock().await;
     require_running_scope(&state)?;
     pair_key(child)?;
-    let (_, org, branch, authority) = main_authority(app).await?;
+    let (_, org, branch, authority) = main_authority(&app.state::<crate::db::DbState>()).await?;
     if !authority
         .get("children")
         .and_then(Value::as_array)
@@ -1420,13 +1454,12 @@ trait RelayPorts: Sync {
     fn applied(&self, frame: &Frame);
 }
 
-struct HttpsRelay<'a> {
-    app: &'a tauri::AppHandle,
+struct HttpsRelay {
     client: reqwest::Client,
     origin: String,
 }
 
-impl RelayPorts for HttpsRelay<'_> {
+impl RelayPorts for HttpsRelay {
     fn pair_current(&self, frame: &Frame, secret: &[u8]) -> Result<(), String> {
         check_pair_current(frame, secret)
     }
@@ -1486,20 +1519,15 @@ impl RelayPorts for HttpsRelay<'_> {
         crate::sync::apply_lan_canonical_response_scoped(conn, path, canonical, captured)
     }
     fn applied(&self, frame: &Frame) {
-        let _ = self.app.emit(
+        let _ = crate::main_thread::emit(
             "order_realtime_update",
             json!({"source":"lan","request_id":frame.request_id}),
         );
     }
 }
 
-async fn dispatch(
-    app: &tauri::AppHandle,
-    frame: &Frame,
-    secret: &[u8],
-    request: &Request,
-) -> Result<Value, String> {
-    let db = app.state::<crate::db::DbState>();
+async fn dispatch(frame: &Frame, secret: &[u8], request: &Request) -> Result<Value, String> {
+    let db = crate::main_thread::state::<crate::db::DbState>();
     let (origin, _main_key) = crate::resolve_admin_endpoint(Some(&db))
         .await
         .map_err(|_| "LAN_MAIN_BINDING_UNAVAILABLE")?;
@@ -1509,7 +1537,6 @@ async fn dispatch(
         return Err("LAN_MAIN_SCOPE_CHANGED".into());
     }
     let ports = HttpsRelay {
-        app,
         client: client()?,
         origin,
     };
@@ -1753,7 +1780,7 @@ async fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
         bytes.extend_from_slice(&chunk[..count]);
     }
 }
-async fn connection(app: tauri::AppHandle, mut stream: TcpStream) -> Result<(), String> {
+async fn connection(mut stream: TcpStream) -> Result<(), String> {
     let bytes = tokio::time::timeout(Duration::from_secs(8), read_frame(&mut stream))
         .await
         .map_err(|_| "LAN_FRAME_TIMEOUT")??;
@@ -1766,16 +1793,14 @@ async fn connection(app: tauri::AppHandle, mut stream: TcpStream) -> Result<(), 
     verify(&frame, &secret)?;
     let plain = decrypt(&secret, &aad(&frame, "request"), &frame.ciphertext)?;
     let request: Request = serde_json::from_slice(&plain).map_err(|_| "LAN_INVALID_REQUEST")?;
-    let reply = match tokio::time::timeout(
-        Duration::from_secs(90),
-        dispatch(&app, &frame, &secret, &request),
-    )
-    .await
-    {
-        Ok(Ok(reply)) => reply,
-        Ok(Err(error)) => json!({"success":false,"status":503,"error":error}),
-        Err(_) => json!({"success":false,"status":503,"error":"LAN_CLOUD_UNCERTAIN"}),
-    };
+    let reply =
+        match tokio::time::timeout(Duration::from_secs(90), dispatch(&frame, &secret, &request))
+            .await
+        {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => json!({"success":false,"status":503,"error":error}),
+            Err(_) => json!({"success":false,"status":503,"error":"LAN_CLOUD_UNCERTAIN"}),
+        };
     let encrypted = response_frame(&frame, &secret, &reply)?;
     let mut bytes = serde_json::to_vec(&encrypted).map_err(|_| "LAN_INVALID_RESPONSE")?;
     bytes.push(b'\n');
@@ -1788,9 +1813,10 @@ async fn connection(app: tauri::AppHandle, mut stream: TcpStream) -> Result<(), 
 }
 pub fn status(state: &LanTransportState) -> Result<Value, String> {
     let active = state.running.lock().map_err(|_| "LAN_STATE_UNAVAILABLE")?;
-    Ok(
-        json!({"running":active.as_ref().is_some_and(|running|!running.cancel.is_cancelled()),"port":PORT,"protocol_version":1}),
-    )
+    let running = active
+        .as_ref()
+        .is_some_and(|receiver| receiver.is_active() && receiver.bound.load(Ordering::Relaxed));
+    Ok(json!({"running":running,"port":PORT,"protocol_version":1}))
 }
 pub async fn stop_and_drain(state: &LanTransportState) -> Result<Value, String> {
     let running = state
@@ -1804,8 +1830,8 @@ pub async fn stop_and_drain(state: &LanTransportState) -> Result<Value, String> 
     }
     status(state)
 }
-fn set_enabled_choice(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    let db = app.state::<crate::db::DbState>();
+fn set_enabled_choice(enabled: bool) -> Result<(), String> {
+    let db = crate::main_thread::state::<crate::db::DbState>();
     let conn = db.conn.lock().map_err(|_| "LAN_DB_LOCK_FAILED")?;
     crate::db::set_setting(
         &conn,
@@ -1814,18 +1840,20 @@ fn set_enabled_choice(app: &tauri::AppHandle, enabled: bool) -> Result<(), Strin
         if enabled { "true" } else { "false" },
     )
 }
-fn enabled_choice(app: &tauri::AppHandle) -> Result<bool, String> {
-    let db = app.state::<crate::db::DbState>();
+fn enabled_choice() -> Result<bool, String> {
+    let db = crate::main_thread::state::<crate::db::DbState>();
     let conn = db.conn.lock().map_err(|_| "LAN_DB_LOCK_FAILED")?;
     Ok(crate::db::get_setting(&conn, "terminal", ENABLED_SETTING).as_deref() == Some("true"))
 }
 /// Startup is authorization-preserving: restore only an operator's enabled
 /// choice and recheck current main authority before listening. An offline boot
 /// leaves the saved choice available for the next startup/connection retry.
-pub async fn restore_startup(app: tauri::AppHandle) -> Result<Value, String> {
-    let state = app.state::<LanTransportState>();
-    if enabled_choice(&app)? {
-        start(app.clone(), &state).await?;
+pub async fn restore_startup() -> Result<Value, String> {
+    let state = crate::main_thread::state::<LanTransportState>();
+    let _transition = state.transitions.lock().await;
+    if enabled_choice()? {
+        require_running_scope(&state)?;
+        start_inner(&state).await?;
     }
     status(&state)
 }
@@ -1845,71 +1873,178 @@ pub async fn prepare_reset(app: &tauri::AppHandle) -> Result<Value, String> {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     stop_and_drain(&state).await
 }
-pub async fn enable(app: tauri::AppHandle, state: &LanTransportState) -> Result<Value, String> {
+pub async fn enable(state: &LanTransportState) -> Result<Value, String> {
     let _transition = state.transitions.lock().await;
     require_running_scope(state)?;
-    let result = start_inner(app.clone(), state).await?;
-    if let Err(error) = set_enabled_choice(&app, true) {
+    let result = start_inner(state).await?;
+    if let Err(error) = set_enabled_choice(true) {
         stop_and_drain(state).await?;
         return Err(error);
     }
     Ok(result)
 }
-pub async fn disable(app: &tauri::AppHandle, state: &LanTransportState) -> Result<Value, String> {
+pub async fn disable(state: &LanTransportState) -> Result<Value, String> {
     let _transition = state.transitions.lock().await;
     require_running_scope(state)?;
-    let saved = set_enabled_choice(app, false);
+    let saved = set_enabled_choice(false);
     let result = stop_and_drain(state).await?;
     saved?;
     Ok(result)
 }
-pub async fn start(app: tauri::AppHandle, state: &LanTransportState) -> Result<Value, String> {
-    let _transition = state.transitions.lock().await;
-    require_running_scope(state)?;
-    start_inner(app, state).await
+
+async fn bind_listener() -> io::Result<TcpListener> {
+    TcpListener::bind(("0.0.0.0", PORT)).await
 }
-async fn start_inner(app: tauri::AppHandle, state: &LanTransportState) -> Result<Value, String> {
-    if status(state)?["running"].as_bool() == Some(true) {
+
+fn accept_error_needs_rebind(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    // Winsock WSAEBADF, WSAEINVAL, WSAENOTSOCK, and WSAEOPNOTSUPP.
+    cfg!(windows) && matches!(error.raw_os_error(), Some(10009 | 10022 | 10038 | 10045))
+}
+
+async fn wait_before_listener_retry(delay: &mut Duration) {
+    tokio::time::sleep(*delay).await;
+    *delay = (*delay * 2).min(ACCEPT_RETRY_MAX);
+}
+
+async fn accept_with_retry<T, F>(
+    mut accept: impl FnMut() -> F,
+    delay: &mut Duration,
+) -> io::Result<T>
+where
+    F: Future<Output = io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(connection) => {
+                *delay = ACCEPT_RETRY_INITIAL;
+                return Ok(connection);
+            }
+            Err(error) => {
+                let rebind = accept_error_needs_rebind(&error);
+                tracing::warn!(
+                    kind = ?error.kind(),
+                    os_code = ?error.raw_os_error(),
+                    rebind,
+                    "Cafe LAN accept failed"
+                );
+                if rebind {
+                    return Err(error);
+                }
+                wait_before_listener_retry(delay).await;
+            }
+        }
+    }
+}
+
+async fn rebind_listener(delay: &mut Duration) -> TcpListener {
+    loop {
+        wait_before_listener_retry(delay).await;
+        match bind_listener().await {
+            Ok(listener) => {
+                tracing::info!("Cafe LAN listener rebound");
+                return listener;
+            }
+            Err(error) => tracing::warn!(
+                kind = ?error.kind(),
+                os_code = ?error.raw_os_error(),
+                "Cafe LAN rebind failed"
+            ),
+        }
+    }
+}
+
+async fn start_inner(state: &LanTransportState) -> Result<Value, String> {
+    let active = state
+        .running
+        .lock()
+        .map_err(|_| "LAN_STATE_UNAVAILABLE")?
+        .as_ref()
+        .is_some_and(Running::is_active);
+    if active {
         return status(state);
     }
     stop_and_drain(state).await?;
-    main_authority(&app).await?;
-    if status(state)?["running"].as_bool() == Some(true) {
-        return status(state);
-    }
-    let listener = TcpListener::bind(("0.0.0.0", PORT))
-        .await
-        .map_err(|_| "LAN_PORT_UNAVAILABLE")?;
+    main_authority(&crate::main_thread::state::<crate::db::DbState>()).await?;
+    let listener = bind_listener().await.map_err(|_| "LAN_PORT_UNAVAILABLE")?;
     let token = CancellationToken::new();
     let worker_token = token.clone();
+    let bound = Arc::new(AtomicBool::new(true));
+    let worker_bound = bound.clone();
     let task = tokio::spawn(async move {
         let semaphore = Arc::new(Semaphore::new(16));
         let mut workers = tokio::task::JoinSet::new();
         let mut window = Instant::now();
         let mut count = 0usize;
         let mut peers: HashMap<std::net::IpAddr, usize> = HashMap::new();
-        loop {
-            tokio::select! {
-                _=worker_token.cancelled()=>break,
-                _=workers.join_next(),if !workers.is_empty()=>(),
-                accepted=listener.accept()=>match accepted {Ok((stream,address))=>{
-                    if window.elapsed()>=Duration::from_secs(60){window=Instant::now();count=0;peers.clear();}
-                    if count>=512||peers.len()>=64&&!peers.contains_key(&address.ip())||peers.get(&address.ip()).copied().unwrap_or(0)>=128{drop(stream);continue;}
-                    count+=1;*peers.entry(address.ip()).or_default()+=1;
-                    let permit=match semaphore.clone().try_acquire_owned(){Ok(permit)=>permit,Err(_)=>{drop(stream);continue;}};
-                    let app=app.clone();let connection_token=worker_token.clone();
-                    workers.spawn(async move {let _permit=permit;tokio::select!{_=connection_token.cancelled()=>(),_=connection(app,stream)=>()}});
-                },Err(_)=>break}
+        let mut retry_delay = ACCEPT_RETRY_INITIAL;
+        {
+            let mut listener = listener;
+            'listening: loop {
+                let result = {
+                    let socket = &listener;
+                    let accepted = accept_with_retry(|| socket.accept(), &mut retry_delay);
+                    tokio::pin!(accepted);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = worker_token.cancelled() => break 'listening,
+                            _ = workers.join_next(), if !workers.is_empty() => (),
+                            result = &mut accepted => break result,
+                        }
+                    }
+                };
+                let Ok((stream, address)) = result else {
+                    worker_bound.store(false, Ordering::Relaxed);
+                    drop(listener);
+                    listener = tokio::select! {
+                        biased;
+                        _ = worker_token.cancelled() => break,
+                        listener = rebind_listener(&mut retry_delay) => listener,
+                    };
+                    worker_bound.store(true, Ordering::Relaxed);
+                    continue;
+                };
+                if window.elapsed() >= Duration::from_secs(60) {
+                    window = Instant::now();
+                    count = 0;
+                    peers.clear();
+                }
+                let ip = address.ip();
+                if count >= 512
+                    || peers.len() >= 64 && !peers.contains_key(&ip)
+                    || peers.get(&ip).copied().unwrap_or(0) >= 128
+                {
+                    continue;
+                }
+                count += 1;
+                *peers.entry(ip).or_default() += 1;
+                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let connection_token = worker_token.clone();
+                workers.spawn(async move {
+                    let _permit = permit;
+                    tokio::select! {
+                        _ = connection_token.cancelled() => (),
+                        _ = connection(stream) => (),
+                    }
+                });
             }
         }
         worker_token.cancel();
-        drop(listener);
         // Cancellation drops unfinished HTTPS/framing futures. Joining every
         // task also waits for an already-running SQLite transaction to finish.
         while workers.join_next().await.is_some() {}
     });
     *state.running.lock().map_err(|_| "LAN_STATE_UNAVAILABLE")? = Some(Running {
         cancel: token,
+        bound,
         task,
     });
     status(state)
@@ -2290,6 +2425,31 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn accept_retries_transient_error_and_resets_backoff_on_success() {
+        let mut scripted = [Err(io::ErrorKind::ConnectionAborted.into()), Ok(42)].into_iter();
+        let mut delay = ACCEPT_RETRY_INITIAL * 2;
+        let accepted = accept_with_retry(
+            || std::future::ready(scripted.next().expect("unexpected accept attempt")),
+            &mut delay,
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted, 42);
+        assert_eq!(delay, ACCEPT_RETRY_INITIAL);
+    }
+    #[tokio::test]
+    async fn accept_returns_a_fatal_socket_error_for_rebinding() {
+        let mut scripted = Some(Err::<(), _>(io::ErrorKind::InvalidInput.into()));
+        let mut delay = ACCEPT_RETRY_INITIAL;
+        let error = accept_with_retry(
+            || std::future::ready(scripted.take().expect("retried an invalid socket")),
+            &mut delay,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+    #[tokio::test]
     async fn stop_drain_waits_for_all_inflight_tasks_before_database_reset() {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let state = LanTransportState::default();
@@ -2302,7 +2462,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(15)).await;
             finish.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        *state.running.lock().unwrap() = Some(Running { cancel, task });
+        let bound = Arc::new(AtomicBool::new(true));
+        *state.running.lock().unwrap() = Some(Running {
+            cancel,
+            bound: bound.clone(),
+            task,
+        });
+        assert_eq!(status(&state).unwrap()["running"], true);
+        bound.store(false, Ordering::Relaxed);
+        assert_eq!(status(&state).unwrap()["running"], false);
+        bound.store(true, Ordering::Relaxed);
         assert_eq!(status(&state).unwrap()["running"], true);
         stop_and_drain(&state).await.unwrap();
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst));

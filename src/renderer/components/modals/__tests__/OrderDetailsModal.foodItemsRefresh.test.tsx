@@ -68,7 +68,7 @@ vi.mock('../../../contexts/i18n-context', () => ({
   useI18n: () => ({ t: (key: string) => key, language: 'en', setLanguage: () => undefined }),
 }));
 
-vi.mock('../../../contexts/shift-context', () => ({ useShift: () => mocks.shift }));
+vi.mock('../../../contexts/shift-context', () => ({ useShift: () => mocks.shift, useOptionalShift: () => mocks.shift }));
 
 vi.mock('../../../services/MenuService', () => ({
   menuService: {

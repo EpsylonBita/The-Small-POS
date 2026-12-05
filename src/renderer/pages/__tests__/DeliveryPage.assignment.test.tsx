@@ -1,16 +1,50 @@
 import React from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
-import { DriverAssignmentModal } from '../DeliveryPage'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import DeliveryPage, { DriverAssignmentModal } from '../DeliveryPage'
+import { getBridge } from '../../../lib'
+import { resetDriverAcceptance, setDriverAssignmentRead } from '../../features/delivery-dispatch/driver-acceptance-store'
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }) }))
+vi.mock('react-i18next', async () => {
+  const { useTranslationEn } = await import('../../test/en-translate')
+  return { useTranslation: useTranslationEn }
+})
 vi.mock('../../utils/render-modal-portal', () => ({ renderModalPortal: (node: React.ReactNode) => node }))
 vi.mock('../../../lib', () => ({ getBridge: vi.fn(), onEvent: vi.fn(), offEvent: vi.fn() }))
-vi.mock('../../hooks/useTerminalSettings', () => ({ useTerminalSettings: () => ({}) }))
+vi.mock('../../hooks/useTerminalSettings', () => ({ useTerminalSettings: () => ({ getSetting: () => undefined }) }))
 vi.mock('../../utils/format', () => ({ formatCurrency: (value: number) => String(value) }))
 vi.mock('../../contexts/theme-context', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 
+afterEach(() => {
+  cleanup()
+  resetDriverAcceptance()
+})
+
 describe('delivery page driver assignment', () => {
+  it('reads the acceptance line by the server order ID on the active deliveries card', async () => {
+    vi.mocked(getBridge).mockReturnValue({
+      orders: { getAll: async () => [{
+        id: 'local-order', supabase_id: 'server-order', status: 'out_for_delivery', order_type: 'delivery',
+        driver_id: 'driver', driver_name: 'Stelios', customer_name: 'Maria', order_number: '53',
+      }] },
+      terminalConfig: { getBranchId: async () => 'branch' },
+      drivers: { getActive: async () => [] },
+    } as unknown as ReturnType<typeof getBridge>)
+    const received = Date.now()
+    setDriverAssignmentRead({
+      server_time: new Date(received - 3_600_000).toISOString(), received_at_ms: received,
+      assignments: [{
+        order_id: 'server-order', earning_id: 'earning', driver_staff_id: 'driver', staff_shift_id: 'shift',
+        assigned_at: new Date(received - 15_000).toISOString(), accepted_at: null, has_live_device: true,
+      }],
+    })
+    render(<DeliveryPage />)
+    const line = await screen.findByText('Waiting for acceptance · 0:15')
+    expect(line.parentElement).toHaveTextContent('Stelios')
+    act(() => setDriverAssignmentRead(null))
+    expect(screen.queryByText('Waiting for acceptance · 0:15')).toBeNull()
+  })
+
   it('retains the driver on refusal and ignores repeat submit/close while pending', async () => {
     let finish!: (value: boolean) => void
     const assign = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue(true)

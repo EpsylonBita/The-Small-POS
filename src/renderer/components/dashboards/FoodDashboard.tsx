@@ -4,7 +4,6 @@ import { OrderDashboard } from '../OrderDashboard';
 import OrderFlow from '../OrderFlow';
 import { OrderConflictBanner } from '../OrderConflictBanner';
 import { getBridge } from '../../../lib';
-import { foodOrderFilter } from './dashboardOrderScope';
 
 /**
  * Food Business Category Dashboard
@@ -55,7 +54,8 @@ export const FoodDashboard = memo<FoodDashboardProps>(({ className = '' }) => {
 
       {/* Main Order Dashboard. The same food scope decides which pending
           platform orders the app-shell alert rings for (dashboardOrderScope). */}
-      <OrderDashboard className="flex-1" orderFilter={foodOrderFilter} />
+      {/* Retail simulation #120: every order, product sales included (dashboardOrderScope.getDashboardOrderFilter). */}
+      <OrderDashboard className="flex-1" />
 
       {/* Reuse order-flow modals/state here, but let OrderDashboard own the visible FAB */}
       <OrderFlow showFab={false} restoreDraftOnMount={false} />

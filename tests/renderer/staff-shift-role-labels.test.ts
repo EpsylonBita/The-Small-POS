@@ -35,8 +35,9 @@ test('StaffShiftModal humanizes unknown role slugs instead of leaking raw codes'
   assert.match(modalSource, /return humanizeRoleSlug\(normalized\);/);
   // The old leak (returning the raw role name when a key is missing) must be gone.
   assert.doesNotMatch(modalSource, /return translated === key \? roleName : translated;/);
-  // Role displays continue to route through translateRoleName.
-  assert.match(modalSource, /translateRoleName\(role\.role_name\)/);
+  // Role displays route through the staff directory label with the role's own provenance: a store's custom
+  // role keeps its own name, a built-in one is translated (simulation fixes 04/12).
+  assert.match(modalSource, /translateStaffDirectoryRoleName\(t, role\.role_name, role\.role_display_name, role\.role_is_custom\)/);
 });
 
 test('known staff role slugs resolve to localized labels in every locale', () => {

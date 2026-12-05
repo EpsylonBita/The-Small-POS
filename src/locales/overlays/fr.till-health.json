@@ -68,7 +68,8 @@
       "keepExplanation": "La commande conserve les informations affichées et le dossier est clos.",
       "offline": "Cette action nécessite une connexion internet.",
       "sendFailed": "Les modifications n’ont pas pu être envoyées.",
-      "sendChecked": "La vérification de l’envoi est terminée."
+      "sendChecked": "La vérification de l’envoi est terminée.",
+      "confirmAndSend": "Confirmer et envoyer"
     },
     "phase": {
       "working": "Enregistrement",
@@ -359,6 +360,10 @@
       "crash": {
         "title": "La caisse s’est fermée inopinément",
         "detail": "Vérifiez la dernière commande avant de la saisir de nouveau."
+      },
+      "appointmentSchedule": {
+        "title": "Un rendez-vous hors planning n’a pas été envoyé",
+        "detail": "{{customer}} {{time}} : réservé sans connexion, hors planning. Il est envoyé dès que la personne en service le confirme."
       }
     }
   }

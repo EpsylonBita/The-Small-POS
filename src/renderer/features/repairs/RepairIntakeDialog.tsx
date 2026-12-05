@@ -1,9 +1,10 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import React, { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Search, Smartphone, UserRound } from 'lucide-react'
+import { Plus, Search, Smartphone, UserPlus, UserRound } from 'lucide-react'
 
 import type { CustomerMessagingPosWorkspace } from '../../../shared/types/customer-messaging'
+import { AddCustomerModal } from '../../components/modals/AddCustomerModal'
 import { LiquidGlassModal } from '../../components/ui/pos-glass-components'
 import {
   CustomerMessagingPreferencePicker,
@@ -55,6 +56,13 @@ export interface RepairIntakeDialogProps {
 function nullable(value: string): string | null {
   const trimmed = value.trim()
   return trimmed ? trimmed : null
+}
+
+// Repair simulation #150 (03/12/2026): without a chosen date the repair is due
+// after the store's default SLA, as on Android (RepairIntakeScreen).
+export function defaultRepairDueAt(slaHours: number | null | undefined, now: Date = new Date()): string | null {
+  if (typeof slaHours !== 'number' || !Number.isFinite(slaHours) || slaHours <= 0) return null
+  return new Date(now.getTime() + slaHours * 60 * 60 * 1_000).toISOString()
 }
 
 function deviceLabel(device: RepairDeviceSnapshot): string {
@@ -112,7 +120,11 @@ export function RepairIntakeDialog({
   const [error, setError] = useState<string | null>(null)
   const [isLookingUp, setIsLookingUp] = useState(false)
   const [showDeviceForm, setShowDeviceForm] = useState(false)
-  const [deviceType, setDeviceType] = useState('phone')
+  // #149: the default type is a word in the till's language, never «phone».
+  const [deviceType, setDeviceType] = useState(() => t('repairs.intake.defaultDeviceType'))
+  // #146: a customer who walks in for the first time is written here.
+  const [searchedEmpty, setSearchedEmpty] = useState(false)
+  const [isAddingCustomer, setIsAddingCustomer] = useState(false)
   const [deviceName, setDeviceName] = useState('')
   const [manufacturer, setManufacturer] = useState('')
   const [model, setModel] = useState('')
@@ -141,11 +153,15 @@ export function RepairIntakeDialog({
     setDueAt('')
     setError(null)
     setShowDeviceForm(false)
+    setDeviceType(t('repairs.intake.defaultDeviceType'))
+    setSearchedEmpty(false)
+    setIsAddingCustomer(false)
     preferenceRequest.current += 1
     preferenceOperation.current = null
     setPreferenceWorkspace(null)
     setPreferenceBusy(false)
     setPreferenceError(null)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- reset on open only; `t` is stable per language
   }, [isOpen, isQuick, settings?.defaultPriority])
 
   useEffect(() => {
@@ -180,7 +196,10 @@ export function RepairIntakeDialog({
     setError(null)
     try {
       const nextCustomers = await onSearchCustomers(query)
-      if (lookupRequest.current === requestId) setCustomers(nextCustomers)
+      if (lookupRequest.current === requestId) {
+        setCustomers(nextCustomers)
+        setSearchedEmpty(nextCustomers.length === 0)
+      }
     } catch {
       if (lookupRequest.current === requestId) setError(t('repairs.messages.customerSearchFailed'))
     } finally {
@@ -206,6 +225,37 @@ export function RepairIntakeDialog({
       if (lookupRequest.current === requestId && selectedCustomerId.current === customer.id) {
         setError(t('repairs.messages.deviceLoadFailed'))
       }
+    } finally {
+      if (lookupRequest.current === requestId) setIsLookingUp(false)
+    }
+  }
+
+  // Only a customer the server already has is selected: its devices load only then (404 otherwise). One saved
+  // on this till while offline waits for sync. (A name search could miss it behind 20 namesakes.)
+  const selectCreatedCustomer = async (created: { id?: unknown; name?: unknown } | null | undefined) => {
+    setIsAddingCustomer(false)
+    const createdId = typeof created?.id === 'string' ? created.id : null
+    const createdName = typeof created?.name === 'string' ? created.name.trim() : ''
+    if (!createdId || !createdName || connectivity !== 'online') {
+      setError(t('repairs.intake.customerSavedOffline'))
+      return
+    }
+    const customer: RepairCustomerSnapshot = { id: createdId, displayName: createdName }
+    const requestId = ++lookupRequest.current
+    setIsLookingUp(true)
+    setError(null)
+    try {
+      const nextDevices = await onLoadDevices(createdId)
+      if (lookupRequest.current !== requestId) return
+      selectedCustomerId.current = createdId
+      setCustomerQuery(createdName)
+      setCustomers([customer])
+      setSearchedEmpty(false)
+      setSelectedCustomer(customer)
+      setSelectedDevice(null)
+      setDevices(nextDevices)
+    } catch {
+      if (lookupRequest.current === requestId) setError(t('repairs.intake.customerSavedOffline'))
     } finally {
       if (lookupRequest.current === requestId) setIsLookingUp(false)
     }
@@ -330,7 +380,7 @@ export function RepairIntakeDialog({
           currency: settings.currency,
             title: nullable(title),
             intake_notes: nullable(notes),
-            due_at: dueAt ? new Date(dueAt).toISOString() : null,
+            due_at: dueAt ? new Date(dueAt).toISOString() : defaultRepairDueAt(settings.defaultSlaHours),
           },
         },
       })
@@ -391,7 +441,10 @@ export function RepairIntakeDialog({
                   id="repair-customer-search"
                   type="search"
                   value={customerQuery}
-                  onChange={(event) => setCustomerQuery(event.target.value)}
+                  onChange={(event) => {
+                    setCustomerQuery(event.target.value)
+                    setSearchedEmpty(false)
+                  }}
                   disabled={connectivity !== 'online'}
                   className="min-h-11 min-w-0 flex-1 pos-glass-field px-3"
                 />
@@ -399,7 +452,14 @@ export function RepairIntakeDialog({
                   <Search aria-hidden className="h-4 w-4" />
                   {t('repairs.intake.searchCustomers')}
                 </button>
+                <button type="button" onClick={() => setIsAddingCustomer(true)} disabled={connectivity !== 'online' || isLookingUp} className="pos-glass-field inline-flex min-h-11 items-center gap-2 px-4 font-semibold disabled:opacity-50">
+                  <UserPlus aria-hidden className="h-4 w-4" />
+                  {t('repairs.intake.newCustomer')}
+                </button>
               </div>
+              {searchedEmpty && (
+                <p role="status" className="mt-2 text-sm liquid-glass-modal-text-muted">{t('repairs.intake.noCustomerFound')}</p>
+              )}
             </div>
 
             <AnimatePresence initial={false}>{customers.length > 0 && (
@@ -450,7 +510,7 @@ export function RepairIntakeDialog({
           </section></motion.div>
         )}</AnimatePresence>
 
-        <AnimatePresence initial={false}>{selectedCustomer && connectivity === 'online' && (
+        <AnimatePresence initial={false}>{selectedCustomer && connectivity === 'online' && (preferenceWorkspace || preferenceError) && (
           <motion.div key="glass-reveal-11" {...revealMotion}><section className="pos-glass-form-card space-y-2" aria-label={t('customerMessaging.preferenceTitle')}>
             <AnimatePresence initial={false}>{preferenceError && (
               <motion.div key="glass-reveal-12" {...revealMotion}><p role={preferenceError === 'customerMessaging.preferenceFailed' ? 'alert' : 'status'}
@@ -468,7 +528,9 @@ export function RepairIntakeDialog({
         <div className="pos-glass-form-card grid gap-3 sm:grid-cols-2">
           <label className="text-sm font-semibold liquid-glass-modal-text-muted">{t('repairs.intake.title')}<input value={title} onChange={(event) => setTitle(event.target.value)} className="mt-1 min-h-11 w-full pos-glass-field px-3" /></label>
           <label className="text-sm font-semibold liquid-glass-modal-text-muted">{t('repairs.filters.priority')}<select value={priority} onChange={(event) => setPriority(event.target.value as RepairPriority)} className="mt-1 min-h-11 w-full pos-glass-field px-3">{(['low', 'normal', 'high', 'urgent'] as RepairPriority[]).map((item) => <option key={item} value={item}>{t(`repairs.priority.${item}`)}</option>)}</select></label>
-          <label className="text-sm font-semibold liquid-glass-modal-text-muted">{t('repairs.fields.dueAt')}<KitDateField type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} className="mt-1 min-h-11 w-full pos-glass-field px-3" /></label>
+          <label className="text-sm font-semibold liquid-glass-modal-text-muted">{t('repairs.fields.dueAt')}<KitDateField type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} className="mt-1 min-h-11 w-full pos-glass-field px-3" />
+            {!dueAt && settings?.defaultSlaHours ? <span className="mt-1 block text-xs font-normal">{t('repairs.intake.dueDefault', { hours: settings.defaultSlaHours })}</span> : null}
+          </label>
           <label className="text-sm font-semibold liquid-glass-modal-text-muted sm:col-span-2">{t('repairs.fields.intakeNotes')}<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} maxLength={5000} className="mt-1 min-h-11 w-full pos-glass-field p-3" /></label>
         </div>
 
@@ -480,6 +542,14 @@ export function RepairIntakeDialog({
           <button type="submit" disabled={isSubmitting || intakeUnavailable || !hasSecureUuid} className="liquid-glass-modal-button pos-modal-primary min-h-11 px-4 font-semibold disabled:opacity-50">{t('repairs.actions.create')}</button>
         </div>
       </form>
+      <AddCustomerModal
+        isOpen={isAddingCustomer}
+        onClose={() => setIsAddingCustomer(false)}
+        onCustomerAdded={(created) => void selectCreatedCustomer(created)}
+        initialPhone={/^[+\d][\d\s-]{5,}$/.test(customerQuery.trim()) ? customerQuery.trim() : undefined}
+        mode="new"
+        requireDeliveryAddress={false}
+      />
     </LiquidGlassModal>
   )
 }

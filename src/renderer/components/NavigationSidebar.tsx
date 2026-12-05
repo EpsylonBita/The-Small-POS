@@ -112,6 +112,8 @@ const HUB_MIGRATED_NAV_IDS = new Set<string>([
   'appointments',
   'services',
   'service_catalog',
+  // Retail simulation #120 (founder, 02/12/2026): product sales start from the (+) like delivery and rooms.
+  'product_catalog',
 ]);
 
 const buildNavigationOrder = (storedOrder: string[], moduleIds: string[]) => {

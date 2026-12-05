@@ -811,3 +811,63 @@ test('exact legacy validation is reachable and missing canonical money goes to s
   assert.ok(orphan);
   assert.deepEqual(orphan.actions.map(action => action.id), ['contactDev']);
 });
+
+// ---------------------------------------------------------------------------
+// Salon #95 (30/11/2026; founder 29/11/2026, «Προειδοποίηση»): a booking made
+// offline outside the staff schedule was refused when sent and parked as an
+// unknown conflict: Health showed a raw code and offered only «retry», which the
+// server refuses the same way. Now it is named in plain words and offers
+// «Επιβεβαίωση και αποστολή»; an overlap refusal does not earn it.
+// ---------------------------------------------------------------------------
+
+const appointmentRow = (overrides: Partial<SyncQueueItem> = {}): SyncQueueItem => ({
+  id: 'queue-95', tableName: 'appointments', recordId: 'local-95', operation: 'INSERT',
+  data: '{"client_request_id":"local-95","customer_name":"Άννα","start_time":"2026-12-01T13:00:00"}', organizationId: 'org-1',
+  createdAt: '2026-11-30T10:00:00Z', attempts: 1, lastAttempt: '2026-11-30T10:05:00Z',
+  errorMessage: 'SERVER_CONFLICT_SCHEDULE_CONFIRMATION_REQUIRED: Outside the staff schedule: on_break', nextRetryAt: null,
+  retryDelayMs: 1000, priority: 0, moduleType: 'appointments', conflictStrategy: 'server-wins', version: 1, status: 'conflict',
+  ...overrides,
+});
+
+test('#95 a booking refused outside the schedule is named plainly and offers «Επιβεβαίωση και αποστολή»', () => {
+  const result = customerResult([appointmentRow()]);
+  const issue = result.issues.find(item => item.code === 'appointment_schedule_confirmation');
+  assert.ok(issue, 'the refused booking must have its own issue');
+  // The native Z gate exempts only the customer directory: the parked booking blocks the day close.
+  assert.equal(issue.status, 'blocking');
+  assert.equal(issue.params?.closeoutBlocking, true);
+  assert.equal(issue.summaryKey, 'recovery.issues.appointmentScheduleConfirmation.summary');
+  assert.deepEqual([issue.params?.customer, issue.params?.time], ['Άννα', '01/12 13:00']);
+  const confirm = issue.actions.find(action => action.id === 'confirmAppointmentScheduleAndResend');
+  assert.ok(confirm, 'the confirmation must be offered');
+  assert.equal(confirm.recommended, true);
+  assert.equal(confirm.requiresOnline, true);
+  assert.equal(issue.params?.sampleItemId, 'queue-95');
+  assert.equal(issue.actions.some(action => action.id === 'retryParityItem'), false);
+  assert.equal(result.issues.some(item => item.code === 'parity_module_conflict_items'), false);
+});
+
+test('#95 an overlap refusal or another table never earns the confirmation', () => {
+  for (const change of [
+    { errorMessage: 'SERVER_CONFLICT_STAFF_UNAVAILABLE: Staff member is not available' },
+    { tableName: 'orders' },
+    { status: 'pending' as const },
+  ]) {
+    const result = customerResult([appointmentRow(change)]);
+    assert.equal(result.issues.some(item => item.code === 'appointment_schedule_confirmation'), false, JSON.stringify(change));
+  }
+});
+
+test('#95 the words exist in every till language', () => {
+  for (const lang of ['en', 'el', 'de', 'fr', 'it', 'sq']) {
+    const tree = JSON.parse(readFileSync(path.join(process.cwd(), 'src', 'locales', `${lang}.json`), 'utf8'));
+    for (const key of [
+      'recovery.issues.appointmentScheduleConfirmation.title', 'recovery.issues.appointmentScheduleConfirmation.summary',
+      'recovery.issues.appointmentScheduleConfirmation.summaryUnnamed', 'recovery.issues.appointmentScheduleConfirmation.guidance',
+      'recovery.actions.confirmAppointmentScheduleAndResend.label', 'recovery.actions.confirmAppointmentScheduleAndResend.description',
+    ]) {
+      const value = key.split('.').reduce<any>((node, part) => node?.[part], tree);
+      assert.equal(typeof value, 'string', `${lang}: ${key}`);
+    }
+  }
+});

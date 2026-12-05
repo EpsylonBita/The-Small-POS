@@ -1,44 +1,40 @@
 use chrono::{Datelike, Local, TimeZone, Utc};
 use rusqlite::params;
 use serde::Deserialize;
-use tauri::{Emitter, Manager};
 use tracing::{info, warn};
 
 use crate::database_lock::run_blocking_command;
 use crate::shifts as shift_service;
 use crate::{db, fetch_supabase_rows, print, value_f64, value_str};
 
-async fn emit_sync_status_snapshot(
-    app: &tauri::AppHandle,
-    sync_state: &std::sync::Arc<crate::sync::SyncState>,
-) {
+async fn emit_sync_status_snapshot(sync_state: &std::sync::Arc<crate::sync::SyncState>) {
     let network_status = crate::sync::check_network_status().await;
     let network_is_online = network_status
         .get("isOnline")
         .and_then(serde_json::Value::as_bool);
-    let _ = app.emit("network_status", &network_status);
+    let _ = crate::main_thread::emit("network_status", network_status);
 
-    let db = app.state::<db::DbState>();
+    let db = crate::main_thread::state::<db::DbState>();
     if let Ok(mut status) = crate::sync::get_sync_status(&db, sync_state) {
         if let Some(is_online) = network_is_online {
             if let Some(status_obj) = status.as_object_mut() {
                 status_obj.insert("isOnline".to_string(), serde_json::json!(is_online));
             }
         }
-        let _ = app.emit("sync_status", &status);
-        let _ = app.emit("sync-status-changed", &status);
+        let _ = crate::main_thread::emit("sync_status", status.clone());
+        let _ = crate::main_thread::emit("sync-status-changed", status);
     }
 }
 
-fn schedule_immediate_sync(app: tauri::AppHandle, entity_type: &'static str, entity_id: String) {
+fn schedule_immediate_sync(entity_type: &'static str, entity_id: String) {
     tauri::async_runtime::spawn(async move {
         let sync_state = {
-            let state = app.state::<std::sync::Arc<crate::sync::SyncState>>();
+            let state = crate::main_thread::state::<std::sync::Arc<crate::sync::SyncState>>();
             state.inner().clone()
         };
 
         if !crate::storage::is_configured() {
-            emit_sync_status_snapshot(&app, &sync_state).await;
+            emit_sync_status_snapshot(&sync_state).await;
             return;
         }
 
@@ -48,18 +44,18 @@ fn schedule_immediate_sync(app: tauri::AppHandle, entity_type: &'static str, ent
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         if !network_is_online {
-            emit_sync_status_snapshot(&app, &sync_state).await;
+            emit_sync_status_snapshot(&sync_state).await;
             return;
         }
 
         let db_dir = {
-            let state = app.state::<db::DbState>();
+            let state = crate::main_thread::state::<db::DbState>();
             state.db_path.parent().map(|value| value.to_path_buf())
         };
 
         let Some(db_dir) = db_dir else {
             warn!(entity_type, entity_id = %entity_id, "Skipping immediate sync: missing database directory");
-            emit_sync_status_snapshot(&app, &sync_state).await;
+            emit_sync_status_snapshot(&sync_state).await;
             return;
         };
 
@@ -72,14 +68,20 @@ fn schedule_immediate_sync(app: tauri::AppHandle, entity_type: &'static str, ent
                     %error,
                     "Failed to open background database for immediate sync"
                 );
-                emit_sync_status_snapshot(&app, &sync_state).await;
+                emit_sync_status_snapshot(&sync_state).await;
                 return;
             }
         };
 
-        match crate::sync::force_sync(&background_db, sync_state.as_ref(), &app).await {
+        match crate::sync::force_sync(
+            &background_db,
+            sync_state.as_ref(),
+            crate::main_thread::shared(),
+        )
+        .await
+        {
             Ok(()) => {
-                let _ = app.emit(
+                let _ = crate::main_thread::emit(
                     "sync_complete",
                     serde_json::json!({
                         "trigger": "auto",
@@ -98,7 +100,7 @@ fn schedule_immediate_sync(app: tauri::AppHandle, entity_type: &'static str, ent
             }
         }
 
-        emit_sync_status_snapshot(&app, &sync_state).await;
+        emit_sync_status_snapshot(&sync_state).await;
     });
 }
 
@@ -664,11 +666,10 @@ fn map_scheduled_shift_row(row: &serde_json::Value) -> serde_json::Value {
 pub async fn shift_financial_opening_begin(
     arg0: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let payload = arg0.ok_or("Missing financial opening payload")?;
     let result = crate::gift_financial_opening::begin_opening(&db, &payload).await?;
-    schedule_financial_opening_sync(&app, &result);
+    schedule_financial_opening_sync(&result);
     Ok(result)
 }
 
@@ -678,11 +679,10 @@ pub async fn shift_financial_opening_begin(
 pub async fn shift_financial_opening_authorize(
     arg0: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let payload = arg0.ok_or("Missing financial opening payload")?;
     let result = crate::gift_financial_opening::authorize_opening(&db, &payload).await?;
-    schedule_financial_opening_sync(&app, &result);
+    schedule_financial_opening_sync(&result);
     Ok(result)
 }
 
@@ -690,10 +690,9 @@ pub async fn shift_financial_opening_authorize(
 #[tauri::command]
 pub async fn shift_financial_opening_status(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_financial_opening_status", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         crate::gift_financial_opening::opening_status(&db, arg0.as_ref())
     })
     .await
@@ -724,10 +723,9 @@ pub async fn shift_financial_closing_authorize(
 #[tauri::command]
 pub async fn shift_financial_closing_list_pending(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_financial_closing_list_pending", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing financial closing payload")?;
         crate::gift_financial_closing::list_pending_closings(&db, &payload)
     })
@@ -739,10 +737,9 @@ pub async fn shift_financial_closing_list_pending(
 #[tauri::command]
 pub async fn shift_financial_closing_status(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_financial_closing_status", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing financial closing payload")?;
         crate::gift_financial_closing::closing_status(&db, &payload)
     })
@@ -755,29 +752,27 @@ pub async fn shift_financial_closing_status(
 #[tauri::command]
 pub async fn shift_financial_closing_retry(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_financial_closing_retry", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing financial closing payload")?;
         let (reply, wake) = crate::gift_financial_closing::request_closing_retry(&db, &payload)?;
         if wake {
             tauri::async_runtime::spawn(async move {
-                let sync_state = app
-                    .state::<std::sync::Arc<crate::sync::SyncState>>()
+                let sync_state = crate::main_thread::state::<std::sync::Arc<crate::sync::SyncState>>()
                     .inner()
                     .clone();
-                let db = app.state::<db::DbState>();
-                match crate::sync::force_sync(&db, &sync_state, &app).await {
+                let db = crate::main_thread::state::<db::DbState>();
+                match crate::sync::force_sync(&db, &sync_state, crate::main_thread::shared()).await {
                     Ok(()) => {
-                        let _ = app.emit(
+                        let _ = crate::main_thread::emit(
                             "sync_complete",
                             serde_json::json!({ "trigger": "gift_closing_retry" }),
                         );
                     }
                     // The raw sync error stays native; the renderer re-reads status.
                     Err(_) => {
-                        let _ = app.emit(
+                        let _ = crate::main_thread::emit(
                             "sync_error",
                             serde_json::json!({ "error": "GIFT_CLOSING_RETRY_WAKE_FAILED", "trigger": "gift_closing_retry" }),
                         );
@@ -790,19 +785,16 @@ pub async fn shift_financial_closing_retry(
     .await
 }
 
-fn schedule_financial_opening_sync(app: &tauri::AppHandle, result: &serde_json::Value) {
+fn schedule_financial_opening_sync(result: &serde_json::Value) {
     if let Some(shift_id) = crate::gift_financial_opening::opening_shift_id(result) {
-        schedule_immediate_sync(app.clone(), "shift", shift_id);
+        schedule_immediate_sync("shift", shift_id);
     }
 }
 
 #[tauri::command]
-pub async fn shift_open(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn shift_open(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_open", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing shift payload")?;
         // Whether this person's PIN was checked on this till (the server could
         // not be reached) is native state, never the renderer's claim.
@@ -813,9 +805,9 @@ pub async fn shift_open(
             crate::offline_check_in::complete(&staff_id);
         }
         if let Some(shift_id) = result.get("shiftId").and_then(serde_json::Value::as_str) {
-            schedule_immediate_sync(app.clone(), "shift", shift_id.to_string());
+            schedule_immediate_sync("shift", shift_id.to_string());
         }
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             "shift_updated",
             serde_json::json!({
                 "action": "open",
@@ -828,16 +820,13 @@ pub async fn shift_open(
 }
 
 #[tauri::command]
-pub async fn shift_close(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn shift_close(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     let _support_critical = crate::support::critical_op::begin_critical(
         crate::support::critical_op::CriticalKind::ShiftClose,
     );
     run_blocking_command("shift_close", move || {
         let _support_critical = _support_critical;
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing shift close payload")?;
         let requested_shift_id = value_str(&payload, &["shiftId", "shift_id"]);
         let mut result = shift_service::close_shift(&db, &payload)?;
@@ -850,6 +839,7 @@ pub async fn shift_close(
         }
         // A checked-out person no longer acts for remote support (1.4.143).
         if let Some(shift_id) = requested_shift_id.as_deref() {
+            let mut checked_out_staff: Option<String> = None;
             if let Ok(conn) = db.conn.lock() {
                 if let Ok(staff_id) = conn.query_row(
                     "SELECT staff_id FROM staff_shifts WHERE id = ?1",
@@ -857,13 +847,20 @@ pub async fn shift_close(
                     |row| row.get::<_, String>(0),
                 ) {
                     crate::hosted_staff_sessions::forget(&staff_id);
+                    checked_out_staff = Some(staff_id);
+                }
+            }
+            // ...nor as the desktop repair actor (#141); outside the database lock.
+            if let Some(staff_id) = checked_out_staff {
+                if let Err(error) = crate::storage::repair_shift_session_clear(Some(&staff_id)) {
+                    tracing::warn!(error_code = %error, "Repair shift actor not withdrawn at check-out");
                 }
             }
         }
         // A gift-bound close is only captured locally, pending financial
         // confirmation: no generic auto-print and no ordinary sync handling.
         if is_gift_financial_close(&result) {
-            let _ = app.emit(
+            let _ = crate::main_thread::emit(
                 "shift_updated",
                 serde_json::json!({
                     "action": "close",
@@ -882,7 +879,7 @@ pub async fn shift_close(
             .or(requested_shift_id);
         if let Some(shift_id) = shift_id {
             if crate::print::is_print_action_enabled(&db, "shift_close") {
-                match print::enqueue_print_job(&db, "shift_checkout", &shift_id, None, &app) {
+                match print::enqueue_print_job(&db, "shift_checkout", &shift_id, None, crate::main_thread::shared()) {
                     Ok(job) => {
                         if let Some(obj) = result.as_object_mut() {
                             obj.insert("autoPrintJob".to_string(), job);
@@ -897,10 +894,10 @@ pub async fn shift_close(
                     }
                 }
             }
-            schedule_immediate_sync(app.clone(), "shift", shift_id);
+            schedule_immediate_sync("shift", shift_id);
         }
 
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             "shift_updated",
             serde_json::json!({
                 "action": "close",
@@ -931,10 +928,9 @@ pub async fn shift_record_satellite_handover(
 #[tauri::command]
 pub async fn shift_get_active(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_active", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_staff_payload(arg0)?;
         shift_service::get_active(&db, &payload.staff_id)
     })
@@ -944,10 +940,9 @@ pub async fn shift_get_active(
 #[tauri::command]
 pub async fn shift_get_active_for_branch(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_active_for_branch", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_branch_payload(arg0)?;
         shift_service::get_active_for_branch(&db, &payload.branch_id)
     })
@@ -955,12 +950,9 @@ pub async fn shift_get_active_for_branch(
 }
 
 #[tauri::command]
-pub async fn shift_get_by_id(
-    arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+pub async fn shift_get_by_id(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_by_id", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_cashier_shift_payload(arg0)?;
         shift_service::get_shift_by_id(&db, &payload.cashier_shift_id)
     })
@@ -970,10 +962,9 @@ pub async fn shift_get_by_id(
 #[tauri::command]
 pub async fn shift_get_sync_state(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_sync_state", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_cashier_shift_payload(arg0)?;
         shift_service::get_shift_sync_state(&db, &payload.cashier_shift_id)
     })
@@ -984,10 +975,9 @@ pub async fn shift_get_sync_state(
 pub async fn shift_get_active_by_terminal(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_active_by_terminal", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_branch_terminal_payload(arg0, arg1)?;
         shift_service::get_active_by_terminal(&db, &payload.branch_id, &payload.terminal_id)
     })
@@ -997,10 +987,9 @@ pub async fn shift_get_active_by_terminal(
 #[tauri::command]
 pub async fn shift_get_active_by_terminal_loose(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_active_by_terminal_loose", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_terminal_payload(arg0)?;
         shift_service::get_active_by_terminal_loose(&db, &payload.terminal_id)
     })
@@ -1011,10 +1000,9 @@ pub async fn shift_get_active_by_terminal_loose(
 pub async fn shift_get_active_cashier_by_terminal(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_active_cashier_by_terminal", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_branch_terminal_payload(arg0, arg1)?;
         shift_service::get_active_cashier_by_terminal(&db, &payload.branch_id, &payload.terminal_id)
     })
@@ -1025,10 +1013,9 @@ pub async fn shift_get_active_cashier_by_terminal(
 pub async fn shift_get_check_in_eligibility(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_check_in_eligibility", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_branch_terminal_payload(arg0, arg1)?;
         shift_service::get_check_in_eligibility(&db, &payload.branch_id, &payload.terminal_id)
     })
@@ -1038,10 +1025,9 @@ pub async fn shift_get_check_in_eligibility(
 #[tauri::command]
 pub async fn shift_get_active_cashier_by_terminal_loose(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_active_cashier_by_terminal_loose", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_terminal_payload(arg0)?;
         shift_service::get_active_cashier_by_terminal_loose(&db, &payload.terminal_id)
     })
@@ -1052,10 +1038,9 @@ pub async fn shift_get_active_cashier_by_terminal_loose(
 pub async fn shift_get_summary(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_summary", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_summary_payload(arg0, arg1)?;
         let _skip_backfill = payload.skip_backfill;
         shift_service::get_shift_summary(&db, &payload.shift_id)
@@ -1066,10 +1051,9 @@ pub async fn shift_get_summary(
 #[tauri::command]
 pub async fn shift_print_checkout(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_print_checkout", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_print_checkout_payload(arg0)?;
         let summary = match shift_service::get_shift_summary(&db, &payload.shift_id) {
             Ok(summary) => summary,
@@ -1163,7 +1147,7 @@ pub async fn shift_print_checkout(
             &payload.shift_id,
             None,
             Some(&print_payload),
-            &app,
+            crate::main_thread::shared(),
         ) {
             Ok(job) => Ok(serde_json::json!({
                 "success": true,
@@ -1222,14 +1206,13 @@ fn current_checkout_print_amounts(
 #[tauri::command]
 pub async fn shift_record_expense(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_record_expense", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing expense payload")?;
         let result = shift_service::record_expense(&db, &payload)?;
         if let Some(expense_id) = result.get("expenseId").and_then(serde_json::Value::as_str) {
-            schedule_immediate_sync(app, "shift_expense", expense_id.to_string());
+            schedule_immediate_sync("shift_expense", expense_id.to_string());
         }
         Ok(result)
     })
@@ -1240,10 +1223,9 @@ pub async fn shift_record_expense(
 pub async fn shift_delete_expense(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_delete_expense", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_shift_expense_delete_payload(arg0, arg1)?;
         let payload = serde_json::json!({
             "expenseId": parsed.expense_id,
@@ -1251,7 +1233,7 @@ pub async fn shift_delete_expense(
         });
         let result = shift_service::delete_expense(&db, &payload)?;
         if let Some(expense_id) = result.get("expenseId").and_then(serde_json::Value::as_str) {
-            schedule_immediate_sync(app, "shift_expense", expense_id.to_string());
+            schedule_immediate_sync("shift_expense", expense_id.to_string());
         }
         Ok(result)
     })
@@ -1261,10 +1243,9 @@ pub async fn shift_delete_expense(
 #[tauri::command]
 pub async fn shift_get_expenses(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_expenses", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_shift_summary_payload(arg0, None)?;
         shift_service::get_expenses(&db, &payload.shift_id)
     })
@@ -1274,10 +1255,9 @@ pub async fn shift_get_expenses(
 #[tauri::command]
 pub async fn shift_record_staff_payment(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_record_staff_payment", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_staff_payment_mutation_payload(arg0)?;
         let payload = serde_json::json!({
             "cashierShiftId": parsed.cashier_shift_id,
@@ -1288,7 +1268,7 @@ pub async fn shift_record_staff_payment(
         });
         let result = shift_service::record_staff_payment(&db, &payload)?;
         if let Some(payment_id) = result.get("paymentId").and_then(serde_json::Value::as_str) {
-            schedule_immediate_sync(app, "staff_payment", payment_id.to_string());
+            schedule_immediate_sync("staff_payment", payment_id.to_string());
         }
         Ok(result)
     })
@@ -1298,10 +1278,9 @@ pub async fn shift_record_staff_payment(
 #[tauri::command]
 pub async fn shift_update_staff_payment(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_update_staff_payment", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_staff_payment_mutation_payload(arg0)?;
         let payment_id = parsed.payment_id.ok_or("Missing paymentId")?;
         let payload = serde_json::json!({
@@ -1314,7 +1293,7 @@ pub async fn shift_update_staff_payment(
         });
         let result = shift_service::update_staff_payment(&db, &payload)?;
         if let Some(payment_id) = result.get("paymentId").and_then(serde_json::Value::as_str) {
-            schedule_immediate_sync(app, "staff_payment", payment_id.to_string());
+            schedule_immediate_sync("staff_payment", payment_id.to_string());
         }
         Ok(result)
     })
@@ -1324,10 +1303,9 @@ pub async fn shift_update_staff_payment(
 #[tauri::command]
 pub async fn shift_delete_staff_payment(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_delete_staff_payment", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let parsed = parse_staff_payment_delete_payload(arg0)?;
         let payload = serde_json::json!({
             "paymentId": parsed.payment_id,
@@ -1335,7 +1313,7 @@ pub async fn shift_delete_staff_payment(
         });
         let result = shift_service::delete_staff_payment(&db, &payload)?;
         if let Some(payment_id) = result.get("paymentId").and_then(serde_json::Value::as_str) {
-            schedule_immediate_sync(app, "staff_payment", payment_id.to_string());
+            schedule_immediate_sync("staff_payment", payment_id.to_string());
         }
         Ok(result)
     })
@@ -1345,10 +1323,9 @@ pub async fn shift_delete_staff_payment(
 #[tauri::command]
 pub async fn shift_get_staff_payments(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_staff_payments", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_cashier_shift_payload(arg0)?;
         let cashier_shift_id = payload.cashier_shift_id;
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -1397,10 +1374,9 @@ pub async fn shift_get_staff_payments(
 #[tauri::command]
 pub async fn shift_get_staff_payments_by_staff(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_get_staff_payments_by_staff", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_staff_payments_by_staff_payload(arg0)?;
         let staff_id = payload.staff_id;
         let date_from = payload.date_from;
@@ -1447,10 +1423,9 @@ pub async fn shift_get_staff_payments_by_staff(
 pub async fn shift_get_staff_payment_total_for_date(
     arg0: Option<serde_json::Value>,
     arg1: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<f64, String> {
     run_blocking_command("shift_get_staff_payment_total_for_date", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_staff_date_payload(arg0, arg1)?;
         let staff_id = payload.staff_id;
         let date = payload.date;
@@ -1472,10 +1447,9 @@ pub async fn shift_get_staff_payment_total_for_date(
 #[tauri::command]
 pub async fn shift_backfill_driver_earnings(
     _arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("shift_backfill_driver_earnings", move || {
-        let db = app.state::<db::DbState>();
+        let db = crate::main_thread::state::<db::DbState>();
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
 
         // Read legacy JSON array from local_settings
@@ -1974,11 +1948,10 @@ mod tests {
 #[tauri::command]
 pub async fn shift_confirm_legacy_currency(
     arg0: Option<serde_json::Value>,
-    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
     crate::database_lock::run_blocking_command("shift_confirm_legacy_currency", move || {
-        let db = app.state::<db::DbState>();
-        let auth_state = app.state::<crate::auth::AuthState>();
+        let db = crate::main_thread::state::<db::DbState>();
+        let auth_state = crate::main_thread::state::<crate::auth::AuthState>();
         let _lease = crate::repairs::acquire_terminal_binding_lease()?;
         crate::legacy_shift_currency::confirm(
             &db,

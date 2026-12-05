@@ -195,7 +195,7 @@ it('keeps the combined read on its 5-minute cadence and dispatches the stored ca
   const loop = sync.slice(sync.indexOf('pub fn start_terminal_heartbeat_loop('),
     sync.indexOf('pub fn start_sync_loop('));
   const order = ['crate::device_admission::REFRESH_INTERVAL', 'last_admission_refresh = Some(std::time::Instant::now());',
-    'crate::device_admission::refresh_and_publish(&app, db.as_ref()).await']
+    'crate::device_admission::refresh_and_publish(db.as_ref()).await']
     .map(text => loop.indexOf(text));
   expect(order.every(index => index >= 0)).toBe(true);
   expect([...order].sort((left, right) => left - right)).toEqual(order);
@@ -210,10 +210,14 @@ it('keeps the combined read on its 5-minute cadence and dispatches the stored ca
   const publish = admission.match(/^pub\(crate\) async fn refresh_and_publish\([\s\S]*?^}/m)?.[0] ?? '';
   expect(publish).toContain('refresh_storing(db).await');
   expect(publish.match(/\.await\b/g)).toHaveLength(1);
-  expect(publish).toContain('async_runtime::spawn');
-  expect(publish.match(/app\.emit\(/g)).toHaveLength(1);
-  const spawned = publish.match(/async_runtime::spawn\(async move \{([\s\S]*?)^\s*\}\);/m)?.[1] ?? '';
-  expect(spawned).toContain('app.emit(');
+  // The event goes out from the main thread (crash fix #25/#126: no AppHandle off that thread).
+  // `main_thread::emit` only queues it, so the heartbeat never waits for the renderer.
+  expect(publish.match(/crate::main_thread::emit\(UPDATED_EVENT, view\)/g)).toHaveLength(1);
+  expect(publish).not.toMatch(/emit_confirmed|app\.emit\(|AppHandle/);
+  const mainThread = readFileSync('src-tauri/src/main_thread.rs', 'utf8');
+  const queuedEmit = mainThread.match(/^pub\(crate\) fn emit<[\s\S]*?^}/m)?.[0] ?? '';
+  expect(queuedEmit).toContain('run(move |app|');
+  expect(queuedEmit).not.toMatch(/recv\(|wait_for_emission|\.await/);
   expect(publish).toContain('card_event(');
   expect(publish).not.toMatch(/db\.conn\.lock\(\)|snapshot\(|OpeningScope::resolve/);
   expect(admission).not.toContain('pub(crate) fn publish(');

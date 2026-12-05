@@ -69,7 +69,7 @@ use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
 
@@ -1152,7 +1152,7 @@ fn finish_needs_attention(conn: &Connection, capture_id: &str, reason: &str) -> 
 /// registered, so files that arrived while the POS was closed are ingested on
 /// startup rather than waiting for the next change notification.
 pub fn start_watched_folder_worker(
-    app: tauri::AppHandle,
+    app: &'static tauri::AppHandle,
     db: Arc<db::DbState>,
     app_data_dir: PathBuf,
     interval_secs: u64,
@@ -1316,7 +1316,7 @@ fn spawn_notify_watcher(
     Ok(watcher)
 }
 
-fn emit_decision(app: &tauri::AppHandle, source: &WatchedFolderSource, decision: &IngestDecision) {
+fn emit_decision(_app: &tauri::AppHandle, source: &WatchedFolderSource, decision: &IngestDecision) {
     if decision.outcome != CaptureIngestOutcome::Ingested {
         return;
     }
@@ -1330,7 +1330,7 @@ fn emit_decision(app: &tauri::AppHandle, source: &WatchedFolderSource, decision:
         .unwrap_or_default();
 
     if decision.needs_render {
-        let _ = app.emit(
+        let _ = crate::main_thread::emit(
             EVENT_NEEDS_RENDER,
             serde_json::json!({
                 "captureId": capture_id,
@@ -1345,7 +1345,7 @@ fn emit_decision(app: &tauri::AppHandle, source: &WatchedFolderSource, decision:
         );
     }
 
-    let _ = app.emit(
+    let _ = crate::main_thread::emit(
         EVENT_DOCUMENT_ARRIVED,
         serde_json::json!({
             "captureId": capture_id,
@@ -1359,12 +1359,12 @@ fn emit_decision(app: &tauri::AppHandle, source: &WatchedFolderSource, decision:
 }
 
 fn emit_source_status(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     source: &WatchedFolderSource,
     status: &str,
     reason: Option<&str>,
 ) {
-    let _ = app.emit(
+    let _ = crate::main_thread::emit(
         EVENT_SOURCE_STATUS,
         serde_json::json!({
             "sourceId": source.id,

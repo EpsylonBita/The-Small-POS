@@ -73,7 +73,7 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
   topSellerIds,
   featuredRankedIds = [],
   topSellers = [],
-  categories = [],
+  categories,
   onShortcutNavigate,
   comboMode = false,
   combos = [],
@@ -83,6 +83,7 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
   const { resolvedTheme } = useTheme();
   const [preview, setPreview] = useState<MenuItemPreviewState | null>(null);
   const cashierPortalProps = useCashierPortalProps();
+  const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase();
 
   const previewPosition = useMemo(() => {
     if (!preview) return null;
@@ -138,14 +139,20 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
   }, [featuredRankedIds, menuItems, topSellerIds, topSellers]);
 
   const featuredNavigationShortcuts = useMemo(
-    () => buildFeaturedMenuNavigationShortcuts(featuredMenuItems, categories),
+    () => buildFeaturedMenuNavigationShortcuts(featuredMenuItems, categories ?? []),
     [categories, featuredMenuItems],
   );
 
   const visibleMenuItems = useMemo(() => {
     let items: MenuItem[];
 
-    if (selectedCategory === 'all') {
+    if (normalizedSearchQuery) {
+      const activeCategoryIds = categories && new Set(categories.map((category) => category.id));
+      items = menuItems.filter((item) =>
+        item.is_available !== false && item.is_active !== false &&
+        (!activeCategoryIds || !item.category_id || activeCategoryIds.has(item.category_id))
+      );
+    } else if (selectedCategory === 'all') {
       items = menuItems;
     } else if (selectedCategory === 'featured') {
       items = featuredMenuItems;
@@ -153,7 +160,7 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
       items = menuItems.filter((item) => item.category_id === selectedCategory);
     }
 
-    if (selectedSubcategory) {
+    if (!normalizedSearchQuery && selectedSubcategory) {
       const isSavory = selectedSubcategory.includes('savory');
       const isSweet = selectedSubcategory.includes('sweet');
 
@@ -179,22 +186,22 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
       uniqueItems.push(item);
     }
 
-    const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase();
     if (!normalizedSearchQuery) return uniqueItems;
 
     return uniqueItems.filter((item) =>
       item.name?.toLocaleLowerCase().includes(normalizedSearchQuery)
     );
   }, [
+    categories,
     featuredMenuItems,
     menuItems,
-    searchQuery,
+    normalizedSearchQuery,
     selectedCategory,
     selectedSubcategory,
   ]);
 
   // Combo mode - render combo cards instead of menu items
-  if (comboMode && onComboSelect) {
+  if (comboMode && onComboSelect && !normalizedSearchQuery) {
     if (combos.length === 0) {
       return (
         <div className="flex-1 p-4 overflow-y-auto scrollbar-hide flex items-center justify-center">
@@ -291,11 +298,13 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
           }`}>
             {t('menu.grid.noItems')}
           </p>
-          <p className={`text-sm mb-4 ${
-            resolvedTheme === 'dark' ? 'text-gray-400' : 'text-gray-500'
-          }`}>
-            {t('menu.grid.noItemsDescription')}
-          </p>
+          {!normalizedSearchQuery && (
+            <p className={`text-sm mb-4 ${
+              resolvedTheme === 'dark' ? 'text-gray-400' : 'text-gray-500'
+            }`}>
+              {t('menu.grid.noItemsDescription')}
+            </p>
+          )}
           {onSyncMenu && (
             <button
               onClick={onSyncMenu}
@@ -396,7 +405,7 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
         document.body,
       )}
       {selectedCategory === 'featured'
-        && !searchQuery.trim()
+        && !normalizedSearchQuery
         && onShortcutNavigate
         && featuredNavigationShortcuts.length > 0 && (
           <section
@@ -470,7 +479,7 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
             </div>
           </section>
         )}
-      {selectedCategory === 'featured' && !searchQuery.trim() && (
+      {selectedCategory === 'featured' && !normalizedSearchQuery && (
         <h3
           className={`mb-2 px-0.5 text-sm font-bold ${
             resolvedTheme === 'dark' ? 'text-zinc-200' : 'text-gray-800'

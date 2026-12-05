@@ -313,9 +313,11 @@ test('Tauri window menu commands call native webview APIs instead of no-op stubs
   const source = readFileSync(systemUiPath, 'utf8');
   const tauriLibSource = readFileSync(tauriLibPath, 'utf8');
 
-  assert.match(source, /pub async fn window_start_drag\(window: tauri::Window\)/);
-  assert.match(source, /window\.start_dragging\(\)/);
-  assert.match(source, /pub async fn window_get_position\(window: tauri::Window\)/);
+  // The window calls run on the main thread through the invoking-window bridge (crash mitigation, simulation
+  // fixes 04/12): the command holds no window handle off the main thread.
+  assert.match(source, /pub async fn window_start_drag\(window: crate::main_thread::InvokingWindow\)/);
+  assert.match(source, /\.call\(move \|window\| window\.start_dragging\(\)/);
+  assert.match(source, /pub async fn window_get_position\(\s*window: crate::main_thread::InvokingWindow,?\s*\)/);
   assert.match(source, /window\.outer_position\(\)/);
   assert.match(source, /pub async fn window_set_position/);
   assert.match(source, /window\s*\.set_position\(tauri::Position::Physical/);

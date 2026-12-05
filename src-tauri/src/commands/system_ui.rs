@@ -678,7 +678,6 @@ fn present_display_window(
     };
     register_display_window(instance, window.clone());
     let owner = content_type.to_string();
-    let handle = app.clone();
     window.on_window_event(move |event| match event {
         tauri::WindowEvent::Destroyed => {
             // One lock per statement: this may run inside a `destroy` call.
@@ -686,9 +685,11 @@ fn present_display_window(
             drop(take_display_window(instance));
         }
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
-            let (app, content) = (handle.clone(), owner.clone());
-            tauri::async_runtime::spawn_blocking(move || {
-                enforce_display_placement(&app, &content, instance)
+            let content = owner.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::main_thread::run(move |app| {
+                    enforce_display_placement(app, &content, instance);
+                });
             });
         }
         _ => {}
@@ -739,131 +740,139 @@ fn present_display_window(
 }
 
 #[tauri::command]
-pub async fn display_list_monitors(app: tauri::AppHandle) -> Result<Value, String> {
-    let connected = connected_monitors(&app)?;
-    reconcile_display_leases(&connected);
-    let leases = display_leases().leases().to_vec();
-    Ok(capabilities_json(&connected, &leases))
+pub async fn display_list_monitors() -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        let connected = connected_monitors(app)?;
+        reconcile_display_leases(&connected);
+        let leases = display_leases().leases().to_vec();
+        Ok(capabilities_json(&connected, &leases))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn display_open_window(
-    app: tauri::AppHandle,
-    arg0: Option<Value>,
-) -> Result<Value, String> {
-    let content_type = display_content_type(arg0.as_ref());
-    let label = display_window_label(&content_type);
-    let request = match read_display_request(arg0.as_ref()) {
-        Ok(request) => request,
-        Err(error) => return Ok(lease_error_json(&content_type, &label, &error)),
-    };
-    // The presentation the renderer held when it issued this open: only its current
-    // token reopens a running content, so a late open never takes over a newer one.
-    let expected = match read_expected_token(arg0.as_ref()) {
-        Ok(expected) => expected,
-        Err(error) => return Ok(lease_error_json(&content_type, &label, &error)),
-    };
-    // Native ownership is authoritative: resolve against the monitors connected
-    // now, whatever capability list the renderer saw earlier.
-    let connected = connected_monitors(&app)?;
-    reconcile_display_leases(&connected);
-    let token = uuid::Uuid::new_v4().to_string();
-    // One short lock: selector validation, the compare-and-set on `expected` and the rotation.
-    let reservation = display_leases().reserve(
-        &content_type,
-        &request,
-        expected.as_deref(),
-        &connected.slots,
-        token.clone(),
-    );
-    let (display_id, reused) = match reservation {
-        Err(error) => return Ok(lease_error_json(&content_type, &label, &error)),
-        Ok(Reservation::Reused { display_id }) => (display_id, true),
-        Ok(Reservation::Open {
-            display_id,
-            instance,
-        }) => {
-            let Some(index) = connected
-                .slots
-                .iter()
-                .position(|slot| slot.id == display_id)
-            else {
-                display_leases().abort(&content_type, instance);
-                return Ok(lease_error_json(
+pub async fn display_open_window(arg0: Option<Value>) -> Result<Value, String> {
+    crate::main_thread::call(move |app| {
+        let content_type = display_content_type(arg0.as_ref());
+        let label = display_window_label(&content_type);
+        let request = match read_display_request(arg0.as_ref()) {
+            Ok(request) => request,
+            Err(error) => return Ok(lease_error_json(&content_type, &label, &error)),
+        };
+        // The presentation the renderer held when it issued this open: only its current
+        // token reopens a running content, so a late open never takes over a newer one.
+        let expected = match read_expected_token(arg0.as_ref()) {
+            Ok(expected) => expected,
+            Err(error) => return Ok(lease_error_json(&content_type, &label, &error)),
+        };
+        // Native ownership is authoritative: resolve against the monitors connected
+        // now, whatever capability list the renderer saw earlier.
+        let connected = connected_monitors(app)?;
+        reconcile_display_leases(&connected);
+        let token = uuid::Uuid::new_v4().to_string();
+        // One short lock: selector validation, the compare-and-set on `expected` and the rotation.
+        let reservation = display_leases().reserve(
+            &content_type,
+            &request,
+            expected.as_deref(),
+            &connected.slots,
+            token.clone(),
+        );
+        let (display_id, reused) = match reservation {
+            Err(error) => return Ok(lease_error_json(&content_type, &label, &error)),
+            Ok(Reservation::Reused { display_id }) => (display_id, true),
+            Ok(Reservation::Open {
+                display_id,
+                instance,
+            }) => {
+                let Some(index) = connected
+                    .slots
+                    .iter()
+                    .position(|slot| slot.id == display_id)
+                else {
+                    display_leases().abort(&content_type, instance);
+                    return Ok(lease_error_json(
+                        &content_type,
+                        &label,
+                        &LeaseError::DisplayNotFound,
+                    ));
+                };
+                let target = &connected.monitors[index];
+                if let Err(error) = present_display_window(
+                    app,
                     &content_type,
                     &label,
-                    &LeaseError::DisplayNotFound,
-                ));
-            };
-            let target = &connected.monitors[index];
-            if let Err(error) =
-                present_display_window(&app, &content_type, &label, target, &display_id, instance)
-            {
-                return Ok(display_error_json(
-                    &content_type,
-                    &label,
-                    "display_open_failed",
-                    &error,
-                    None,
-                ));
+                    target,
+                    &display_id,
+                    instance,
+                ) {
+                    return Ok(display_error_json(
+                        &content_type,
+                        &label,
+                        "display_open_failed",
+                        &error,
+                        None,
+                    ));
+                }
+                (display_id, false)
             }
-            (display_id, false)
-        }
-    };
-    let leases = display_leases().leases().to_vec();
-    let display = connected
-        .slots
-        .iter()
-        .position(|slot| slot.id == display_id)
-        .map(|index| {
-            let occupied_by = leases
-                .iter()
-                .find(|lease| lease.display_id == display_id)
-                .map(|lease| lease.content.as_str());
-            monitor_to_json(
-                index,
-                &connected.monitors[index],
-                &connected.slots[index],
-                occupied_by,
-            )
-        });
-    Ok(serde_json::json!({
-        "success": true,
-        "supported": true,
-        "contentType": content_type,
-        "label": label,
-        "token": token,
-        "displayId": display_id,
-        "activeDisplayId": display_id,
-        "reused": reused,
-        "display": display,
-    }))
+        };
+        let leases = display_leases().leases().to_vec();
+        let display = connected
+            .slots
+            .iter()
+            .position(|slot| slot.id == display_id)
+            .map(|index| {
+                let occupied_by = leases
+                    .iter()
+                    .find(|lease| lease.display_id == display_id)
+                    .map(|lease| lease.content.as_str());
+                monitor_to_json(
+                    index,
+                    &connected.monitors[index],
+                    &connected.slots[index],
+                    occupied_by,
+                )
+            });
+        Ok(serde_json::json!({
+            "success": true,
+            "supported": true,
+            "contentType": content_type,
+            "label": label,
+            "token": token,
+            "displayId": display_id,
+            "activeDisplayId": display_id,
+            "reused": reused,
+            "display": display,
+        }))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn display_close_window(
-    _app: tauri::AppHandle,
-    arg0: Option<Value>,
-) -> Result<Value, String> {
-    let content_type = display_content_type(arg0.as_ref());
-    let label = display_window_label(&content_type);
-    // With a token only that presentation closes, so a delayed cleanup of an older
-    // session cannot close a newer one. Without it this content stops. The other
-    // content's window is never touched.
-    let token = read_presentation_token(arg0.as_ref());
-    let outcome = display_leases().begin_close(&content_type, token.as_deref());
-    if let CloseOutcome::Destroy(instance) = outcome {
-        destroy_display_window(instance);
-    }
-    let leases = display_leases().leases().to_vec();
-    Ok(serde_json::json!({
-        "success": true,
-        "contentType": content_type,
-        "label": label,
-        "closed": outcome != CloseOutcome::NotFound,
-        "stale": token.is_some() && outcome == CloseOutcome::NotFound,
-        "activePresentations": presentations_json(&leases),
-    }))
+pub async fn display_close_window(arg0: Option<Value>) -> Result<Value, String> {
+    crate::main_thread::call(move |_| {
+        let content_type = display_content_type(arg0.as_ref());
+        let label = display_window_label(&content_type);
+        // With a token only that presentation closes, so a delayed cleanup of an older
+        // session cannot close a newer one. Without it this content stops. The other
+        // content's window is never touched.
+        let token = read_presentation_token(arg0.as_ref());
+        let outcome = display_leases().begin_close(&content_type, token.as_deref());
+        if let CloseOutcome::Destroy(instance) = outcome {
+            destroy_display_window(instance);
+        }
+        let leases = display_leases().leases().to_vec();
+        Ok(serde_json::json!({
+            "success": true,
+            "contentType": content_type,
+            "label": label,
+            "closed": outcome != CloseOutcome::NotFound,
+            "stale": token.is_some() && outcome == CloseOutcome::NotFound,
+            "activePresentations": presentations_json(&leases),
+        }))
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -960,116 +969,175 @@ pub async fn show_notification(arg0: Option<Value>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn window_start_drag(window: tauri::Window) -> Result<(), String> {
-    window.start_dragging().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn window_get_position(window: tauri::Window) -> Result<Value, String> {
-    let position = window.outer_position().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "x": position.x,
-        "y": position.y,
-    }))
-}
-
-#[tauri::command]
-pub async fn window_set_position(window: tauri::Window, arg0: Option<Value>) -> Result<(), String> {
-    let (x, y) = parse_window_position_payload(arg0)?;
+pub async fn window_start_drag(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
     window
-        .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            x, y,
-        )))
-        .map_err(|e| e.to_string())
+        .call(move |window| window.start_dragging().map_err(|e| e.to_string()))
+        .await
 }
 
 #[tauri::command]
-pub async fn window_get_state(window: tauri::Window) -> Result<Value, String> {
-    let state = current_window_state(&window);
-    emit_window_state_changed(&window);
-    Ok(state)
-}
-
-#[tauri::command]
-pub async fn window_minimize(window: tauri::Window) -> Result<(), String> {
-    window.minimize().map_err(|e| e.to_string())?;
-    emit_window_state_changed(&window);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn window_maximize(window: tauri::Window) -> Result<(), String> {
-    if window.is_maximized().unwrap_or(false) {
-        window.unmaximize().map_err(|e| e.to_string())?;
-    } else {
-        window.maximize().map_err(|e| e.to_string())?;
-    }
-    emit_window_state_changed(&window);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn window_close(window: tauri::Window) -> Result<(), String> {
-    window.close().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn window_toggle_fullscreen(window: tauri::Window) -> Result<(), String> {
-    let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+pub async fn window_get_position(
+    window: crate::main_thread::InvokingWindow,
+) -> Result<Value, String> {
     window
-        .set_fullscreen(!is_fullscreen)
-        .map_err(|e| e.to_string())?;
-    emit_window_state_changed(&window);
-    Ok(())
+        .call(move |window| {
+            let position = window.outer_position().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "x": position.x,
+                "y": position.y,
+            }))
+        })
+        .await
 }
 
 #[tauri::command]
-pub async fn window_reload(window: tauri::Window) -> Result<(), String> {
-    current_webview(&window)?
-        .reload()
-        .map_err(|e| e.to_string())
+pub async fn window_set_position(
+    window: crate::main_thread::InvokingWindow,
+    arg0: Option<Value>,
+) -> Result<(), String> {
+    window
+        .call(move |window| {
+            let (x, y) = parse_window_position_payload(arg0)?;
+            window
+                .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                    x, y,
+                )))
+                .map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
-pub async fn window_force_reload(window: tauri::Window) -> Result<(), String> {
-    current_webview(&window)?
-        .eval("window.location.reload();")
-        .map_err(|e| e.to_string())
+pub async fn window_get_state(window: crate::main_thread::InvokingWindow) -> Result<Value, String> {
+    window
+        .call(move |window| {
+            let state = current_window_state(&window);
+            emit_window_state_changed(&window);
+            Ok(state)
+        })
+        .await
 }
 
 #[tauri::command]
-pub async fn window_toggle_devtools(window: tauri::Window) -> Result<(), String> {
-    #[cfg(debug_assertions)]
-    {
-        let webview = current_webview(&window)?;
-        if webview.is_devtools_open() {
-            webview.close_devtools();
-        } else {
-            webview.open_devtools();
-        }
-        Ok(())
-    }
-
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = window;
-        Err("Developer tools are only available in debug builds".to_string())
-    }
+pub async fn window_minimize(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| {
+            window.minimize().map_err(|e| e.to_string())?;
+            emit_window_state_changed(&window);
+            Ok(())
+        })
+        .await
 }
 
 #[tauri::command]
-pub async fn window_zoom_in(window: tauri::Window) -> Result<(), String> {
-    set_window_zoom(&window, current_zoom_scale(&window) + WINDOW_ZOOM_STEP)
+pub async fn window_maximize(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| {
+            if window.is_maximized().unwrap_or(false) {
+                window.unmaximize().map_err(|e| e.to_string())?;
+            } else {
+                window.maximize().map_err(|e| e.to_string())?;
+            }
+            emit_window_state_changed(&window);
+            Ok(())
+        })
+        .await
 }
 
 #[tauri::command]
-pub async fn window_zoom_out(window: tauri::Window) -> Result<(), String> {
-    set_window_zoom(&window, current_zoom_scale(&window) - WINDOW_ZOOM_STEP)
+pub async fn window_close(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| window.close().map_err(|e| e.to_string()))
+        .await
 }
 
 #[tauri::command]
-pub async fn window_zoom_reset(window: tauri::Window) -> Result<(), String> {
-    set_window_zoom(&window, WINDOW_ZOOM_DEFAULT)
+pub async fn window_toggle_fullscreen(
+    window: crate::main_thread::InvokingWindow,
+) -> Result<(), String> {
+    window
+        .call(move |window| {
+            let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+            window
+                .set_fullscreen(!is_fullscreen)
+                .map_err(|e| e.to_string())?;
+            emit_window_state_changed(&window);
+            Ok(())
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn window_reload(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| {
+            current_webview(&window)?
+                .reload()
+                .map_err(|e| e.to_string())
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn window_force_reload(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| {
+            current_webview(&window)?
+                .eval("window.location.reload();")
+                .map_err(|e| e.to_string())
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn window_toggle_devtools(
+    window: crate::main_thread::InvokingWindow,
+) -> Result<(), String> {
+    window
+        .call(move |window| {
+            #[cfg(debug_assertions)]
+            {
+                let webview = current_webview(&window)?;
+                if webview.is_devtools_open() {
+                    webview.close_devtools();
+                } else {
+                    webview.open_devtools();
+                }
+                Ok(())
+            }
+
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = window;
+                Err("Developer tools are only available in debug builds".to_string())
+            }
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn window_zoom_in(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| {
+            set_window_zoom(&window, current_zoom_scale(&window) + WINDOW_ZOOM_STEP)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn window_zoom_out(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| {
+            set_window_zoom(&window, current_zoom_scale(&window) - WINDOW_ZOOM_STEP)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn window_zoom_reset(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
+    window
+        .call(move |window| set_window_zoom(&window, WINDOW_ZOOM_DEFAULT))
+        .await
 }
 
 #[cfg(test)]
@@ -1159,7 +1227,7 @@ static KDS_DISPLAY_SNAPSHOT: std::sync::Mutex<Option<Value>> = std::sync::Mutex:
 
 #[tauri::command]
 pub async fn kds_display_publish(
-    webview: tauri::Webview,
+    webview: crate::main_thread::InvokingWebview,
     arg0: Option<Value>,
 ) -> Result<(), String> {
     if webview.label() != "main" {
@@ -1170,7 +1238,9 @@ pub async fn kds_display_publish(
 }
 
 #[tauri::command]
-pub async fn kds_display_snapshot(webview: tauri::Webview) -> Result<Option<Value>, String> {
+pub async fn kds_display_snapshot(
+    webview: crate::main_thread::InvokingWebview,
+) -> Result<Option<Value>, String> {
     if webview.label() != "external-display-kitchen_display" {
         return Err("Only the connected KDS may read its snapshot".into());
     }
@@ -1182,15 +1252,17 @@ pub async fn kds_display_snapshot(webview: tauri::Webview) -> Result<Option<Valu
 
 #[tauri::command]
 pub async fn kds_display_intent(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
+    webview: crate::main_thread::InvokingWebview,
     arg0: Value,
 ) -> Result<(), String> {
     if webview.label() != "external-display-kitchen_display" {
         return Err("Only the connected KDS may send KDS actions".into());
     }
-    app.emit_to("main", "kds-display-intent", arg0)
-        .map_err(|e| e.to_string())
+    crate::main_thread::call(move |app| {
+        app.emit_to("main", "kds-display-intent", arg0)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 // Customer-facing receiver has read-only access to its sanitized local snapshot.
@@ -1198,7 +1270,7 @@ static CUSTOMER_DISPLAY_SNAPSHOT: std::sync::Mutex<Option<Value>> = std::sync::M
 
 #[tauri::command]
 pub async fn customer_display_publish(
-    webview: tauri::Webview,
+    webview: crate::main_thread::InvokingWebview,
     arg0: Option<Value>,
 ) -> Result<(), String> {
     if webview.label() != "main" {
@@ -1211,7 +1283,9 @@ pub async fn customer_display_publish(
 }
 
 #[tauri::command]
-pub async fn customer_display_snapshot(webview: tauri::Webview) -> Result<Option<Value>, String> {
+pub async fn customer_display_snapshot(
+    webview: crate::main_thread::InvokingWebview,
+) -> Result<Option<Value>, String> {
     if webview.label() != "external-display-customer_display" {
         return Err("Only the connected customer display may read its snapshot".into());
     }

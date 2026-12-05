@@ -29,7 +29,7 @@ fn watch_authority(
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<AuthorityWatch, String> {
     let rt = super::session::runtime(app)?;
-    let app = app.clone();
+    let app = crate::main_thread::shared();
     let c = c.clone();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = stop.clone();
@@ -123,8 +123,8 @@ pub fn validate(c: &Command, admitted: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn current(app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<(), String> {
-    if !rt.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible(app) {
+pub fn current(_app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<(), String> {
+    if !rt.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible() {
         return Err("TILL_PAUSED".into());
     }
     let core = rt.core.lock().map_err(|_| "INTERNAL_ERROR")?;
@@ -430,18 +430,23 @@ pub fn run(
                         store, &live, c, &scope, now, &writer, &snap, recheck,
                     )
                 }?;
-                use tauri::Emitter;
                 if result["evidence"]["kind"] == "shift_void" {
-                    let _ = app.emit(
+                    let _ = crate::main_thread::emit(
                         "shift_updated",
                         json!({"action":"void","shiftId":result["evidence"]["shift_id"]}),
                     );
                 } else if result["evidence"]["kind"] == "order_adopt" {
-                    let _ = app.emit(
+                    let _ = crate::main_thread::emit(
                         "order_realtime_update",
                         json!({"orderId":result["evidence"]["order_id"]}),
                     );
-                    let _=app.emit("order_status_updated",json!({"orderId":result["evidence"]["order_id"],"status":result["evidence"]["after_status"]}));
+                    let _ = crate::main_thread::emit(
+                        "order_status_updated",
+                        json!({
+                            "orderId": result["evidence"]["order_id"],
+                            "status": result["evidence"]["after_status"],
+                        }),
+                    );
                 }
                 Ok(result)
             }

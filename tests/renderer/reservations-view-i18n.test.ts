@@ -7,6 +7,9 @@ const viewSource = readFileSync(
   path.join(process.cwd(), 'src', 'renderer', 'pages', 'verticals', 'restaurant', 'ReservationsView.tsx'),
   'utf8',
 );
+// The shared ConfirmDialog takes a `title` prop (its heading, not a native tooltip): leave its props out
+// when looking for native DOM title tooltips.
+const withoutDialogTitles = viewSource.replace(/<ConfirmDialog[\s\S]*?\/>/g, '<ConfirmDialog />');
 
 const locale = (language: string) =>
   JSON.parse(readFileSync(path.join(process.cwd(), 'src', 'locales', `${language}.json`), 'utf8'));
@@ -50,7 +53,7 @@ test('ReservationsView single-module headers use dedicated keys, not the short t
 // title tooltips and no hover utilities anywhere in the view.
 test('ReservationsView top Create/Refresh controls use aria-labels, not native title tooltips', () => {
   // No native browser tooltip and no hover utilities anywhere in the view.
-  assert.doesNotMatch(viewSource, /\btitle=/);
+  assert.doesNotMatch(withoutDialogTitles, /\btitle=/);
   assert.doesNotMatch(viewSource, /hover:/);
   assert.doesNotMatch(viewSource, /dark:hover:/);
   assert.doesNotMatch(viewSource, /group-hover:/);
@@ -112,7 +115,7 @@ test('ReservationsView uses the shared TableOrderIcon for the tables tab + heade
   );
 
   // No native title tooltip / hover utilities introduced by the icon swap.
-  assert.doesNotMatch(viewSource, /\btitle=/);
+  assert.doesNotMatch(withoutDialogTitles, /\btitle=/);
   assert.doesNotMatch(viewSource, /hover:/);
 });
 
