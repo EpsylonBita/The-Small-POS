@@ -17,6 +17,10 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::sync_queue::SyncQueueItem;
+
+/// shared/types/repair-commands.ts `REPAIR_VAT_PROJECTION_HEADER` / `_SOURCE`.
+pub(crate) const REPAIR_VAT_PROJECTION_HEADER: &str = "x-repair-vat-projection";
+pub(crate) const REPAIR_VAT_PROJECTION_SOURCE: &str = "repair_vat_by_rate_v1";
 use rusqlite::Connection;
 
 pub(crate) const MAX_REPAIR_RESPONSE_BYTES: usize = 64 * 1024;
@@ -3298,6 +3302,10 @@ struct RawRepairPaymentResponse {
     was_replay: bool,
     reporting_shift_id: Option<String>,
     reporting_projection: Option<RawRepairReportingProjection>,
+    /// #180: present only because this till asks for it
+    /// (`x-repair-vat-projection`); held loosely and checked on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reporting_vat_projection: Option<Value>,
     repair: RawRepairJsonSignal,
 }
 
@@ -3333,6 +3341,9 @@ struct RawRepairRefundResponse {
     was_replay: bool,
     reporting_shift_id: Option<String>,
     reporting_projection: Option<RawRepairReportingProjection>,
+    /// #180: see [`RawRepairPaymentResponse::reporting_vat_projection`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reporting_vat_projection: Option<Value>,
     repair: RawRepairJsonSignal,
 }
 
@@ -3698,6 +3709,20 @@ fn valid_reporting_projection(
         && projection.repair_orders_count <= MAX_JAVASCRIPT_SAFE_INTEGER
 }
 
+/// #180: the shift's repair VAT rides next to the tender projection. Anything
+/// unexpected in it is dropped: it is never a reason to doubt a payment or a
+/// refund the server has committed.
+fn sanitized_vat_projection(
+    raw: Option<Value>,
+    projection: Option<&RawRepairReportingProjection>,
+) -> Option<Value> {
+    let raw = raw?;
+    let projection = projection?;
+    let version = i64::try_from(projection.projection_version).ok()?;
+    crate::zreport::parse_repair_vat_projection(&raw, &projection.staff_shift_id, version)?;
+    Some(raw)
+}
+
 fn classify_payment_success(body: &[u8], prepared: &PreparedRepairJsonRequest) -> Option<Value> {
     let object = serde_json::from_slice::<Value>(body).ok()?;
     let keys = object.as_object()?;
@@ -3707,7 +3732,7 @@ fn classify_payment_success(body: &[u8], prepared: &PreparedRepairJsonRequest) -
     {
         return None;
     }
-    let response: RawRepairPaymentResponse = serde_json::from_value(object).ok()?;
+    let mut response: RawRepairPaymentResponse = serde_json::from_value(object).ok()?;
     let shift_id = response.reporting_shift_id.as_deref();
     if !validate_money_common(
         &response.repair_id,
@@ -3734,6 +3759,10 @@ fn classify_payment_success(body: &[u8], prepared: &PreparedRepairJsonRequest) -
     {
         return None;
     }
+    response.reporting_vat_projection = sanitized_vat_projection(
+        response.reporting_vat_projection.take(),
+        response.reporting_projection.as_ref(),
+    );
     serde_json::to_value(response).ok()
 }
 
@@ -3799,7 +3828,7 @@ fn classify_refund_success(body: &[u8], prepared: &PreparedRepairJsonRequest) ->
     {
         return None;
     }
-    let response: RawRepairRefundResponse = serde_json::from_value(raw).ok()?;
+    let mut response: RawRepairRefundResponse = serde_json::from_value(raw).ok()?;
     let shift_id = response.reporting_shift_id.as_deref();
     if !validate_money_common(
         &response.repair_id,
@@ -3827,6 +3856,10 @@ fn classify_refund_success(body: &[u8], prepared: &PreparedRepairJsonRequest) ->
     {
         return None;
     }
+    response.reporting_vat_projection = sanitized_vat_projection(
+        response.reporting_vat_projection.take(),
+        response.reporting_projection.as_ref(),
+    );
     serde_json::to_value(response).ok()
 }
 
@@ -5242,7 +5275,10 @@ pub(crate) async fn send_repair_json_request(
         .header("x-pos-api-key", api_key)
         .header("x-terminal-id", session.terminal_id())
         .header("x-staff-session-id", session.staff_session_id())
-        .header("x-pos-client-version", env!("CARGO_PKG_VERSION"));
+        .header("x-pos-client-version", env!("CARGO_PKG_VERSION"))
+        // #180: this till reads `reporting_vat_projection`; the money routes add
+        // it only on this ask, so tills up to 1.4.162 keep their exact answer.
+        .header(REPAIR_VAT_PROJECTION_HEADER, REPAIR_VAT_PROJECTION_SOURCE);
     if let Some(body) = prepared.body.as_ref() {
         request = request
             .header("content-type", "application/json")

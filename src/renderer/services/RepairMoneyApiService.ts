@@ -272,6 +272,8 @@ export type RepairMoneyResult = Record<string, unknown> & {
   was_replay?: boolean;
   reporting_shift_id?: string | null;
   reporting_projection?: RepairReportingProjection | null;
+  /** #180: the shift's repair VAT of the same version; checked and kept by native. */
+  reporting_vat_projection?: unknown;
 };
 
 export interface RepairReportingProjection {
@@ -445,7 +447,12 @@ export class RepairMoneyApiService {
         if (!projection) {
           throw new Error('repair reporting projection is unavailable');
         }
-        await invoke('repair_reporting_projection_apply', { projection });
+        // #180: the repair VAT rides along; native keeps it only at the same version and never
+        // fails the call because of it.
+        await invoke('repair_reporting_projection_apply', {
+          projection,
+          vatProjection: response.data?.reporting_vat_projection ?? null,
+        });
       } catch (error) {
         // The canonical money mutation already committed remotely. Leave the
         // local Z fail-closed until a later authoritative projection sync.

@@ -206,6 +206,163 @@ pub fn invalidate_repair_reporting_projection(
     Ok(updated > 0)
 }
 
+/// Where a shift's repair VAT is kept (#180): one `local_settings` row per
+/// shift, `{ "version", "byRate" }`, written only next to the tender
+/// projection of the same version. No schema change: the Z reads it per shift.
+pub(crate) const REPAIR_VAT_SETTING_CATEGORY: &str = "repair_vat_projection";
+const REPAIR_VAT_MAX_MINOR: i64 = 999_999_999_999;
+
+/// The server's repair VAT of one shift (`reporting_vat_projection`), read
+/// leniently: a field the server adds later must never fail a payment.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RepairVatProjection {
+    pub source: String,
+    pub staff_shift_id: String,
+    pub projection_version: i64,
+    pub by_rate: Vec<RepairVatRate>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RepairVatRate {
+    pub vat_category_code: String,
+    pub vat_rate_percent: Option<f64>,
+    pub gross_minor: i64,
+    pub vat_minor: i64,
+}
+
+/// A well-formed repair VAT projection for exactly this shift and version.
+pub(crate) fn parse_repair_vat_projection(
+    raw: &Value,
+    staff_shift_id: &str,
+    projection_version: i64,
+) -> Option<RepairVatProjection> {
+    let projection: RepairVatProjection = serde_json::from_value(raw.clone()).ok()?;
+    let valid = projection.source == "repair_vat_by_rate_v1"
+        && Uuid::parse_str(&projection.staff_shift_id).is_ok()
+        && projection.staff_shift_id == staff_shift_id
+        && projection.projection_version > 0
+        && projection.projection_version == projection_version
+        && projection.by_rate.len() <= 50
+        && projection.by_rate.iter().all(|rate| {
+            let code = rate.vat_category_code.trim();
+            !code.is_empty()
+                && code.len() <= 64
+                && rate.vat_rate_percent.map_or(true, |value| {
+                    value.is_finite() && (0.0..=100.0).contains(&value)
+                })
+                && rate.gross_minor.abs() <= REPAIR_VAT_MAX_MINOR
+                && rate.vat_minor.abs() <= REPAIR_VAT_MAX_MINOR
+        });
+    valid.then_some(projection)
+}
+
+/// Apply the tender projection, then keep the shift's repair VAT of the same
+/// version next to it (#180). The VAT never fails the call: the payment is
+/// already committed, and a shift without VAT is only left out of the Z's VAT
+/// table. `vat` null or absent (an older server, or one that could not compute
+/// it exactly) stores nothing.
+pub fn apply_repair_reporting_projection_with_vat(
+    db: &DbState,
+    projection: &RepairReportingProjection,
+    vat: Option<&Value>,
+) -> Result<Value, String> {
+    let mut result = apply_repair_reporting_projection(db, projection)?;
+    let vat_status = match vat.filter(|value| !value.is_null()) {
+        None => "absent",
+        Some(raw) => match parse_repair_vat_projection(
+            raw,
+            &projection.staff_shift_id,
+            projection.projection_version,
+        ) {
+            None => "invalid",
+            Some(parsed) => match store_repair_vat_projection(db, &parsed) {
+                Ok(true) => "stored",
+                Ok(false) => "skipped",
+                Err(error) => {
+                    warn!(error = %error, "repair VAT projection was not stored");
+                    "failed"
+                }
+            },
+        },
+    };
+    if let Some(object) = result.as_object_mut() {
+        object.insert("vat".to_string(), Value::String(vat_status.to_string()));
+    }
+    Ok(result)
+}
+
+/// Store only while the shift's tender projection is at the same version.
+fn store_repair_vat_projection(
+    db: &DbState,
+    projection: &RepairVatProjection,
+) -> Result<bool, String> {
+    let conn = db.conn.lock().map_err(|error| error.to_string())?;
+    let current: Option<i64> = conn
+        .query_row(
+            "SELECT COALESCE(repair_projection_version, 0) FROM staff_shifts WHERE id = ?1",
+            params![projection.staff_shift_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("read repair VAT shift: {error}"))?;
+    if current != Some(projection.projection_version) {
+        return Ok(false);
+    }
+    let by_rate: Vec<Value> = projection
+        .by_rate
+        .iter()
+        .map(|rate| {
+            serde_json::json!({
+                "vatCategoryCode": rate.vat_category_code.trim(),
+                "vatRatePercent": rate.vat_rate_percent,
+                "grossCents": rate.gross_minor,
+                "vatCents": rate.vat_minor,
+            })
+        })
+        .collect();
+    let value = serde_json::json!({
+        "version": projection.projection_version,
+        "byRate": by_rate,
+    });
+    db::set_setting(
+        &conn,
+        REPAIR_VAT_SETTING_CATEGORY,
+        &projection.staff_shift_id,
+        &value.to_string(),
+    )?;
+    Ok(true)
+}
+
+/// The repair VAT of the given shifts `(id, repair_projection_version,
+/// repair_orders_count)`: each shift whose stored VAT is at its current
+/// tender version, summed. A shift without it is left out, never counted as
+/// zero. None when no shift has any.
+fn load_repair_vat_sales(conn: &Connection, shifts: &[(String, i64, i64)]) -> Option<Value> {
+    let mut orders = 0i64;
+    let mut rows: Vec<Value> = vec![];
+    let mut any = false;
+    for (shift_id, version, shift_orders) in shifts {
+        if *version <= 0 {
+            continue;
+        }
+        let Some(stored) = db::get_setting(conn, REPAIR_VAT_SETTING_CATEGORY, shift_id)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        else {
+            continue;
+        };
+        if stored["version"].as_i64() != Some(*version) {
+            continue;
+        }
+        let Some(by_rate) = stored["byRate"].as_array() else {
+            continue;
+        };
+        any = true;
+        orders += (*shift_orders).max(0);
+        rows.extend(by_rate.iter().cloned());
+    }
+    any.then(|| serde_json::json!({ "orders": orders, "byRate": rows }))
+}
+
 /// The Z this terminal can close (founder rules 13/10/2026): offered as soon
 /// as every shift has checked out after some activity since the last Z (R2),
 /// dated by the POS day start (R5).
@@ -4866,12 +5023,35 @@ fn load_server_repair_projection(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(|error| format!("load server repair projection: {error}"))?;
+    // #180: the repair VAT of the same shifts, each at its own tender version.
+    let mut statement = conn
+        .prepare(
+            "SELECT id, COALESCE(repair_projection_version, 0), COALESCE(repair_orders_count, 0)
+               FROM staff_shifts
+              WHERE branch_id = ?1
+                AND julianday(check_in_time) >= julianday(?2)
+                AND julianday(check_in_time) <= julianday(?3)
+                AND COALESCE(repair_projection_version, 0) > 0",
+        )
+        .map_err(|error| format!("prepare repair VAT shifts: {error}"))?;
+    let shifts = statement
+        .query_map(params![branch_id, period_start, period_end], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|error| format!("query repair VAT shifts: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("read repair VAT shifts: {error}"))?;
     Ok(serde_json::json!({
         "repairOrders": orders,
         "repairSales": total,
         "repairCashSales": cash,
         "repairCardSales": card,
         "repairOtherSales": total - cash - card,
+        "repairVat": load_repair_vat_sales(conn, &shifts),
     }))
 }
 
@@ -5164,6 +5344,146 @@ fn build_z_vat_breakdown(orders: &[Value]) -> Value {
     }).collect();
     let by_channel:Vec<Value> = ["dine_in","takeaway","own_delivery","platform","other"].iter().filter_map(|key| channels.iter().find(|c| c.0 == *key)).map(|c| serde_json::json!({"channel":c.0,"orders":c.1,"grossCents":c.2,"netCents":c.2-c.3,"vatCents":c.3})).collect();
     serde_json::json!({"version":1,"vatCents":vat_total,"tipsCents":tips_total,"byRate":by_rate,"byChannel":by_channel})
+}
+
+/// Mirror shared/reports/z-vat-breakdown.ts `mergeRepairVatIntoZBreakdown`
+/// (#180), pinned by `shared/reports/__fixtures__/z-vat-repair-merge-vectors.json`.
+/// Repair money reaches the Z as the server's per-shift tender projection and
+/// its VAT as the per-shift VAT projection over the same payments and refunds.
+/// Rows are signed and never clamped: a refund-only shift lowers the tables.
+/// #180: the Z's VAT plus exactly the repair VAT the merge added, so a Z
+/// without kept repair VAT keeps its VAT to the cent (as Android).
+fn with_repair_vat_cents(order_tax_total_cents: i64, before: &Value, after: &Value) -> i64 {
+    let vat = |table: &Value| table["vatCents"].as_i64().unwrap_or(0);
+    order_tax_total_cents + vat(after) - vat(before)
+}
+
+fn merge_repair_vat_into_z_breakdown(table: &Value, repair: Option<&Value>) -> Value {
+    struct Row {
+        code: String,
+        rate: Option<f64>,
+        gross: i64,
+        vat: i64,
+    }
+    fn whole(value: &Value) -> i64 {
+        value
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(|n| crate::fiscal::greece_vat::js_round(n) as i64)
+            .unwrap_or(0)
+    }
+    let Some(repair) = repair.filter(|value| value.is_object()) else {
+        return table.clone();
+    };
+    let entries = repair["byRate"].as_array().cloned().unwrap_or_default();
+    let repair_orders = whole(&repair["orders"]);
+    if repair_orders == 0 && entries.is_empty() {
+        return table.clone();
+    }
+    let mut rates: Vec<Row> = table["byRate"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| Row {
+                    code: row["vatCategoryCode"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    rate: row["vatRatePercent"].as_f64(),
+                    gross: whole(&row["grossCents"]),
+                    vat: whole(&row["vatCents"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (mut gross, mut vat) = (0i64, 0i64);
+    for entry in &entries {
+        let code = entry["vatCategoryCode"]
+            .as_str()
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .unwrap_or("unknown")
+            .to_string();
+        let rate = if code == "unknown" {
+            None
+        } else {
+            entry["vatRatePercent"].as_f64().filter(|v| v.is_finite())
+        };
+        let (row_gross, row_vat) = (whole(&entry["grossCents"]), whole(&entry["vatCents"]));
+        if let Some(row) = rates
+            .iter_mut()
+            .find(|row| row.code == code && row.rate == rate)
+        {
+            row.gross += row_gross;
+            row.vat += row_vat;
+        } else {
+            rates.push(Row {
+                code,
+                rate,
+                gross: row_gross,
+                vat: row_vat,
+            });
+        }
+        gross += row_gross;
+        vat += row_vat;
+    }
+    rates.retain(|row| row.gross != 0 || row.vat != 0);
+    rates.sort_by(|a, b| {
+        a.rate
+            .is_none()
+            .cmp(&b.rate.is_none())
+            .then_with(|| b.rate.unwrap_or(0.0).total_cmp(&a.rate.unwrap_or(0.0)))
+            .then(a.code.cmp(&b.code))
+    });
+    let mut channels: Vec<(String, i64, i64, i64)> = table["byChannel"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    (
+                        row["channel"].as_str().unwrap_or("other").to_string(),
+                        whole(&row["orders"]),
+                        whole(&row["grossCents"]),
+                        whole(&row["vatCents"]),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !channels.iter().any(|row| row.0 == "other") {
+        channels.push(("other".to_string(), 0, 0, 0));
+    }
+    if let Some(other) = channels.iter_mut().find(|row| row.0 == "other") {
+        other.1 += repair_orders.max(0);
+        other.2 += gross;
+        other.3 += vat;
+    }
+    let by_rate: Vec<Value> = rates
+        .into_iter()
+        .map(|r| {
+            let rate = r.rate.map(|v| {
+                if v.fract() == 0.0 {
+                    serde_json::json!(v as i64)
+                } else {
+                    serde_json::json!(v)
+                }
+            });
+            serde_json::json!({"vatCategoryCode":r.code,"vatRatePercent":rate,"grossCents":r.gross,"netCents":r.gross-r.vat,"vatCents":r.vat})
+        })
+        .collect();
+    let by_channel: Vec<Value> = ["dine_in", "takeaway", "own_delivery", "platform", "other"]
+        .iter()
+        .filter_map(|key| channels.iter().find(|c| c.0 == *key))
+        .filter(|c| c.1 != 0 || c.2 != 0 || c.3 != 0)
+        .map(|c| serde_json::json!({"channel":c.0,"orders":c.1,"grossCents":c.2,"netCents":c.2-c.3,"vatCents":c.3}))
+        .collect();
+    serde_json::json!({
+        "version": 1,
+        "vatCents": whole(&table["vatCents"]) + vat,
+        "tipsCents": whole(&table["tipsCents"]),
+        "byRate": by_rate,
+        "byChannel": by_channel,
+    })
 }
 
 fn folio_line_cents(line: &Value) -> i64 {
@@ -5715,11 +6035,26 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
     let ordinary_gross_sales = order_gross_sales + line_discounts_total;
     let discounts_total = order_discounts_total + line_discounts_total;
     let staff_tips = load_staff_tips(&conn, &single_shift_orders_from, params![shift_id])?;
-    let (tax_total_cents, vat_breakdown) = order_vat_cents(
+    let (order_tax_total_cents, order_vat_breakdown) = order_vat_cents(
         &conn,
         &format!("{ORDER_VAT_COLUMNS} {single_shift_orders_from}"),
         params![shift_id],
     )?;
+    // #180: the shift's repair VAT joins the table and the Z's VAT.
+    let vat_breakdown = merge_repair_vat_into_z_breakdown(
+        &order_vat_breakdown,
+        load_repair_vat_sales(
+            &conn,
+            &[(
+                shift_id.to_string(),
+                repair_projection_version,
+                repair_orders_count,
+            )],
+        )
+        .as_ref(),
+    );
+    let tax_total_cents =
+        with_repair_vat_cents(order_tax_total_cents, &order_vat_breakdown, &vat_breakdown);
     let total_orders = ordinary_total_orders + repair_orders_count;
     let hotel = hotel_report_totals(&conn, &single_shift_orders_from, params![shift_id])?;
     let gross_sales =
@@ -7584,11 +7919,16 @@ fn build_z_report_for_window(
         &reportable_orders_from,
         params![period_start, cutoff_param, branch_id, last_z_anchor],
     )?;
-    let (tax_total_cents, vat_breakdown) = order_vat_cents(
+    let (order_tax_total_cents, order_vat_breakdown) = order_vat_cents(
         &conn,
         &format!("{ORDER_VAT_COLUMNS} {reportable_orders_from}"),
         params![period_start, cutoff_param, branch_id, last_z_anchor],
     )?;
+    // #180: the repair VAT of the shifts whose repair money this Z counts.
+    let vat_breakdown =
+        merge_repair_vat_into_z_breakdown(&order_vat_breakdown, repair_projection.get("repairVat"));
+    let tax_total_cents =
+        with_repair_vat_cents(order_tax_total_cents, &order_vat_breakdown, &vat_breakdown);
 
     // What the predicate above held back, so it is excluded from the totals
     // but never from the operator's sight (rendered as «μεταφορά από κλεισμένη
@@ -19571,6 +19911,285 @@ mod tests {
             apply_repair_reporting_projection(&state, &invalid).unwrap_err(),
             "REPAIR_REPORTING_EVIDENCE_INVALID"
         );
+    }
+
+    #[test]
+    fn z_repair_vat_merge_matches_every_shared_vector() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../shared/reports/__fixtures__/z-vat-repair-merge-vectors.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let table = super::build_z_vat_breakdown(case["orders"].as_array().unwrap());
+            let repair = Some(&case["repair"]).filter(|value| !value.is_null());
+            assert_eq!(
+                super::merge_repair_vat_into_z_breakdown(&table, repair),
+                case["expected"],
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    /// #180: the repair VAT is kept only next to the tender projection of the
+    /// same version, and never fails the call that carries it.
+    #[test]
+    fn repair_vat_projection_is_kept_at_its_tender_version_and_never_fails_the_apply() {
+        let state = test_db();
+        let shift_id = "11111111-1111-4111-8111-111111111111";
+        {
+            let conn = state.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO staff_shifts (
+                    id, staff_id, staff_name, branch_id, terminal_id, role_type,
+                    check_in_time, status, sync_status, created_at, updated_at
+                 ) VALUES (
+                    ?1, 'staff-1', 'Alex', 'branch-1', 'term-1', 'cashier',
+                    '2026-12-03T08:00:00Z', 'active', 'synced',
+                    '2026-12-03T08:00:00Z', '2026-12-03T08:00:00Z'
+                 )",
+                params![shift_id],
+            )
+            .expect("insert reporting shift");
+        }
+        let projection = RepairReportingProjection {
+            source: "repair_canonical_tender_projection_v1".to_string(),
+            staff_shift_id: shift_id.to_string(),
+            projection_version: 2,
+            projected_at: "2026-12-03T10:00:00Z".to_string(),
+            overall_tender: 252.26,
+            overall_cash: 252.26,
+            overall_card: 0.0,
+            overall_orders_count: 3,
+            repair_tender: 209.56,
+            repair_cash: 209.56,
+            repair_card: 0.0,
+            repair_orders_count: 1,
+        };
+        let vat = |version: i64, shift: &str| {
+            serde_json::json!({
+                "source": "repair_vat_by_rate_v1",
+                "staff_shift_id": shift,
+                "projection_version": version,
+                "by_rate": [{
+                    "vat_category_code": "gr_standard_24",
+                    "vat_rate_percent": 24,
+                    "gross_minor": 20956,
+                    "vat_minor": 4056,
+                    "a_field_a_later_server_adds": true
+                }],
+                "another_later_field": 1
+            })
+        };
+        let stored = |state: &DbState| {
+            let conn = state.conn.lock().unwrap();
+            db::get_setting(&conn, REPAIR_VAT_SETTING_CATEGORY, shift_id)
+        };
+
+        let absent = apply_repair_reporting_projection_with_vat(&state, &projection, None).unwrap();
+        assert_eq!(
+            (absent["applied"].clone(), absent["vat"].clone()),
+            (serde_json::json!(true), serde_json::json!("absent"))
+        );
+        let null =
+            apply_repair_reporting_projection_with_vat(&state, &projection, Some(&Value::Null))
+                .unwrap();
+        assert_eq!(null["vat"], "absent");
+        assert_eq!(stored(&state), None);
+
+        for (label, raw) in [
+            ("another version", vat(1, shift_id)),
+            (
+                "another shift",
+                vat(2, "22222222-2222-4222-8222-222222222222"),
+            ),
+            (
+                "not a projection",
+                serde_json::json!({ "source": "repair_vat_by_rate_v1" }),
+            ),
+            ("a rate over 100", {
+                let mut raw = vat(2, shift_id);
+                raw["by_rate"][0]["vat_rate_percent"] = serde_json::json!(240);
+                raw
+            }),
+        ] {
+            let result =
+                apply_repair_reporting_projection_with_vat(&state, &projection, Some(&raw))
+                    .expect(label);
+            assert_eq!(result["wasReplay"], true, "{label}");
+            assert_eq!(result["vat"], "invalid", "{label}");
+        }
+        assert_eq!(stored(&state), None);
+
+        // A replay of the same answer still keeps the VAT the first apply missed.
+        let kept = apply_repair_reporting_projection_with_vat(
+            &state,
+            &projection,
+            Some(&vat(2, shift_id)),
+        )
+        .unwrap();
+        assert_eq!(kept["vat"], "stored");
+        let value: Value = serde_json::from_str(&stored(&state).expect("stored VAT")).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "version": 2,
+                "byRate": [{ "vatCategoryCode": "gr_standard_24", "vatRatePercent": 24.0, "grossCents": 20956, "vatCents": 4056 }]
+            })
+        );
+
+        // A stale tender projection keeps the newer one, and its VAT is not kept.
+        let mut stale = projection.clone();
+        stale.projection_version = 1;
+        let stale_result =
+            apply_repair_reporting_projection_with_vat(&state, &stale, Some(&vat(1, shift_id)))
+                .unwrap();
+        assert_eq!(
+            (stale_result["stale"].clone(), stale_result["vat"].clone()),
+            (serde_json::json!(true), serde_json::json!("skipped"))
+        );
+
+        // The tender projection's own errors are unchanged.
+        let mut collision = projection.clone();
+        collision.overall_tender = 999.0;
+        assert_eq!(
+            apply_repair_reporting_projection_with_vat(&state, &collision, Some(&vat(2, shift_id)))
+                .unwrap_err(),
+            "REPAIR_REPORTING_EVIDENCE_COLLISION"
+        );
+    }
+
+    /// #180 regression (repair simulation, 03/12/2026): the Z showed a repair
+    /// settlement of 209,56 in its sales with none of its 40,56 VAT.
+    #[test]
+    fn z_counts_repair_vat_of_its_shifts_in_both_builders() {
+        // A shift Z is stored once, so every case builds its own database.
+        let scenario = |kept_vat_version: Option<i64>| {
+            let db = test_db();
+            seed_original_currency_report(&db);
+            if let Some(version) = kept_vat_version {
+                {
+                    let conn = db.conn.lock().unwrap();
+                    conn.execute(
+                        "UPDATE staff_shifts SET repair_projection_version=?1 WHERE id='currency-shift'",
+                        params![version],
+                    )
+                    .unwrap();
+                }
+                let projection = RepairVatProjection {
+                    source: "repair_vat_by_rate_v1".to_string(),
+                    staff_shift_id: "currency-shift".to_string(),
+                    projection_version: version,
+                    by_rate: vec![RepairVatRate {
+                        vat_category_code: "gr_standard_24".to_string(),
+                        vat_rate_percent: Some(24.0),
+                        gross_minor: 20956,
+                        vat_minor: 4056,
+                    }],
+                };
+                assert!(store_repair_vat_projection(&db, &projection).unwrap());
+            }
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute(
+                    "UPDATE staff_shifts
+                        SET repair_tender_sales=209.56, repair_cash_sales=209.56, repair_card_sales=0,
+                            repair_orders_count=1, repair_projection_version=2,
+                            repair_projection_synced_at='2026-02-16T12:30:00Z'
+                      WHERE id='currency-shift'",
+                    [],
+                )
+                .unwrap();
+            }
+            let day = build_z_report_for_date(
+                &db,
+                &serde_json::json!({ "branchId": "branch-1", "date": "2026-02-16" }),
+                false,
+            )
+            .unwrap()
+            .report_json;
+            let shift = generate_z_report(&db, &serde_json::json!({ "shiftId": "currency-shift" }))
+                .unwrap()["report"]["reportJson"]
+                .clone();
+            [day, shift]
+        };
+
+        let without = scenario(None);
+        for report in &without {
+            assert!(
+                report["vatBreakdown"]["byRate"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["vatCategoryCode"] != "gr_standard_24"),
+                "a shift without its repair VAT is left out: {report}"
+            );
+        }
+        assert_eq!(
+            super::with_repair_vat_cents(
+                1234,
+                &serde_json::json!({ "vatCents": 900 }),
+                &serde_json::json!({ "vatCents": 900 })
+            ),
+            1234,
+            "no repair VAT kept: the Z keeps its own VAT to the cent"
+        );
+        // VAT kept at version 1, before the tender projection moved on to 2: left out.
+        let older = scenario(Some(1));
+        for (report, before) in older.iter().zip(&without) {
+            assert_eq!(report["vatBreakdown"], before["vatBreakdown"]);
+            assert_eq!(
+                report["sales"]["taxTotal_cents"],
+                before["sales"]["taxTotal_cents"]
+            );
+        }
+
+        for (report, before) in scenario(Some(2)).iter().zip(&without) {
+            let table = &report["vatBreakdown"];
+            assert!(
+                table["byRate"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!({
+                        "vatCategoryCode": "gr_standard_24", "vatRatePercent": 24,
+                        "grossCents": 20956, "netCents": 16900, "vatCents": 4056
+                    })),
+                "{table}"
+            );
+            let channel = |table: &Value| {
+                table["byChannel"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["channel"] == "other")
+                    .cloned()
+                    .unwrap_or_else(
+                        || serde_json::json!({ "orders": 0, "grossCents": 0, "vatCents": 0 }),
+                    )
+            };
+            let (other, other_before) = (channel(table), channel(&before["vatBreakdown"]));
+            assert_eq!(
+                other["orders"].as_i64().unwrap(),
+                other_before["orders"].as_i64().unwrap() + 1
+            );
+            assert_eq!(
+                other["grossCents"].as_i64().unwrap(),
+                other_before["grossCents"].as_i64().unwrap() + 20956
+            );
+            assert_eq!(
+                other["vatCents"].as_i64().unwrap(),
+                other_before["vatCents"].as_i64().unwrap() + 4056
+            );
+            assert_eq!(
+                table["vatCents"].as_i64().unwrap(),
+                before["vatBreakdown"]["vatCents"].as_i64().unwrap() + 4056
+            );
+            assert_eq!(
+                report["sales"]["taxTotal_cents"].as_i64().unwrap(),
+                before["sales"]["taxTotal_cents"].as_i64().unwrap() + 4056,
+                "the Z's VAT includes the repair VAT"
+            );
+        }
     }
 
     #[test]

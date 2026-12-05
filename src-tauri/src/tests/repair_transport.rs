@@ -3143,6 +3143,116 @@ async fn repair_typed_payment_uses_native_headers_and_preserves_reporting_projec
     assert_eq!(json["payload"]["amount_minor"], 5_000);
 }
 
+/// #180: the till asks for the shift's repair VAT, keeps a well-formed one and
+/// drops anything else, never refusing the committed payment because of it.
+#[tokio::test(flavor = "current_thread")]
+async fn repair_typed_payment_asks_for_repair_vat_and_never_fails_on_it() {
+    let _keyring = install_repair_identity();
+    let shift = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let vat = |version: i64, shift: &str| {
+        serde_json::json!({
+            "source": "repair_vat_by_rate_v1",
+            "staff_shift_id": shift,
+            "projection_version": version,
+            "by_rate": [{
+                "vat_category_code": "gr_standard_24", "vat_rate_percent": 24,
+                "gross_minor": 5000, "vat_minor": 968, "a_later_field": 1
+            }]
+        })
+    };
+    let cases = [
+        ("kept", Some(vat(7, shift)), true),
+        ("another version", Some(vat(6, shift)), false),
+        (
+            "another shift",
+            Some(vat(7, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")),
+            false,
+        ),
+        ("not a projection", Some(serde_json::json!("24%")), false),
+        ("null", Some(serde_json::Value::Null), false),
+        ("absent", None, false),
+    ];
+    for (label, raw, kept) in cases {
+        let mut response = serde_json::json!({
+            "repair_id": REPAIR_ID,
+            "order_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "payment_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "amount_minor": 5000,
+            "balance_minor": 2500,
+            "payment_status": "partially_paid",
+            "fiscal_purpose": null,
+            "event_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "resulting_version": 4,
+            "was_replay": false,
+            "reporting_shift_id": shift,
+            "reporting_projection": {
+                "source": "repair_canonical_tender_projection_v1",
+                "staff_shift_id": shift,
+                "projection_version": 7,
+                "projected_at": "2026-08-26T10:00:01.000Z",
+                "overall_tender": 50.0,
+                "overall_cash": 0.0,
+                "overall_card": 50.0,
+                "overall_orders_count": 1,
+                "repair_tender": 50.0,
+                "repair_cash": 0.0,
+                "repair_card": 50.0,
+                "repair_orders_count": 1
+            },
+            "repair": { "repair_id": REPAIR_ID, "status": "repairing", "version": 4 }
+        });
+        if let Some(raw) = raw.clone() {
+            response["reporting_vat_projection"] = raw;
+        }
+        let (url, recorded, server) = spawn_single_http_response(200, response.to_string());
+        let input = RepairJsonTransportInput {
+            staff_session_id: SESSION_ID.to_string(),
+            request: RepairJsonRequest::Payment {
+                repair_id: REPAIR_ID.to_string(),
+                operation_id: OPERATION_ID.to_string(),
+                expected_version: 3,
+                occurred_at: "2026-08-26T10:00:00.000Z".to_string(),
+                amount_minor: 5_000,
+                payment_method: "card".to_string(),
+                provider_reference: Some("terminal:txn-1".to_string()),
+            },
+        };
+        let disposition =
+            send_repair_json_request(&url, "native-api-key", None, &native_scope(), &input)
+                .await
+                .expect(label);
+        server.join().expect("join typed payment server");
+        let RepairJsonDisposition::Success { data, .. } = disposition else {
+            panic!("{label}: a committed payment stays a success")
+        };
+        assert_eq!(
+            data.pointer("/reporting_projection/projection_version"),
+            Some(&serde_json::json!(7)),
+            "{label}"
+        );
+        if kept {
+            assert_eq!(
+                data.get("reporting_vat_projection"),
+                raw.as_ref(),
+                "{label}"
+            );
+        } else {
+            assert!(
+                data.get("reporting_vat_projection").is_none(),
+                "{label}: {data}"
+            );
+        }
+        let request = recorded.lock().expect("lock typed request").clone();
+        let (headers, _) = split_recorded_request(&request);
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("x-repair-vat-projection: repair_vat_by_rate_v1"),
+            "{label}: the till asks for the repair VAT"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn repair_typed_online_session_mismatch_performs_no_request() {
     let _keyring = install_repair_identity();

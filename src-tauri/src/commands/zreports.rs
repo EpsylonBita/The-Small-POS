@@ -182,10 +182,17 @@ pub async fn zreport_print(arg0: Option<serde_json::Value>) -> Result<serde_json
 #[tauri::command]
 pub async fn repair_reporting_projection_apply(
     projection: zreport::RepairReportingProjection,
+    // #180: the shift's repair VAT of the same version (`reporting_vat_projection`).
+    // Optional, and never a reason to fail: the payment is already committed.
+    vat_projection: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("repair_reporting_projection_apply", move || {
         let db = crate::main_thread::state::<db::DbState>();
-        zreport::apply_repair_reporting_projection(&db, &projection)
+        zreport::apply_repair_reporting_projection_with_vat(
+            &db,
+            &projection,
+            vat_projection.as_ref(),
+        )
     })
     .await
 }

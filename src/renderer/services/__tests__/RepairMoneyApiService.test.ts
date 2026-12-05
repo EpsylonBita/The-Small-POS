@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   moneyRequest: vi.fn(),
+  invoke: vi.fn(),
 }))
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 
 import { RepairMoneyApiService } from '../RepairMoneyApiService'
 
@@ -145,6 +148,63 @@ describe('RepairMoneyApiService financial projection', () => {
         payment_method: 'cash',
       },
     })
+  })
+})
+
+// #180: the repair VAT of the answer reaches native next to the tender projection; native keeps it only at the
+// same version and never fails the call because of it.
+describe('RepairMoneyApiService repair VAT', () => {
+  const SHIFT_ID = '88888888-8888-4888-8888-888888888888'
+  const tender = {
+    source: 'repair_canonical_tender_projection_v1',
+    staff_shift_id: SHIFT_ID,
+    projection_version: 3,
+    projected_at: '2026-12-03T10:00:00.000Z',
+    overall_tender: 209.56, overall_cash: 209.56, overall_card: 0, overall_orders_count: 1,
+    repair_tender: 209.56, repair_cash: 209.56, repair_card: 0, repair_orders_count: 1,
+  }
+  const vat = {
+    source: 'repair_vat_by_rate_v1',
+    staff_shift_id: SHIFT_ID,
+    projection_version: 3,
+    by_rate: [{ vat_category_code: 'gr_standard_24', vat_rate_percent: 24, gross_minor: 20956, vat_minor: 4056 }],
+  }
+  const payment = {
+    operation_id: '77777777-7777-4777-8777-777777777777',
+    repair_id: REPAIR_ID,
+    expected_version: 3,
+    occurred_at: '2026-12-03T10:00:00.000Z',
+    payload: { amount_minor: 20956, payment_method: 'cash' },
+  }
+  let service: RepairMoneyApiService
+
+  beforeEach(() => {
+    mocks.moneyRequest.mockReset()
+    mocks.invoke.mockReset()
+    mocks.invoke.mockResolvedValue({ applied: true, vat: 'stored' })
+    service = new RepairMoneyApiService({
+      staffAuth: { getSession: vi.fn().mockResolvedValue({ sessionId: STAFF_SESSION_ID }) },
+      repairs: { moneyRequest: mocks.moneyRequest },
+    })
+  })
+
+  it('hands native the VAT of the answer with its tender projection', async () => {
+    mocks.moneyRequest.mockResolvedValue({ reporting_projection: tender, reporting_vat_projection: vat })
+    await expect(service.recordPayment(payment)).resolves.toMatchObject({ success: true })
+    expect(mocks.invoke).toHaveBeenCalledWith('repair_reporting_projection_apply', {
+      projection: tender,
+      vatProjection: vat,
+    })
+  })
+
+  it('hands native null when the answer carries no VAT', async () => {
+    mocks.moneyRequest.mockResolvedValue({ reporting_projection: tender })
+    await service.recordPayment(payment)
+    expect(mocks.invoke).toHaveBeenCalledWith('repair_reporting_projection_apply', {
+      projection: tender,
+      vatProjection: null,
+    })
+    expect(mocks.invoke).not.toHaveBeenCalledWith('repair_reporting_projection_invalidate', expect.anything())
   })
 })
 
