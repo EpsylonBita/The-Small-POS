@@ -17,6 +17,7 @@ const makeCloseHarness = (overrides: Record<string, any> = {}) => {
     isOpen: true,
     closingDraft: { current: false },
     editSubmissionInFlight: { current: false },
+    draftRecoveryInFlight: { current: false },
     checkoutPhase: 'editing',
     editMode: false,
     draftPersistence: {
@@ -275,6 +276,12 @@ test('MenuModal X / Escape tombstones editable carts and preserves protected che
     await waiting.requestClose();
     assert.deepEqual(waiting.calls, ['close-pending'], status);
   }
+  // 06/12/2026 (held edit ORD-00008): while Retry / Discard of a refused edit is reloading
+  // the draft, X / Escape does nothing; it neither closes nor queues a close behind the recovery.
+  const recovering = makeCloseHarness({ editMode: true, draftRecoveryInFlight: { current: true },
+    draftPersistence: { ...idle, status: 'loading', isPending: () => false } });
+  await recovering.requestClose();
+  assert.deepEqual(recovering.calls, [], 'a close during held-edit recovery is ignored');
   assert.match(
     source,
     /if \(!closeRequested\) return;[\s\S]*?if \(draftPersistence\.status === 'loading' \|\| \(draftPersistence\.status === 'loaded' && !draftPersistence\.error\)\) return;\s*setCloseRequested\(false\);\s*void requestClose\(\);/,

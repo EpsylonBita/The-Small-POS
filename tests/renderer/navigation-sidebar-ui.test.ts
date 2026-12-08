@@ -126,7 +126,7 @@ test('navigation sidebar inactive unlocked icons are neutral, only the active ro
 
   // Active route uses the per-module colour; wave ΣΤ1 removed the coloured glow (no glows at all).
   assert.match(source, /case 'green':\s*return 'text-green-500'/);
-  assert.match(source, /case 'orange':\s*return 'text-\[#f97316\]'/);
+  assert.match(source, /case 'orange':\s*return 'text-yellow-400'/);
 
   // Active is the current route, and the module icon is tinted via getNeonClass(color, isActive, theme).
   assert.match(source, /const isActive = currentView === module\.id;/);

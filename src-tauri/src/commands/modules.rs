@@ -19,6 +19,16 @@ impl AuthoritativeRepairAccess {
             && self.branch_id == branch
             && self.terminal_id == terminal
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(organization: &str, branch: &str, terminal: &str) -> Self {
+        Self {
+            organization_id: organization.to_string(),
+            branch_id: branch.to_string(),
+            terminal_id: terminal.to_string(),
+            repairs_enabled: true,
+        }
+    }
 }
 
 /// The sole fixed-path, online-only read admitted for interrupted access
@@ -287,28 +297,15 @@ fn cache_fallback_allowed(fetch_err: &str, identity_match: bool) -> bool {
     true
 }
 
-fn cached_modules_for_native_access(
-    cache: &serde_json::Value,
-    repair_access_retained: bool,
-) -> Vec<serde_json::Value> {
-    let mut modules = cache
+/// What the store has bought, Repairs like every other module: the list says
+/// what the till shows, never who may work on it. Native decides each repair
+/// call on its own (`repairs::acquire_renderer_access`).
+fn cached_modules(cache: &serde_json::Value) -> Vec<serde_json::Value> {
+    cache
         .get("apiModules")
         .and_then(|value| value.as_array())
         .cloned()
-        .unwrap_or_default();
-    if !repair_access_retained {
-        modules.retain(|module| {
-            module.get("module_id").and_then(serde_json::Value::as_str) != Some("repairs")
-        });
-    }
-    modules
-}
-
-fn native_repair_cache_access_available(db: &db::DbState) -> bool {
-    let Ok(connection) = db.conn.lock() else {
-        return false;
-    };
-    crate::repairs::acquire_renderer_access(&connection).is_ok()
+        .unwrap_or_default()
 }
 
 fn is_network_or_server_failure(error: &crate::api::AdminFetchError) -> bool {
@@ -360,7 +357,7 @@ fn emit_modules_sync_error(app: &tauri::AppHandle, payload: &serde_json::Value) 
     let _ = app.emit("modules_sync_error", payload.clone());
 }
 
-fn persisted_staff_session_id(raw: &str) -> Result<String, String> {
+pub(crate) fn persisted_staff_session_id(raw: &str) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|_| "REPAIR_STAFF_SESSION_REQUIRED".to_string())?;
     let session_id = value
@@ -375,37 +372,25 @@ pub(crate) async fn finalize_repair_access_if_signed_in(
     access: &AuthoritativeRepairAccess,
     pending: &crate::repairs::RepairAccessReconciliation,
 ) -> Result<&'static str, String> {
-    let (session_generation, persisted_session) = storage::repair_session_snapshot()?;
-    let Some(persisted_session) = persisted_session else {
+    if crate::repair_right::person()?.is_none() {
+        return Ok("pending_staff_session");
+    }
+    let mut last_ask = crate::repair_right::one_ask().await;
+    let Some(person) = crate::repair_right::person()? else {
         return Ok("pending_staff_session");
     };
-    let staff_session_id = persisted_staff_session_id(&persisted_session)?;
-    let (base_url, api_key) = crate::resolve_admin_endpoint(Some(db))
-        .await
-        .map_err(|_| "REPAIR_NATIVE_ENDPOINT_UNAVAILABLE".to_string())?;
+    // Somebody working on repairs asked first and completed this same answer.
+    if crate::repair_right::fresh_until(db, &person).is_some() {
+        return Ok("enabled");
+    }
     let native_scope = crate::repair_transport::NativeRepairScope {
         organization_id: access.organization_id.clone(),
         branch_id: access.branch_id.clone(),
         terminal_id: access.terminal_id.clone(),
     };
-    let keep_numbering_lease = {
-        let connection = db
-            .conn
-            .lock()
-            .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
-        crate::repairs::keep_offline_numbering_lease(&connection)?
-    };
-    let bootstrap = crate::repair_transport::send_repair_actor_bootstrap_request(
-        &base_url,
-        &api_key,
-        Some(&persisted_session),
-        &native_scope,
-        &staff_session_id,
-        keep_numbering_lease,
-        session_generation,
-    )
-    .await
-    .map_err(|error| error.code().to_string())?;
+    let bootstrap = crate::repair_right::request(db, &mut last_ask, &person, &native_scope)
+        .await
+        .map_err(|error| error.code().to_string())?;
     if let Err(error) = crate::repairs::finalize_authoritative_offline_access(
         db,
         pending,
@@ -649,9 +634,9 @@ pub async fn modules_fetch_from_admin(
             Ok(payload)
         }
         Err(fetch_err) => {
-            let repair_access_retained = if is_network_or_server_failure(&fetch_err) {
+            if is_network_or_server_failure(&fetch_err) {
                 let app = crate::main_thread::shared();
-                crate::database_lock::run_blocking_command(
+                let _ = crate::database_lock::run_blocking_command(
                     "modules_access_network_fallback",
                     move || {
                         let db = app.state::<db::DbState>();
@@ -661,12 +646,10 @@ pub async fn modules_fetch_from_admin(
                         )
                     },
                 )
-                .await
-                .is_ok()
+                .await;
             } else {
                 let _ = crate::repairs::latch_authoritative_access_pending(access_decision);
-                false
-            };
+            }
             let fetch_err = fetch_err.to_string();
             match crate::read_module_cache(&db) {
                 Ok(cache) => {
@@ -691,8 +674,7 @@ pub async fn modules_fetch_from_admin(
                         return Ok(payload);
                     }
 
-                    let api_modules =
-                        cached_modules_for_native_access(&cache, repair_access_retained);
+                    let api_modules = cached_modules(&cache);
                     let organization_id = cache
                         .get("organizationId")
                         .and_then(|v| v.as_str())
@@ -727,7 +709,6 @@ pub async fn modules_fetch_from_admin(
                         "cacheAgeMs": cache_age_ms,
                         "stale": stale,
                         "identityMatch": identity_match,
-                        "repairAccessRetained": repair_access_retained,
                         "error": fetch_err
                     }))
                 }
@@ -761,8 +742,7 @@ pub async fn modules_get_cached(app: tauri::AppHandle) -> Result<serde_json::Val
             }
         };
 
-        let repair_access_retained = native_repair_cache_access_available(&db);
-        let api_modules = cached_modules_for_native_access(&cache, repair_access_retained);
+        let api_modules = cached_modules(&cache);
         let organization_id = cache
             .get("organizationId")
             .and_then(|v| v.as_str())
@@ -806,8 +786,7 @@ pub async fn modules_get_cached(app: tauri::AppHandle) -> Result<serde_json::Val
             "cacheAge": cache_age,
             "cacheAgeMs": cache_age,
             "stale": cache_age >= crate::MODULE_CACHE_TTL_MS,
-            "identityMatch": identity_match,
-            "repairAccessRetained": repair_access_retained
+            "identityMatch": identity_match
         }))
     })
     .await
@@ -841,16 +820,8 @@ pub async fn modules_save_cache(
             .api_timestamp
             .unwrap_or_else(|| Utc::now().to_rfc3339());
 
-        let repair_access_retained = native_repair_cache_access_available(&db);
-        let mut modules = parsed.modules;
-        if !repair_access_retained {
-            modules.retain(|module| {
-                module.get("module_id").and_then(serde_json::Value::as_str) != Some("repairs")
-            });
-        }
-
         let cache_payload = serde_json::json!({
-            "apiModules": modules,
+            "apiModules": parsed.modules,
             "organizationId": organization_id,
             "branchId": branch_id,
             "terminalId": terminal_id,
@@ -1015,8 +986,10 @@ mod dto_tests {
         ));
     }
 
+    /// Until 08/12/2026 a till without a repair right dropped Repairs from its
+    /// saved list, so after an offline restart the store's menu missed it.
     #[test]
-    fn unretained_native_access_removes_repairs_from_generic_module_cache() {
+    fn the_saved_list_keeps_repairs_like_every_other_module() {
         let cache = serde_json::json!({
             "apiModules": [
                 { "module_id": "orders" },
@@ -1024,17 +997,15 @@ mod dto_tests {
                 { "module_id": "users" }
             ]
         });
-        let denied = cached_modules_for_native_access(&cache, false);
         assert_eq!(
-            denied
+            cached_modules(&cache)
                 .iter()
                 .filter_map(|module| {
                     module.get("module_id").and_then(serde_json::Value::as_str)
                 })
                 .collect::<Vec<_>>(),
-            vec!["orders", "users"]
+            vec!["orders", "repairs", "users"]
         );
-        assert_eq!(cached_modules_for_native_access(&cache, true).len(), 3);
     }
 
     #[test]

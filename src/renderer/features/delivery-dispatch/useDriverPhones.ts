@@ -27,8 +27,12 @@ export function useDriverPhones(onModuleLost: () => void) {
   const reading = useRef<number | null>(null);
   const writing = useRef(false);
 
+  // Founder, 06/12/2026: one lost answer must not take away a code that is still valid on the
+  // server while a driver is scanning it. A failed, saved or offline answer only hides the code
+  // (the panel shows on a live screen only) and the next live answer shows the same code again.
+  // It goes for good only on expiry, a refusal, the function off, or the driver paired or gone.
   const showError = useCallback((error: DispatchError) => {
-    setPairing(null);
+    if (error !== 'generalError') setPairing(null);
     setScreen({ status: 'error', error });
     if (error === 'moduleLost') onModuleLost();
   }, [onModuleLost]);
@@ -42,9 +46,9 @@ export function useDriverPhones(onModuleLost: () => void) {
     try {
       const result = await readDispatch(isCurrent, answer => {
         // A response can arrive while the other list request is still pending.
-        setPairing(null);
         if (isForbiddenAnswer(answer)) {
           forbidden = true;
+          setPairing(null);
           setScreen({ status: 'error', error: dispatchError(answer) });
         } else if (!forbidden) {
           setScreen(asReadOnly);
@@ -53,7 +57,6 @@ export function useDriverPhones(onModuleLost: () => void) {
       if (!result || !isCurrent()) return;
       if (result.status === 'error') {
         if (!result.forbidden && result.error === 'generalError' && isTillKnownOffline()) {
-          setPairing(null);
           setScreen(asReadOnly);
         } else {
           showError(result.error);
@@ -65,7 +68,9 @@ export function useDriverPhones(onModuleLost: () => void) {
       const status = isTillKnownOffline() ? 'offline' : result.status;
       setScreen({ status, snapshot });
       setPairing(previous => {
-        if (!previous || status === 'offline' || !snapshot.settings.settings?.is_enabled
+        // A saved answer cannot tell whether the code was used, so only a live one may end it.
+        if (!previous || status === 'offline') return previous;
+        if (!snapshot.settings.settings?.is_enabled
           || snapshot.devices.some(device => device.staff_id === previous.staffId)
           || !snapshot.drivers.some(driver => driver.staff_id === previous.staffId && !driver.has_live_device)) {
           return null;
@@ -88,7 +93,6 @@ export function useDriverPhones(onModuleLost: () => void) {
     const onOffline = () => {
       revision.current++;
       reading.current = null;
-      setPairing(null);
       setScreen(asReadOnly);
     };
     const unsubscribeRestored = subscribeConnectivityRestored(() => void refresh());
@@ -113,15 +117,16 @@ export function useDriverPhones(onModuleLost: () => void) {
 
   const code = pairing?.code;
   const remainingMs = code ? Date.parse(code.expires_at) - now : 0;
-  const codeIsLive = screen.status === 'live' && remainingMs > 0;
+  // A valid code keeps the quick reads, so a hidden code comes back within seconds.
+  const codePending = remainingMs > 0;
   const canPoll = focused && !(screen.status === 'error'
     && (screen.error === 'mainTillOnly' || screen.error === 'moduleLost'));
 
   useEffect(() => {
     if (!canPoll) return;
-    const timer = window.setInterval(() => void refresh(), codeIsLive ? 5_000 : 30_000);
+    const timer = window.setInterval(() => void refresh(), codePending ? 5_000 : 30_000);
     return () => window.clearInterval(timer);
-  }, [canPoll, codeIsLive, refresh]);
+  }, [canPoll, codePending, refresh]);
 
   useEffect(() => {
     if (!focused || !code) return;

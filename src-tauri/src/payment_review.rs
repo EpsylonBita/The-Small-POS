@@ -277,6 +277,7 @@ struct AuditEntry<'a> {
     payment_id: &'a str,
     order_id: &'a str,
     actor_staff_id: Option<&'a str>,
+    actor_staff_name: Option<&'a str>,
     message: &'a str,
     payload: Value,
     created_at: &'a str,
@@ -299,8 +300,8 @@ fn write_audit_entry(conn: &Connection, entry: AuditEntry<'_>) -> Result<(), Str
     conn.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id, order_id, order_number,
-             success, message, actor_staff_id, payload_json, created_at
-         ) VALUES (?1, ?2, ?3, 'order_payment', ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10)",
+             success, message, actor_staff_id, actor_staff_name, payload_json, created_at
+         ) VALUES (?1, ?2, ?3, 'order_payment', ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11)",
         params![
             uuid::Uuid::new_v4().to_string(),
             entry.action_id,
@@ -310,6 +311,7 @@ fn write_audit_entry(conn: &Connection, entry: AuditEntry<'_>) -> Result<(), Str
             order_number,
             entry.message,
             entry.actor_staff_id,
+            entry.actor_staff_name,
             entry.payload.to_string(),
             entry.created_at,
         ],
@@ -485,6 +487,7 @@ pub(crate) fn set_aside_payment_in_connection(
                 payment_id,
                 order_id: &order_id,
                 actor_staff_id: None,
+                actor_staff_name: None,
                 message: "Payment set aside for review; it is not counted",
                 payload: json!({
                     "reason": reason.as_str(),
@@ -529,6 +532,7 @@ pub(crate) fn audit_recorded_set_aside(
             payment_id,
             order_id,
             actor_staff_id: None,
+            actor_staff_name: None,
             message: "Money that moved found the order covered; recorded set aside, not counted",
             payload: json!({
                 "reason": reason.as_str(),
@@ -984,13 +988,15 @@ pub(crate) fn resolve_set_aside_payment_in_connection(
                 "{PAYMENT_NOT_SET_ASIDE_ERROR}: payment {payment_id} changed while it was being resolved"
             ));
         }
+        let actor = crate::order_ownership::resolve_audit_actor(conn, resolved_by);
         write_audit_entry(
             conn,
             AuditEntry {
                 action_id: "payment_set_aside_resolved",
                 payment_id,
                 order_id: &order_id,
-                actor_staff_id: resolved_by,
+                actor_staff_id: actor.staff_id.as_deref(),
+                actor_staff_name: actor.staff_name.as_deref(),
                 message: "Set-aside payment given back to the customer",
                 payload: json!({
                     "outcome": RETURNED_TO_CUSTOMER_OUTCOME,

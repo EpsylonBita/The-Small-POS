@@ -28,7 +28,7 @@ test('shared renderer UI primitives use amber/neutral touchscreen styling instea
   assert.doesNotMatch(combined, /rgb\(59 130 246/);
   assert.doesNotMatch(combined, /#1976d2/i);
 
-  assert.match(sources.commonLoadingSpinner, /color = '#f59e0b'/);
+  assert.match(sources.commonLoadingSpinner, /color = '#facc15'/);
   assert.match(sources.uiLoadingSpinner, /border-amber-400 border-t-transparent/);
   // Wave ΣΤ1: the kit's solid notice tints (warn / bad / ok), never a translucent wash.
   assert.match(sources.errorAlert, /info:[\s\S]*?text-\(--pos-s-fg\)[\s\S]*?bg-\(--pos-s-surface-2\)/);
@@ -36,7 +36,7 @@ test('shared renderer UI primitives use amber/neutral touchscreen styling instea
   assert.match(sources.errorAlert, /error:[\s\S]*?bg-\(--pos-s-bad-bg\)[\s\S]*?border-\(--pos-s-bad\)/);
   assert.match(sources.errorAlert, /active:scale-\[0\.98\]/);
   assert.match(sources.receiptScaleSlider, /className="pos-solid-btn pos-solid-btn--sm"/);
-  assert.match(sources.receiptScaleSlider, /rgb\(245 158 11 \/ 0\.78\)/);
+  assert.match(sources.receiptScaleSlider, /rgb\(250 204 21 \/ 0\.78\)/);
   assert.match(sources.pulseAnimation, /pulseColor = 'bg-amber-400'/);
 });
 

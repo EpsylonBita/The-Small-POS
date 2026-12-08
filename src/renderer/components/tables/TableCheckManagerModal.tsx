@@ -45,6 +45,7 @@ import {
   buildTableSessionPaymentPayload,
   findOpenTableOrderForTable,
   findTableOrderForTable,
+  isUnsettledOrderPaymentStatus,
   normalizeGuestCount,
 } from '../../utils/tableOrderFlow';
 import {
@@ -377,6 +378,9 @@ const GlassReveal: React.FC<{ children: React.ReactNode; className?: string }> =
   return <motion.div {...revealMotion} className={className}>{children}</motion.div>;
 };
 
+const isEndedSession = (session: TableSessionDetails): boolean =>
+  ['closed', 'cancelled'].includes(String(session.status));
+
 const isLocalSessionId = (sessionId: string | null | undefined): boolean =>
   typeof sessionId === 'string' && sessionId.startsWith(localSessionIdPrefix);
 
@@ -613,7 +617,8 @@ const mergeSessionWithLocalOrder = (
     active_order_id: remoteSession.active_order_id || localSession.active_order_id,
     guest_count: remoteSession.guest_count ?? localSession.guest_count,
     opened_at: remoteSession.opened_at || localSession.opened_at,
-    status: outstanding <= 0.01 ? 'settled' : paidTotal > 0 ? 'partially_paid' : remoteSession.status,
+    status: isEndedSession(remoteSession) ? remoteSession.status
+      : outstanding <= 0.01 ? 'settled' : paidTotal > 0 ? 'partially_paid' : remoteSession.status,
     balance: {
       ...remoteSession.balance,
       order_total: orderTotal,
@@ -1025,7 +1030,7 @@ const SecondarySheet: React.FC<SecondarySheetProps> = ({
     // every modal opens outside the container and blurs the rest of the screen.
     <motion.div
       {...cashierPortalProps}
-      className="fixed inset-0 z-20050 flex items-center justify-center bg-black/35 p-4 backdrop-blur-md dark:bg-black/55"
+      className="pos-glass-scrim fixed inset-0 z-20050 flex items-center justify-center p-4"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -1077,15 +1082,42 @@ const SecondarySheet: React.FC<SecondarySheetProps> = ({
 const EMPTY_LOCAL_ORDERS: Order[] = [];
 
 // Prop identity changes on dashboard polling. Drafts belong to the canonical
-// check's revision and contents, rather than to those parent array identities.
-const checkDraftRevision = (session: TableSessionDetails): string => JSON.stringify([
+// check's contents, rather than to those parent array identities. Its revision,
+// the order's version, the kitchen status and the rows' own times are left out:
+// they move with nothing on the check changed, and an open dialog then closed
+// with "The check changed" (founder, 07/12/2026).
+const checkDraftContents = (session: TableSessionDetails): string => JSON.stringify([
   session.id, session.organization_id, session.branch_id, session.primary_table_id,
-  session.active_order_id, session.snapshot_revision, session.currency, session.status,
+  session.active_order_id, session.currency, session.status,
   session.guest_count, session.opened_by_waiter_id, session.metadata?.current_waiter_id,
-  session.order?.id, session.order?.version, session.order?.total_amount,
+  session.order?.id, session.order?.total_amount,
   session.order?.payment_status, session.order?.order_items,
-  session.balance, session.items,
+  { ...session.balance, order_status: undefined },
+  session.items?.map(item => ({ ...item, updated_at: undefined })),
 ]);
+
+// Until its first upload a new order's check is the till's own copy. The
+// uploaded one has other ids for the same lines and money, which is no change
+// either. Returns each line's id on the next copy, or null for a real change.
+const sameCheckUnderOtherIds = (previous: TableSessionDetails, next: TableSessionDetails): Map<string, string> | null => {
+  if (isLocalSessionId(previous.id) === isLocalSessionId(next.id)) return null;
+  const money = ({ balance }: TableSessionDetails) => JSON.stringify([
+    balance?.order_total, balance?.paid_total, balance?.tip_total, balance?.outstanding_balance,
+  ].map(value => Math.round(Number(value || 0) * 100)));
+  if (money(previous) !== money(next)) return null;
+  const contents = (item: TableSessionOrderItem) => JSON.stringify([
+    item.menu_item_id || itemDisplayName(item), itemQuantity(item), Math.round(itemLineTotal(item) * 100),
+    item.notes || item.special_instructions || '',
+  ]);
+  const unmatched = [...(next.order?.order_items || [])];
+  const ids = new Map<string, string>();
+  for (const item of previous.order?.order_items || []) {
+    const index = unmatched.findIndex(candidate => contents(candidate) === contents(item));
+    if (index < 0) return null;
+    ids.set(item.id, unmatched.splice(index, 1)[0].id);
+  }
+  return unmatched.length > 0 ? null : ids;
+};
 
 const isOlderCheckRevision = (previous: TableSessionDetails | null, next: TableSessionDetails): boolean =>
   previous?.id === next.id && (
@@ -1396,6 +1428,12 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       canonicalOrderRef.current = null;
     }
     let localPaymentSnapshot: { payments: PaymentHistoryRecord[]; paidItems: PaidItemRecord[] } = { payments: [], paidItems: [] };
+    const closeEndedCheck = () => {
+      sessionRef.current = null;
+      setSession(null);
+      setSecondaryModal(null);
+      onCloseRef.current();
+    };
     const applySession = (nextSession: TableSessionDetails) => {
       if (!canApply()) return;
       const previous = sessionRef.current;
@@ -1404,13 +1442,8 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       // A canonical remote finalization removes the active action surface.
       // Retained original requests remain with their recovery owner; this
       // does not send another close/cancellation or alter any payment.
-      if (isBackgroundRefresh && previous
-        && !['closed', 'cancelled'].includes(String(previous.status))
-        && ['closed', 'cancelled'].includes(String(nextSession.status))) {
-        sessionRef.current = null;
-        setSession(null);
-        setSecondaryModal(null);
-        onCloseRef.current();
+      if (isBackgroundRefresh && previous && !isEndedSession(previous) && isEndedSession(nextSession)) {
+        closeEndedCheck();
         return;
       }
       // Accepted service requests may move this check after the initiating
@@ -1419,10 +1452,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       if (nextSession.primary_table_id && nextSession.primary_table_id !== table.id
         && nextSession.tables?.some(link => link.table_id === nextSession.primary_table_id && !link.released_at)
         && !nextSession.tables.some(link => link.table_id === table.id && !link.released_at)) {
-        sessionRef.current = null;
-        setSession(null);
-        setSecondaryModal(null);
-        onCloseRef.current();
+        closeEndedCheck();
         return;
       }
       const ownerSessionId = nextSession.order?.table_session_id || (localOrder as any)?.table_session_id || (localOrder as any)?.tableSessionId;
@@ -1447,10 +1477,20 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
         nextSession = { ...nextSession, balance: { ...nextSession.balance, paid_total: receiptPaid, tip_total: receiptTips,
           outstanding_balance: due, payment_status: due <= 0.005 ? 'paid' : receiptPaid > 0 ? 'partially_paid' : 'pending' } };
       }
-      const checkChanged = previous !== null && checkDraftRevision(previous) !== checkDraftRevision(nextSession);
+      const followedIds = previous && sameCheckUnderOtherIds(previous, nextSession);
+      const checkChanged = previous !== null && !followedIds && checkDraftContents(previous) !== checkDraftContents(nextSession);
       sessionRef.current = nextSession;
       setSession(nextSession);
       const covers = normalizeGuestCount(nextSession.guest_count || table.guestCount || 1);
+      if (followedIds) {
+        const items = nextSession.order?.order_items || [];
+        setSelectedItem(current => current && (items.find(item => item.id === followedIds.get(current.id)) ?? null));
+        setBatchSelectedItemIds(current => current.map(id => followedIds.get(id) ?? id));
+        setTransferItemId(current => followedIds.get(current) ?? current);
+        if (secondaryModalRef.current !== 'covers') setGuestCount(covers);
+        emitTableSessionBalanceUpdate(table.id, nextSession, covers);
+        return;
+      }
       if (previous && !checkChanged) return;
       if (checkChanged) {
         if (secondaryModalRef.current) {
@@ -1475,8 +1515,6 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
     };
 
     let localOrder: Order | null = null;
-    let localFallback: TableSessionDetails | null = null;
-    let localOrderRepairId = '';
     let requestedSessionId = table.tableSessionId;
 
     try {
@@ -1499,15 +1537,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       // A known server check may contain only part of this source order. Its
       // allocation/payment scope cannot be reconstructed from orders.items.
       const remoteOrderId = (localOrder as any)?.supabase_id || (localOrder as any)?.supabaseId;
-      localFallback = localSession && isLocalSessionId(localSession.id) && !remoteOrderId ? localSession : null;
-      localOrderRepairId = localOrder
-        ? String(
-            (localOrder as any).supabase_id ??
-              (localOrder as any).supabaseId ??
-              localOrder.id ??
-              ''
-          ).trim()
-        : '';
+      const localFallback = localSession && isLocalSessionId(localSession.id) && !remoteOrderId ? localSession : null;
 
       // Local payment snapshot — time-bounded too; on hang/failure use an empty
       // snapshot so the check still loads.
@@ -1517,33 +1547,40 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       );
       if (!canApply()) return;
 
-      let sessionId = table.tableSessionId;
+      // A check already on screen keeps its own id: once it ends, the table's
+      // list has no check, or the next party's.
+      const shownId = isBackgroundRefresh ? sessionRef.current?.id : null;
+      let sessionId = table.tableSessionId || (isLocalSessionId(shownId) ? null : shownId);
+      // A new order opens its own check, and its upload opens it again. Until
+      // then the server can only know the table's previous party.
+      if (!sessionId && localFallback) {
+        applySession(localFallback);
+        return;
+      }
       if (!sessionId) {
-        try {
-          const listResult = await posApiGet<{ success?: boolean; sessions?: TableSessionDetails[] }>(
-            `/api/pos/table-sessions?table_id=${encodeURIComponent(table.id)}`,
-          );
-          if (!canApply()) return;
-          if (!listResult.success || listResult.data?.success === false) {
-            throw new Error(listResult.error || tr('errors.loadSessionsFailed', 'Failed to load table sessions'));
-          }
-          sessionId = listResult.data?.sessions?.[0]?.id || null;
-        } catch (listError) {
-          if (localFallback) {
-            applySession(localFallback);
-            return;
-          }
-          throw listError;
+        const listResult = await posApiGet<{ success?: boolean; sessions?: TableSessionDetails[] }>(
+          `/api/pos/table-sessions?table_id=${encodeURIComponent(table.id)}`,
+        );
+        if (!canApply()) return;
+        if (!listResult.success || listResult.data?.success === false) {
+          throw new Error(listResult.error || tr('errors.loadSessionsFailed', 'Failed to load table sessions'));
         }
+        // Without internet this is a saved answer, maybe from the table's
+        // previous party: the payment then went to their order (07/12/2026).
+        const ownOnly = listResult.stale && localSession;
+        sessionId = (ownOnly
+          ? listResult.data?.sessions?.find(listed => listed.active_order_id === remoteOrderId)?.id
+            || (isLocalSessionId(localSession.id) ? null : localSession.id)
+          : listResult.data?.sessions?.[0]?.id) || null;
       }
 
-      const repairOrderReference = table.currentOrderId || localOrderRepairId;
-
-      if (!sessionId && repairOrderReference) {
-        if (!canApply()) return;
+      // Only an order still to be paid may open its table again. A paid check
+      // left on screen did: staff saw the server's refusal, and an open that
+      // never sends was queued every 30 seconds (07/12/2026).
+      if (!sessionId && localOrder && remoteOrderId && isUnsettledOrderPaymentStatus(localOrder as any)) {
         const repairPayload = buildTableSessionOpenPayload({
           table,
-          orderId: repairOrderReference,
+          orderId: remoteOrderId,
           orderData: localOrder as any,
           guestCount: table.guestCount || 1,
           customerName: tr('labels.tableNumber', 'Table {{number}}', { number: table.tableNumber }),
@@ -1574,15 +1611,6 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             } catch (queueError) {
               console.warn('[TableCheckManagerModal] Failed to queue table session repair:', queueError);
             }
-
-            if (localFallback) {
-              applySession(localFallback);
-            }
-            return;
-          }
-
-          if (localFallback) {
-            applySession(localFallback);
             return;
           }
           throw openError;
@@ -1590,8 +1618,8 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       }
 
       if (!sessionId) {
-        if (localFallback) {
-          applySession(localFallback);
+        if (isBackgroundRefresh) {
+          closeEndedCheck();
           return;
         }
         throw new Error(tr('errors.noActiveSession', 'No active table session found for this table.'));
@@ -1603,10 +1631,6 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       );
       if (!canApply()) return;
       if (!detailResult.success || detailResult.data?.success === false || !detailResult.data?.session) {
-        if (localFallback) {
-          applySession(localFallback);
-          return;
-        }
         throw new Error(detailResult.error || tr('errors.loadCheckFailed', 'Failed to load table check'));
       }
 
@@ -1626,10 +1650,6 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       applySession(mergeSessionWithLocalOrder(table, detailResult.data.session, localOrder || null, translatedItemFallback));
     } catch (error) {
       if (!canApply()) return;
-      if (localFallback) {
-        applySession(localFallback);
-        return;
-      }
       if (requestedSessionId && !isLocalSessionId(requestedSessionId) && isRetryableTableServiceError(error)) {
         try {
           const cached = await getBridge().invoke('orders:get-table-session-snapshot', {
@@ -1648,7 +1668,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       console.error('[TableCheckManagerModal] Failed to load table check:', error);
       if (isBackgroundRefresh) setIsSavedSession(true);
       setLoadError(tr('errors.loadCheckFailed', 'Failed to load table check'));
-      toast.error(error instanceof Error ? error.message : tr('errors.loadCheckFailed', 'Failed to load table check'));
+      toast.error(tr('errors.loadCheckFailed', 'Failed to load table check'));
     } finally {
       if (canApply()) setIsLoading(false);
     }

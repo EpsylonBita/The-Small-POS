@@ -25,7 +25,7 @@ const fixture = vi.hoisted(() => {
     },
     bridge: {
       settings: { isConfigured: vi.fn() },
-      secureSession: { get: vi.fn(), set: vi.fn(), clear: vi.fn() },
+      secureSession: { get: vi.fn(), set: vi.fn(), clear: vi.fn(), expire: vi.fn() },
       staffAuth: { validateSession: vi.fn() },
       auth: { login: vi.fn(), logout: vi.fn() },
       printer: { listJobs: vi.fn() },
@@ -197,6 +197,7 @@ describe('App dedicated financial authority lifecycle', () => {
     bridge.secureSession.get.mockResolvedValue(null);
     bridge.secureSession.set.mockResolvedValue(undefined);
     bridge.secureSession.clear.mockImplementation(record('session-clear', undefined));
+    bridge.secureSession.expire.mockImplementation(record('session-expire', undefined));
     bridge.staffAuth.validateSession.mockResolvedValue({ valid: true });
     bridge.auth.logout.mockImplementation(record('logout', { success: true }));
     bridge.printer.listJobs.mockResolvedValue({ success: true, jobs: [] });
@@ -333,14 +334,14 @@ describe('App dedicated financial authority lifecycle', () => {
   it.each([
     ['rejected', () => bridge.staffAuth.validateSession.mockResolvedValue({ valid: false })],
     ['unverifiable', () => bridge.staffAuth.validateSession.mockRejectedValue(new Error('validation unavailable'))],
-  ])('a %s restored session fences authority before clearing it', async (_label, arrange) => {
+  ])('a %s restored session fences authority before it is dropped, which is not a sign-out', async (_label, arrange) => {
     fixture.browser = false;
     arrange();
     await setSecureSession(SESSION as Parameters<typeof setSecureSession>[0]);
     render(<App />);
     await appears('login');
     expect(bridge.staffAuth.validateSession).toHaveBeenCalledTimes(1);
-    expect(fixture.order).toEqual(['clear', 'session-clear']);
+    expect(fixture.order).toEqual(['clear', 'session-expire']);
   });
 
   it('the main POS verifies canonical terminal scope while signed out and without realtime', async () => {

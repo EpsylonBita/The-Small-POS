@@ -17,13 +17,13 @@ pub const CONSENT_VERSION: &str = "1.1";
 
 /// Observe UI/session authority away from the business writer reservation.
 /// The owner transaction checks only the sticky permit bit and its deadline.
-struct AuthorityWatch(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub(super) struct AuthorityWatch(std::sync::Arc<std::sync::atomic::AtomicBool>);
 impl Drop for AuthorityWatch {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
     }
 }
-fn watch_authority(
+pub(super) fn watch_authority(
     app: &tauri::AppHandle,
     c: &Command,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -84,13 +84,28 @@ pub fn availability_ok(v: &Value, age: Option<u64>) -> bool {
             .is_none_or(|a| a.iter().any(|n| n == KIND))
         && v["confirmed_commands"] == true
         && v["consent"]["state"] == "valid"
-        && v["consent"]["text_version"] == CONSENT_VERSION
+        && (v["consent"]["text_version"] == CONSENT_VERSION
+            || v["consent"]["text_version"] == super::app_commands::consent_version())
         && age.is_some_and(|ms| ms < contracts::cap("transport", "heartbeatMs"))
 }
 
+#[cfg(test)]
 pub fn validate(c: &Command, admitted: bool) -> Result<(), &'static str> {
+    validate_for_session(c, admitted, super::app_commands::advertised(), None)
+}
+
+pub(super) fn validate_for_session(
+    c: &Command,
+    admitted: bool,
+    app_commands_advertised: bool,
+    now: Option<i64>,
+) -> Result<(), &'static str> {
     if !admitted {
         return Err("TIER_NOT_ALLOWED");
+    }
+    let app_command = super::app_commands::handles(c);
+    if app_command && !app_commands_advertised {
+        return Err("FEATURE_DISABLED");
     }
     if c.approval.is_some()
         || c.payload["mode"] != "founder_conversation"
@@ -108,6 +123,9 @@ pub fn validate(c: &Command, admitted: bool) -> Result<(), &'static str> {
             return Err("POLICY_REFUSED");
         }
     }
+    if app_command {
+        super::app_commands::validate(c, now)?;
+    }
     super::confirmed_payment_receipt::validate(c)?;
     if c.payload.get("proposal").is_some() {
         super::confirmed_sql::params_of(&c.payload["proposal"]).map_err(|_| "POLICY_REFUSED")?;
@@ -123,6 +141,30 @@ pub fn validate(c: &Command, admitted: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A typed action accepts consent 1.1 or the later 1.2 text, which keeps
+/// every 1.1 promise (as the server's `acceptsConfirmedActionConsent`). An app
+/// command needs 1.2; its capability is checked at admission.
+pub(super) fn consent_pinned(store: &Connection, c: &Command) -> Result<bool, String> {
+    let app_command = super::app_commands::handles(c);
+    store
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM support_confirmed_sessions WHERE session_id=?1
+            AND mode='founder_conversation' AND (consent_version=?2 OR (?3 AND consent_version=?4)))",
+            params![
+                c.session_id,
+                if app_command {
+                    super::app_commands::consent_version()
+                } else {
+                    CONSENT_VERSION
+                },
+                !app_command,
+                super::app_commands::consent_version()
+            ],
+            |r| r.get(0),
+        )
+        .map_err(guards::error)
+}
+
 pub fn current(_app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<(), String> {
     if !rt.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible() {
         return Err("TILL_PAUSED".into());
@@ -133,8 +175,7 @@ pub fn current(_app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<(),
         return Err("FEATURE_DISABLED".into());
     }
     delivery::recheck(c, &s.admission, &core.clock, Instant::now()).map_err(str::to_string)?;
-    let pinned:bool=core.executor.db.conn.query_row("SELECT EXISTS(SELECT 1 FROM support_confirmed_sessions WHERE session_id=? AND consent_version=? AND mode='founder_conversation')",params![c.session_id,CONSENT_VERSION],|r|r.get(0)).map_err(guards::error)?;
-    if !pinned {
+    if !consent_pinned(&core.executor.db.conn, c)? {
         return Err("TIER_NOT_ALLOWED".into());
     }
     let context = core.approval_context()?;
@@ -162,6 +203,9 @@ pub fn event(store: &Connection, c: &Command, name: &str, now: i64) -> Result<()
     };
     let mut details = json!({"event":name,"command_id":c.command_id,"session_id":c.session_id,"explanation":safe("explanation"),"reason":safe("reason"),"payload_sha256":c.payload_sha256,"at":clock::iso(now)});
     let action = &c.payload["action"];
+    if super::app_commands::handles(c) && action["inputs"]["operation"] == "held_edit.close" {
+        details["app_command_close"] = json!(true);
+    }
     if super::confirmed_payment_receipt::handles(c) {
         let input = &action["inputs"];
         if ["order_id", "server_payment_id"].iter().all(|key| {
@@ -226,7 +270,7 @@ pub fn rate(store: &Connection, c: &Command, now: i64) -> Result<(), &'static st
 
 pub fn history(store: &Connection, scope: &guards::Scope) -> Result<Value, String> {
     let scope_json=json!({"organization_id":scope.organization_id,"branch_id":scope.branch_id,"terminal_id":scope.terminal_id}).to_string();
-    let mut q=store.prepare("SELECT e.details_json,e.event,c.result_json FROM support_confirmed_events e LEFT JOIN support_accepted_commands c ON c.command_id=e.command_id JOIN support_evidence_sessions s ON s.session_id=e.session_id WHERE s.scope_json=?1 AND e.id=(SELECT max(latest.id) FROM support_confirmed_events latest WHERE latest.command_id=e.command_id) ORDER BY e.id DESC LIMIT 20").map_err(guards::error)?;
+    let mut q=store.prepare("SELECT e.details_json,e.event,c.result_json FROM support_confirmed_events e LEFT JOIN support_accepted_commands c ON c.command_id=e.command_id JOIN support_evidence_sessions s ON s.session_id=e.session_id WHERE s.scope_json=?1 AND e.id=(SELECT max(latest.id) FROM support_confirmed_events latest WHERE latest.command_id=e.command_id AND latest.event<>'confirmed_app_command_intent') ORDER BY e.id DESC LIMIT 20").map_err(guards::error)?;
     let rows = q
         .query_map([scope_json], |r| {
             Ok((
@@ -258,6 +302,9 @@ pub fn run(
     store: &Connection,
     c: &Command,
 ) -> Result<Value, String> {
+    if super::app_commands::handles(c) {
+        return super::app_commands::run(app, rt, store, c);
+    }
     current(app, rt, c)?;
     if critical_op::global().active() {
         return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());

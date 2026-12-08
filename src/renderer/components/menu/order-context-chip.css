@@ -7,6 +7,6 @@
 .order-context-chip--dark { background: #24272b; color: #f4f4f5; border-color: #464c54; }
 .order-context-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .order-context-chip > svg { flex-shrink: 0; color: currentColor; }
-button.order-context-chip:focus-visible { outline: 2px solid #ca8a04; outline-offset: 3px; }
+button.order-context-chip:focus-visible { outline: 2px solid var(--pos-focus-ring, #18181b); outline-offset: 3px; }
 button.order-context-chip:active { background: #e4e6e9; }
 button.order-context-chip--dark:active { background: #35383c; }

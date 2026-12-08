@@ -28,6 +28,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { isBrowser } from '../../lib';
+import { storeLacksPlatforms, useStoreLacks } from '../services/store-acquisitions';
 import { posApiGet } from '../utils/api-helpers';
 import { isTillKnownOffline, subscribeConnectivityRestored } from '../services/server-reachability';
 
@@ -165,13 +166,14 @@ export const defaultMissedPlatformOrdersDeps: MissedPlatformOrdersDeps = {
 /**
  * Runs the check at start and each time the connection comes back, and calls
  * `onMissed` when declines were found. Off in a plain browser (no native
- * side) and while `enabled` is false.
+ * side), while `active` is false and in a store with no platform.
  */
 export function useMissedPlatformOrdersNotice(
-  enabled: boolean,
+  active: boolean,
   onMissed: (result: MissedPlatformOrdersResult) => void,
   deps: MissedPlatformOrdersDeps = defaultMissedPlatformOrdersDeps,
 ): void {
+  const enabled = !useStoreLacks(storeLacksPlatforms) && active;
   const notifyRef = useRef(onMissed);
   notifyRef.current = onMissed;
   const depsRef = useRef(deps);

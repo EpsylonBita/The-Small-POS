@@ -533,7 +533,7 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
                     {exitPhase !== 'returning' && (
                     <motion.span
                         aria-hidden="true"
-                        className={`pointer-events-none absolute z-20 rounded-full border-2 ${isDark ? 'border-[#facc15]' : 'border-[#d97706]'}`}
+                        className={`pointer-events-none absolute z-20 rounded-full border-2 border-[#facc15]`}
                         style={{
                             left: logoFlight.left + logoFlight.dx + logoFlight.size / 2 - 80,
                             top: logoFlight.top + logoFlight.dy + logoFlight.size / 2 - 80,

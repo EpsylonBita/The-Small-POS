@@ -149,9 +149,21 @@ pub(crate) fn record_check_in(body: &Value, staff_id: &str, now: DateTime<Utc>) 
         serde_json::to_string(&session)
             .ok()
             .and_then(|raw| crate::storage::hosted_staff_session_write(&key, &raw).ok())
+            .map(|()| session.session_id)
     });
     if stored.is_none() {
         let _ = crate::storage::hosted_staff_session_delete(&key);
+    }
+    end_repair_right(staff_id, stored.as_deref());
+}
+
+/// The right to work on repairs lasts as long as the check-in session it was
+/// given for, and a restart of the till keeps it: it ends with that session.
+fn end_repair_right(staff_id: &str, current_session: Option<&str>) {
+    if let Err(error) =
+        crate::repair_transport::end_repair_right_of_person(staff_id, current_session)
+    {
+        tracing::warn!(error_code = %error, "A repair right was left after its check-in session");
     }
 }
 
@@ -167,6 +179,7 @@ pub(crate) fn forget(staff_id: &str) {
     if let Some(key) = key(staff_id) {
         let _ = crate::storage::hosted_staff_session_delete(&key);
     }
+    end_repair_right(staff_id, None);
 }
 
 /// The till's logout: forget everyone on shift here. A person with no active

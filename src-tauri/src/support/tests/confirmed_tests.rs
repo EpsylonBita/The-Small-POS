@@ -396,6 +396,32 @@ fn support_confirmed_admission_requires_explicit_authority_confirmation_and_idem
     assert!(confirmed::validate(&bad, true).is_err());
 }
 #[test]
+fn support_confirmed_admission_refuses_an_app_command_step_this_till_does_not_advertise() {
+    let c = command(
+        "app.command.v1",
+        json!({"task_id":"70000000-0000-4000-8000-000000000001","plan_revision":1,"step_index":0,"operation":"ui.reload","mode":"run","args":{},"queue_id":"your-row"}),
+    );
+    assert_eq!(confirmed::validate(&c, true), Err("FEATURE_DISABLED"));
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let db = fixture();
+    let store = SupportDb::open(db.state.db_path.parent().unwrap()).unwrap();
+    // Even past admission, the typed owner path refuses it and leaves the row.
+    assert_eq!(action(&db, &store, &c).unwrap_err(), "INVALID_INPUT");
+    let attempts: i64 = db
+        .state
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT attempts FROM parity_sync_queue WHERE id='your-row'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1);
+}
+#[test]
 fn support_confirmed_owner_retry_is_pending_and_preserves_payload() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
@@ -868,7 +894,12 @@ fn support_confirmed_availability_requires_exact_consent_switch_tier_tool_and_fr
         bad[field] = value;
         assert!(!confirmed::availability_ok(&bad, Some(0)), "{field}");
     }
-    for version in ["1.0", "1.2", "2.0", ""] {
+    // 1.2 keeps every 1.1 promise: typed actions stay available once the
+    // stores accept it, whether or not this build runs app commands.
+    let mut later = good.clone();
+    later["consent"]["text_version"] = json!("1.2");
+    assert!(confirmed::availability_ok(&later, Some(0)));
+    for version in ["1.0", "1.3", "2.0", ""] {
         let mut bad = good.clone();
         bad["consent"]["text_version"] = json!(version);
         assert!(!confirmed::availability_ok(&bad, Some(0)));

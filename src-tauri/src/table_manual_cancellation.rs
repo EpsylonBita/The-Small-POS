@@ -765,6 +765,53 @@ pub(crate) fn mark_dispatch(conn: &Connection, event: &str) -> Result<Option<Opt
     .map_err(|e| e.to_string())
 }
 
+/// Take back [`mark_dispatch`] of an apply request the server refused for its
+/// approval alone: the retry under a PIN counts as the first one again.
+pub(crate) fn undo_dispatch(conn: &Connection, event: &str) -> Result<(), String> {
+    if !exists(conn)? {
+        return Ok(());
+    }
+    schema(conn)?;
+    let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
+    conn.execute(
+        "UPDATE table_manual_cancel_intents_v1 SET last_dispatch_at=CASE WHEN dispatch_count=1 THEN NULL ELSE last_dispatch_at END,dispatch_count=dispatch_count-1
+         WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND event_id=?4 AND applied=0 AND outcome IS NULL AND dispatch_count>0",
+        params![scope.organization_id, scope.branch_id, scope.terminal_id, event],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_for_test(
+    conn: &Connection,
+    organization: &str,
+    branch: &str,
+    terminal: &str,
+    event: &str,
+    order: &str,
+    session: &str,
+    actor: &str,
+) {
+    schema(conn).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO table_manual_cancel_intents_v1(organization_id,branch_id,terminal_id,event_id,order_id,session_id,generation,channel,reason,actor,request_json,created_at,dispatch_count)
+         VALUES(?1,?2,?3,?4,?5,?6,'g','bank','r',?7,?8,'now',1)",
+        params![
+            organization,
+            branch,
+            terminal,
+            event,
+            order,
+            session,
+            actor,
+            serde_json::json!({ "approved_staff_id": actor }).to_string()
+        ],
+    )
+    .unwrap();
+}
+
 /// What proves that a saved cancellation never applied money.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefusalProof {
@@ -2336,6 +2383,39 @@ mod tests {
         assert!(!mark_refused(&conn, EVENT, &RefusalProof::ApplyRefused, "HTTP_409").unwrap());
         // A reason-only attempt has no financial intent to track.
         assert_eq!(mark_dispatch(&conn, "plain-event").unwrap(), None);
+    }
+
+    #[test]
+    fn a_request_the_server_took_no_approval_for_is_not_counted_as_sent() {
+        let sent = |conn: &Connection| -> (i64, Option<String>) {
+            conn.query_row(
+                "SELECT dispatch_count,last_dispatch_at FROM table_manual_cancel_intents_v1 WHERE event_id=?1",
+                [EVENT],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        let conn = fixture();
+        undo_dispatch(&conn, EVENT).unwrap();
+        frozen(&conn, "bank");
+        assert_eq!(mark_dispatch(&conn, EVENT).unwrap(), Some(Some(1)));
+        undo_dispatch(&conn, EVENT).unwrap();
+        assert_eq!(sent(&conn), (0, None));
+        undo_dispatch(&conn, EVENT).unwrap();
+        assert_eq!(sent(&conn), (0, None), "never below nothing sent");
+        // The PIN's request is the first one again, so its refusal is proof.
+        assert_eq!(mark_dispatch(&conn, EVENT).unwrap(), Some(Some(1)));
+        assert!(mark_refused(&conn, EVENT, &RefusalProof::ApplyRefused, "HTTP_409").unwrap());
+
+        // An earlier request that may have applied stays counted and dated.
+        let conn = fixture();
+        frozen(&conn, "bank");
+        mark_dispatch(&conn, EVENT).unwrap();
+        mark_dispatch(&conn, EVENT).unwrap();
+        undo_dispatch(&conn, EVENT).unwrap();
+        let (count, at) = sent(&conn);
+        assert_eq!(count, 1);
+        assert!(at.is_some());
     }
 
     #[test]

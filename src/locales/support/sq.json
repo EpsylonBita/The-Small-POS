@@ -483,5 +483,8 @@
     },
     "shiftVoidEmpty": "Fshi hyrjen {{shift_id}}: nuk u bë asnjë shitje, pagesë apo lëvizje parash",
     "orderAdoptServer": "Merr porosinë {{order_id}} siç është në server dhe mbyll ndryshimet e refuzuara të statusit"
+  },
+  "appCommands": {
+    "step": "Një hap i miratuar i mbështetjes në këtë arkë"
   }
 }

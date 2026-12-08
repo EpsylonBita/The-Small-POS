@@ -62,8 +62,8 @@ interface TableFloorPlanViewProps {
 }
 
 const statusColors: Record<TableStatus, string> = {
-  available: '#16a34a', occupied: '#f59e0b', reserved: '#3b82f6',
-  cleaning: '#9ca3af', maintenance: '#f97316', unavailable: '#71717a',
+  available: '#16a34a', occupied: '#facc15', reserved: '#3b82f6',
+  cleaning: '#9ca3af', maintenance: '#52525b', unavailable: '#71717a',
 };
 
 export const TableFloorPlanView: React.FC<TableFloorPlanViewProps> = memo(({

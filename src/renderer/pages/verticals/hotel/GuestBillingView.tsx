@@ -844,7 +844,7 @@ export const GuestBillingView: React.FC = memo(() => {
                   type="button"
                   onClick={() => handleCheckout(selectedFolio)}
                   disabled={checkoutBusy}
-                  className={`w-full mt-2 py-2 rounded-xl flex items-center justify-center gap-2 bg-amber-700 text-white font-medium transition-transform active:scale-95 active:bg-amber-800 ${
+                  className={`w-full mt-2 py-2 rounded-xl flex items-center justify-center gap-2 bg-yellow-400 text-zinc-950 font-medium transition-transform active:scale-95 active:bg-yellow-500 ${
                     checkoutBusy ? 'opacity-60' : ''
                   }`}
                 >

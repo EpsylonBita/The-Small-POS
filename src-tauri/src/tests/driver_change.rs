@@ -76,7 +76,7 @@ fn seed_till(conn: &Connection) {
     seed_shift(
         conn,
         CASHIER_SHIFT,
-        "cashier-change",
+        "11111111-1111-4111-8111-111111111111",
         "Cashier",
         "cashier",
         100.0,
@@ -85,7 +85,7 @@ fn seed_till(conn: &Connection) {
         "INSERT INTO cash_drawer_sessions (id, staff_shift_id, cashier_id, branch_id,
             terminal_id, opening_amount, opening_amount_cents,
             opened_at, created_at, updated_at, currency)
-         VALUES ('drawer-change', ?1, 'cashier-change', ?2, ?3, 100.0, 10000,
+         VALUES ('drawer-change', ?1, '11111111-1111-4111-8111-111111111111', ?2, ?3, 100.0, 10000,
             '2026-10-26T08:00:00Z', '2026-10-26T08:00:00Z', '2026-10-26T08:00:00Z', 'EUR')",
         params![CASHIER_SHIFT, BRANCH, TERMINAL],
     )
@@ -135,8 +135,8 @@ fn assign_wrong_driver(conn: &Connection, order_id: &str) {
 fn change_driver(td: &TestDb, order_id: &str, driver: &str) -> Result<Value, String> {
     let mut conn = td.state.conn.lock().unwrap();
     let actor = DriverChangeActor {
-        staff_id: Some("cashier-change".into()),
-        approved_by: Some("manager-change".into()),
+        staff_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        approved_by: Some("22222222-2222-4222-8222-222222222222".into()),
         approval_via: Some("manager_pin".into()),
     };
     change_order_driver_locally(&mut conn, order_id, driver, &actor, NOW)
@@ -269,12 +269,12 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .expect("an audit entry");
-        assert_eq!(actor, "manager-change");
+        assert_eq!(actor, "22222222-2222-4222-8222-222222222222");
         let payload: Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(payload["fromDriverId"], WRONG_DRIVER);
         assert_eq!(payload["fromDriverName"], "Nikos");
         assert_eq!(payload["toDriverId"], RIGHT_DRIVER);
-        assert_eq!(payload["changedBy"], "cashier-change");
+        assert_eq!(payload["changedBy"], "11111111-1111-4111-8111-111111111111");
         assert_eq!(payload["money"]["cashToReturnCents"], 1500);
     }
     // The checkout of each driver: the cash and the tip moved, nothing else.

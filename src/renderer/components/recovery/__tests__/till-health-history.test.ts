@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RecoveryActionLogEntry } from '../../../../lib';
 import el from '../../../../locales/overlays/el.till-health.json';
-import en from '../../../../locales/overlays/en.till-health.json';
-import de from '../../../../locales/overlays/de.till-health.json';
-import fr from '../../../../locales/overlays/fr.till-health.json';
-import it_ from '../../../../locales/overlays/it.till-health.json';
-import sq from '../../../../locales/overlays/sq.till-health.json';
+import { localeBundles } from '../../../../locales/bundles';
 import {
   AUTOMATIC_ACTION_IDS, HISTORY_KINDS, HISTORY_STATES, buildHistoryRows, historyActor, historyState,
 } from '../till-health-history';
@@ -28,12 +24,94 @@ describe('Health history: what a row says', () => {
   });
 
   it('reads the listed audit records as recorded, only when they were written', () => {
-    for (const actionId of ['manual_payment_method_correction', 'platform_cash_at_assignment']) {
+    for (const actionId of ['manual_payment_method_correction', 'platform_cash_at_assignment', 'manager_approval']) {
       expect(historyState(entry({ actionId, success: true }))).toBe('recorded');
       expect(historyState(entry({ actionId, success: false }))).toBe('unknown');
     }
     // Not on the list: an unlisted audit row keeps the careful wording.
-    expect(historyState(entry({ actionId: 'order_header_edit', success: true }))).toBe('unknown');
+    expect(historyState(entry({ actionId: 'other_action_v1', success: true }))).toBe('unknown');
+  });
+
+  it.each([
+    ['order_customer_header_edit', 'orderCustomerDetails', 'recorded'],
+    ['order_header_edit', 'orderDetails', 'recorded'],
+    ['order_cancel_owing', 'cancelOwingOrder', 'resolved'],
+    ['order_driver_change', 'orderDriver', 'recorded'],
+    ['manual_order_cancel_v1', 'manualOrderCancellation', 'recorded'],
+    ['confirm_legacy_shift_currency_v1', 'shiftCurrency', 'recorded'],
+    ['z_record_payment', 'recordMissingPayment', 'recorded'],
+    ['twint_receipt_returned_outside_pos', 'twintReturn', 'recorded'],
+    ['payment_not_saved_resolved', 'unsavedPaymentReturn', 'recorded'],
+    ['payment_set_aside', 'paymentSetAside', 'recorded'],
+    ['payment_set_aside_resolved', 'paymentSetAsideReturn', 'recorded'],
+    ['table_cancel_release_v1', 'releaseTableCancellation', 'recorded'],
+    ['satellite_handover_released', 'releaseCashHandover', 'recorded'],
+    ['phone_shift_closed_without_handover', 'closeWithoutHandover', 'resolved'],
+    ['parity_set_aside', 'setAside', 'recorded'],
+    ['parity_set_aside_undo', 'undoSetAside', 'recorded'],
+    ['queue.set_aside.v2', 'setAside', 'recorded'],
+    ['queue.return_to_queue.v2', 'undoSetAside', 'recorded'],
+    ['queue.retry_row.v2', 'scheduleSupportRetry', 'pending'],
+  ])('reads a successful %s row as what its writer committed', (actionId, key, state) => {
+    const [row] = buildHistoryRows([entry({ actionId })]);
+    expect(row.state).toBe(state);
+    expect(row.sentenceKey).toBe(`tillHealth.history.kinds.${key}.${state}`);
+    expect(historyState(entry({ actionId, success: false }))).toBe('unknown');
+  });
+
+  it.each([
+    ['auto_retry', 'defaultAddress'],
+    ['nativeCustomerAddressDefaultRetry', 'defaultAddress'],
+    ['resendOrderCustomerCorrection', 'resendCustomerDetails'],
+    ['keepServerOrderCustomerDetails', 'keepCustomerDetails'],
+    ['restoreLastKnownPrinterBrand', 'printerBrand'],
+    ['syncNow', 'sendChanges'],
+    ['runParitySyncNow', 'sendChanges'],
+    ['retryParityItem', 'retrySending'],
+    ['repairPaymentTotalConflict', 'paymentTotal'],
+    ['repairInvalidDriverOrderUpdate', 'driverUpdate'],
+    ['repairOrderUpdateReplayBlockers', 'sendOrderChanges'],
+    ['repairPlatformSettlementMismatch', 'platformTakings'],
+    ['settlePlatformOrder', 'platformTakings'],
+    ['resolveDuplicateCustomerConflict', 'duplicateCustomer'],
+    ['clearAllLegacyFinancialOrphans', 'oldPaymentEntries'],
+    ['printerReprobe', 'checkPrinter'],
+    ['testPrint', 'testPrint'],
+  ])('keeps the stored outcome of %s and gives it a plain sentence', (actionId, key) => {
+    for (const outcome of ['resolved', 'pending', 'failed', 'unknown'] as const) {
+      const [row] = buildHistoryRows([entry({ actionId, outcome, success: outcome === 'resolved' })]);
+      expect(row.state).toBe(outcome);
+      expect(row.sentenceKey).toBe(`tillHealth.history.kinds.${key}.${outcome}`);
+    }
+  });
+
+  it.each([
+    ['gift_closing_retry_v1', 'retryGiftCardClose', 'pending'],
+    ['print_orphan_attempt_closed', 'closeOldPrintAttempt', 'resolved'],
+  ] as const)('names the specific %s outcome the native writer stores', (actionId, key, outcome) => {
+    const [row] = buildHistoryRows([entry({ actionId, outcome, success: outcome === 'resolved' })]);
+    expect(row.state).toBe(outcome);
+    expect(row.sentenceKey).toBe(`tillHealth.history.kinds.${key}.${outcome}`);
+  });
+
+  it.each([
+    ['void_payments', 'paymentApproval', 'Εγκρίθηκε με PIN επιστροφή ή αλλαγή πληρωμής.'],
+    ['void_orders', 'orderCancellationApproval', 'Εγκρίθηκε με PIN ακύρωση παραγγελίας.'],
+  ] as const)('shows the Greek sentence, recorded state and approver for %s', (issueCode, kind, sentence) => {
+    const [row] = buildHistoryRows([entry({
+      actionId: 'manager_approval', issueCode,
+      actor: { staffId: 's1', staffName: 'Αλεξάνδρα' },
+    })]);
+    expect(row.sentenceKey).toBe(`tillHealth.history.kinds.${kind}.recorded`);
+    expect(el.tillHealth.history.kinds[kind].recorded).toBe(sentence);
+    expect(el.tillHealth.history.state[row.state]).toBe('Καταγράφηκε');
+    expect(row.actor).toEqual({ type: 'staff', name: 'Αλεξάνδρα' });
+  });
+
+  it('keeps a manager approval separate from the outcome of the approved work', () => {
+    const [row] = buildHistoryRows([entry({ actionId: 'manager_approval', issueCode: 'void_payments', outcome: 'resolved' })]);
+    expect(row.state).toBe('recorded');
+    expect(row.sentenceKey).toBe('tillHealth.history.kinds.paymentApproval.recorded');
   });
 
   it('says «automatic» only when nobody acted and the till wrote the row itself', () => {
@@ -51,6 +129,11 @@ describe('Health history: what a row says', () => {
     expect(historyActor(entry({ actionId: 'retryParityItem' }))).toEqual({ type: 'unknown' });
     // The order notice's own automatic resend keeps its existing mark.
     expect(historyActor(entry({ id: 'automatic:q1', actionId: 'resendOrderCustomerCorrection' }))).toEqual({ type: 'automatic' });
+    expect(historyActor(entry({ id: 'automatic-order-header:q1', actionId: 'resendOrderCustomerCorrection' }))).toEqual({ type: 'automatic' });
+    expect(historyActor(entry({ actionId: 'auto_retry' }))).toEqual({ type: 'automatic' });
+    expect(historyActor(entry({ id: 'support:run:q1', actionId: 'nativeCustomerAddressDefaultRetry' }))).toEqual({ type: 'support' });
+    expect(historyActor(entry({ actionId: 'queue.set_aside.v2', actor: { staffId: 'support:session:run', staffName: null } })))
+      .toEqual({ type: 'support' });
   });
 });
 
@@ -86,7 +169,7 @@ describe('Health history: folding repeated automatic rows', () => {
       id, actionId: 'platform_cash_at_assignment', actor: { staffId: staffName ? 's1' : null, staffName },
     });
     const rows = buildHistoryRows([cash('c1', 'Maria'), cash('c2', 'Maria'), cash('c3', null), cash('c4', null),
-      entry({ id: 'x1', actionId: 'order_header_edit' })]);
+      entry({ id: 'x1', actionId: 'other_action_v1' })]);
     expect(rows.map(row => [row.id, row.count, row.actor.type])).toEqual([
       ['c1', 1, 'staff'], ['c2', 1, 'staff'], ['c3', 2, 'automatic'], ['x1', 1, 'unknown'],
     ]);
@@ -96,7 +179,7 @@ describe('Health history: folding repeated automatic rows', () => {
 });
 
 describe('Health history: six locales', () => {
-  const locales = { el, en, de, fr, it: it_, sq } as Record<string, { tillHealth: Record<string, any> }>;
+  const locales = localeBundles as unknown as Record<string, { tillHealth: Record<string, any> }>;
   // Raw codes and server words stay inside the support details (TillHealthWindow.test.tsx uses the same rule).
   const forbidden = /\b(?:server|sync|queue|conflict|recovery|retry)\b|διακομιστ|συγχρονισ|\bουρ[άα]|σύγκρουσ|ανάκτησ|[A-Za-z0-9]+_[A-Za-z0-9_]+|\?{2,}|NEEDS TRANSLATION/iu;
 
@@ -106,7 +189,7 @@ describe('Health history: six locales', () => {
     expect(Object.keys(history.state).sort()).toEqual([...HISTORY_STATES].sort());
     texts.push(...Object.values<string>(history.state));
     const kinds = Object.values(HISTORY_KINDS);
-    expect(Object.keys(history.kinds).sort()).toEqual(kinds.map(kind => kind.key).sort());
+    expect(Object.keys(history.kinds).sort()).toEqual([...new Set(kinds.map(kind => kind.key))].sort());
     for (const kind of kinds) {
       const expected = kind.states.flatMap(state =>
         (kind.counted as readonly string[]).includes(state) ? [`${state}_one`, `${state}_other`] : [state]);
@@ -131,10 +214,13 @@ describe('Health history: six locales', () => {
     const perLanguage = Object.values(locales).map(locale => flatten(locale.tillHealth.history));
     perLanguage.forEach(list => expect(list).toHaveLength(perLanguage[0].length));
     // A sentence copied untranslated from English would show up here.
-    const english = new Set(flatten(en.tillHealth.history));
+    const english = new Set(flatten(locales.en.tillHealth.history));
     for (const [language, locale] of Object.entries(locales)) {
       if (language === 'en') continue;
-      expect(flatten(locale.tillHealth.history).filter(text => english.has(text))).toEqual([]);
+      // The support name is shared between English and German.
+      const { supportActor, ...history } = locale.tillHealth.history;
+      expect(typeof supportActor).toBe('string');
+      expect(flatten(history).filter(text => english.has(text))).toEqual([]);
     }
   });
 });

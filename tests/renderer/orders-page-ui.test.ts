@@ -175,7 +175,7 @@ test('OrdersPage uses neutral header chrome and compact order numbers', () => {
   assert.match(source, /formatCompactOrderNumberForDisplay/);
   assert.match(source, /const displayOrderNumber = getDisplayOrderNumber\(order\);/);
   assert.match(source, /<span className="font-mono font-bold text-lg">\{displayOrderNumber\}<\/span>/);
-  assert.match(source, /<div className=\{isDark \? 'bg-black' : 'bg-\[#fffaf1\]'\}>/);
+  assert.match(source, /<div className=\{isDark \? 'bg-black' : 'bg-\[#fffdf1\]'\}>/);
   assert.doesNotMatch(source, /bg-linear-to-br from-zinc-950 via-slate-950 to-zinc-900/);
   assert.doesNotMatch(source, /<div className=\{`border-b/);
   assert.doesNotMatch(source, /#\{order\.order_number\}/);
@@ -502,7 +502,7 @@ test('OrderCard delivery and pickup row icons are the founder scooter and bag, n
   assert.doesNotMatch(iconFn, /<ShoppingBag/);
 
   // Delivery is the founder's scooter in the truck's orange; the table icon keeps its own treatment.
-  assert.match(iconFn, /<DeliveryScooterIcon className="h-7 w-7 text-\[#d97706\]" \/>/);
+  assert.match(iconFn, /<DeliveryScooterIcon className="h-7 w-7 text-\[#facc15\]" \/>/);
   assert.match(
     iconFn,
     /<TableOrderIcon\s+className=\{`w-6 h-6 \$\{resolvedTheme === 'light' \? 'text-gray-700' : 'text-gray-300'\}`\}\s+strokeWidth=\{1\.6\}\s*\/>/,
@@ -1593,12 +1593,12 @@ test('OrderDashboard (+) opens a lone option directly, through the same handlers
   assert.match(handler, /if \(directCard\) \{\s*launchNewWorkCard\(directCard\.id\);\s*return;\s*\}/);
   assert.ok(handler.indexOf('setShowOrderTypeModal(true)') > direct, 'the picker opens only when there is a choice');
 
-  assert.match(source, /const newWorkOptionsSettled = !hasRepairsModule \|\| repairSettingsLoadSettled;/);
-  // A failed settings load is settled too (Quick Service stays hidden), as on
-  // Android; only a superseded request is ignored.
+  assert.match(source, /const newWorkOptionsSettled = !hasRepairsModule \|\| repairSettings !== null \|\| repairSettingsRead;/);
+  // The settings are read when (+) opens (useRepairSettingsForPicker.test.ts), so
+  // the answer may find the picker open; a caller's choice is never made for them.
   assert.match(
     source,
-    /loadSettings\(\)\.catch\(\(\) => \{[\s\S]*?\}\)\.finally\(\(\) => \{\s*if \(!cancelled\) setRepairSettingsLoadSettled\(true\);\s*\}\);/,
+    /if \(!showOrderTypeModal \|\| !hasRepairsModule \|\| callerIdOrderIntentRef\.current\) return;\s*const directCard = resolveDirectNewWorkCard\(newWorkCards, newWorkOptionsSettled\);\s*if \(directCard\) launchNewWorkCard\(directCard\.id\);/,
   );
 
   const launchStart = source.indexOf('const launchNewWorkCard = (id: NewWorkCardId) => {');

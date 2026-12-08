@@ -908,10 +908,8 @@ describe('table order flow helpers', () => {
   it('repairs a missing table session from the matched local table order before item transfer', () => {
     const source = readFileSync(tableCheckManagerSourcePath, 'utf8')
 
-    assert.match(source, /localOrderRepairId = localOrder/)
-    assert.match(source, /const repairOrderReference = table\.currentOrderId \|\| localOrderRepairId/)
-    assert.match(source, /if \(!sessionId && repairOrderReference\)/)
-    assert.match(source, /orderId: repairOrderReference/)
+    assert.match(source, /if \(!sessionId && localOrder && remoteOrderId && isUnsettledOrderPaymentStatus\(localOrder as any\)\)/)
+    assert.match(source, /orderId: remoteOrderId/)
   })
 
   it('builds local table check sessions through order-level discount projection', () => {

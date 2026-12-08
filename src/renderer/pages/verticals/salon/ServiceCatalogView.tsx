@@ -310,14 +310,14 @@ export const ServiceCatalogView: React.FC = memo(() => {
   // Show loading or error state
   if (!branchId || !effectiveOrgId) {
     return (
-      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfaf5] text-gray-600'}`}>
+      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfcf5] text-gray-600'}`}>
         {t('serviceCatalog.selectBranch', { defaultValue: 'Please select a branch to view services' })}
       </motion.div>
     );
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex flex-col p-4 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfaf5] text-gray-900'}`}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex flex-col p-4 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
       <motion.div variants={pageMotionItem} className="mb-4 min-w-0">
         <h1 className={`truncate text-3xl font-bold tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
           {t('navigation.menu.service_catalog', { defaultValue: 'Services' })}

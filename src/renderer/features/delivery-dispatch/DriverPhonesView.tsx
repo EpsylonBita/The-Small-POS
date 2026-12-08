@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { SegmentedControl, SettingsGroup, SettingsRow, solidButton } from '../../components/settings/SettingsKit';
+import { SegmentedControl, SettingsGroup, SettingsRow, StatusLine, solidButton } from '../../components/settings/SettingsKit';
 import { encodeSupportQr, supportCountdown } from '../../components/support/SupportCodeScreen';
 import { POSGlassSwitch } from '../../components/ui/pos-glass-components';
 import { posApiPost, posApiPut } from '../../utils/api-helpers';
@@ -35,8 +35,11 @@ function DriverStatus({ driver, hasPhone }: { driver: DispatchDriver; hasPhone: 
   const uncertain = hasPhone && driver.location_uncertain;
   return (
     <span className="driver-phones__detail">
-      <strong className={`driver-phones__state--${state}`}>{t(`deliveryDispatch.states.${state}`)}</strong>
-      {uncertain && <strong className="driver-phones__uncertain">{t('deliveryDispatch.states.uncertain')}</strong>}
+      {/* Colour only for the state that matters: green when the driver is at the store and free. */}
+      <StatusLine tone={state === 'atStore' ? 'ok' : 'idle'} className={`driver-phones__state--${state}`}>
+        {t(`deliveryDispatch.states.${state}`)}
+      </StatusLine>
+      {uncertain && <StatusLine tone="warn" className="driver-phones__uncertain">{t('deliveryDispatch.states.uncertain')}</StatusLine>}
       {(state === 'atStore' || state === 'away') && since && (
         <span>{t('deliveryDispatch.since', { time: since })}</span>
       )}
@@ -140,9 +143,11 @@ type Confirmation =
 
 type SettingsPatch = { is_enabled: boolean } | { mode: 'manual' } | { thresholds: { drivers_have_card_terminal: boolean } };
 
-export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
+export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded = false }: {
   actorStaffId: string | null;
   onModuleLost: () => void;
+  /** Inside Settings the pane already shows the title, so the view drops its own heading and card. */
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const { screen, pairing, setPairing, remainingMs, focused, setNow, busy, mutate, refresh } = useDriverPhones(onModuleLost);
@@ -162,9 +167,13 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
   const hasPhone = (driver: DispatchDriver) => driver.has_live_device || pairedStaff.has(driver.staff_id);
   const anyOnShift = drivers.some(driver => driver.shift_open);
   const candidates = drivers.filter(driver => driver.shift_open && !hasPhone(driver));
-  const actions = live && Boolean(actorStaffId);
+  // Founder, 06/12/2026 («Ναι, και με τον γενικό»): the switches and pairing work with the till's
+  // general login too. A known staff member is sent as the actor; otherwise the server records the till.
+  const actions = live;
+  const actor = actorStaffId ? { actor_staff_id: actorStaffId } : {};
   const selectedDriver = drivers.find(driver => driver.staff_id === pairing?.staffId && !hasPhone(driver));
   const liveCode = selectedDriver && focused && remainingMs > 0 ? pairing?.code : null;
+  const showPairing = actions && enabled && (anyOnShift || Boolean(selectedDriver));
   const correctDriver = confirmation?.kind === 'correct' && enabled
     ? drivers.find(driver => driver.staff_id === confirmation.staffId && hasPhone(driver))
     : undefined;
@@ -173,21 +182,20 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
     : undefined;
 
   useEffect(() => {
-    if (!live || !actorStaffId) setConfirmation(null);
-  }, [actorStaffId, live]);
+    if (!live) setConfirmation(null);
+  }, [live]);
 
   const cancel = () => setConfirmation(null);
   const saveSettings = (patch: SettingsPatch) => {
-    if (!actorStaffId) return;
     cancel();
     if ('is_enabled' in patch && !patch.is_enabled) setPairing(null);
-    void mutate(() => posApiPut(`${dispatchApi}/settings`, { ...patch, actor_staff_id: actorStaffId }));
+    void mutate(() => posApiPut(`${dispatchApi}/settings`, { ...patch, ...actor }));
   };
   const pair = (staffId: string) => {
-    if (!actions || !actorStaffId || busy) return;
+    if (!actions || busy) return;
     setPairing(null);
     void mutate(
-      () => posApiPost<PairingCode>(`${dispatchApi}/pairing-codes`, { staff_id: staffId, actor_staff_id: actorStaffId }),
+      () => posApiPost<PairingCode>(`${dispatchApi}/pairing-codes`, { staff_id: staffId, ...actor }),
       code => {
         const now = Date.now();
         setNow(now);
@@ -196,18 +204,14 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
     );
   };
   const correct = (staffId: string, availability: 'at_store' | 'away') => {
-    if (!actorStaffId) return;
     cancel();
     void mutate(() => posApiPost(`${dispatchApi}/drivers/${encodeURIComponent(staffId)}/availability`, {
-      availability, actor_staff_id: actorStaffId,
+      availability, ...actor,
     }));
   };
   const revoke = (device: DispatchDevice) => {
-    if (!actorStaffId) return;
     cancel();
-    void mutate(() => posApiPost(`${dispatchApi}/devices/${encodeURIComponent(device.id)}/revoke`, {
-      actor_staff_id: actorStaffId,
-    }));
+    void mutate(() => posApiPost(`${dispatchApi}/devices/${encodeURIComponent(device.id)}/revoke`, actor));
   };
 
   if (screen.status === 'error' && screen.error === 'moduleLost') return null;
@@ -216,10 +220,13 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
   }
 
   return (
-    <section className="driver-phones" aria-labelledby={titleId}>
+    <section
+      className={embedded ? 'driver-phones driver-phones--embedded' : 'driver-phones'}
+      {...(embedded ? { 'aria-label': t('deliveryDispatch.title') } : { 'aria-labelledby': titleId })}
+    >
       <header className="driver-phones__header">
         <div>
-          <h1 id={titleId}>{t('deliveryDispatch.title')}</h1>
+          {!embedded && <h1 id={titleId}>{t('deliveryDispatch.title')}</h1>}
           {updatedAt && <p className="driver-phones__muted">{t('deliveryDispatch.lastRefresh', { time: updatedAt })}</p>}
         </div>
         {actions && (
@@ -259,9 +266,8 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
           <button type="button" className={solidButton()} onClick={() => void refresh()}>{t('deliveryDispatch.retry')}</button>
         </div>
       )}
-      {live && !actorStaffId && <p role="status">{t('deliveryDispatch.staffRequired')}</p>}
       {snapshot && (
-        <div className="driver-phones__body">
+        <div className={showPairing ? 'driver-phones__body driver-phones__body--pairing' : 'driver-phones__body'}>
           <div className="driver-phones__lists">
             {enabled && (
               <SettingsGroup title={t('deliveryDispatch.drivers')} className="driver-phones__rows">
@@ -298,7 +304,7 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost }: {
               })}
             </SettingsGroup>
           </div>
-          {actions && enabled && (anyOnShift || selectedDriver) && (
+          {showPairing && (
             <section className="driver-phones__pairing" aria-label={t('deliveryDispatch.pair')}>
               <h2>{t('deliveryDispatch.pair')}</h2>
               <div className="driver-phones__pair-box">

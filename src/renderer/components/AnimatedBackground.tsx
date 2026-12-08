@@ -6,8 +6,8 @@ import { useTheme } from '../contexts/theme-context'
 export default function AnimatedBackground() {
   const { resolvedTheme } = useTheme()
   const isDark = resolvedTheme === 'dark'
-  const lightOrbGradient = 'radial-gradient(circle, #000000 0%, #92400e 35%, #eab308 55%, #fde68a 70%, transparent 100%)'
-  const darkOrbGradient = 'radial-gradient(circle, #ffffff 0%, #fde68a 35%, #facc15 55%, #d97706 70%, transparent 100%)'
+  const lightOrbGradient = 'radial-gradient(circle, #000000 0%, #3f3f46 35%, #facc15 55%, #fef08a 70%, transparent 100%)'
+  const darkOrbGradient = 'radial-gradient(circle, #ffffff 0%, #fef08a 35%, #facc15 55%, #eab308 70%, transparent 100%)'
 
   return (
     <div className={`fixed inset-0 overflow-hidden pointer-events-none ${isDark ? 'bg-black' : 'bg-white'}`}>

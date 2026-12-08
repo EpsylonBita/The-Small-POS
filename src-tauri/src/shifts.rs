@@ -2426,13 +2426,15 @@ pub fn get_active_cashier_by_terminal(
     branch_id: &str,
     terminal_id: &str,
 ) -> Result<Value, String> {
+    use crate::order_ownership::{ACTIVE_CASHIER_SHIFT, CASHIER_DRAWER_FIRST};
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     query_shift(
         &conn,
-        "SELECT * FROM staff_shifts
-         WHERE branch_id = ?1 AND terminal_id = ?2
-           AND status = 'active' AND role_type = 'cashier'
-         ORDER BY check_in_time DESC LIMIT 1",
+        &format!(
+            "SELECT ss.* FROM staff_shifts ss
+         WHERE ss.branch_id = ?1 AND ss.terminal_id = ?2 AND {ACTIVE_CASHIER_SHIFT}
+         ORDER BY {CASHIER_DRAWER_FIRST} LIMIT 1"
+        ),
         params![branch_id, terminal_id],
     )
 }
@@ -2445,14 +2447,15 @@ pub fn get_active_cashier_by_terminal_loose(
     db: &DbState,
     terminal_id: &str,
 ) -> Result<Value, String> {
+    use crate::order_ownership::{ACTIVE_CASHIER_SHIFT, CASHIER_DRAWER_FIRST};
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     query_shift(
         &conn,
-        "SELECT * FROM staff_shifts
-         WHERE terminal_id = ?1
-           AND status = 'active'
-           AND role_type IN ('cashier', 'manager')
-         ORDER BY check_in_time DESC LIMIT 1",
+        &format!(
+            "SELECT ss.* FROM staff_shifts ss
+         WHERE ss.terminal_id = ?1 AND {ACTIVE_CASHIER_SHIFT}
+         ORDER BY {CASHIER_DRAWER_FIRST} LIMIT 1"
+        ),
         params![terminal_id],
     )
 }

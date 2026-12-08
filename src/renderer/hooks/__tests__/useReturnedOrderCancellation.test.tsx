@@ -48,7 +48,8 @@ describe('history returned-order cancellation host', () => {
     expect(mocks.updateStatus).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByText('Confirm cancel')); });
     expect(mocks.updateStatus).toHaveBeenCalledExactlyOnceWith('order', 'cancelled', { cancellationReason: 'Returned order' });
-    expect(mocks.invoke.mock.calls.map(call => call[0])).toEqual(['order_prepare_manual_cancel']);
+    expect(mocks.invoke.mock.calls).toEqual([['order_prepare_manual_cancel', { orderId: 'order' }],
+      ['order_prepare_manual_cancel', { orderId: 'order', rightOnly: true }]]);
     expect(mocks.onCancelled).toHaveBeenCalledOnce();
     expect(screen.queryByRole('dialog')).toBeNull();
   });

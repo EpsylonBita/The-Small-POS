@@ -27,7 +27,7 @@ import type { GiftCardTenderEvent } from '../../services/GiftCardCheckoutService
 import type { GiftCardScope } from '../../services/GiftCardsApiService';
 import { GiftCardTender } from '../payment/GiftCardTender';
 import { TwintManualQrTender } from '../payment/TwintManualQrTender';
-import { loadTwintManualConfiguration, twintManualMetadata, type TwintManualConfiguration, type TwintConfirmationAction } from '../../services/TwintManualQrService';
+import { loadTwintManualConfiguration, storeHasTwint, twintManualMetadata, type TwintManualConfiguration, type TwintConfirmationAction } from '../../services/TwintManualQrService';
 import twintLogo from '../../../../../shared/payments/assets/twint-logo.png';
 import { admitTwintCollection, loadPendingTwintReceipts, saveOriginalTwintReceipt, twintAdmissionReason } from '../../services/TwintReceiptRecoveryService';
 import type { UnsavedChargedPaymentSummary } from '../../../lib/ipc-adapter';
@@ -306,7 +306,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   useEffect(() => {
     let current = true;
     setTwintConfiguration(null);
-    if (isOpen && twintModule) {
+    if (isOpen && twintModule && storeHasTwint()) {
       void loadTwintManualConfiguration().then(value => { if (current) setTwintConfiguration(value); });
     }
     return () => { current = false; };

@@ -44,7 +44,6 @@ function errorCode(error: unknown): string {
 
 export interface RepairShiftActorBridge {
   repairs: { publishShiftActor(input: { staffId: string }): Promise<{ published: boolean; session?: unknown }> }
-  modules: { fetchFromAdmin(): Promise<unknown> }
   staffAuth: {
     verifyCheckInPin(request: { staffId: string; branchId: string; pin: string }): Promise<{
       success: boolean
@@ -55,10 +54,10 @@ export interface RepairShiftActorBridge {
 }
 
 /**
- * Publish the staff member on shift as the repair actor. A newly published actor
- * runs one modules read, where native finalizes repair access. Without a usable
- * check-in session (the till's sign-out forgets them) the error is kept for the
- * Repairs screen, which asks that person for their PIN.
+ * Publish the staff member on shift as the repair actor. It asks the server for
+ * nothing: their right to work on repairs is asked for when they do (`right.ts`).
+ * Without a usable check-in session (the till's sign-out forgets them) the error
+ * is kept for the Repairs screen, which asks that person for their PIN.
  */
 export async function ensureRepairShiftActor(
   bridge: RepairShiftActorBridge,
@@ -73,8 +72,6 @@ export async function ensureRepairShiftActor(
     }
     const session = parseRepairShiftActorSession(answer.session)
     if (!session) throw new Error('REPAIR_SHIFT_SESSION_UNAVAILABLE')
-    const changed = published?.sessionId !== session.sessionId
-    if (changed) await bridge.modules.fetchFromAdmin().catch(() => undefined)
     setRepairShiftActorError(null)
     setRepairShiftActorSession(session)
     return { ok: true, code: null }

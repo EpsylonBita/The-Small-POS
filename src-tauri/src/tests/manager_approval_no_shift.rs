@@ -24,7 +24,7 @@ const TERMINAL_ID: &str = "terminal-manager-pin";
 const BRANCH_ID: &str = "branch-manager-pin";
 const ORDER_ID: &str = "ord-manager-pin";
 const TERMINAL_STAFF_PIN: &str = "4321";
-const MANAGER: (&str, &str) = ("staff-manager", "2468");
+const MANAGER: (&str, &str) = ("22222222-2222-4222-8222-222222222222", "2468");
 const CASHIER: (&str, &str) = ("staff-cashier", "1357");
 const REFUNDS_ONLY: (&str, &str) = ("staff-refunds", "9753");
 

@@ -17,6 +17,8 @@ const TERMINAL_ID: &str = "terminal-record";
 const BRANCH_ID: &str = "branch-record";
 const ORDER_ID: &str = "ord-record";
 
+const CASHIER_ID: &str = "11111111-1111-4111-8111-111111111111";
+
 fn seed(conn: &rusqlite::Connection) {
     crate::db::set_setting(conn, "terminal", "__ignore_keyring", "1").unwrap();
     crate::db::set_setting(conn, "terminal", "terminal_id", TERMINAL_ID).unwrap();
@@ -35,10 +37,10 @@ fn seed(conn: &rusqlite::Connection) {
         "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id,
             role_type, check_in_time, opening_cash_amount, opening_cash_amount_cents,
             status, sync_status, created_at, updated_at, currency)
-         VALUES ('shift-record', 'staff-cashier', 'Cashier', ?1, ?2, 'cashier',
+         VALUES ('shift-record', ?3, 'Cashier', ?1, ?2, 'cashier',
                  '2026-09-30T08:00:00Z', 100.0, 10000, 'active', 'pending',
                  '2026-09-30T08:00:00Z', '2026-09-30T08:00:00Z', 'EUR')",
-        params![BRANCH_ID, TERMINAL_ID],
+        params![BRANCH_ID, TERMINAL_ID, CASHIER_ID],
     )
     .unwrap();
     // A completed 13.00 order with no payment row: `no_persisted_payment`,
@@ -133,12 +135,7 @@ fn recording_a_blocker_payment_needs_the_money_approval_is_audited_and_keyed_onc
         )
         .expect("the audit entry");
     assert_eq!(issue_code, "no_persisted_payment", "which blocker");
-    let session = crate::auth::get_session_json(&auth);
-    let session_staff = ["databaseStaffId", "staffId"]
-        .iter()
-        .find_map(|key| session.get(*key).and_then(Value::as_str))
-        .map(str::to_string);
-    assert_eq!(actor, session_staff, "who recorded it, from the session");
+    assert_eq!(actor.as_deref(), Some(CASHIER_ID));
     let payload: Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(payload["charged"], false);
     assert_eq!(payload["method"], "cash");

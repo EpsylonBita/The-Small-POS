@@ -1851,6 +1851,8 @@ export interface PlatformBridge {
     get(): Promise<string | null>;
     set(payload: string): Promise<void>;
     clear(): Promise<void>;
+    /** The stored sign-in did not outlive the last run of the till; not a sign-out. */
+    expire(): Promise<void>;
   };
 
   // -- Staff auth ------------------------------------------------------------
@@ -1970,7 +1972,7 @@ export interface PlatformBridge {
       financials?: Partial<OrderFinancialsUpdateParams>;
       orderUpdates?: Partial<EditSettlementOrderUpdates>;
       action: OrderEditSettlementAction;
-    }): Promise<IpcResult>;
+    }, prepareRefund?: boolean): Promise<IpcResult>;
     /**
      * Replace the till's copy of one order with the server's canonical order
      * (the refusal's "Refresh the order"). Refused while something of the
@@ -2969,6 +2971,7 @@ export const CHANNEL_MAP: Record<string, string> = {
   "auth:secure-session-get": "auth.secureSession.get",
   "auth:secure-session-set": "auth.secureSession.set",
   "auth:secure-session-clear": "auth.secureSession.clear",
+  "auth:secure-session-expire": "auth.secureSession.expire",
 
   // Staff auth
   "staff-auth:authenticate-pin": "staffAuth.authenticatePin",
@@ -3648,6 +3651,8 @@ export class TauriBridge implements PlatformBridge {
       this.inv("auth:secure-session-set", payload) as Promise<void>,
     clear: (): Promise<void> =>
       this.inv("auth:secure-session-clear") as Promise<void>,
+    expire: (): Promise<void> =>
+      this.inv("auth:secure-session-expire") as Promise<void>,
   };
 
   staffAuth = {
@@ -3682,6 +3687,7 @@ export class TauriBridge implements PlatformBridge {
   };
 
   repairs: RepairBridge = {
+    ensureRight: (input) => this.repairInvoke("repairs_ensure_right", input),
     list: (input) => this.repairInvoke("repairs_list", input),
     workspace: (input) => this.repairInvoke("repairs_workspace", input),
     settings: (input) => this.repairInvoke("repairs_settings", input),
@@ -3821,7 +3827,9 @@ export class TauriBridge implements PlatformBridge {
       financials?: Partial<OrderFinancialsUpdateParams>;
       orderUpdates?: Partial<EditSettlementOrderUpdates>;
       action: OrderEditSettlementAction;
-    }) => this.inv("orders:apply-edit-settlement", payload),
+    }, prepareRefund?: boolean) => prepareRefund
+      ? this.inv("orders:apply-edit-settlement", payload, true)
+      : this.inv("orders:apply-edit-settlement", payload),
     refreshFromServer: (orderId: string) =>
       this.inv("orders:refresh-from-server", { orderId }),
     reportEditRefusal: (payload: { refusal: string; field?: string }) =>

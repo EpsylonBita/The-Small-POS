@@ -697,7 +697,7 @@ const OrdersPage: React.FC = () => {
 
   if (loading && orders.length === 0) {
     return (
-      <div className={`flex items-center justify-center h-full ${isDark ? 'bg-black text-zinc-200' : 'bg-[#fdfaf5] text-gray-800'}`}>
+      <div className={`flex items-center justify-center h-full ${isDark ? 'bg-black text-zinc-200' : 'bg-[#fdfcf5] text-gray-800'}`}>
         <div className="text-center">
           <RefreshCw className={`w-12 h-12 animate-spin mx-auto mb-4 ${isDark ? 'text-yellow-300' : 'text-yellow-600'}`} />
           <p className={isDark ? 'text-zinc-300' : 'text-gray-700'}>
@@ -709,9 +709,9 @@ const OrdersPage: React.FC = () => {
   }
 
   return (
-    <div className={`h-full flex flex-col ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfaf5] text-gray-900'}`}>
+    <div className={`h-full flex flex-col ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
       {/* Header */}
-      <div className={isDark ? 'bg-black' : 'bg-[#fffaf1]'}>
+      <div className={isDark ? 'bg-black' : 'bg-[#fffdf1]'}>
         <div className="p-6 md:p-8">
           <div className="flex items-center justify-between mb-6">
             <div>
@@ -732,7 +732,7 @@ const OrdersPage: React.FC = () => {
 
           {/* Search and Filters */}
           <div className="space-y-3">
-            <div className={`flex items-center gap-2 px-4 py-3 rounded-xl border ${isDark ? 'bg-zinc-900/90 border-zinc-800 focus-within:border-(--pos-s-yellow)' : 'bg-[#fffdf8] border-(--pos-s-border) focus-within:border-(--pos-s-yellow)'}`}>
+            <div className={`flex items-center gap-2 px-4 py-3 rounded-xl border ${isDark ? 'bg-zinc-900/90 border-zinc-800 focus-within:border-(--pos-s-yellow)' : 'bg-[#fffef8] border-(--pos-s-border) focus-within:border-(--pos-s-yellow)'}`}>
               <Search className={`w-5 h-5 ${isDark ? 'text-zinc-500' : 'text-gray-400'}`} />
               <input
                 type="text"
@@ -775,7 +775,7 @@ const OrdersPage: React.FC = () => {
                   exit={{ height: 0, opacity: 0 }}
                   className="overflow-hidden"
                 >
-                  <div className={`grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-[#fffdf8] border-(--pos-s-border)'}`}>
+                  <div className={`grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-[#fffef8] border-(--pos-s-border)'}`}>
                     <div>
                       <label className="text-xs mb-1 block opacity-70">
                         {t('orders.filters.status', { defaultValue: 'Status' })}
@@ -784,7 +784,7 @@ const OrdersPage: React.FC = () => {
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value)}
                         aria-label={statusFilterLabel}
-                        className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffaf1] border-(--pos-s-border)'}`}
+                        className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffdf1] border-(--pos-s-border)'}`}
                       >
                         <option value="all">{t('orders.filters.allStatuses', { defaultValue: 'All Statuses' })}</option>
                         {ORDER_STATUS_FILTER_OPTIONS.map((status) => (
@@ -802,7 +802,7 @@ const OrdersPage: React.FC = () => {
                         value={orderTypeFilter}
                         onChange={(e) => setOrderTypeFilter(e.target.value)}
                         aria-label={orderTypeFilterLabel}
-                        className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffaf1] border-(--pos-s-border)'}`}
+                        className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffdf1] border-(--pos-s-border)'}`}
                       >
                         <option value="all">{t('orders.filters.allTypes', { defaultValue: 'All Types' })}</option>
                         {orderTypeFilterOptions.map((type) => (
@@ -821,7 +821,7 @@ const OrdersPage: React.FC = () => {
                         value={dateFrom}
                         onChange={(e) => setDateFrom(e.target.value)}
                         aria-label={dateFromFilterLabel}
-                        className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffaf1] border-(--pos-s-border)'}`}
+                        className={`w-full px-3 py-2 rounded-2xl text-sm border ${isDark ? 'bg-zinc-900 border-zinc-700' : 'bg-[#fffdf1] border-(--pos-s-border)'}`}
                       />
                     </div>
                   </div>
@@ -848,7 +848,7 @@ const OrdersPage: React.FC = () => {
       </div>
 
       {/* Orders List */}
-      <div className={`flex-1 overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-linear-to-b from-black via-black to-zinc-950/80' : 'bg-[#fdfaf5]'}`}>
+      <div className={`flex-1 overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-linear-to-b from-black via-black to-zinc-950/80' : 'bg-[#fdfcf5]'}`}>
         {orders.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center">
             <ShoppingBag className={`w-16 h-16 mb-4 ${isDark ? 'text-zinc-700' : 'text-gray-400'}`} />
@@ -893,7 +893,7 @@ const OrdersPage: React.FC = () => {
                           : 'border-cyan-500 bg-(--pos-s-surface-2) active:bg-(--pos-s-surface-2)'
                         : isDark
                           ? 'border-zinc-800 bg-zinc-950/80 active:border-(--pos-s-border) active:bg-zinc-900'
-                          : 'border-(--pos-s-border) bg-[#fffaf1] active:border-(--pos-s-border) active:bg-[#fff7e8] active:shadow-md'
+                          : 'border-(--pos-s-border) bg-[#fffdf1] active:border-(--pos-s-border) active:bg-[#fffce8] active:shadow-md'
                     }`}
                     onClick={() => setSelectedOrder(order)}
                   >
@@ -980,7 +980,7 @@ const OrdersPage: React.FC = () => {
 
       {/* Pagination */}
       {totalPages > 1 && (
-        <div className={`border-t p-4 ${isDark ? 'border-zinc-800 bg-zinc-950/90' : 'border-(--pos-s-border) bg-[#fffaf1]'}`}>
+        <div className={`border-t p-4 ${isDark ? 'border-zinc-800 bg-zinc-950/90' : 'border-(--pos-s-border) bg-[#fffdf1]'}`}>
           <div className="flex items-center justify-between">
             <div className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
               {t('orders.pageOf', {
@@ -995,8 +995,8 @@ const OrdersPage: React.FC = () => {
                 disabled={currentPage === 1}
                 aria-label={t('orders.pagination.previous', { defaultValue: 'Previous page' })}
                 className={`px-3 py-2 rounded-2xl border ${currentPage === 1
-                  ? isDark ? 'opacity-40 cursor-not-allowed bg-zinc-900 border-zinc-700' : 'opacity-40 cursor-not-allowed bg-[#fffdf8] border-(--pos-s-border)'
-                  : isDark ? 'bg-zinc-800 active:bg-zinc-700 border-zinc-700' : 'bg-[#fffdf8] active:bg-[#fff7e8] border-(--pos-s-border)'
+                  ? isDark ? 'opacity-40 cursor-not-allowed bg-zinc-900 border-zinc-700' : 'opacity-40 cursor-not-allowed bg-[#fffef8] border-(--pos-s-border)'
+                  : isDark ? 'bg-zinc-800 active:bg-zinc-700 border-zinc-700' : 'bg-[#fffef8] active:bg-[#fffce8] border-(--pos-s-border)'
                   }`}
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -1006,8 +1006,8 @@ const OrdersPage: React.FC = () => {
                 disabled={currentPage === totalPages}
                 aria-label={t('orders.pagination.next', { defaultValue: 'Next page' })}
                 className={`px-3 py-2 rounded-2xl border ${currentPage === totalPages
-                  ? isDark ? 'opacity-40 cursor-not-allowed bg-zinc-900 border-zinc-700' : 'opacity-40 cursor-not-allowed bg-[#fffdf8] border-(--pos-s-border)'
-                  : isDark ? 'bg-zinc-800 active:bg-zinc-700 border-zinc-700' : 'bg-[#fffdf8] active:bg-[#fff7e8] border-(--pos-s-border)'
+                  ? isDark ? 'opacity-40 cursor-not-allowed bg-zinc-900 border-zinc-700' : 'opacity-40 cursor-not-allowed bg-[#fffef8] border-(--pos-s-border)'
+                  : isDark ? 'bg-zinc-800 active:bg-zinc-700 border-zinc-700' : 'bg-[#fffef8] active:bg-[#fffce8] border-(--pos-s-border)'
                   }`}
               >
                 <ChevronRight className="w-4 h-4" />

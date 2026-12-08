@@ -183,7 +183,7 @@ test('ZReportModal renders the closeout workbench with localized labels', () => 
   // Founder 31/10: the shared modal glass (frost, light rim, the 40px blur), one theme-aware token set;
   // the content layer adds no second frost.
   assert.match(zReportGlassCss, /background: var\(--modal-glass\) !important;/);
-  assert.match(zReportGlassCss, /backdrop-filter: blur\(40px\) saturate\(1\.15\) !important;/);
+  assert.match(zReportGlassCss, /backdrop-filter: blur\(40px\) grayscale\(1\) !important;/);
   assert.match(zReportGlassCss, /border-color: var\(--modal-glass-border\);/);
   assert.match(zReportGlassCss, /\.liquid-glass-modal-content\.z-report-glass-content \{[\s\S]*?background: transparent !important;/);
   assert.doesNotMatch(zReportGlassCss, /rgba\(250, 204, 21/);

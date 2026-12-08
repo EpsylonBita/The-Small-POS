@@ -648,8 +648,8 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
       if (!isShiftActive) {
         toast(t('orderFlow.noActiveShift', 'No active shift'), {
           duration: 3000,
-          icon: <AlertTriangle className="w-4 h-4 text-white" />,
-          style: { background: '#f59e0b', color: 'white' },
+          icon: <AlertTriangle className="w-4 h-4 text-zinc-950" />,
+          style: { background: '#facc15', color: '#18181b' },
         });
       }
 

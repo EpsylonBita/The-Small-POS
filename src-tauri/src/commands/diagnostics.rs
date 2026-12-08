@@ -921,12 +921,13 @@ pub async fn recovery_z_gate_set_aside(
                 .map_err(|e| e.to_string())?;
             crate::zreport::set_aside_candidate(&conn, &queue_id, undo)?;
         }
-        let approver = crate::auth::authorize_permitted_money_action(
-            crate::auth::MoneyApproval::VoidPayments,
-            &db,
-            &auth,
-        )
-        .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
+        let operation = if undo {
+            crate::auth::MoneyOperation::RestoreRefusedRecord
+        } else {
+            crate::auth::MoneyOperation::SetAsideRefusedRecord
+        };
+        let approver = crate::auth::authorize_money_operation(operation, &db, &auth)
+            .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
         let staff_id = approver
             .manager_staff_id
             .ok_or_else(|| "AUTH_PERMISSION_REQUIRED".to_string())?;

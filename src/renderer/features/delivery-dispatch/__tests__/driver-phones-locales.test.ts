@@ -16,11 +16,11 @@ function leaves(object: Record<string, unknown>, prefix = ''): Array<[string, un
 }
 
 const expected = [
-  'title', 'functionOn', 'functionOff', 'confirmOff', 'turnOff', 'cancel', 'cardTerminalYes', 'cardTerminalNo',
+  'title', 'settingsEntryDescription', 'functionOn', 'functionOff', 'confirmOff', 'turnOff', 'cancel', 'cardTerminalYes', 'cardTerminalNo',
   'modeLabel', 'manual', 'suggest', 'auto', 'modeHelp', 'lastRefresh', 'drivers', 'since', 'lastSignal', 'noSignal',
   'correct', 'pair', 'correctAtStore', 'correctAway', 'noDrivers', 'phones', 'phoneLine', 'revoke', 'confirmRevoke',
   'confirmRevokeUnnamed', 'unlabeledPhone', 'noPhones', 'pickDriver', 'everyonePaired', 'expires', 'newCode', 'expired',
-  'qrLabel', 'offline', 'offlineNoTime', 'mainTillOnly', 'driverNotFound', 'generalError', 'retry', 'staffRequired',
+  'qrLabel', 'offline', 'offlineNoTime', 'mainTillOnly', 'driverNotFound', 'generalError', 'retry',
   'states.atStore', 'states.away', 'states.onDuty', 'states.uncertain', 'states.onBreak', 'states.offDuty', 'states.noPhone',
   'steps.open', 'steps.scan', 'steps.pin',
 ].sort();

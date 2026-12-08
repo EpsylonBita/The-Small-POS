@@ -18,6 +18,16 @@ export interface CheckoutDraft {
   submission?: Record<string, any>;
 }
 
+export type SupportCheckoutState = 'empty' | 'active' | 'parked';
+
+export interface SupportCheckoutRefresh {
+  requestId: string;
+  generation: number;
+  state: SupportCheckoutState;
+  expiresAt: number;
+  scope: CheckoutDraftScope;
+}
+
 export interface CheckoutDraftReply {
   success: boolean;
   draft: CheckoutDraft | null;
@@ -187,7 +197,39 @@ export class CheckoutDraftStore {
     return result;
   }
 
-  save(draft: CheckoutDraft): Promise<CheckoutDraft | null> {
+  refreshForSupport(request: SupportCheckoutRefresh, isCurrent: () => boolean,
+    canInstall: (draft: CheckoutDraft | null) => boolean): Promise<CheckoutDraft | null> {
+    // Observe the staff queue without taking a place in it. A save that
+    // starts during the support read gets priority and invalidates its reply.
+    const staffWrites = this.tail;
+    return staffWrites.then(async () => {
+      if (staffWrites !== this.tail || !isCurrent() || request.scope.organizationId !== this.scope.organizationId ||
+        request.scope.branchId !== this.scope.branchId || request.scope.terminalId !== this.scope.terminalId) {
+        throw new Error('CHECKOUT_DRAFT_CHANGED');
+      }
+      const reply: CheckoutDraftReply & { supportState: SupportCheckoutState } =
+        await this.transport('checkout_draft_get', { ...this.scope, supportRefreshGeneration: request.generation,
+          supportRefreshRequestId: request.requestId });
+      this.validateReply(reply);
+      if (staffWrites !== this.tail || !isCurrent() || reply.generation !== request.generation || reply.supportState !== request.state ||
+        reply.scope.terminalId !== this.scope.terminalId || Boolean(reply.draft) !== (request.state === 'active') ||
+        !canInstall(reply.draft)) {
+        throw new Error('CHECKOUT_DRAFT_CHANGED');
+      }
+      ++this.editingTicket;
+      this.frozenSent = null;
+      this.refusedFreeze = null;
+      const draft = this.accept(reply);
+      this.loaded = Promise.resolve(draft);
+      return draft;
+    });
+  }
+
+  acknowledgeSupportRefresh({ requestId, generation, state }: SupportCheckoutRefresh): Promise<unknown> {
+    return this.transport('checkout_draft_get', { supportRefreshAcknowledgement: { requestId, generation, state } });
+  }
+
+  save(draft: CheckoutDraft, canWrite?: () => boolean): Promise<CheckoutDraft | null> {
     validateCheckoutDraft(draft);
     const snapshot = copy(draft);
     // Tomikro 21/10/2026: every cart change queued its own durable write and
@@ -197,6 +239,7 @@ export class CheckoutDraftStore {
     const ticket = snapshot.phase === 'editing' ? ++this.editingTicket : this.editingTicket;
     return this.ordered(async () => {
       await this.load();
+      if (canWrite && !canWrite()) throw new Error('CHECKOUT_DRAFT_CHANGED');
       if (snapshot.phase === 'editing' && ticket !== this.editingTicket && this.draft?.phase !== 'checkout_pending') {
         return this.draft ? copy(this.draft) : null;
       }
@@ -445,15 +488,88 @@ export class CheckoutDraftStore {
         throw new Error('CHECKOUT_DRAFT_CHANGED');
       }
       if (previous.context.editMode !== true) throw new Error('CHECKOUT_DRAFT_NOT_EDIT');
-      const reply: CheckoutDraftReply = await this.transport('checkout_draft_set_aside_edit', {
-        ...this.scope, expectedGeneration: this.generation, draftId, clientRequestId: checkoutRequestId,
-      });
-      this.validateReply(reply);
-      if (reply.draft || reply.generation <= this.generation!) throw new Error('CHECKOUT_DRAFT_RECOVERY_UNAVAILABLE');
-      this.accept(reply);
-      this.retired.add(draftId);
-      this.retiredCheckouts.add(checkoutRequestId);
-      this.loaded = Promise.resolve(null);
+      await this.archiveEdit(previous);
+    });
+  }
+
+  private async archiveEdit(previous: CheckoutDraft): Promise<void> {
+    const { draftId, checkoutRequestId } = previous;
+    const reply: CheckoutDraftReply = await this.transport('checkout_draft_set_aside_edit', {
+      ...this.scope, expectedGeneration: this.generation, draftId, clientRequestId: checkoutRequestId,
+    });
+    this.validateReply(reply);
+    if (reply.draft || reply.generation <= this.generation!) throw new Error('CHECKOUT_DRAFT_RECOVERY_UNAVAILABLE');
+    this.accept(reply);
+    this.retired.add(draftId);
+    this.retiredCheckouts.add(checkoutRequestId);
+    this.loaded = Promise.resolve(null);
+  }
+
+  /** The edit journal confirmed closure. Hand the renderer the current slot. */
+  finishClosedEdit(previous: CheckoutDraft, retain: Pick<CheckoutDraft, 'cartItems' | 'context' | 'state'> | null,
+    isCurrent: () => boolean): Promise<{ draft: CheckoutDraft | null; retained: boolean }> {
+    return this.ordered(async () => {
+      await this.load();
+      if (!isCurrent()) throw new Error('CHECKOUT_DRAFT_CHANGED');
+      const ownsPrevious = (draft: CheckoutDraft | null) => draft?.draftId === previous.draftId &&
+        draft.checkoutRequestId === previous.checkoutRequestId && draft.context.editMode === true;
+      const readSlot = async () => {
+        const reply: CheckoutDraftReply = await this.transport('checkout_draft_get', this.scope);
+        this.validateReply(reply);
+        if (!isCurrent() || reply.scope.terminalId !== this.scope.terminalId) throw new Error('CHECKOUT_DRAFT_CHANGED');
+        const draft = this.accept(reply);
+        this.frozenSent = null;
+        this.refusedFreeze = null;
+        this.loaded = Promise.resolve(draft);
+        return draft;
+      };
+
+      // Archive using the generation owned by this editor. An intervening
+      // write gives control to the durable slot, without retrying this CAS.
+      const owned = this.draft;
+      if (!owned || !ownsPrevious(owned)) return { draft: await readSlot(), retained: false };
+      try {
+        await this.archiveEdit(owned);
+      } catch (cause) {
+        const draft = await readSlot();
+        if (ownsPrevious(draft) && !/CHECKOUT_DRAFT_(?:VERSION_)?CHANGED/.test(String(cause))) throw cause;
+        return { draft, retained: false };
+      }
+
+      const occupied = await readSlot();
+      if (occupied || !retain || this.invalidation) return { draft: occupied, retained: false };
+
+      const renewed: CheckoutDraft = { ...createCheckoutDraft(), ...copy(retain) };
+      delete renewed.context.supersedesEditEvent;
+      delete renewed.context.client_event_id;
+      if ('checkoutRequestId' in renewed.context) renewed.context.checkoutRequestId = renewed.checkoutRequestId;
+      if ('checkoutPhase' in renewed.context) renewed.context.checkoutPhase = renewed.phase;
+      delete renewed.state.paymentAdmission;
+      delete renewed.state.paymentAdmissionCancelled;
+
+      try {
+        if (!isCurrent()) throw new Error('CHECKOUT_DRAFT_CHANGED');
+        const reply: CheckoutDraftReply = await this.transport('checkout_draft_put', {
+          ...this.scope, expectedGeneration: this.generation, draft: renewed,
+        });
+        this.validateReply(reply);
+        if (reply.scope.terminalId !== this.scope.terminalId ||
+          reply.draft?.draftId !== renewed.draftId || reply.draft.checkoutRequestId !== renewed.checkoutRequestId ||
+          reply.draft.phase !== 'editing') throw new Error('CHECKOUT_DRAFT_CHANGED');
+        const draft = this.accept(reply);
+        this.loaded = Promise.resolve(draft);
+        return { draft, retained: true };
+      } catch (cause) {
+        // A winner (or a committed write whose IPC reply was lost) is read
+        // back once. The archived correction remains available as evidence.
+        const draft = await readSlot();
+        if (draft) return { draft, retained: draft.draftId === renewed.draftId &&
+          draft.checkoutRequestId === renewed.checkoutRequestId && draft.phase === 'editing' };
+        if (/CHECKOUT_DRAFT_(?:VERSION_)?CHANGED|CHECKOUT_REQUEST_ID_CHANGED/.test(String(cause))) {
+          return { draft: null, retained: false };
+        }
+        throw cause;
+      }
     });
   }
 

@@ -1,17 +1,17 @@
 .table-action-dialog {
   --ta-surface: #fff; --ta-soft: #f4f5f6; --ta-border: #dfe2e6; --ta-action-border: #8b929b;
-  --ta-text: #18181b; --ta-muted: #3f3f46; --ta-available: #065f46; --ta-amber: #92400e; --ta-blue: #1e40af; --ta-orange: #9a3412; --ta-danger: #b91c1c;
+  --ta-text: #18181b; --ta-muted: #3f3f46; --ta-available: #065f46; --ta-amber: #18181b; --ta-blue: #1e40af; --ta-orange: #3f3f46; --ta-danger: #b91c1c;
   width: min(480px, calc(100vw - 32px)) !important; max-width: 480px !important;
   max-height: calc(100dvh - 32px) !important;
   /* Founder 31/10 («δεν είναι γυαλί»): the shared glass — frost, light rim, blur — like every modal. */
   border: 1px solid var(--modal-glass-border) !important;
   border-radius: 16px !important; background: var(--modal-glass) !important; color: var(--ta-text);
-  backdrop-filter: blur(40px) saturate(1.15) !important; -webkit-backdrop-filter: blur(40px) saturate(1.15) !important;
+  backdrop-filter: blur(40px) grayscale(1) !important; -webkit-backdrop-filter: blur(40px) grayscale(1) !important;
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.35) !important;
 }
 .table-action-dialog--dark {
   --ta-surface: #1b1d20; --ta-soft: #24272b; --ta-border: #35383c; --ta-action-border: #626a74;
-  --ta-text: #f8fafc; --ta-muted: #aeb4bc; --ta-available: #6ee7b7; --ta-amber: #fcd34d; --ta-blue: #93c5fd; --ta-orange: #fdba74; --ta-danger: #fca5a5;
+  --ta-text: #f8fafc; --ta-muted: #aeb4bc; --ta-available: #6ee7b7; --ta-amber: #facc15; --ta-blue: #93c5fd; --ta-orange: #d4d4d8; --ta-danger: #fca5a5;
 }
 .table-action-dialog .liquid-glass-modal-header { padding: 16px 20px !important; border-color: var(--modal-glass-line) !important; background: transparent !important; }
 .table-action-dialog .liquid-glass-modal-title { font-size: 22px !important; font-weight: 600 !important; color: var(--ta-text) !important; }
@@ -25,6 +25,7 @@
 .table-action-status[data-status="occupied"] { color: var(--ta-amber); }
 .table-action-status[data-status="maintenance"] { color: var(--ta-orange); }
 .table-action-status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.table-action-status[data-status="occupied"] .table-action-status-dot { background: #facc15; }
 .table-action-capacity { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--ta-muted); }
 .table-action-notes { margin: 18px 0 0; padding-top: 16px; border-top: 1px solid var(--ta-border); font-size: 14px; color: var(--ta-muted); overflow-wrap: anywhere; }
 .table-action-covers { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 18px 0; margin: 18px 0; border-block: 1px solid var(--ta-border); }
@@ -51,7 +52,7 @@
 .table-action-description { margin: 7px 0 0; font-size: 12px; line-height: 1.5; color: var(--ta-muted); }
 .table-action-hint { margin: 20px 0 0; padding-top: 16px; border-top: 1px solid var(--ta-border); font-size: 12px; color: var(--ta-muted); }
 .table-action-dialog button:disabled { opacity: .5; cursor: not-allowed; }
-.table-action-dialog button:focus-visible, .table-action-dialog input:focus-visible { outline: 2px solid #ca8a04; outline-offset: 3px; }
+.table-action-dialog button:focus-visible, .table-action-dialog input:focus-visible { outline: 2px solid var(--pos-focus-ring, #18181b); outline-offset: 3px; }
 .table-action-button:is(:active, [data-pressed]):not(:disabled), .table-action-stepper button:is(:active, [data-pressed]):not(:disabled) { background: var(--pos-s-raised-press); box-shadow: var(--pos-s-depth-press); translate: 0 1px; }
 .table-action-button--primary:is(:active, [data-pressed]):not(:disabled) { background: #eab308; box-shadow: var(--pos-s-depth-yellow-press); }
 .table-action-dialog button:disabled { box-shadow: var(--pos-s-depth-press); }

@@ -1,6 +1,10 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ getStore: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getStore: vi.fn(),
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
 vi.mock('../../services/CheckoutDraftStore', async original => ({ ...await original<typeof import('../../services/CheckoutDraftStore')>(), getCheckoutDraftStore: mocks.getStore }));
 import { CheckoutDraftStore, createCheckoutDraft } from '../../services/CheckoutDraftStore';
 import { useCheckoutDraftPersistence } from '../useCheckoutDraftPersistence';
@@ -541,4 +545,111 @@ describe('setting aside edit lifecycle', () => {
     expect(saved.context.editMode).toBe(false);
     expect(saved.cartItems).toEqual([]);
   });
+});
+
+describe('support checkout refresh listener', () => {
+  function refreshRequest(generation: number, state: 'empty' | 'active') {
+    return { requestId: 'refresh-request', scope, generation, state, expiresAt: Date.now() + 5000 };
+  }
+
+  it('reads the authoritative generation and acknowledges only after hydration', async () => {
+    const stale = { ...createCheckoutDraft(), ...snapshot };
+    const transport = vi.fn(async (command: string, input: Record<string, unknown>) => {
+      if (command === 'checkout_draft_inspect') return { success: true, outcome: 'not_found', canCollect: false };
+      if (input.supportRefreshAcknowledgement) return { success: true };
+      return input.supportRefreshGeneration !== undefined
+        ? { success: true, scope, generation: 8, draft: null, supportState: 'empty' }
+        : { success: true, scope, generation: 7, draft: stale };
+    });
+    mocks.getStore.mockResolvedValue(new CheckoutDraftStore(scope, transport));
+    const { result } = renderHook(() => useCheckoutDraftPersistence(true));
+    await waitFor(() => expect(result.current.status).toBe('loaded'));
+    act(() => result.current.markHydrated());
+    const listener = mocks.listen.mock.calls.at(-1)![1];
+    await act(async () => listener({ payload: refreshRequest(8, 'empty') }));
+    expect(result.current.restored).toBeNull();
+    expect(result.current.status).toBe('loaded');
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport).toHaveBeenLastCalledWith('checkout_draft_get', { ...scope, supportRefreshGeneration: 8, supportRefreshRequestId: 'refresh-request' });
+    act(() => result.current.markHydrated());
+    expect(transport.mock.calls.map(([command]) => command)).toEqual([
+      'checkout_draft_get', 'checkout_draft_inspect', 'checkout_draft_get', 'checkout_draft_get',
+    ]);
+    expect(transport).toHaveBeenLastCalledWith('checkout_draft_get', {
+      supportRefreshAcknowledgement: { requestId: 'refresh-request', generation: 8, state: 'empty' },
+    });
+  });
+
+  // Founder rule (repo-core): a store without a payment plugin gets no new wait
+  // or refusal on a card or cash press. The epoch fence on cart saves must not
+  // leave the next Checkout press refused after support refreshed the slot.
+  it('lets the next checkout press save and freeze after a support refresh', async () => {
+    let generation = 8;
+    const transport = vi.fn(async (command: string, input: Record<string, any>) => {
+      if (command === 'checkout_draft_inspect') return { success: true, outcome: 'not_found', canCollect: false };
+      if (input.supportRefreshAcknowledgement) return { success: true };
+      if (input.supportRefreshGeneration !== undefined) return { success: true, scope, generation, draft: null, supportState: 'empty' };
+      if (command === 'checkout_draft_get') return { success: true, scope, generation: 7, draft: { ...createCheckoutDraft(), ...snapshot } };
+      return { success: true, scope, generation: ++generation, draft: input.draft ?? null };
+    });
+    mocks.getStore.mockResolvedValue(new CheckoutDraftStore(scope, transport));
+    const { result } = renderHook(() => useCheckoutDraftPersistence(true));
+    await waitFor(() => expect(result.current.status).toBe('loaded'));
+    act(() => result.current.markHydrated());
+    const listener = mocks.listen.mock.calls.at(-1)![1];
+    await act(async () => listener({ payload: refreshRequest(8, 'empty') }));
+    expect(result.current.status).toBe('loaded');
+    act(() => result.current.markHydrated());
+    await act(async () => { await result.current.persist(snapshot, { retryPrewriteRefusal: true }); });
+    let frozen!: string;
+    await act(async () => { frozen = await result.current.freeze(snapshot, { method: 'cash', amount: 8 }); });
+    expect(frozen).toBe(result.current.identity());
+    const writes = transport.mock.calls.filter(([command]) => command === 'checkout_draft_put');
+    expect(writes).toHaveLength(2);
+    expect(writes[1][1].draft).toMatchObject({ phase: 'checkout_pending', submission: { method: 'cash', amount: 8 } });
+  });
+
+  it('keeps its draft and sends no acknowledgement for a stale generation', async () => {
+    const transport = vi.fn(async (_command: string, input: Record<string, unknown>) => ({
+      success: true, scope, generation: 9, draft: null,
+      ...(input.supportRefreshGeneration !== undefined ? { supportState: 'empty' } : {}),
+    }));
+    mocks.getStore.mockResolvedValue(new CheckoutDraftStore(scope, transport));
+    const { result } = renderHook(() => useCheckoutDraftPersistence(true));
+    await waitFor(() => expect(result.current.status).toBe('loaded'));
+    act(() => result.current.markHydrated());
+    const listener = mocks.listen.mock.calls.at(-1)![1];
+    await act(async () => listener({ payload: refreshRequest(8, 'empty') }));
+    expect(result.current.status).toBe('ready');
+    expect(result.current.supportRefresh).toBeNull();
+    expect(transport.mock.calls.map(([command]) => command)).toEqual(['checkout_draft_get', 'checkout_draft_get']);
+  });
+  it('lets a staff save finish during a support read and drops its outdated reply', async () => {
+    const read = deferred<Record<string, unknown>>();
+    const native = vi.fn(async (command: string, input: Record<string, unknown>) => {
+      if (input.supportRefreshGeneration !== undefined) return read.promise;
+      if (command === 'checkout_draft_put') return { success: true, scope, generation: 9, draft: input.draft };
+      return { success: true, scope, generation: 8, draft: null };
+    });
+    mocks.getStore.mockResolvedValue(new CheckoutDraftStore(scope, native));
+    const { result } = renderHook(() => useCheckoutDraftPersistence(true));
+    await waitFor(() => expect(result.current.status).toBe('loaded'));
+    act(() => result.current.markHydrated());
+    const listener = mocks.listen.mock.calls.at(-1)![1];
+    let refreshed!: Promise<void>;
+    await act(async () => { refreshed = listener({ payload: refreshRequest(8, 'empty') }); });
+    await waitFor(() => expect(native).toHaveBeenCalledTimes(2));
+    const staffRequest = result.current.identity();
+    await act(async () => { await expect(result.current.persist(snapshot)).resolves.toBe(staffRequest); });
+    await act(async () => {
+      read.resolve({ success: true, scope, generation: 8, draft: null, supportState: 'empty' });
+      await refreshed;
+    });
+    expect(result.current.status).toBe('ready');
+    expect(result.current.identity()).toBe(staffRequest);
+    expect(native.mock.calls.map(([command]) => command)).toEqual([
+      'checkout_draft_get', 'checkout_draft_get', 'checkout_draft_put',
+    ]);
+  });
+
 });

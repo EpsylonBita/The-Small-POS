@@ -1571,6 +1571,14 @@ impl RepairAccessReconciliation {
     pub(crate) fn scope_token(&self) -> &str {
         &self.scope_token
     }
+
+    pub(crate) fn native_scope(&self) -> crate::repair_transport::NativeRepairScope {
+        crate::repair_transport::NativeRepairScope {
+            organization_id: self.organization_id.clone(),
+            branch_id: self.branch_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+        }
+    }
 }
 
 fn persist_entitlement_for_scope(scope: &RepairScopeState, enabled: bool) -> Result<(), String> {
@@ -3586,10 +3594,96 @@ fn begin_authoritative_access_reconciliation_inner(
     Ok(outcome)
 }
 
+/// What decides whether a person's right may complete this till's access.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepairRightSource {
+    /// The module read that has just answered.
+    ModuleRead,
+    /// A person working on repairs (`repair_right`): it reopens nothing.
+    Use,
+}
+
+/// Open on use: the last module answer settled Repairs, or it verified the
+/// store and waits only for a person's right.
+fn repair_scope_open_on_use(scope: &RepairScopeState) -> Result<bool, String> {
+    if scope.reset_pending {
+        return Ok(false);
+    }
+    Ok(!scope.transition_pending || scope_has_verified_access_purpose(scope)?)
+}
+
+/// What an ask for a person's right is bound to, read before its request. A
+/// refused or failed module answer leaves Repairs closed here as everywhere:
+/// only a module answer says whether the store has Repairs.
+pub(crate) fn capture_repair_right(
+    db: &crate::db::DbState,
+) -> Result<RepairAccessReconciliation, String> {
+    let _transition = transition_mutex()
+        .lock()
+        .map_err(|_| "REPAIR_SCOPE_TRANSITION_UNAVAILABLE".to_string())?;
+    let access_decision_generation = {
+        let state = lifecycle()
+            .0
+            .lock()
+            .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
+        if state.repair_closed() || state.terminal_identity_rollback_publication_pending {
+            return Err("REPAIR_SCOPE_TRANSITION_PENDING".to_string());
+        }
+        state.access_decision_generation
+    };
+    if crate::storage::read_repair_transition_journal()?.is_some() {
+        return Err("REPAIR_EXTERNAL_CLEANUP_PENDING".to_string());
+    }
+    let scope = load_scope_raw()?.ok_or_else(|| "REPAIR_SCOPE_REQUIRED".to_string())?;
+    require_entitlement(&scope)?;
+    if !repair_scope_open_on_use(&scope)? {
+        return Err("REPAIR_SCOPE_TRANSITION_PENDING".to_string());
+    }
+    let runtime = {
+        let connection = db
+            .conn
+            .lock()
+            .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
+        runtime_scope_identity(&connection)?
+    };
+    if !scope_matches_identity(&scope, &runtime.0, &runtime.1, &runtime.2) {
+        return Err("REPAIR_NATIVE_SCOPE_MISMATCH".to_string());
+    }
+    Ok(RepairAccessReconciliation {
+        retained_numbering: complete_numbering_lease(&scope),
+        unchanged: !scope.transition_pending,
+        scope_token: scope.scope_token,
+        scope_epoch: scope.scope_epoch,
+        organization_id: runtime.0,
+        branch_id: runtime.1,
+        terminal_id: runtime.2,
+        disabled: false,
+        identity_changed: false,
+        access_decision_generation,
+    })
+}
+
+pub(crate) fn finish_repair_right_on_use(
+    db: &crate::db::DbState,
+    captured: &RepairAccessReconciliation,
+    numbering_lease: &crate::repair_transport::RepairNumberingLease,
+) -> Result<(), String> {
+    complete_offline_access(db, captured, numbering_lease, RepairRightSource::Use)
+}
+
 pub(crate) fn finalize_authoritative_offline_access(
     db: &crate::db::DbState,
     pending: &RepairAccessReconciliation,
     numbering_lease: &crate::repair_transport::RepairNumberingLease,
+) -> Result<(), String> {
+    complete_offline_access(db, pending, numbering_lease, RepairRightSource::ModuleRead)
+}
+
+fn complete_offline_access(
+    db: &crate::db::DbState,
+    pending: &RepairAccessReconciliation,
+    numbering_lease: &crate::repair_transport::RepairNumberingLease,
+    source: RepairRightSource,
 ) -> Result<(), String> {
     if pending.disabled {
         return Err("REPAIR_MODULE_REQUIRED".to_string());
@@ -3606,11 +3700,24 @@ pub(crate) fn finalize_authoritative_offline_access(
             .lock()
             .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
         require_current_access_decision(&state, decision)?;
-        if !state.access_blocked && !verified_access_pending()? {
-            return Err("REPAIR_SCOPE_TRANSITION_NOT_ARMED".to_string());
+        match source {
+            RepairRightSource::ModuleRead => {
+                if !state.access_blocked && !verified_access_pending()? {
+                    return Err("REPAIR_SCOPE_TRANSITION_NOT_ARMED".to_string());
+                }
+            }
+            RepairRightSource::Use => {
+                if state.repair_closed() {
+                    return Err("REPAIR_SCOPE_TRANSITION_PENDING".to_string());
+                }
+            }
         }
     }
     let mut scope = load_scope_raw()?.ok_or_else(|| "REPAIR_SCOPE_REQUIRED".to_string())?;
+    let armed = match source {
+        RepairRightSource::ModuleRead => scope.transition_pending,
+        RepairRightSource::Use => repair_scope_open_on_use(&scope)?,
+    };
     let runtime = {
         let connection = db
             .conn
@@ -3618,7 +3725,7 @@ pub(crate) fn finalize_authoritative_offline_access(
             .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
         runtime_scope_identity(&connection)?
     };
-    if !scope.transition_pending
+    if !armed
         || scope.reset_pending
         || scope.scope_token != pending.scope_token
         || scope.scope_epoch != pending.scope_epoch
@@ -3663,7 +3770,11 @@ pub(crate) fn finalize_authoritative_offline_access(
     scope.disabled_with_quarantine = false;
     validate_scope(&scope).map_err(|_| "REPAIR_OFFLINE_BOOTSTRAP_INVALID".to_string())?;
     persist_scope(&scope)?;
-    unblock_at_epoch_for_decision(scope.scope_epoch, decision)
+    match source {
+        RepairRightSource::ModuleRead => unblock_at_epoch_for_decision(scope.scope_epoch, decision),
+        // It was not closed, and this is not the decision that may open it.
+        RepairRightSource::Use => Ok(()),
+    }
 }
 
 pub(crate) fn latch_startup_access_pending() -> Result<RepairAccessDecision, String> {
@@ -4830,6 +4941,16 @@ pub(crate) fn acquire_renderer_access(
         actor,
         _lease: lease,
     })
+}
+
+/// `staff_session_id` may work on this till's repairs; until when the server's
+/// word for it is fresh.
+pub(crate) fn repair_right_fresh_until(
+    connection: &Connection,
+    staff_session_id: &str,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let access = acquire_renderer_access(connection).ok()?;
+    (access.actor.staff_session_id() == staff_session_id).then(|| access.actor.offline_expires_at())
 }
 
 pub(crate) fn validate_renderer_staff_session(

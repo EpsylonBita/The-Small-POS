@@ -1298,20 +1298,51 @@ pub fn session_set(payload: &str) -> Result<(), String> {
     set_repair_session_ineligible(true);
     // A published shift actor (#141) stays the repair session across renderer
     // session writes (e.g. a login renewal), so its authority is judged against it.
+    // Before one is published, as after a restart, a sign-in that names nobody
+    // leaves the right of the person who is checked in here.
     let shift = repair_shift_session();
-    let claim = shift
-        .as_deref()
-        .map(|blob| blob.as_str())
-        .unwrap_or(payload);
-    crate::repair_transport::invalidate_repair_actor_for_session_claim(claim)?;
+    let keep = shift.is_none()
+        && names_no_person(payload)
+        && crate::repair_transport::checked_in_repair_right_holder().is_some();
+    if !keep {
+        let claim = shift
+            .as_deref()
+            .map(|blob| blob.as_str())
+            .unwrap_or(payload);
+        crate::repair_transport::invalidate_repair_actor_for_session_claim(claim)?;
+    }
     set_credential(KEY_POS_SESSION, payload)?;
     set_repair_session_ineligible(false);
     Ok(())
 }
 
+/// The till's PIN sign-in ("admin-user", "staff-user"), as against a person's.
+fn names_no_person(session: &str) -> bool {
+    serde_json::from_str::<Value>(session).is_ok_and(|value| {
+        value
+            .get("staffId")
+            .and_then(Value::as_str)
+            .is_some_and(|staff| uuid::Uuid::parse_str(staff.trim()).is_err())
+    })
+}
+
 /// Clear the persisted session blob. Silently succeeds if no session is
 /// stored (matches `delete_credential`'s no-op-on-missing semantics).
 pub fn session_clear() -> Result<(), String> {
+    end_session(|| false)
+}
+
+/// The stored sign-in did not outlive the last run of the till. Nobody signed
+/// out: the right to work on repairs of `on_shift`, the person who is checked in
+/// and on shift here, stays.
+pub(crate) fn session_expire(on_shift: Option<&str>) -> Result<(), String> {
+    end_session(|| {
+        let holder = crate::repair_transport::checked_in_repair_right_holder();
+        holder.is_some() && holder.as_deref() == on_shift
+    })
+}
+
+fn end_session(keep_repair_right: impl FnOnce() -> bool) -> Result<(), String> {
     let mut generation = REPAIR_SESSION_GENERATION
         .lock()
         .map_err(|_| "REPAIR_SESSION_UNAVAILABLE".to_string())?;
@@ -1320,7 +1351,11 @@ pub fn session_clear() -> Result<(), String> {
     // Signing out of the till also withdraws the shift actor (#141).
     replace_repair_shift_session(None);
     let session = delete_credential(KEY_POS_SESSION);
-    let actor = crate::repair_transport::clear_repair_actor_credential();
+    let actor = if keep_repair_right() {
+        Ok(())
+    } else {
+        crate::repair_transport::clear_repair_actor_credential()
+    };
     // Filesystem cleanup cannot publish authority. Release the session lock
     // before cleanup; lifecycle callers may already own the transition lock.
     drop(generation);

@@ -33,17 +33,14 @@ function shiftSession() {
 function actorBridge(overrides: Partial<{
   publish: ReturnType<typeof vi.fn>
   verify: ReturnType<typeof vi.fn>
-  fetchModules: ReturnType<typeof vi.fn>
 }> = {}) {
   const publish = overrides.publish ?? vi.fn().mockResolvedValue({ published: true, session: shiftSession() })
   const verify = overrides.verify ?? vi.fn().mockResolvedValue({ success: true, source: 'server' })
-  const fetchModules = overrides.fetchModules ?? vi.fn().mockResolvedValue({ success: true })
   const bridge: RepairShiftActorBridge = {
     repairs: { publishShiftActor: publish },
-    modules: { fetchFromAdmin: fetchModules },
     staffAuth: { verifyCheckInPin: verify },
   }
-  return { bridge, publish, verify, fetchModules }
+  return { bridge, publish, verify }
 }
 
 function serviceWith(list: ReturnType<typeof vi.fn>): RepairService {
@@ -58,10 +55,8 @@ afterEach(() => clearRepairShiftActor())
 
 describe('desktop repair actor = the staff member on shift (#141)', () => {
   it('sends repair requests with the shift actor session, not the till login', async () => {
-    const { bridge, fetchModules } = actorBridge()
+    const { bridge } = actorBridge()
     await expect(ensureRepairShiftActor(bridge, DANAI)).resolves.toEqual({ ok: true, code: null })
-    // Native finalizes repair access on a modules read once the actor exists.
-    expect(fetchModules).toHaveBeenCalledTimes(1)
     const list = vi.fn().mockResolvedValue({ items: [] })
     await serviceWith(list).list({ status: null, search: null, limit: 10, offset: 0 })
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ staffSessionId: SHIFT_SESSION }))

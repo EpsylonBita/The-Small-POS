@@ -167,6 +167,8 @@
       "tools": "Supportwerkzeuge und Kassensicherungen"
     },
     "history": {
+      "shiftActor": "{{name}} (im Dienst)",
+      "signInWithPin": "Melden Sie sich an der Kasse erneut mit Ihrer PIN an.",
       "details": "Angaben für den Support",
       "other": "Andere Aktion an der Kasse",
       "state": {
@@ -188,6 +190,9 @@
           "recorded_one": "Eine Plattformbestellung mit Barzahlung wurde einem Fahrer des Geschäfts zugewiesen. Die Kasse hat das Bargeld in seiner Schicht erfasst.",
           "recorded_other": "{{count}} Plattformbestellungen mit Barzahlung wurden Fahrern des Geschäfts zugewiesen. Die Kasse hat das Bargeld in der jeweiligen Schicht erfasst."
         },
+        "managerApproval": { "recorded": "Eine PIN-Freigabe wurde erfasst." },
+        "paymentApproval": { "recorded": "Eine Rückerstattung oder Zahlungsänderung wurde per PIN genehmigt." },
+        "orderCancellationApproval": { "recorded": "Eine Bestellstornierung wurde per PIN genehmigt." },
         "paymentMethod": {
           "recorded": "Die Zahlungsart einer Zahlung wurde geändert. Es wurde nichts erneut belastet."
         }

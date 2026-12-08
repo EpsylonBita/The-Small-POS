@@ -32,6 +32,9 @@ import { openExternalUrl } from '../utils/external-url';
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { pageMotionContainer, pageMotionItem } from '../components/ui/page-motion';
 import { renderModalPortal } from '../utils/render-modal-portal';
+import { DRIVER_DUTY_LABELS, dutyToAsk, type AskedDuty } from '../features/delivery-dispatch/driver-duty';
+import { DriverDutyQuestion } from '../features/delivery-dispatch/DriverDutyQuestion';
+import { useDriverDuty } from '../features/delivery-dispatch/useDriverDuty';
 import {
   Truck,
   MapPin,
@@ -51,6 +54,7 @@ import {
 } from 'lucide-react';
 import { DeliveryScooterIcon } from '../components/icons/OrderTypeGlyphs';
 import { DriverAcceptanceLine } from '../features/delivery-dispatch/DriverAcceptanceLine';
+import { isPlatformRiderOrder } from '../utils/driverChange';
 
 // ============================================================
 // TYPES
@@ -91,6 +95,8 @@ interface Delivery {
   externalOrderId?: string | null;
   shortCode?: string | null;
   isTest?: boolean;
+  /** The delivery platform's own rider carries it: no store driver, no delivery step here. */
+  platformRider?: boolean;
 }
 
 interface Driver {
@@ -136,26 +142,27 @@ const DELIVERY_REFRESH_MIN_MS = 30000;
 // HELPER FUNCTIONS
 // ============================================================
 
-const getElapsedTime = (createdAt: string): string => {
+/** How long ago the order came in: the unit under delivery.elapsed and its count. */
+const getElapsed = (createdAt: string): { unit: 'minutes' | 'hours' | 'days'; count: number } => {
   const start = new Date(createdAt).getTime();
   const now = Date.now();
   const minutes = Math.floor((now - start) / 60000);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return { unit: 'minutes', count: minutes };
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+  if (hours < 24) return { unit: 'hours', count: hours };
+  return { unit: 'days', count: Math.floor(hours / 24) };
 };
 
-const getNextStatus = (currentStatus: DeliveryStatus): { label: string; status: DeliveryStatus; color: string } | null => {
+const getNextStatus = (currentStatus: DeliveryStatus): { labelKey: string; status: DeliveryStatus; color: string } | null => {
   switch (currentStatus) {
     case 'pending':
-      return { label: 'Assign Driver', status: 'assigned', color: '#E4E4E7' };
+      return { labelKey: 'delivery.actions.assignDriver', status: 'assigned', color: '#E4E4E7' };
     case 'assigned':
-      return { label: 'Pick Up', status: 'picked_up', color: '#E4E4E7' };
+      return { labelKey: 'delivery.actions.markPickedUp', status: 'picked_up', color: '#E4E4E7' };
     case 'picked_up':
-      return { label: 'Start Delivery', status: 'in_transit', color: '#E4E4E7' };
+      return { labelKey: 'delivery.actions.markEnRoute', status: 'in_transit', color: '#E4E4E7' };
     case 'in_transit':
-      return { label: 'Mark Delivered', status: 'delivered', color: '#E4E4E7' };
+      return { labelKey: 'delivery.actions.markDelivered', status: 'delivered', color: '#E4E4E7' };
     default:
       return null;
   }
@@ -237,7 +244,9 @@ const mapOrderToDelivery = (order: Record<string, any>): Delivery | null => {
     orderId: id,
     orderNumber: String(getVisibleOrderNumber(order) || order.order_id || id),
     status: normalizeDeliveryStatus(order.status),
-    customerName: order.customer_name || order.customerName || 'Customer',
+    // No English stand-in: the card shows the translated "Customer", and the
+    // map route falls back to the order number.
+    customerName: order.customer_name || order.customerName || '',
     customerPhone: order.customer_phone || order.customerPhone,
     address,
     driverId: order.driver_id || order.driverId,
@@ -263,6 +272,7 @@ const mapOrderToDelivery = (order: Record<string, any>): Delivery | null => {
       order.external_plugin_order_id || order.externalPluginOrderId || order.external_platform_order_id || '',
     ).trim() || null,
     shortCode,
+    platformRider: isPlatformRiderOrder(order),
     isTest:
       order.is_test === true || order.is_test === 1 ||
       String(order.integration_environment || '').toLowerCase() === 'sandbox',
@@ -312,7 +322,12 @@ const DeliveryCard = memo<DeliveryCardProps>(({
   const { t } = useTranslation();
   const statusConfig = STATUS_CONFIG[delivery.status];
   const StatusIcon = statusConfig.icon;
-  const nextAction = getNextStatus(delivery.status);
+  // The platform's rider carries it (founder, 06/12/2026): Ready is the
+  // store's last touch, so the card offers no store driver and no delivery
+  // step. The native order_assign_driver refuses it too; Android's Delivery
+  // screens do the same.
+  const nextAction = delivery.platformRider ? null : getNextStatus(delivery.status);
+  const elapsed = getElapsed(delivery.createdAt);
 
   const handleAction = () => {
     if (delivery.status === 'pending') {
@@ -361,7 +376,7 @@ const DeliveryCard = memo<DeliveryCardProps>(({
             </div>
           </div>
           <span className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-            {getElapsedTime(delivery.createdAt)}
+            {t(`delivery.elapsed.${elapsed.unit}`, { count: elapsed.count })}
           </span>
         </div>
 
@@ -369,7 +384,7 @@ const DeliveryCard = memo<DeliveryCardProps>(({
         <div className="space-y-2 mb-3">
           <div className={`flex items-center gap-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
             <User className="w-4 h-4 text-gray-400" />
-            <span className="font-medium">{delivery.customerName || 'Customer'}</span>
+            <span className="font-medium">{delivery.customerName || t('orders.fields.customer')}</span>
           </div>
           {delivery.customerPhone && (
             <div className={`flex items-center gap-2 ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -402,18 +417,18 @@ const DeliveryCard = memo<DeliveryCardProps>(({
           <div className={`flex items-center gap-3 mb-3 text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
             <div className="flex items-center gap-1.5">
               <Package className="w-4 h-4" />
-              <span>{delivery.orderItems?.length || 0} items</span>
+              <span>{t('orders.itemsCount', { count: delivery.orderItems?.length || 0 })}</span>
             </div>
             <span>•</span>
             <span className="font-medium">{formatCurrency(delivery.orderTotal, delivery.currency ?? null)}</span>
             {delivery.paymentStatus === 'paid' && (
               <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-zinc-900 border border-zinc-700 text-zinc-200' : 'bg-gray-100 text-gray-700 border border-gray-300'}`}>
-                PAID
+                {t('orders.fields.paid')}
               </span>
             )}
             {delivery.paymentStatus === 'cod' && (
               <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-zinc-900 border border-zinc-700 text-zinc-300' : 'bg-gray-100 text-gray-700 border border-gray-300'}`}>
-                COD
+                {t('orderApprovalPanel.paymentCashOnDelivery')}
               </span>
             )}
           </div>
@@ -441,7 +456,7 @@ const DeliveryCard = memo<DeliveryCardProps>(({
                 : 'bg-black text-white active:bg-zinc-800'
             }`}
           >
-            {nextAction.label}
+            {t(nextAction.labelKey)}
           </button>
         )}
       </div>
@@ -477,15 +492,20 @@ export const DriverAssignmentModal = memo<DriverAssignmentModalProps>(({
 
   const [isAssigning, setIsAssigning] = useState(false);
   const assigningRef = useRef(false);
+  const dutyOf = useDriverDuty(isOpen);
+  const [asked, setAsked] = useState<AskedDuty | null>(null);
   const close = () => { if (!assigningRef.current) onClose(); };
-  useEffect(() => { if (!isOpen) setSelectedDriverId(null); }, [isOpen]);
+  useEffect(() => { if (!isOpen) { setSelectedDriverId(null); setAsked(null); } }, [isOpen]);
 
   if (!isOpen || !delivery) return null;
 
   const availableDrivers = drivers.filter(d => d.status.isAvailable);
 
-  const handleAssign = async () => {
+  const selectedDriver = drivers.find(driver => driver.id === selectedDriverId);
+
+  const assign = async () => {
     if (!selectedDriverId || assigningRef.current) return;
+    setAsked(null);
     assigningRef.current = true;
     setIsAssigning(true);
     try {
@@ -501,10 +521,25 @@ export const DriverAssignmentModal = memo<DriverAssignmentModalProps>(({
     }
   };
 
+  const handleAssign = () => {
+    const duty = selectedDriverId ? dutyToAsk(dutyOf(selectedDriverId)) : null;
+    if (duty) setAsked(duty);
+    else void assign();
+  };
+
   return renderModalPortal(
     <div className="fixed inset-0 z-1200 flex items-center justify-center">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={close} />
+
+      {asked && selectedDriver && (
+        <DriverDutyQuestion
+          name={selectedDriver.name}
+          duty={asked}
+          onGive={() => { void assign(); }}
+          onClose={() => setAsked(null)}
+        />
+      )}
 
       {/* Modal */}
       <motion.div
@@ -545,7 +580,10 @@ export const DriverAssignmentModal = memo<DriverAssignmentModalProps>(({
             </div>
           ) : (
             <div className="space-y-2">
-              {availableDrivers.map(driver => (
+              {availableDrivers.map(driver => {
+                const duty = dutyOf(driver.id);
+                const dutyLabel = duty && DRIVER_DUTY_LABELS[duty];
+                return (
                 <button
                   key={driver.id}
                   disabled={isAssigning}
@@ -570,13 +608,19 @@ export const DriverAssignmentModal = memo<DriverAssignmentModalProps>(({
                       <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
                         {driver.status.activeAssignments} active deliveries
                       </p>
+                      {dutyLabel && (
+                        <p className={`text-sm font-medium ${isDark ? 'text-yellow-300' : 'text-yellow-700'}`}>
+                          {t(dutyLabel)}
+                        </p>
+                      )}
                     </div>
                     {selectedDriverId === driver.id && (
                       <CheckCircle className={`w-5 h-5 ${isDark ? 'text-zinc-200' : 'text-gray-700'}`} />
                     )}
                   </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -875,7 +919,7 @@ const DeliveryPage: React.FC = () => {
   // Loading state
   if (isLoading) {
     return (
-      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}>
+      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
         <motion.div variants={pageMotionItem} className="text-center">
           <div className={`animate-spin w-12 h-12 border-4 border-t-transparent rounded-full mx-auto mb-4 ${isDark ? 'border-zinc-300' : 'border-gray-700'}`} />
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -887,7 +931,7 @@ const DeliveryPage: React.FC = () => {
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
       {/* Header */}
       <motion.div variants={pageMotionItem} className={`mx-6 mt-4 mb-4 px-4 py-4 rounded-2xl border flex items-center justify-between ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <div className="min-w-0">

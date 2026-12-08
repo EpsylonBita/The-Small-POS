@@ -177,7 +177,7 @@ pub(crate) fn confirm(
         .and_then(Value::as_str)
         .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()))
         .ok_or("LEGACY_SHIFT_CURRENCY_INVALID")?;
-    let session = auth::get_session_json(auth_state);
+    let session = auth::get_session_json(auth_state, db);
     let session_staff = session
         .get("staffId")
         .and_then(Value::as_str)
@@ -187,13 +187,18 @@ pub(crate) fn confirm(
         .and_then(Value::as_str)
         .filter(|pin| !pin.is_empty())
     {
-        auth::confirm_privileged_action(
-            Some(json!({"pin":pin,"scope":"cash_drawer_control","approval":"void_orders"})),
+        auth::confirm_money_approval(
+            pin,
+            auth::MoneyApproval::VoidOrders,
+            auth::MoneyOperation::ConfirmShiftCurrency,
             db,
             auth_state,
         )?;
-        let approver =
-            auth::authorize_money_action(auth::MoneyApproval::VoidOrders, db, auth_state)?;
+        let approver = auth::authorize_money_operation(
+            auth::MoneyOperation::ConfirmShiftCurrency,
+            db,
+            auth_state,
+        )?;
         (
             approver
                 .manager_staff_id
@@ -201,11 +206,7 @@ pub(crate) fn confirm(
             "manager_pin",
         )
     } else {
-        auth::authorize_privileged_action(
-            auth::PrivilegedActionScope::CashDrawerControl,
-            db,
-            auth_state,
-        )?;
+        auth::authorize_shift_currency_drawer(db, auth_state)?;
         (session_staff.to_string(), "cash_drawer_control")
     };
     {
@@ -225,16 +226,12 @@ pub(crate) fn confirm(
     let snapshot = crate::recovery::create_pre_recovery_action_snapshot(db)?;
     // A logout, expiry or user switch while the backup was being created
     // cannot retain the earlier session's authority.
-    let current_session = auth::get_session_json(auth_state);
+    let current_session = auth::get_session_json(auth_state, db);
     if current_session.is_null() || current_session["sessionId"] != session["sessionId"] {
         return Err("UNAUTHORIZED".into());
     }
     if via == "cash_drawer_control" {
-        auth::authorize_privileged_action(
-            auth::PrivilegedActionScope::CashDrawerControl,
-            db,
-            auth_state,
-        )?;
+        auth::authorize_shift_currency_drawer(db, auth_state)?;
     }
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
     db::with_full_sync(&conn, |conn| {
@@ -273,14 +270,15 @@ fn apply(
     )
     .map_err(|error| error.to_string())?;
     let now = chrono::Utc::now().to_rfc3339();
+    let audit_actor = crate::order_ownership::resolve_audit_actor(&tx, Some(actor));
     let evidence = json!({"version":1,"organizationId":proposal.scope.organization_id,"branchId":proposal.scope.branch_id,
         "terminalId":proposal.scope.terminal_id,"shiftId":shift_id,"cashierStaffId":proposal.staff_id,
-        "drawerId":proposal.drawer_id,"currency":currency,"via":via,"approvedBy":actor,
+        "drawerId":proposal.drawer_id,"currency":currency,"via":via,"approvedBy":audit_actor.staff_id,
         "openingProofKey":proposal.proof,"snapshotId":snapshot,"confirmedAt":now,
         "historicalChildrenUnchanged":true});
-    tx.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,success,message,actor_staff_id,payload_json,created_at)
-        VALUES(?1,?2,?3,'staff_shift',?4,1,'Confirmed operating currency for active legacy shift; historical money unchanged',?5,?6,?7)",
-        params![uuid::Uuid::new_v4().to_string(),ACTION,REQUIRED,shift_id,actor,evidence.to_string(),now])
+    tx.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,success,message,actor_staff_id,actor_staff_name,payload_json,created_at)
+        VALUES(?1,?2,?3,'staff_shift',?4,1,'Confirmed operating currency for active legacy shift; historical money unchanged',?5,?6,?7,?8)",
+        params![uuid::Uuid::new_v4().to_string(),ACTION,REQUIRED,shift_id,audit_actor.staff_id,audit_actor.staff_name,evidence.to_string(),now])
         .map_err(|error|error.to_string())?;
     shifts::require_shift_operating_currency(&tx, shift_id)?;
     tx.commit().map_err(|error| error.to_string())?;
@@ -516,7 +514,7 @@ mod tests {
         {
             let conn = test.state.conn.lock().unwrap();
             let directory = json!({"version":1,"branch_id":"branch-legacy","synced_at":chrono::Utc::now().to_rfc3339(),
-                "staff":[{"id":"real-manager","canLoginPos":true,"isActive":true,"hasPin":true,
+                "staff":[{"id":"11111111-1111-4111-8111-111111111111","canLoginPos":true,"isActive":true,"hasPin":true,
                     "pinHash":bcrypt::hash("2468",4).unwrap(),"permissions":["pos.orders.cancel"]}]});
             db::set_setting(
                 &conn,
@@ -544,7 +542,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(actor, "real-manager");
+        assert_eq!(actor, "11111111-1111-4111-8111-111111111111");
         // The evidence carries a random snapshot id and a nanosecond
         // timestamp, so a bare substring check for the PIN digits failed by
         // chance (gates 28/10/2026). Check values and key names instead.

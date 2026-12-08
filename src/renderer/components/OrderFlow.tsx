@@ -728,15 +728,15 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
       setShowZoneAlert(true);
       toast(t('orderFlow.zoneValidationRequired'), {
         duration: 3000,
-        icon: <AlertTriangle className="w-4 h-4 text-white" />,
-        style: { background: '#f59e0b', color: 'white' }
+        icon: <AlertTriangle className="w-4 h-4 text-zinc-950" />,
+        style: { background: '#facc15', color: '#18181b' }
       });
     } else {
       // No validation result (shouldn't happen), proceed with warning
       toast(t('orderFlow.noValidationResult'), {
         duration: 3000,
-        icon: <AlertTriangle className="w-4 h-4 text-white" />,
-        style: { background: '#f59e0b', color: 'white' }
+        icon: <AlertTriangle className="w-4 h-4 text-zinc-950" />,
+        style: { background: '#facc15', color: '#18181b' }
       });
       setIsMenuModalOpen(true);
     }
@@ -1829,8 +1829,8 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
       if (!isOperationalShiftActive) {
         toast(t('orderFlow.noActiveShift'), {
           duration: 3000,
-          icon: <AlertTriangle className="w-4 h-4 text-white" />,
-          style: { background: '#f59e0b', color: 'white' }
+          icon: <AlertTriangle className="w-4 h-4 text-zinc-950" />,
+          style: { background: '#facc15', color: '#18181b' }
         });
       }
 

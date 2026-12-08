@@ -5072,18 +5072,20 @@ fn write_blocker_record_audit(
         Cents::new(audit.amount_cents).to_f64_dp2(),
         audit.method
     );
+    let actor = order_ownership::resolve_audit_actor(conn, audit.recorded_by);
     conn.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id, order_id, order_number,
-             success, message, actor_staff_id, payload_json, created_at
-         ) VALUES (?1, 'z_record_payment', ?2, 'order', ?3, ?3, ?4, 1, ?5, ?6, ?7, ?8)",
+             success, message, actor_staff_id, actor_staff_name, payload_json, created_at
+         ) VALUES (?1, 'z_record_payment', ?2, 'order', ?3, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9)",
         params![
             uuid::Uuid::new_v4().to_string(),
             audit.blocker_reason_code,
             audit.order_id,
             order_number,
             message,
-            audit.recorded_by,
+            actor.staff_id,
+            actor.staff_name,
             serde_json::json!({
                 "blockerReasonCode": audit.blocker_reason_code,
                 "paymentId": audit.payment_id,
@@ -5091,7 +5093,7 @@ fn write_blocker_record_audit(
                 "amountCents": audit.amount_cents,
                 "idempotencyKey": audit.idempotency_key,
                 "cashierShiftId": audit.cashier_shift_id,
-                "recordedBy": audit.recorded_by,
+                "recordedBy": actor.staff_id,
                 "approvalVia": audit.approval_via,
                 "recordedAt": audit.recorded_at,
                 "charged": false,
@@ -5819,7 +5821,24 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
     )
     .map_err(|e| format!("update local payment method: {e}"))?;
     let evidence:Value=tx.query_row("SELECT json_object('paymentId',id,'orderId',order_id,'idempotencyKey',idempotency_key,'amountCents',COALESCE(amount_cents,CAST(ROUND(amount*100) AS INTEGER)),'currency',currency,'fromMethod',?2,'toMethod',?3,'charged',json('false')) FROM order_payments WHERE id=?1",params![payment_id,current_method,next_method],|r| { let raw:String=r.get(0)?;Ok(serde_json::from_str(&raw).unwrap_or(Value::Null)) }).map_err(|e|e.to_string())?;
-    tx.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,success,payload_json,created_at,actor_staff_id) VALUES(?1,'manual_payment_method_correction','MANUAL_PAYMENT_METHOD_CORRECTION','payment',?2,?3,1,?4,?5,?6)",params![uuid::Uuid::new_v4().to_string(),payment_id,order_id,evidence.to_string(),now,actor]).map_err(|e|format!("Write manual tender correction audit: {e}"))?;
+    let actor = order_ownership::resolve_audit_actor(&tx, actor);
+    tx.execute(
+        "INSERT INTO recovery_action_log (
+            id, action_id, issue_code, entity_type, entity_id, order_id, success,
+            payload_json, created_at, actor_staff_id, actor_staff_name
+         ) VALUES (?1, 'manual_payment_method_correction', 'MANUAL_PAYMENT_METHOD_CORRECTION',
+            'payment', ?2, ?3, 1, ?4, ?5, ?6, ?7)",
+        params![
+            Uuid::new_v4().to_string(),
+            payment_id,
+            order_id,
+            evidence.to_string(),
+            now,
+            actor.staff_id,
+            actor.staff_name
+        ],
+    )
+    .map_err(|e| format!("Write manual tender correction audit: {e}"))?;
     recompute_order_payment_state(&tx, &order_id, &now, &payment_id)?;
     refresh_driver_earning_for_payment_method_edit(&tx, &order_id, &now)?;
     refresh_payment_sync_queue_entry(&tx, &payment_id)?;
@@ -8106,6 +8125,61 @@ mod tests {
             );
             assert_eq!(conn.query_row("SELECT COUNT(*) FROM recovery_action_log WHERE action_id='manual_payment_method_correction'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         }
+    }
+
+    #[test]
+    fn payment_method_edit_audit_names_the_cashier_for_a_shared_pin_session() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let payment = seed_driver_delivery_with_completed_payments(
+            &db,
+            "method-edit-actor",
+            &[("cash", 600)],
+            "active",
+            0,
+            0,
+        )[0]
+        .clone();
+        let cashier_id = "11111111-1111-4111-8111-111111111111";
+        {
+            let conn = db.conn.lock().unwrap();
+            crate::db::set_setting(&conn, "terminal", "terminal_id", "audit-till").unwrap();
+            crate::db::set_setting(&conn, "terminal", "branch_id", "audit-branch").unwrap();
+            conn.execute(
+                "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id,
+                   role_type, check_in_time, status, created_at, updated_at)
+                 VALUES ('cashier-shift', ?1, 'Alexandra', 'audit-branch', 'audit-till',
+                   'cashier', datetime('now'), 'active', datetime('now'), datetime('now'))",
+                [cashier_id],
+            )
+            .unwrap();
+        }
+        update_payment_method_for_payment_with_actor(
+            &db,
+            "method-edit-actor",
+            Some(&payment),
+            "card",
+            Some("staff-user"),
+        )
+        .unwrap();
+        let conn = db.conn.lock().unwrap();
+        let actor = conn
+            .query_row(
+                "SELECT actor_staff_id, actor_staff_name FROM recovery_action_log
+             WHERE action_id = 'manual_payment_method_correction'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            actor,
+            (Some(cashier_id.to_string()), Some("Alexandra".to_string()))
+        );
     }
 
     #[test]

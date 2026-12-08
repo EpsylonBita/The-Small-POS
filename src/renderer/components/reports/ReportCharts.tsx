@@ -48,7 +48,7 @@ interface TopItemsChartProps {
 
 export const TopItemsChart = memo<TopItemsChartProps>(({ data, isDark, currency }) => {
   const { t } = useTranslation();
-  const COLORS = ['#eab308', '#10b981', '#f59e0b', '#ef4444', '#71717a'];
+  const COLORS = ['#facc15', '#10b981', '#38bdf8', '#ef4444', '#71717a'];
 
   return (
     <ChartContainer title={t('reports.sales.topItems')} isDark={isDark} delay={0.2}>
@@ -224,7 +224,7 @@ export const OrderTypeChart = memo<OrderTypeChartProps>(({ deliveryTotal, instor
     { name: 'In-Store', value: instoreTotal },
   ];
 
-  const COLORS = ['#f59e0b', '#71717a'];
+  const COLORS = ['#facc15', '#71717a'];
 
   const total = deliveryTotal + instoreTotal;
 

@@ -19,21 +19,18 @@ pub(crate) const RECEIPT_CHECK_UNAVAILABLE: &str = "ORIGINAL_RECEIPT_CHECK_UNAVA
 /// An external order needs proof of retained store cash to allow a manual return.
 pub(crate) const PLATFORM_ORDER_RETURN_REQUIRED: &str = "PLATFORM_ORDER_RETURN_REQUIRED";
 const PERMISSION_REQUIRED: &str = "ORDER_CANCELLATION_PERMISSION_REQUIRED";
-/// The store-role permission that lets a staff member cancel a paid order
-/// (THE-448 catalogue name; Android `CATALOGUE_PERMISSIONS_BY_ACTION.void_orders`).
-const STORE_CANCEL_PERMISSION: &str = "pos.orders.cancel";
 /// `order_payments.payment_origin` of a receipt mirrored from the server.
 const MIRRORED_RECEIPT_ORIGIN: &str = "sync_reconstructed";
 
-/// Who authorizes a paid-order cancellation (review 06/10/2026). The same
-/// order of authority as Android's `resolvePrivilegedStaffId(['void_orders'])`:
+/// Who authorizes a paid-order cancellation (review 06/10/2026, order changed
+/// by the founder 07/12/2026): the cashier or manager checked in at this till
+/// when their store role grants `pos.orders.cancel`; with nobody checked in,
 /// the terminal's own session when it carries the right (the desktop admin
-/// session today), else the cashier or manager checked in at this till when
-/// their store role grants `pos.orders.cancel`, else a staff member who holds
-/// it and approves with their own PIN (founder 07/10/2026). Neither of the
-/// last two needs a terminal session: the session expires after two hours
-/// while the till stays open, and the store could not cancel at all. The
-/// canonical table lifecycle keeps its own staff-PIN approval.
+/// session today); else a staff member who holds it and approves with their
+/// own PIN (founder 07/10/2026). A cashier on shift without the right never
+/// borrows the session's. The first and the last need no terminal session: it
+/// expires after two hours while the till stays open, and the store could not
+/// cancel at all. The canonical table lifecycle keeps its own approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CancellationActor {
     /// The identity kept in this till's audit rows.
@@ -51,69 +48,36 @@ fn uuid_text(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A flag of a staff-directory entry under any of its spellings: an explicit
-/// false wins, an absent flag is unknown (default-deny, as the check-in).
-fn directory_flag(entry: &Value, keys: &[&str]) -> Option<bool> {
-    let mut seen = None;
-    for key in keys {
-        match entry.get(*key).and_then(Value::as_bool) {
-            Some(false) => return Some(false),
-            Some(true) => seen = Some(true),
-            None => {}
-        }
-    }
-    seen
-}
-
-/// Whether the staff directory this till keeps for its branch (the same data
-/// the check-in and the manager PIN trust) grants `permission` to `staff_id`.
-fn staff_holds_store_permission(
+fn shift_right(
     conn: &Connection,
-    branch_id: &str,
-    staff_id: &str,
-    permission: &str,
-) -> bool {
-    let Some(raw) = db::get_setting(
-        conn,
-        "staff_auth_cache",
-        &format!("branch_{}", branch_id.trim()),
-    ) else {
-        return false;
-    };
-    let Ok(cache) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    let cached_branch = cache
-        .get("branch_id")
-        .or_else(|| cache.get("branchId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    if !cached_branch.is_empty() && cached_branch != branch_id.trim() {
-        return false;
+    scope: Option<&OpeningScope>,
+) -> Result<auth::ShiftCancelRight, String> {
+    match scope {
+        Some(scope) => auth::shift_cancel_right(conn, &scope.terminal_id, &scope.branch_id),
+        None => Ok(auth::ShiftCancelRight::Unknown),
     }
-    cache["staff"].as_array().is_some_and(|staff| {
-        staff.iter().any(|entry| {
-            entry["id"].as_str().map(str::trim) == Some(staff_id)
-                && directory_flag(entry, &["isActive", "is_active"]) == Some(true)
-                && directory_flag(entry, &["canLoginPos", "can_login_pos", "canLoginPOS"])
-                    == Some(true)
-                && entry["permissions"].as_array().is_some_and(|names| {
-                    names
-                        .iter()
-                        .any(|name| name.as_str().map(str::trim) == Some(permission))
-                })
-        })
-    })
 }
 
-/// The session or the cashier on shift when either may cancel, without using
-/// a manager's approval.
+/// The cashier on shift or the till's own session when either may cancel,
+/// without using a manager's approval.
 fn standing_cancellation_actor(
     conn: &Connection,
     auth: &auth::AuthState,
 ) -> Result<Option<CancellationActor>, String> {
-    let session = auth::get_session_json(auth);
+    let scope = OpeningScope::resolve(conn);
+    match shift_right(conn, scope.as_ref())? {
+        auth::ShiftCancelRight::Holder(staff) => {
+            if let Some(staff) = uuid_text(Some(&staff)) {
+                return Ok(Some(CancellationActor {
+                    audit_id: staff.clone(),
+                    staff_id: Some(staff),
+                }));
+            }
+        }
+        auth::ShiftCancelRight::Missing => return Ok(None),
+        auth::ShiftCancelRight::Unknown => {}
+    }
+    let session = auth::get_session_json_in_connection(auth, conn);
     if let Some(session_staff) = session["staffId"]
         .as_str()
         .map(str::trim)
@@ -121,7 +85,15 @@ fn standing_cancellation_actor(
     {
         if ["delete_order", "pos.orders.cancel", "void_orders"]
             .iter()
-            .any(|permission| auth::has_permission(auth, Some(permission)))
+            .any(|permission| {
+                session["role"]["permissions"]
+                    .as_array()
+                    .is_some_and(|permissions| {
+                        permissions
+                            .iter()
+                            .any(|value| value.as_str() == Some(*permission))
+                    })
+            })
         {
             let staff_id = uuid_text(session["databaseStaffId"].as_str());
             return Ok(Some(CancellationActor {
@@ -130,27 +102,18 @@ fn standing_cancellation_actor(
             }));
         }
     }
-    let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
-    if let Some((_, cashier)) = crate::order_ownership::resolve_active_cashier_assignment(
-        conn,
-        &scope.branch_id,
-        &scope.terminal_id,
-    )? {
-        if let Some(cashier) = uuid_text(Some(&cashier)) {
-            if staff_holds_store_permission(
-                conn,
-                &scope.branch_id,
-                &cashier,
-                STORE_CANCEL_PERMISSION,
-            ) {
-                return Ok(Some(CancellationActor {
-                    audit_id: cashier.clone(),
-                    staff_id: Some(cashier),
-                }));
-            }
-        }
-    }
+    scope.ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
     Ok(None)
+}
+
+/// The right to cancel an order with no money to give back, which an ordinary
+/// status change then cancels: somebody on shift here without it needs a
+/// holder's own PIN, used once. Reads this till only.
+fn require_cancel_right(conn: &Connection, auth: &auth::AuthState) -> Result<(), String> {
+    match shift_right(conn, OpeningScope::resolve(conn).as_ref())? {
+        auth::ShiftCancelRight::Missing => cancellation_actor(conn, auth).map(drop),
+        _ => Ok(()),
+    }
 }
 
 /// The till asks for an approver's own PIN; the screen shows the PIN prompt
@@ -191,7 +154,7 @@ pub(crate) fn cancellation_actor(
         return Ok(actor);
     }
     // Only a server staff identity approves: the server checks its rights.
-    match auth::take_manager_approval(auth, auth::MoneyApproval::VoidOrders)
+    match auth::take_manager_approval(auth, conn, auth::MoneyApproval::VoidOrders)
         .and_then(|approver| uuid_text(Some(&approver)))
     {
         Some(approver) => Ok(CancellationActor {
@@ -1038,8 +1001,9 @@ fn commit(
                     return Err("ORDER_CANCELLATION_BLOCKED".into())
                 }
             }
-            let audit = json!({"organizationId":scope.organization_id,"branchId":scope.branch_id,"terminalId":scope.terminal_id,"orderId":order_id,"reason":reason,"returnChannel":channel,"plan":plan,"actorStaffId":actor_id,"authorizingStaffId":actor.staff_id,"staffShiftId":shift_id,"charged":false,"operatorConfirmedReturned":true});
-            conn.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,shift_id,success,actor_staff_id,payload_json,created_at) VALUES(?1,?2,'MANUAL_RETURN_AND_CANCEL','order',?3,?3,?4,1,?5,?6,?7)",params![audit_id,ACTION,order_id,shift_id,actor_id,audit.to_string(),now]).map_err(|e|e.to_string())?;
+            let audit_actor = crate::order_ownership::resolve_audit_actor(conn, Some(actor_id));
+            let audit = json!({"organizationId":scope.organization_id,"branchId":scope.branch_id,"terminalId":scope.terminal_id,"orderId":order_id,"reason":reason,"returnChannel":channel,"plan":plan,"actorStaffId":audit_actor.staff_id,"authorizingStaffId":actor.staff_id,"staffShiftId":shift_id,"charged":false,"operatorConfirmedReturned":true});
+            conn.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,shift_id,success,actor_staff_id,actor_staff_name,payload_json,created_at) VALUES(?1,?2,'MANUAL_RETURN_AND_CANCEL','order',?3,?3,?4,1,?5,?6,?7,?8)",params![audit_id,ACTION,order_id,shift_id,audit_actor.staff_id,audit_actor.staff_name,audit.to_string(),now]).map_err(|e|e.to_string())?;
             Ok(
                 json!({"success":true,"orderId":order_id,"amountCents":plan["amountCents"],"currency":currency}),
             )
@@ -1068,6 +1032,11 @@ pub async fn order_prepare_manual_cancel(
 ) -> Result<Value, String> {
     let _binding = crate::repairs::acquire_terminal_binding_lease()?;
     let raw = arg0["orderId"].as_str().ok_or("Missing orderId")?;
+    if arg0["rightOnly"] == true {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        require_cancel_right(&conn, &auth)?;
+        return Ok(json!({ "success": true }));
+    }
     let permitted = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         cancellation_possible(&conn, &auth)
@@ -2751,6 +2720,81 @@ pub(crate) mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn the_till_login_lends_no_cancel_right_to_the_cashier_on_shift() {
+        // Founder 07/12/2026: the till is signed in as administrator all day,
+        // and a cashier on shift without the right cancelled with its right.
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let conn = setup();
+        canonical_cashier(&conn);
+        let set_cashier_rights = |conn: &Connection, permissions: Value| {
+            let directory = json!({"version":1,"branch_id":"branch","staff":[
+                {"id":CASHIER,"isActive":true,"canLoginPos":true,"hasPin":true,
+                 "pinHash":bcrypt::hash("2468",4).unwrap(),"permissions":permissions},
+                {"id":APPROVER,"isActive":true,"canLoginPos":true,"hasPin":true,
+                 "pinHash":bcrypt::hash("1357",4).unwrap(),"permissions":["pos.orders.cancel"]}
+            ]});
+            let key = "branch_branch";
+            db::set_setting(conn, "staff_auth_cache", key, &directory.to_string()).unwrap();
+        };
+        set_cashier_rights(&conn, json!(["pos.orders.update"]));
+        let admin_pin = bcrypt::hash("9753", 4).unwrap();
+        db::set_setting(&conn, "staff", "admin_pin_hash", &admin_pin).unwrap();
+        let db = db::DbState {
+            conn: std::sync::Mutex::new(conn),
+            db_path: std::path::PathBuf::from(":memory:"),
+        };
+        let auth = auth::AuthState::new();
+        let login = auth::login(Some(json!({"pin":"9753"})), &db, &auth).unwrap();
+        assert_eq!(login["success"], true);
+        let confirm = |pin: &str| {
+            auth::confirm_privileged_action(
+                Some(json!({"pin":pin,"scope":"cash_drawer_control","approval":"void_orders"})),
+                &db,
+                &auth,
+            )
+        };
+        let actor = || cancellation_actor(&db.conn.lock().unwrap(), &auth);
+        let unpaid = || require_cancel_right(&db.conn.lock().unwrap(), &auth);
+        let asked = |error: String| {
+            let error: Value = serde_json::from_str(&error).unwrap();
+            assert_eq!(error["code"], "REAUTH_REQUIRED");
+            assert_eq!(error["approval"], "void_orders");
+        };
+        let named = |id: &str| CancellationActor {
+            audit_id: id.into(),
+            staff_id: Some(id.into()),
+        };
+
+        // Paid and unpaid: the plan is shown, a holder's own PIN is asked, and
+        // it is used once.
+        cancellation_possible(&db.conn.lock().unwrap(), &auth).unwrap();
+        asked(actor().unwrap_err());
+        asked(unpaid().unwrap_err());
+        assert_eq!(confirm("2468").unwrap_err().reason, "Invalid PIN");
+        asked(actor().unwrap_err());
+        confirm("1357").unwrap();
+        assert_eq!(actor().unwrap(), named(APPROVER));
+        asked(actor().unwrap_err());
+        confirm("1357").unwrap();
+        unpaid().unwrap();
+        asked(unpaid().unwrap_err());
+
+        // With the right: no PIN, and the record names the cashier.
+        set_cashier_rights(&db.conn.lock().unwrap(), json!(["pos.orders.cancel"]));
+        assert_eq!(actor().unwrap(), named(CASHIER));
+        unpaid().unwrap();
+
+        // Nobody on shift: the till's own session, as before.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE staff_shifts SET status='closed'", [])
+            .unwrap();
+        assert_eq!(actor().unwrap().staff_id, None);
+        unpaid().unwrap();
     }
 
     #[test]

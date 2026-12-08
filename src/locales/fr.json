@@ -1,4 +1,17 @@
 {
+  "driverDuty": {
+    "offDuty": "Pas en service",
+    "onBreak": "En pause",
+    "noContact": "Pas de contact avec le téléphone",
+    "askOffDuty": "{{name}} n'est pas en service. Attribuer quand même ?",
+    "askOffDutyHint": "Le téléphone ne sonnera pas et n'affichera pas la commande tant que le livreur n'aura pas appuyé sur « Commencer ».",
+    "askOnBreak": "{{name}} est en pause. Attribuer quand même ?",
+    "askOnBreakHint": "Le téléphone sonnera normalement.",
+    "askNoContact": "{{name}} : pas de contact avec le téléphone. Attribuer quand même ?",
+    "askNoContactHint": "Le téléphone n'a pas donné signe de vie depuis un moment. Il ne sonnera peut-être pas.",
+    "give": "Attribuer",
+    "other": "Autre livreur"
+  },
   "driverAcceptance": {
     "cardWaiting": "En attente d’acceptation · {{elapsed}}",
     "cardAccepted": "<state>Acceptée</state> à {{time}}",
@@ -23,6 +36,7 @@
   },
   "deliveryDispatch": {
     "title": "Téléphones des livreurs",
+    "settingsEntryDescription": "Activer ou désactiver la fonction et connecter les téléphones des livreurs",
     "functionOn": "Fonction : Activée",
     "functionOff": "Fonction : Désactivée",
     "confirmOff": "Désactiver la fonction ? Les téléphones des livreurs n’enverront plus leur position.",
@@ -64,7 +78,6 @@
     "driverNotFound": "Livreur introuvable. Ouvrez son service et réessayez.",
     "generalError": "Un problème est survenu. Réessayez.",
     "retry": "Réessayer",
-    "staffRequired": "Connectez-vous avec votre propre code PIN.",
     "states": {
       "atStore": "Au magasin",
       "away": "En livraison",
@@ -109,7 +122,7 @@
     "returned": {
       "button": "Remboursé via TWINT hors de la caisse",
       "title": "Encaissement TWINT remboursé hors de la caisse",
-      "body": "Uniquement si le client a récupéré les {{amount}} via TWINT hors de la caisse. Rien n'est débité ni remboursé ici. Un responsable le confirme et le montant reste hors des ventes et des espèces de la caisse.",
+      "body": "Continuez uniquement si le client a déjà récupéré les {{amount}} via TWINT. Le remboursement est simplement enregistré et le montant reste hors des ventes et des espèces de la caisse. Demandez à une personne autorisée à enregistrer le remboursement TWINT de saisir son propre code PIN.",
       "referenceLabel": "Référence (obligatoire)",
       "referencePlaceholder": "Référence du remboursement TWINT ou note",
       "confirm": "Confirmer le remboursement",
@@ -120,9 +133,9 @@
       "notRetained": "Le caissier a confirmé l'encaissement TWINT, mais cette caisse n'a pas pu le conserver. N'encaissez pas une seconde fois. Gardez le justificatif et prévenez un responsable avant de fermer ou de redémarrer la caisse.",
       "referenceRequired": "Saisissez la référence du remboursement TWINT ou une note (3 à 200 caractères).",
       "saveFirst": "Cet encaissement TWINT peut encore être enregistré. Enregistrez d'abord l'encaissement initial.",
-      "managerPin": "Code PIN du responsable",
-      "pinRequired": "Un responsable saisit son propre PIN pour le confirmer.",
-      "wrongPin": "Ce PIN ne permet pas de le confirmer. Un responsable autorisé à l'approuver saisit son propre PIN. Rien n'a été enregistré."
+      "managerPin": "Code PIN personnel pour l’autorisation",
+      "pinRequired": "Demandez à une personne autorisée à enregistrer le remboursement TWINT de saisir son propre code PIN.",
+      "wrongPin": "Ce code PIN ne permet pas d’autoriser cette action. Demandez à une personne autorisée à enregistrer le remboursement TWINT de saisir son propre code PIN."
     },
     "confirmNotSaved": "L'encaissement TWINT n'est pas encore enregistré. N'encaissez pas une seconde fois. Un responsable le vérifie avant la fermeture de la caisse.",
     "admission": {
@@ -762,6 +775,59 @@
     }
   },
   "auth": {
+    "moneyConfirmation": {
+      "note": {
+        "closeHeldCorrection": "Vérifiez d’abord le TPE de la banque et le tiroir. Rien n’est débité ni rendu.",
+        "setAsideCheckout": "Rien n’est débité.",
+        "recordMissingPayment": "Cela enregistre seulement un paiement déjà reçu. Rien n’est débité.",
+        "clearRefusedTableCancellation": "La commande reste telle quelle. Rien n’est débité ni remboursé.",
+        "recordPaymentReturned": "Cela enregistre seulement que l’argent a déjà été rendu. Rien n’est débité ni remboursé.",
+        "cashHandover": "Aucune espèce n’est ajoutée à ce tiroir-caisse."
+      },
+      "title": {
+        "refund": "Remboursement",
+        "voidPayment": "Annuler le paiement",
+        "correctPaymentMethod": "Corriger le mode de paiement",
+        "closeHeldCorrection": "Clôturer la correction en attente",
+        "setAsideCheckout": "Mettre l’encaissement de côté",
+        "recordMissingPayment": "Enregistrer le paiement manquant",
+        "setAsideRefusedRecord": "Mettre de côté l’écriture refusée",
+        "restoreRefusedRecord": "Rétablir l’écriture refusée",
+        "cancelOrder": "Annuler la commande",
+        "clearRefusedTableCancellation": "Effacer la tentative d’annulation de la table",
+        "correctDeliveryDriver": "Corriger le livreur",
+        "recordPaymentReturned": "Enregistrer l’argent rendu",
+        "recordTwintReturn": "Enregistrer le remboursement TWINT",
+        "confirmShiftCurrency": "Confirmer la devise du service",
+        "releaseCashHandover": "Libérer la remise d’espèces",
+        "closePhoneShiftWithoutHandover": "Clôturer le service du téléphone sans remise d’espèces"
+      },
+      "reason": {
+        "tillPinStale": "Confirmez avec le code PIN de la caisse. Chaque confirmation est valable 5 minutes.",
+        "noEligibleShift": "Personne en service à cette caisse ne peut confirmer avec le code PIN de la caisse.",
+        "noEligiblePaymentShift": "Personne n’est en service pour cette caisse.",
+        "shiftUnavailable": "Nous ne pouvons pas vérifier qui est en service à cette caisse. Réessayez dans un instant.",
+        "sessionNotSignedIn": "Connectez-vous à cette caisse pour continuer.",
+        "approverRequired": {
+          "refund": "Demandez à une personne autorisée à effectuer un remboursement de saisir son propre code PIN.",
+          "voidPayment": "Demandez à une personne autorisée à annuler ce paiement de saisir son propre code PIN.",
+          "correctPaymentMethod": "Demandez à une personne autorisée à corriger le mode de paiement de saisir son propre code PIN.",
+          "closeHeldCorrection": "Demandez à une personne qui peut approuver la clôture de cette correction de saisir son propre code PIN.",
+          "setAsideCheckout": "Demandez à une personne autorisée à mettre cet encaissement de côté de saisir son propre code PIN.",
+          "recordMissingPayment": "Demandez à une personne autorisée à enregistrer le paiement manquant de saisir son propre code PIN.",
+          "setAsideRefusedRecord": "Demandez à une personne autorisée à mettre de côté cette écriture refusée de saisir son propre code PIN.",
+          "restoreRefusedRecord": "Demandez à une personne autorisée à rétablir cette écriture refusée de saisir son propre code PIN.",
+          "cancelOrder": "Demandez à une personne autorisée à annuler cette commande de saisir son propre code PIN.",
+          "clearRefusedTableCancellation": "Demandez à une personne autorisée à effacer cette tentative d’annulation de la table de saisir son propre code PIN.",
+          "correctDeliveryDriver": "Demandez à une personne autorisée à corriger le livreur de saisir son propre code PIN.",
+          "recordPaymentReturned": "Demandez à une personne autorisée à enregistrer l’argent déjà rendu de saisir son propre code PIN.",
+          "recordTwintReturn": "Demandez à une personne autorisée à enregistrer le remboursement TWINT de saisir son propre code PIN.",
+          "confirmShiftCurrency": "Demandez à une personne autorisée à confirmer la devise de ce service de saisir son propre code PIN.",
+          "releaseCashHandover": "Demandez à une personne autorisée à libérer cette remise d’espèces de saisir son propre code PIN.",
+          "closePhoneShiftWithoutHandover": "Demandez à une personne autorisée à clôturer le service du téléphone sans remise d’espèces de saisir son propre code PIN."
+        }
+      }
+    },
     "managerApproval": {
       "subtitle": "Personne n'est en service sur cette caisse. Un responsable autorisé saisit son propre code PIN. Rien n'est débité.",
       "checking": "Vérification des personnes autorisées à approuver dans le magasin…",
@@ -784,6 +850,7 @@
       "noStaff": "Aucun membre du personnel trouvé",
       "selectStaff": "Sélectionner un membre du personnel",
       "enterPin": "Saisir le PIN",
+      "pinConfirmationRequired": "Confirmation par PIN requise",
       "forgotPin": "PIN oublié ?",
       "contactManager": "Contactez votre gérant"
     },
@@ -1037,6 +1104,8 @@
     "searchPlaceholder": "Rechercher par numéro, client ou téléphone...",
     "clearSearch": "Effacer la recherche",
     "itemsCount": "{{count}} articles",
+    "itemsCount_one": "{{count}} article",
+    "itemsCount_other": "{{count}} articles",
     "emptyTitle": "Aucune commande trouvée",
     "emptyDescription": "Aucune commande ne correspond aux filtres actuels.",
     "pageOf": "Page {{current}} sur {{total}}",
@@ -1750,6 +1819,11 @@
         "enRoute": "En route",
         "delivered": "Livrée"
       }
+    },
+    "elapsed": {
+      "minutes": "il y a {{count}} min",
+      "hours": "il y a {{count}} h",
+      "days": "il y a {{count}} j"
     }
   },
   "payment": {
@@ -4625,6 +4699,14 @@
     },
     "menu": {
       "title": "Menu",
+      "legacyCurrency": {
+        "title": "Confirmer la devise du service",
+        "message": "Confirmez que le service ouvert utilise la devise {{currency}}.",
+        "pin": "Si une autorisation personnelle est nécessaire, demandez à une personne habilitée de saisir son propre code PIN.",
+        "confirm": "Confirmer {{currency}}",
+        "ready": "La devise du service a été confirmée.",
+        "failed": "Impossible de confirmer la devise du service."
+      },
       "delivery": "Livraison",
       "pickup": "À emporter",
       "order": "Commande",
@@ -4934,6 +5016,17 @@
       "title": "Définir les prix"
     },
     "staffShift": {
+      "phoneShifts": {
+        "closeWithoutHandover": {
+          "action": "Clôturer le service du téléphone sans remise d’espèces",
+          "explain": "Demandez à une personne autorisée à clôturer le service du téléphone sans remise d’espèces de saisir son propre code PIN. Aucune espèce n’est ajoutée à ce tiroir-caisse. L’argent du service reste à régulariser séparément.",
+          "errors": {
+            "pinRequired": "Demandez à une personne autorisée à clôturer le service du téléphone sans remise d’espèces de saisir son propre code PIN.",
+            "approvalRequired": "Ce code PIN ne permet pas d’autoriser cette action. Demandez à une personne autorisée à clôturer le service du téléphone sans remise d’espèces de saisir son propre code PIN.",
+            "wrongPin": "Ce code PIN ne permet pas d’autoriser cette action. Demandez à une personne autorisée à clôturer le service du téléphone sans remise d’espèces de saisir son propre code PIN."
+          }
+        }
+      },
       "varianceMeaning": "L'écart entre les espèces comptées et les espèces attendues",
       "checkInTitle": "Pointage d'arrivée du personnel",
       "paymentIntegrityTitle": "Commandes à régulariser avant la fin du service",
@@ -5343,11 +5436,11 @@
           "staffCustodyRefused": "Des livreurs ou des serveurs de ce service de la caisse secondaire détenaient encore des espèces lors de l'envoi, le serveur l'a donc refusée. Clôturez ce service sur la caisse secondaire elle-même.",
           "movementsRefused": "Les mouvements d'espèces de la caisse secondaire n'étaient pas sur le serveur lors de l'envoi, le serveur l'a donc refusée. Clôturez ce service sur la caisse secondaire elle-même."
         },
-        "releaseHint": "Un responsable peut la libérer pour que ce service puisse être clôturé. Les espèces de la caisse secondaire ne sont pas ajoutées à ce tiroir-caisse.",
-        "releaseTitle": "Remise d'espèces de la caisse secondaire refusée",
-        "releasePin": "Code PIN du responsable",
+        "releaseHint": "Demandez à une personne autorisée à libérer cette remise d’espèces de saisir son propre code PIN. Aucune espèce n’est ajoutée à ce tiroir-caisse.",
+        "releaseTitle": "Libérer la remise d’espèces",
+        "releasePin": "Code PIN personnel pour l’autorisation",
         "releaseAction": "Libérer sans ajouter les espèces à ce tiroir-caisse",
-        "releaseWrongPin": "Ce PIN ne permet pas de la libérer. Un responsable autorisé à annuler des commandes saisit son propre PIN.",
+        "releaseWrongPin": "Ce code PIN ne permet pas d’autoriser cette action. Demandez à une personne autorisée à libérer cette remise d’espèces de saisir son propre code PIN.",
         "releaseFailed": "La remise n'a pas pu être libérée. Rien n'a changé ; réessayez.",
         "released": "Libérée. Les espèces de la caisse secondaire n'ont pas été ajoutées à ce tiroir-caisse. Vous pouvez maintenant clôturer le service."
       },
@@ -11026,5 +11119,159 @@
     "tryAgain": "Réessayer",
     "notSolved": "Le problème n’a pas été résolu. Prévenez le responsable.",
     "noRemedy": "Ce problème ne peut pas être résolu ici. Prévenez le responsable."
+  },
+  "tillHealth": {
+    "history": {
+      "supportActor": "Assistance",
+      "kinds": {
+        "cancelOwingOrder": {
+          "resolved": "La commande qui avait un solde à payer a été annulée.",
+          "pending": "La confirmation est en attente pour l’annulation de la commande qui avait un solde à payer.",
+          "failed": "La tentative concernant l’annulation de la commande qui avait un solde à payer a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’annulation de la commande qui avait un solde à payer."
+        },
+        "checkPrinter": {
+          "resolved": "La vérification de l’imprimante a réussi.",
+          "pending": "La confirmation est en attente pour la vérification de l’imprimante.",
+          "failed": "La tentative concernant la vérification de l’imprimante a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour la vérification de l’imprimante."
+        },
+        "closeOldPrintAttempt": {
+          "resolved": "La caisse a clôturé une ancienne tentative d’impression restée ouverte."
+        },
+        "closeWithoutHandover": {
+          "resolved": "Le service sur le téléphone a été clôturé sans remise d’espèces.",
+          "pending": "La confirmation est en attente pour la clôture du service sur le téléphone sans remise d’espèces.",
+          "failed": "La tentative concernant la clôture du service sur le téléphone sans remise d’espèces a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour la clôture du service sur le téléphone sans remise d’espèces."
+        },
+        "defaultAddress": {
+          "resolved": "La modification de l’adresse principale du client a été confirmée.",
+          "pending": "La confirmation est en attente pour l’envoi de l’adresse principale du client.",
+          "failed": "La tentative concernant l’envoi de l’adresse principale du client a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’envoi de l’adresse principale du client."
+        },
+        "driverUpdate": {
+          "resolved": "L’envoi de la modification de la commande qui posait un problème de livreur a été confirmé.",
+          "pending": "La confirmation est en attente pour l’envoi de la modification de la commande qui posait un problème de livreur.",
+          "failed": "La tentative concernant l’envoi de la modification de la commande qui posait un problème de livreur a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’envoi de la modification de la commande qui posait un problème de livreur."
+        },
+        "duplicateCustomer": {
+          "resolved": "La caisse utilise la fiche client existante.",
+          "pending": "La confirmation est en attente pour la reprise de la fiche client existante.",
+          "failed": "La tentative concernant la reprise de la fiche client existante a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour la reprise de la fiche client existante."
+        },
+        "keepCustomerDetails": {
+          "resolved": "La commande reprend les coordonnées du client qui étaient déjà enregistrées.",
+          "pending": "La confirmation est en attente pour la reprise des coordonnées du client déjà enregistrées pour la commande.",
+          "failed": "La tentative concernant la reprise des coordonnées du client déjà enregistrées pour la commande a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour la reprise des coordonnées du client déjà enregistrées pour la commande."
+        },
+        "manualOrderCancellation": {
+          "recorded": "La commande a été annulée et l’argent a été déclaré comme déjà rendu au client."
+        },
+        "oldPaymentEntries": {
+          "resolved": "Les anciennes entrées en attente qui avaient été vérifiées ont été traitées.",
+          "pending": "La confirmation est en attente pour le traitement des anciennes entrées en attente qui avaient été vérifiées.",
+          "failed": "La tentative concernant le traitement des anciennes entrées en attente qui avaient été vérifiées a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour le traitement des anciennes entrées en attente qui avaient été vérifiées."
+        },
+        "orderCustomerDetails": {
+          "recorded": "Les coordonnées du client de la commande ont été corrigées."
+        },
+        "orderDetails": {
+          "recorded": "Les modifications apportées aux détails de la commande ont été enregistrées."
+        },
+        "orderDriver": {
+          "recorded": "Le changement de livreur de la commande a été enregistré."
+        },
+        "paymentSetAside": {
+          "recorded": "Le paiement a été mis de côté pour vérification et exclu des totaux."
+        },
+        "paymentSetAsideReturn": {
+          "recorded": "Le paiement mis de côté pour vérification a été déclaré comme rendu au client."
+        },
+        "paymentTotal": {
+          "resolved": "La correction de l’écart entre le paiement et le total de la commande a été confirmée.",
+          "pending": "La confirmation est en attente pour la correction de l’écart entre le paiement et le total de la commande.",
+          "failed": "La tentative concernant la correction de l’écart entre le paiement et le total de la commande a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour la correction de l’écart entre le paiement et le total de la commande."
+        },
+        "platformTakings": {
+          "resolved": "L’enregistrement des sommes que la plateforme détient pour la commande a été confirmé.",
+          "pending": "La confirmation est en attente pour l’enregistrement des sommes que la plateforme détient pour la commande.",
+          "failed": "La tentative concernant l’enregistrement des sommes que la plateforme détient pour la commande a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’enregistrement des sommes que la plateforme détient pour la commande."
+        },
+        "printerBrand": {
+          "resolved": "La dernière marque connue de l’imprimante a été rétablie.",
+          "pending": "La confirmation est en attente pour le rétablissement de la marque de l’imprimante.",
+          "failed": "La tentative concernant le rétablissement de la marque de l’imprimante a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour le rétablissement de la marque de l’imprimante."
+        },
+        "recordMissingPayment": {
+          "recorded": "Le paiement manquant a été enregistré sur la commande."
+        },
+        "releaseCashHandover": {
+          "recorded": "La remise d’espèces refusée ne bloque plus la clôture."
+        },
+        "releaseTableCancellation": {
+          "recorded": "La tentative d’annulation refusée de la commande de la table a été écartée."
+        },
+        "resendCustomerDetails": {
+          "resolved": "Le nouvel envoi des coordonnées corrigées pour cette commande a été confirmé.",
+          "pending": "La confirmation est en attente pour le nouvel envoi des coordonnées corrigées pour la commande.",
+          "failed": "La tentative concernant le nouvel envoi des coordonnées corrigées pour la commande a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour le nouvel envoi des coordonnées corrigées pour la commande."
+        },
+        "retryGiftCardClose": {
+          "pending": "Un nouvel envoi de la clôture des cartes cadeaux a été programmé."
+        },
+        "retrySending": {
+          "resolved": "Le nouvel envoi des modifications a été confirmé.",
+          "pending": "La confirmation est en attente pour le nouvel envoi des modifications.",
+          "failed": "La tentative concernant le nouvel envoi des modifications a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour le nouvel envoi des modifications."
+        },
+        "scheduleSupportRetry": {
+          "pending": "L’assistance a programmé un nouvel envoi des modifications."
+        },
+        "sendChanges": {
+          "resolved": "L’envoi des modifications vérifiées a été confirmé.",
+          "pending": "La confirmation est en attente pour l’envoi des modifications de la caisse.",
+          "failed": "La tentative concernant l’envoi des modifications de la caisse a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’envoi des modifications de la caisse."
+        },
+        "sendOrderChanges": {
+          "resolved": "L’envoi des modifications de commandes vérifiées a été confirmé.",
+          "pending": "La confirmation est en attente pour l’envoi des modifications de commandes.",
+          "failed": "La tentative concernant l’envoi des modifications de commandes a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’envoi des modifications de commandes."
+        },
+        "setAside": {
+          "recorded": "Les modifications ont été conservées sur la caisse et mises de côté pour vérification."
+        },
+        "shiftCurrency": {
+          "recorded": "La devise utilisée pour le service en cours a été confirmée."
+        },
+        "testPrint": {
+          "resolved": "L’impression de test a été confirmée.",
+          "pending": "La confirmation est en attente pour l’impression de test.",
+          "failed": "La tentative concernant l’impression de test a échoué.",
+          "unknown": "Le résultat n’a pas pu être confirmé pour l’impression de test."
+        },
+        "twintReturn": {
+          "recorded": "Le remboursement au client via TWINT en dehors de la caisse a été enregistré."
+        },
+        "undoSetAside": {
+          "recorded": "Les modifications mises de côté peuvent de nouveau être envoyées."
+        },
+        "unsavedPaymentReturn": {
+          "recorded": "Le retour au client du paiement qui n’avait pas été enregistré a été consigné."
+        }
+      }
+    }
   }
 }

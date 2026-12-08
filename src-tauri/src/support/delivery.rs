@@ -11,6 +11,7 @@ use std::{
 pub struct Admission {
     pub session_id: String,
     pub confirmed: bool,
+    pub app_commands: bool,
     pub active: bool,
     pub online: bool,
     pub visible: bool,
@@ -127,7 +128,7 @@ pub fn recheck(
         return Err("INVALID_INPUT");
     }
     if c.kind == "till_confirmed_command" {
-        super::confirmed::validate(c, a.confirmed)?;
+        super::confirmed::validate_for_session(c, a.confirmed, a.app_commands, Some(now))?;
     }
     if !a.online {
         return Err("TILL_OFFLINE");
@@ -169,6 +170,16 @@ pub fn valid_schema(s: &serde_json::Value, v: &serde_json::Value, depth: usize) 
                 return false;
             };
             let Some(properties) = s["properties"].as_object() else {
+                // Zod's record of JSON values emits a recursive definition.
+                // serde_json has already parsed the values as JSON. Still
+                // enforce its key schema and leave other dictionaries closed.
+                if s["propertyNames"].is_object()
+                    && s["additionalProperties"]["$ref"] == "#/$defs/__schema0"
+                {
+                    return o.keys().all(|key| {
+                        valid_schema(&s["propertyNames"], &serde_json::json!(key), depth + 1)
+                    });
+                }
                 return o.is_empty();
             };
             if s["additionalProperties"] == false && o.keys().any(|k| !properties.contains_key(k)) {
@@ -244,6 +255,25 @@ pub fn valid_schema(s: &serde_json::Value, v: &serde_json::Value, depth: usize) 
                             return false;
                         }
                     }
+                    Some("^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$") => {
+                        if !text
+                            .as_bytes()
+                            .first()
+                            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                            || !text
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+                        {
+                            return false;
+                        }
+                    }
+                    Some("^[a-zA-Z][a-zA-Z0-9_]*$") => {
+                        if !text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                            || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            return false;
+                        }
+                    }
                     Some("^[A-Za-z0-9][A-Za-z0-9_.:-]*$") => {
                         if !recovery_reference(text) {
                             return false;
@@ -256,6 +286,14 @@ pub fn valid_schema(s: &serde_json::Value, v: &serde_json::Value, depth: usize) 
                             || !text
                                 .bytes()
                                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        {
+                            return false;
+                        }
+                    }
+                    Some(pattern) if pattern.starts_with("^(?:AED|") && pattern.ends_with(")$") => {
+                        if !pattern[4..pattern.len() - 2]
+                            .split('|')
+                            .any(|currency| currency == text)
                         {
                             return false;
                         }

@@ -117,8 +117,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const open = async () => {
-  const mounted = render(<DriverPhonesView actorStaffId={actorStaffId} onModuleLost={moduleLost} />);
+const open = async (actor: string | null = actorStaffId) => {
+  const mounted = render(<DriverPhonesView actorStaffId={actor} onModuleLost={moduleLost} />);
   await act(async () => {});
   return mounted;
 };
@@ -219,6 +219,22 @@ describe('Windows driver phones', () => {
     expect(api.put).toHaveBeenLastCalledWith(paths.settings, { is_enabled: true, actor_staff_id: actorStaffId });
   });
 
+  it('inside Settings drops its own heading and card but keeps the switch and its name', async () => {
+    const { container } = render(<DriverPhonesView embedded actorStaffId={actorStaffId} onModuleLost={moduleLost} />);
+    await act(async () => {});
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    const section = container.querySelector('section.driver-phones');
+    expect(section).toHaveClass('driver-phones--embedded');
+    expect(screen.getByRole('region', { name: copy.title })).toBe(section);
+    expect(switchByName(copy.functionOn)).toBeInTheDocument();
+  });
+
+  it('keeps its own heading on the delivery page', async () => {
+    await open();
+    expect(screen.getByRole('heading', { level: 1, name: copy.title })).toBeInTheDocument();
+    expect(document.querySelector('section.driver-phones')).not.toHaveClass('driver-phones--embedded');
+  });
+
   it('defaults mobile card terminals to yes and saves the threshold alone', async () => {
     await open();
     await click(switchByName(copy.cardTerminalYes));
@@ -287,7 +303,22 @@ describe('Windows driver phones', () => {
     expect(api.post).toHaveBeenCalledExactlyOnceWith(`${paths.devices}/phone-1/revoke`, { actor_staff_id: actorStaffId });
   });
 
-  it.each([{ stale: true }, { source: 'cache' as const }])('makes a saved answer read-only and removes any pairing code (%j)', async marker => {
+  it("works with the till's general login and lets the server record the till", async () => {
+    await open(null);
+    await click(switchByName(copy.functionOn));
+    await click(button(copy.turnOff));
+    expect(api.put).toHaveBeenCalledExactlyOnceWith(paths.settings, { is_enabled: false });
+    await click(switchByName(copy.functionOff));
+    expect(api.put).toHaveBeenLastCalledWith(paths.settings, { is_enabled: true });
+    await click(statusRow('Μάκης Τ.').getByRole('button', { name: copy.pair }));
+    expect(api.post).toHaveBeenLastCalledWith(paths.pair, { staff_id: 'unpaired' });
+    await click(button(copy.revoke));
+    await click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.revoke }));
+    expect(api.post).toHaveBeenLastCalledWith(`${paths.devices}/phone-1/revoke`, {});
+  });
+
+  // Founder, 06/12/2026: one lost answer removed a code that was still valid while a driver was scanning.
+  it.each([{ stale: true }, { source: 'cache' as const }])('makes a saved answer read-only, hides the code and shows it again on the next live answer (%j)', async marker => {
     await open();
     await click(button('Μάκης Τ.'));
     replies[paths.devices] = {
@@ -301,6 +332,34 @@ describe('Windows driver phones', () => {
     expect(screen.queryByRole('switch')).toBeNull();
     expect(screen.queryByRole('img', { name: copy.qrLabel })).toBeNull();
     expect(screen.queryByText(code)).toBeNull();
+    delete replies[paths.devices];
+    await tick(5_000);
+    expect(screen.getByText(code)).toBeInTheDocument();
+    expect(screen.getByRole('timer')).toHaveTextContent('Λήγει σε 0:02');
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the code through a failed read and shows it again when the server answers', async () => {
+    await open();
+    await click(button('Μάκης Τ.'));
+    replies[paths.drivers] = { success: false, status: 500, error: 'Internal Server Error' };
+    await tick(5_000);
+    expect(screen.getByRole('alert')).toHaveTextContent(copy.generalError);
+    expect(screen.queryByText(code)).toBeNull();
+    delete replies[paths.drivers];
+    await tick(5_000);
+    expect(screen.getByText(code)).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the code through a moment offline and shows it again when the till reconnects', async () => {
+    await open();
+    await click(button('Μάκης Τ.'));
+    await windowEvent('offline');
+    expect(screen.queryByText(code)).toBeNull();
+    await windowEvent('online');
+    expect(screen.getByText(code)).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 
   it('clears data and the active pairing code on a 403 even with a saved sibling answer', async () => {

@@ -6834,7 +6834,7 @@ fn preview_edit_settlement_superseding(
 ) -> Result<serde_json::Value, String> {
     let actual_order_id = resolve_renderer_order_id(conn, &payload.order_id)?;
     if let Some(expected) = payload.expected_version {
-        validate_journaled_edit_target_superseding(
+        validate_journaled_edit_preview_target(
             conn,
             &actual_order_id,
             payload,
@@ -6960,7 +6960,42 @@ fn preview_edit_settlement_superseding(
     }))
 }
 
+/// The commit's admission. The canonical proof itself is checked by
+/// `edit_settlement_recovery::run` inside the commit transaction, where a
+/// revision-only catch-up to the verified revision is adopted (ORD-00008).
 fn require_journaled_edit_admission(
+    conn: &rusqlite::Connection,
+    order: &str,
+    payload: &OrderEditSettlementPayload,
+    event: &str,
+    methods: &[String],
+) -> Result<(), EditRefusal> {
+    payments::ensure_ecommerce_order_mutation_allowed(conn, order, None)?;
+    if payload.expected_local_version.is_none() {
+        return Err("EDIT_CANONICAL_PREFLIGHT_REQUIRED".into());
+    }
+    crate::edit_settlement_recovery::require_fulfillment_capability(
+        conn,
+        order,
+        event,
+        payload
+            .order_updates
+            .as_ref()
+            .and_then(|updates| updates.order_type.as_deref()),
+    )?;
+    require_original_edit_quote_detailed(conn, order, event, payload)?;
+    Ok(crate::edit_settlement_recovery::require_edit_policy(
+        conn,
+        order,
+        event,
+        methods,
+        payload.items.len(),
+    )?)
+}
+
+/// The preview's dry run keeps the strict proof: nothing, not even a revision,
+/// may have moved since the preview recorded it.
+fn require_journaled_edit_preview_admission(
     conn: &rusqlite::Connection,
     order: &str,
     payload: &OrderEditSettlementPayload,
@@ -6980,23 +7015,7 @@ fn require_journaled_edit_admission(
             .ok_or("EDIT_SETTLEMENT_VERSION_REQUIRED")?,
         local,
     )?;
-    crate::edit_settlement_recovery::require_fulfillment_capability(
-        conn,
-        order,
-        event,
-        payload
-            .order_updates
-            .as_ref()
-            .and_then(|updates| updates.order_type.as_deref()),
-    )?;
-    require_original_edit_quote_detailed(conn, order, event, payload)?;
-    Ok(crate::edit_settlement_recovery::require_edit_policy(
-        conn,
-        order,
-        event,
-        methods,
-        payload.items.len(),
-    )?)
+    require_journaled_edit_admission(conn, order, payload, event, methods)
 }
 
 /// The outer result proves the savepoint was rolled back; an inner refusal
@@ -7109,7 +7128,7 @@ fn dry_run_edit_settlement_preview(
         .ok_or("EDIT_INVALID_REQUEST")?
         .to_string();
     let prepared = with_edit_preview_savepoint(conn, || {
-        validate_journaled_edit_target_superseding(
+        validate_journaled_edit_preview_target(
             conn,
             &order,
             payload,
@@ -7118,7 +7137,7 @@ fn dry_run_edit_settlement_preview(
                 .ok_or("EDIT_SETTLEMENT_VERSION_REQUIRED")?,
             supersedes,
         )?;
-        require_journaled_edit_admission(conn, &order, payload, event, &[])
+        require_journaled_edit_preview_admission(conn, &order, payload, event, &[])
             .map_err(|refusal| refusal.code)?;
         prepare_edit_settlement(conn, &order, payload)
     })??;
@@ -7150,8 +7169,14 @@ fn dry_run_edit_settlement_preview(
             .any(|value| value.as_str() == Some(*method))
     }) {
         let outcome = with_edit_preview_savepoint(conn, || {
-            require_journaled_edit_admission(conn, &order, payload, event, &[method.to_string()])
-                .map_err(|refusal| refusal.code)?;
+            require_journaled_edit_preview_admission(
+                conn,
+                &order,
+                payload,
+                event,
+                &[method.to_string()],
+            )
+            .map_err(|refusal| refusal.code)?;
             let action = edit_preview_action(preview, method)?;
             apply_edit_settlement_changes(conn, &order, payload, &prepared, action, &now)
                 .map(|_| ())
@@ -7182,10 +7207,12 @@ fn dry_run_edit_settlement_preview(
 #[tauri::command]
 pub async fn orders_apply_edit_settlement(
     arg0: Option<serde_json::Value>,
+    arg1: Option<bool>,
     db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, crate::auth::AuthState>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
+    let prepare_refund = arg1 == Some(true);
     let (db, auth_state, app): (&db::DbState, &crate::auth::AuthState, &tauri::AppHandle) =
         (&db, &auth_state, &app);
     let refusal_detail = std::sync::Mutex::<Option<EditRefusal>>::new(None);
@@ -7193,6 +7220,9 @@ pub async fn orders_apply_edit_settlement(
     let result: Result<serde_json::Value, String> = async move {
         let original_request = arg0.clone().unwrap_or_default();
         if original_request.get("reconcile").is_some() {
+            if prepare_refund {
+                return Err("EDIT_INVALID_REQUEST".into());
+            }
             let response =
                 reconcile_unapplied_edit_settlement(&db, &auth_state, &original_request)?;
             if let Some(order) = response["orderId"].as_str() {
@@ -7204,11 +7234,18 @@ pub async fn orders_apply_edit_settlement(
         }
         let (payload, action) = parse_order_edit_settlement_apply_payload(arg0)?;
         // A paid order whose local mirror lost rows is restored from the server
-        // ledger first, so the edit decides on the whole ledger (29/09/2026).
+        // ledger first, so the edit (and its refund approval) decides on the
+        // whole ledger (29/09/2026). A refund prepared before the cart freezes
+        // keeps the preview's attempt for its commit: the cashier never waits
+        // twice.
         restore_payment_ledger_before_payment_decision(
-            &db,
+            db,
             &payload.order_id,
-            LedgerRestoreStep::Write,
+            if prepare_refund {
+                LedgerRestoreStep::Preview
+            } else {
+                LedgerRestoreStep::Write
+            },
         )
         .await;
         let now = Utc::now().to_rfc3339();
@@ -7218,6 +7255,18 @@ pub async fn orders_apply_edit_settlement(
             .lock()
             .map_err(crate::edit_settlement_recovery::storage_message)?;
         let actual_order_id = resolve_renderer_order_id(&conn, &payload.order_id)?;
+        authorize_new_edit_refund(
+            &conn,
+            auth_state,
+            &actual_order_id,
+            &payload,
+            &action,
+            &original_request,
+            prepare_refund,
+        )?;
+        if prepare_refund {
+            return Ok(serde_json::json!({"success": true}));
+        }
         let response = if payload.client_event_id.is_some() {
             let event = payload.client_event_id.as_deref().unwrap();
             let methods = edit_settlement_action_methods(&action);
@@ -7318,6 +7367,13 @@ pub async fn orders_apply_edit_settlement(
             .unwrap_or_else(|error| error.into_inner())
             .clone()
             .unwrap_or_else(|| EditRefusal::from(error));
+        if refusal.field.is_none() {
+            refusal.field = result
+                .as_ref()
+                .ok()
+                .and_then(|response| response["edit_field"].as_str())
+                .and_then(crate::edit_settlement_recovery::refusal_field);
+        }
         if refusal.code == "EDIT_LOCAL_OPERATION_FAILED" && refusal.detail_hash.is_none() {
             refusal.detail_hash = result
                 .as_ref()
@@ -7330,6 +7386,128 @@ pub async fn orders_apply_edit_settlement(
     }
     let result = result.map_err(crate::edit_settlement_recovery::normalize_edit_error);
     result
+}
+
+/// Inspect the existing journal without initializing it on a refused edit.
+fn existing_edit_refund_attempt(
+    conn: &rusqlite::Connection,
+    order: &str,
+    event: Option<&str>,
+) -> Result<Option<Value>, String> {
+    let Some(event) = event else { return Ok(None) };
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='edit_settlement_attempts_v1')",
+        [], |row| row.get(0),
+    ).map_err(crate::edit_settlement_recovery::storage_error)?;
+    if !exists {
+        return Ok(None);
+    }
+    crate::edit_settlement_recovery::inspect(conn, event, order)
+}
+
+fn edit_requires_local_refund(
+    conn: &rusqlite::Connection,
+    order: &str,
+    payload: &OrderEditSettlementPayload,
+) -> Result<bool, String> {
+    let current_total: f64 = conn
+        .query_row(
+            "SELECT COALESCE(total_amount,0) FROM orders WHERE id=?1",
+            [order],
+            |row| row.get(0),
+        )
+        .map_err(crate::edit_settlement_recovery::storage_error)?;
+    let prepared = prepare_edit_settlement(conn, order, payload)?;
+    let current_total = Cents::round_half_even(current_total).as_i64();
+    let next_total = Cents::round_half_even(prepared.next_total).as_i64();
+    if next_total == current_total {
+        return Ok(false);
+    }
+    let paid =
+        Cents::round_half_even(payments::load_principal_paid_for_order(conn, order)?).as_i64();
+    let coverage = capture_proven_payment_coverage(conn, order)?;
+    Ok(edit_settlement_action_for_cents(
+        current_total,
+        paid + coverage.missing_cents,
+        paid,
+        next_total,
+    ) == "refund")
+}
+
+/// A refund picker can prepare its original request before freezing the cart.
+/// The normal commit checks the same rule when no journal exists (including
+/// direct IPC). A retry of the exact durable request owns its original approval.
+fn authorize_new_edit_refund(
+    conn: &rusqlite::Connection,
+    auth: &crate::auth::AuthState,
+    order: &str,
+    payload: &OrderEditSettlementPayload,
+    action: &EditSettlementActionPayload,
+    original_request: &Value,
+    prepare_refund: bool,
+) -> Result<(), String> {
+    let event = payload.client_event_id.as_deref();
+    if let Some(original) = existing_edit_refund_attempt(conn, order, event)? {
+        if original["request"] != *original_request {
+            return Err("RECOVERY_ORIGINAL_REQUEST_REQUIRED".into());
+        }
+        return Ok(());
+    }
+    let sends_refund = matches!(action, EditSettlementActionPayload::Refund { .. });
+    if !edit_requires_local_refund(conn, order, payload)? {
+        if sends_refund || prepare_refund {
+            return Err("EDIT_SETTLEMENT_EXACT_ACTION_REQUIRED".into());
+        }
+        return Ok(());
+    }
+    crate::auth::authorize_edit_refund_in_connection(conn, auth)
+        .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
+    if prepare_refund {
+        let event = event
+            .filter(|id| !id.trim().is_empty() && id.len() <= 255)
+            .ok_or("EDIT_SETTLEMENT_ID_REQUIRED")?;
+        if !sends_refund {
+            return Err("EDIT_SETTLEMENT_EXACT_ACTION_REQUIRED".into());
+        }
+        payload
+            .expected_version
+            .ok_or("EDIT_SETTLEMENT_VERSION_REQUIRED")?;
+        prepare_authorized_edit_refund(conn, order, event, original_request)?;
+    }
+    Ok(())
+}
+
+fn prepare_authorized_edit_refund(
+    conn: &rusqlite::Connection,
+    order: &str,
+    event: &str,
+    request: &Value,
+) -> Result<(), String> {
+    // Match the journal's first-write fence. `run` owns all replacements,
+    // first-attempt admission and financial writes during the actual commit.
+    crate::edit_settlement_recovery::inspect(conn, event, order)?;
+    let scope = crate::table_session_cache::current_scope(conn)?;
+    let supersedes = crate::edit_settlement_recovery::superseded_events(request);
+    let replacements =
+        crate::edit_settlement_recovery::replacement_events(conn, order, &supersedes, event)?;
+    crate::edit_settlement_recovery::require_original_financial_attempt_superseding(
+        conn,
+        order,
+        Some(&format!("edit:{event}:")),
+        &replacements,
+    )?;
+    db::with_full_sync(conn, |conn| {
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO edit_settlement_attempts_v1
+             (organization_id,branch_id,terminal_id,client_event_id,order_id,request_json,state,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,'prepared',?7)",
+            rusqlite::params![scope.organization,scope.branch,scope.terminal,event,order,request.to_string(),Utc::now().to_rfc3339()],
+        ).map_err(crate::edit_settlement_recovery::storage_error)?;
+        if inserted == 0 {
+            return Err("RECOVERY_ORIGINAL_REQUEST_REQUIRED".into());
+        }
+        Ok(())
+    })
 }
 
 /// A manager closes a confirmed edit attempt that is proven never applied,
@@ -7380,44 +7558,67 @@ fn reconcile_unapplied_edit_settlement(
             &order,
             &proven,
             order_scope,
-            &crate::auth::get_session_json(auth_state),
+            &crate::auth::get_session_json_in_connection(auth_state, &conn),
             reconcile.get("moneyChangedHands"),
         );
     }
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidPayments,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::CloseHeldCorrection,
         db,
         auth_state,
     )
     .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
-    let session = crate::auth::get_session_json(auth_state);
-    let approved_by = approver.manager_staff_id.clone().or_else(|| {
-        ["databaseStaffId", "staffId"].iter().find_map(|key| {
-            session
-                .get(*key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string)
-        })
-    });
     let _lease = crate::repairs::acquire_terminal_binding_lease()?;
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
     let order = resolve_renderer_order_id(&conn, &order_raw)?;
-    let approval = serde_json::json!({"approvedBy":approved_by,"via":approver.via});
+    let session = crate::auth::get_session_json_in_connection(auth_state, &conn);
+    let actor = crate::order_ownership::resolve_audit_actor(
+        &conn,
+        approver
+            .manager_staff_id
+            .as_deref()
+            .or(session["databaseStaffId"].as_str()),
+    );
+    let approval = serde_json::json!({"approvedBy":actor.staff_id,"via":approver.via});
     let Some(event) = event else {
-        // Re-proved under the lock: the approved set is exactly what is closed.
-        if proven_held_corrections(&conn, &order, None)? != proven {
-            return Err("EDIT_RECONCILIATION_NOT_PROVEN".into());
+        let reason = reason.trim();
+        if reason.is_empty() || reason.len() > 500 {
+            return Err("EDIT_RECONCILIATION_REASON_REQUIRED".into());
         }
-        for event in &proven {
-            crate::edit_settlement_recovery::reconcile_unapplied(
-                &conn, &order, event, &approval, &reason,
-            )?;
-        }
-        return Ok(
-            serde_json::json!({"success":true,"state":"reconciled","orderId":order,"closedEvents":proven}),
-        );
+        return db::with_full_sync(&conn, |conn| {
+            let tx = db::immediate_transaction(conn)
+                .map_err(crate::edit_settlement_recovery::storage_error)?;
+            // Reserve the write before re-proving the approved set. A failure
+            // rolls back every closure and audit row, so a retry starts whole.
+            if proven_held_corrections(&tx, &order, None)? != proven {
+                return Err("EDIT_RECONCILIATION_NOT_PROVEN".into());
+            }
+            let scope = crate::table_session_cache::current_scope(&tx)?;
+            let scope = crate::support::guards::Scope {
+                organization_id: scope.organization,
+                branch_id: scope.branch,
+                terminal_id: scope.terminal,
+            };
+            crate::edit_settlement_recovery::begin_reconciliations(&tx)?;
+            for event in &proven {
+                let journal = crate::edit_settlement_recovery::inspect(&tx, event, &order)?
+                    .ok_or("EDIT_RECONCILIATION_NOT_PROVEN")?;
+                let state = journal["state"]
+                    .as_str()
+                    .ok_or("EDIT_RECONCILIATION_NOT_PROVEN")?;
+                crate::edit_settlement_recovery::reconcile_support_attempt(
+                    &tx, &scope, &order, event, state, &approval, reason,
+                )?;
+            }
+            if !crate::edit_settlement_recovery::pending_financial_events(&tx, &order)?.is_empty() {
+                return Err("EDIT_RECONCILIATION_NOT_PROVEN".into());
+            }
+            tx.commit()
+                .map_err(crate::edit_settlement_recovery::storage_error)?;
+            Ok(serde_json::json!({
+                "success": true, "state": "reconciled", "orderId": order, "closedEvents": proven
+            }))
+        });
     };
     crate::edit_settlement_recovery::reconcile_unapplied(&conn, &order, &event, &approval, &reason)
 }
@@ -7461,7 +7662,7 @@ fn edit_drawer_owner(conn: &rusqlite::Connection) -> Result<(String, String), St
         .ok_or_else(|| "EDIT_NO_DRAWER_OWNER_ON_SHIFT".to_string())
 }
 
-fn validate_journaled_edit_target_superseding(
+fn validate_journaled_edit_preview_target(
     conn: &rusqlite::Connection,
     order: &str,
     payload: &OrderEditSettlementPayload,
@@ -7483,6 +7684,15 @@ fn validate_journaled_edit_target_superseding(
     } else {
         crate::edit_settlement_recovery::validate_target(conn, order, expected)?;
     }
+    validate_journaled_edit_target_superseding(conn, order, payload, supersedes)
+}
+
+fn validate_journaled_edit_target_superseding(
+    conn: &rusqlite::Connection,
+    order: &str,
+    payload: &OrderEditSettlementPayload,
+    supersedes: &[String],
+) -> Result<(), String> {
     let replacements = crate::edit_settlement_recovery::replacement_events(
         conn,
         order,
@@ -7625,15 +7835,7 @@ fn apply_journaled_edit_settlement_admitted(
 ) -> Result<Value, String> {
     let supersedes = crate::edit_settlement_recovery::superseded_events(original_request);
     crate::edit_settlement_recovery::run(conn, order, original_request, admission, |conn| {
-        validate_journaled_edit_target_superseding(
-            conn,
-            order,
-            payload,
-            payload
-                .expected_version
-                .ok_or("EDIT_SETTLEMENT_VERSION_REQUIRED")?,
-            &supersedes,
-        )?;
+        validate_journaled_edit_target_superseding(conn, order, payload, &supersedes)?;
         if matches!(&action, EditSettlementActionPayload::Refund { .. }) {
             validate_manual_edit_refund_originals(conn, order)?;
         }
@@ -10727,10 +10929,9 @@ pub(crate) fn cancel_refusal_code(
 /// is explicit. A released table no longer cancels its order (the server
 /// frees the table, ends the session and leaves an owing order open), so the
 /// operator cancels it from the release question or the table check: a
-/// reason, then the desktop's approval for money actions (an active cashier
-/// or manager shift on this terminal and a fresh PIN, `CashDrawerControl`;
-/// the desktop has no per-staff void permission). Answers the order id and
-/// the reason once approved.
+/// reason, then someone who may cancel. The cashier or manager on shift here
+/// who holds the right needs no second PIN (founder, 07/12/2026); anyone else
+/// needs a holder's own PIN. Answers the order id and the reason once approved.
 ///
 /// An order money was taken on is refused before any PIN is asked
 /// ([`ORDER_HAS_PAYMENTS`], the same rule as Android's release question):
@@ -10749,6 +10950,77 @@ pub(crate) fn authorize_owing_order_cancel(
         arg0,
         &crate::manual_order_cancellation::ReturnEvidence::default(),
     )
+}
+
+/// The check-in session at this till with which the server accepts this staff
+/// member's own table cancellation in place of their PIN.
+fn table_cancel_session(db: &db::DbState, staff_id: &str) -> Result<Option<String>, String> {
+    let now = Utc::now();
+    let Some(hosted) = crate::hosted_staff_sessions::usable(staff_id, now) else {
+        return Ok(None);
+    };
+    let terminal = {
+        let conn = db.conn.lock().map_err(|error| error.to_string())?;
+        crate::terminal_helpers::resolve_canonical_terminal_identity_in_connection(&conn)
+    };
+    Ok((hosted.staff_id.eq_ignore_ascii_case(staff_id)
+        && hosted.checked_in_at <= now
+        && terminal.as_deref() == Some(hosted.terminal_id.as_str()))
+    .then_some(hosted.session_id))
+}
+
+/// The cashier or manager on shift here who cancels a table's order without a
+/// second PIN, or nobody (founder, 07/12/2026). A saved cancellation that may
+/// have returned money stays its own approver's.
+fn table_cancel_approver_on_shift(
+    db: &db::DbState,
+    auth_state: &crate::auth::AuthState,
+    session_id: &str,
+    event_id: Option<&str>,
+) -> Result<Option<crate::auth::MoneyApprover>, String> {
+    let Some(approver) = crate::auth::on_shift_cancel_approver(db, auth_state) else {
+        return Ok(None);
+    };
+    let Some(staff_id) = approver.manager_staff_id.as_deref() else {
+        return Ok(None);
+    };
+    if table_cancel_session(db, staff_id)?.is_none() {
+        return Ok(None);
+    }
+    let conn = db.conn.lock().map_err(|error| error.to_string())?;
+    let saved = match event_id {
+        Some(event) => crate::table_manual_cancellation::original(&conn, event)?
+            .and_then(|request| request["approved_staff_id"].as_str().map(str::to_string)),
+        None => None,
+    };
+    let pinned = match saved {
+        Some(actor) => Some(actor),
+        None => crate::table_session_cache::pinned_cancellation_actor(&conn, session_id)?,
+    };
+    drop(conn);
+    Ok(match pinned {
+        Some(actor) if actor != staff_id => None,
+        _ => Some(approver),
+    })
+}
+
+fn require_table_cancel_pin(
+    db: &db::DbState,
+    auth_state: &crate::auth::AuthState,
+) -> crate::auth::GuardedCommandError {
+    crate::auth::require_order_money_approver(
+        crate::auth::MoneyOperation::CancelOrder,
+        "A staff member's own PIN is required to approve canonical table cancellation",
+        db,
+        auth_state,
+    )
+    .into()
+}
+
+/// The server no longer takes the check-in in place of the PIN (it expired, or
+/// the right was taken away). Nothing was applied: the PIN is asked instead.
+fn check_in_no_longer_approves(error: &crate::api::AdminFetchError) -> bool {
+    error.status() == Some(403) && error.code() == Some("TABLE_CANCEL_APPROVAL_REQUIRED")
 }
 
 /// [`authorize_owing_order_cancel`] with the fresh remote evidence a frozen
@@ -10771,7 +11043,7 @@ pub(crate) fn authorize_owing_order_cancel_with_evidence(
     .map(|value| value.trim().to_string())
     .filter(|value| !value.is_empty())
     .ok_or("A reason is required to cancel an order")?;
-    {
+    let for_table = {
         // Unreadable payments refuse too: never "no money taken" by default.
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         let (local_order_id, _) = resolve_order_id_with_remote(&conn, &order_id)?;
@@ -10807,31 +11079,35 @@ pub(crate) fn authorize_owing_order_cancel_with_evidence(
         {
             return Err("TABLE_CANCEL_SYNC_REQUIRED: Reconnect and sync this table check before cancelling it. The table was not released.".into());
         }
-        if (value_str(&payload, &["tableSessionId", "table_session_id"]).is_some()
-            || linked_session.is_some())
-            && value_str(&payload, &["managerPin", "manager_pin"]).is_none()
-        {
-            return Err(crate::auth::PrivilegedActionError {
-                code: "REAUTH_REQUIRED",
-                scope: "cash_drawer_control".into(),
-                reason:
-                    "A staff member's own PIN is required to approve canonical table cancellation"
-                        .into(),
-                ttl_seconds: None,
-                approval: Some("void_orders"),
-                permission: None,
-                minutes: None,
+        let session =
+            value_str(&payload, &["tableSessionId", "table_session_id"]).or(linked_session);
+        if let Some(session) = session.as_deref() {
+            if value_str(&payload, &["managerPin", "manager_pin"]).is_none() {
+                drop(conn);
+                let event = value_str(&payload, &["clientEventId", "client_event_id"]);
+                // Anything unreadable asks for the PIN.
+                if let Ok(Some(approver)) =
+                    table_cancel_approver_on_shift(db, auth_state, session, event.as_deref())
+                {
+                    return Ok((order_id, reason, approver));
+                }
+                return Err(require_table_cancel_pin(db, auth_state));
             }
-            .into());
         }
-    }
+        session.is_some()
+    };
     // With nobody on shift at this terminal, a manager approves with their own
     // PIN (fix review 30/09/2026).
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidOrders,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::CancelOrder,
         db,
         auth_state,
     )?;
+    // The PIN typed for a table is checked by the server against its own
+    // holder, never against whoever is on shift.
+    if for_table && approver.via != "manager_pin" {
+        return Err(require_table_cancel_pin(db, auth_state));
+    }
     Ok((order_id, reason, approver))
 }
 
@@ -10858,20 +11134,16 @@ pub(crate) fn record_owing_order_cancel_audit(
     outstanding_cents: Option<i64>,
     approver: &crate::auth::MoneyApprover,
 ) -> Result<(), String> {
-    let session = crate::auth::get_session_json(auth_state);
-    // The manager whose own PIN approved it, else the session's staff.
-    let cancelled_by = approver.manager_staff_id.clone().or_else(|| {
-        ["databaseStaffId", "staffId"].iter().find_map(|key| {
-            session
-                .get(*key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string)
-        })
-    });
     let now = Utc::now().to_rfc3339();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let session = crate::auth::get_session_json_in_connection(auth_state, &conn);
+    let actor = crate::order_ownership::resolve_audit_actor(
+        &conn,
+        approver
+            .manager_staff_id
+            .as_deref()
+            .or(session["databaseStaffId"].as_str()),
+    );
     let (order_id, _) = resolve_order_id_with_remote(&conn, order_id_raw)?;
     let order_number: Option<String> = conn
         .query_row(
@@ -10886,7 +11158,7 @@ pub(crate) fn record_owing_order_cancel_audit(
     let payload = serde_json::json!({
         "reason": reason,
         "outstandingCents": outstanding_cents,
-        "cancelledBy": cancelled_by,
+        "cancelledBy": actor.staff_id,
         "cancelledAt": now,
         "approval": "cash_drawer_control",
         "approvalVia": approver.via,
@@ -10894,15 +11166,16 @@ pub(crate) fn record_owing_order_cancel_audit(
     conn.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id, order_id, order_number,
-             success, message, actor_staff_id, payload_json, created_at
+             success, message, actor_staff_id, actor_staff_name, payload_json, created_at
          ) VALUES (?1, 'order_cancel_owing', 'order_owes_money', 'order', ?2, ?2, ?3,
-                   1, ?4, ?5, ?6, ?7)",
+                   1, ?4, ?5, ?6, ?7, ?8)",
         rusqlite::params![
             uuid::Uuid::new_v4().to_string(),
             order_id,
             order_number,
             format!("Order cancelled with approval: {reason}"),
-            cancelled_by,
+            actor.staff_id,
+            actor.staff_name,
             payload.to_string(),
             now,
         ],
@@ -10932,6 +11205,24 @@ fn server_refusal_code(error: &crate::api::AdminFetchError) -> String {
 #[cfg(test)]
 mod table_cancellation_refusal_tests {
     use super::*;
+
+    #[test]
+    fn only_the_servers_missing_approval_asks_for_the_pin_after_a_check_in() {
+        let asks = |status: u16, body: &str| {
+            check_in_no_longer_approves(&crate::api::AdminFetchError::from_http_response_for_test(
+                status, body,
+            ))
+        };
+        let required = r#"{"success":false,"error":"Verified cancellation approval required","code":"TABLE_CANCEL_APPROVAL_REQUIRED"}"#;
+        assert!(asks(403, required));
+        // Another refusal, or one the application did not answer, is not it.
+        assert!(!asks(409, required));
+        assert!(!asks(403, r#"{"success":false,"error":"Forbidden"}"#));
+        assert!(!asks(403, "<html>blocked</html>"));
+        assert!(!check_in_no_longer_approves(
+            &crate::api::AdminFetchError::transport("connection reset")
+        ));
+    }
 
     #[test]
     fn only_the_applications_own_refusal_proves_a_refused_request() {
@@ -11007,20 +11298,16 @@ async fn release_refused_table_cancellation(
         (local, check)
     };
     if value_str(payload, &["managerPin", "manager_pin"]).is_none() {
-        return Err(crate::auth::PrivilegedActionError {
-            code: "REAUTH_REQUIRED",
-            scope: "cash_drawer_control".into(),
-            reason: "A staff member's own PIN is required to clear a refused table cancellation"
-                .into(),
-            ttl_seconds: None,
-            approval: Some("void_orders"),
-            permission: None,
-            minutes: None,
-        }
+        return Err(crate::auth::require_order_money_approver(
+            crate::auth::MoneyOperation::ClearRefusedTableCancellation,
+            "A staff member's own PIN is required to clear a refused table cancellation",
+            db,
+            auth_state,
+        )
         .into());
     }
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidOrders,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::ClearRefusedTableCancellation,
         db,
         auth_state,
     )?;
@@ -11135,8 +11422,9 @@ pub async fn order_cancel_with_approval(
     let answer = if let Some(table_session_id) = table_session_id {
         uuid::Uuid::parse_str(&table_session_id).map_err(|_| "TABLE_CANCEL_SYNC_REQUIRED: Reconnect and sync this table check before cancelling it. The table was not released.")?;
         let remote_order_id=remote_order_id.ok_or("TABLE_CANCEL_SYNC_REQUIRED: Reconnect and sync this order before cancelling it. The table was not released.")?;
-        let pin = value_str(&payload, &["managerPin", "manager_pin"])
-            .ok_or("A staff member's own PIN is required")?;
+        // No PIN: the approver is on shift here, and their check-in session
+        // stands for it.
+        let pin = value_str(&payload, &["managerPin", "manager_pin"]);
         let staff_id = approver
             .manager_staff_id
             .as_deref()
@@ -11227,32 +11515,46 @@ pub async fn order_cancel_with_approval(
                     .into(),
             );
             }
-            let grant = match crate::admin_fetch_detailed(Some(&db),"/api/pos/table-cancel-approvals","POST",Some(serde_json::json!({
-            "session_id":table_session_id,"client_event_id":event_id,"staff_id":staff_id,"pin":pin
-        }))).await {
-                Ok(grant) => grant,
-                Err(error) => {
-                    // No apply request was ever sent for this event: a server
-                    // refusal of its approval is final. The saved return stays
-                    // until a manager clears it; retrying cannot help.
-                    if is_definitive_server_refusal(&error) {
-                        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-                        if crate::table_manual_cancellation::mark_refused(
-                            &conn,
-                            &event_id,
-                            &crate::table_manual_cancellation::RefusalProof::ApprovalRefused,
-                            &server_refusal_code(&error),
-                        )? {
-                            return Err(refused_table_cancellation_message().into());
+            let approval_token = if let Some(pin) = pin {
+                let grant = match crate::admin_fetch_detailed(Some(&db),"/api/pos/table-cancel-approvals","POST",Some(serde_json::json!({
+                "session_id":table_session_id,"client_event_id":event_id,"staff_id":staff_id,"pin":pin
+            }))).await {
+                    Ok(grant) => grant,
+                    Err(error) => {
+                        // No apply request was ever sent for this event: a server
+                        // refusal of its approval is final. The saved return stays
+                        // until a manager clears it; retrying cannot help.
+                        if is_definitive_server_refusal(&error) {
+                            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                            if crate::table_manual_cancellation::mark_refused(
+                                &conn,
+                                &event_id,
+                                &crate::table_manual_cancellation::RefusalProof::ApprovalRefused,
+                                &server_refusal_code(&error),
+                            )? {
+                                return Err(refused_table_cancellation_message().into());
+                            }
                         }
+                        return Err(error.to_string().into());
                     }
-                    return Err(error.to_string().into());
-                }
+                };
+                Some(
+                    grant
+                        .get("approval_token")
+                        .and_then(Value::as_str)
+                        .ok_or("Server cancellation approval was not granted")?
+                        .to_string(),
+                )
+            } else {
+                None
             };
-            let approval_token = grant
-                .get("approval_token")
-                .and_then(Value::as_str)
-                .ok_or("Server cancellation approval was not granted")?;
+            let staff_session = match approval_token {
+                Some(_) => None,
+                None => Some(
+                    table_cancel_session(&db, staff_id)?
+                        .ok_or_else(|| require_table_cancel_pin(&db, &auth_state))?,
+                ),
+            };
             let (mut cancellation_request, dispatches) = {
                 let conn = db.conn.lock().map_err(|e| e.to_string())?;
                 // Saved before the request leaves: a crash or a lost answer can
@@ -11264,13 +11566,28 @@ pub async fn order_cancel_with_approval(
                 "action":"whole_order_cancel","client_event_id":event_id,"cancellation_reason":reason,"approved_staff_id":staff_id
             })), dispatches)
             };
-            cancellation_request["approval_token"] = serde_json::json!(approval_token);
+            if let Some(token) = approval_token {
+                cancellation_request["approval_token"] = serde_json::json!(token);
+            }
             cancellation_request["release_status"] = serde_json::json!("available");
-            match crate::admin_fetch_detailed(Some(&db), &path, "PATCH", Some(cancellation_request))
-                .await
+            match crate::admin_fetch_detailed_as_staff(
+                Some(&db),
+                &path,
+                "PATCH",
+                Some(cancellation_request),
+                staff_session.as_deref(),
+            )
+            .await
             {
                 Ok(cancelled) => cancelled,
                 Err(error) => {
+                    if staff_session.is_some() && check_in_no_longer_approves(&error) {
+                        {
+                            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                            crate::table_manual_cancellation::undo_dispatch(&conn, &event_id)?;
+                        }
+                        return Err(require_table_cancel_pin(&db, &auth_state));
+                    }
                     // The first and only apply request of this event was
                     // refused by the server itself: nothing applied, and its
                     // approval is never requested again.
@@ -11377,10 +11694,17 @@ pub async fn order_assign_driver(
         let driver_id = arg1.ok_or("Missing driverId")?;
         let notes = arg2;
         let now = Utc::now().to_rfc3339();
-        let actor = app
-            .try_state::<crate::auth::AuthState>()
-            .and_then(|auth| crate::auth::try_current_audit_staff_id(&auth));
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        refuse_store_driver_for_platform_fleet(&conn, &order_id_raw)?;
+        let session = app
+            .try_state::<crate::auth::AuthState>()
+            .map(|auth| crate::auth::get_session_json_in_connection(&auth, &conn));
+        let actor = crate::order_ownership::resolve_audit_actor(
+            &conn,
+            session
+                .as_ref()
+                .and_then(|session| session["databaseStaffId"].as_str()),
+        );
         let (order_id, driver_name, assigned_status, completion_refusal) =
             assign_driver_locally_with_platform_cash(
                 &conn,
@@ -11389,7 +11713,7 @@ pub async fn order_assign_driver(
                 notes.as_deref(),
                 &now,
                 DriverAssignmentCash::Direct {
-                    actor: actor.as_deref(),
+                    actor: actor.staff_id.as_deref(),
                 },
             )?;
         let earning_created = true;
@@ -11729,6 +12053,33 @@ pub(crate) const DRIVER_CHANGE_MONEY_CHANGED: &str = "DRIVER_CHANGE_MONEY_CHANGE
 
 fn driver_change_refusal(code: &str, detail: &str) -> String {
     format!("{code}: {detail}")
+}
+
+/// Founder rule 06/12/2026: an order the delivery platform's own rider carries
+/// (`platform_delivery`) never goes to a store driver. The dashboard filters
+/// such orders first; this guards every caller of `order_assign_driver`.
+/// Android refuses the same orders in DashboardScreen.
+fn refuse_store_driver_for_platform_fleet(
+    conn: &rusqlite::Connection,
+    order_id_raw: &str,
+) -> Result<(), String> {
+    let order_id = resolve_renderer_order_id(conn, order_id_raw)?;
+    refuse_platform_fleet_store_driver_earning(conn, &order_id)
+}
+
+/// The same refusal for a caller that already holds the till's own order id
+/// (`driver_record_earning`): no store driver earning for a platform rider's order.
+pub(crate) fn refuse_platform_fleet_store_driver_earning(
+    conn: &rusqlite::Connection,
+    order_id: &str,
+) -> Result<(), String> {
+    if order_is_platform_fleet(conn, order_id) {
+        return Err(driver_change_refusal(
+            DRIVER_CHANGE_PLATFORM_FLEET,
+            "The delivery platform's own rider carries this order",
+        ));
+    }
+    Ok(())
 }
 
 /// What a driver change will do, read before anyone's PIN is asked and read
@@ -12296,18 +12647,23 @@ fn record_driver_change_audit(
             .as_deref()
             .unwrap_or(outcome.driver_id.as_str())
     );
+    let audit_actor = crate::order_ownership::resolve_audit_actor(
+        tx,
+        actor.approved_by.as_deref().or(actor.staff_id.as_deref()),
+    );
     tx.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id, order_id, order_number,
-             success, message, actor_staff_id, payload_json, created_at
+             success, message, actor_staff_id, actor_staff_name, payload_json, created_at
          ) VALUES (?1, 'order_driver_change', 'ORDER_DRIVER_CORRECTION', 'order', ?2, ?2, ?3,
-                   1, ?4, ?5, ?6, ?7)",
+                   1, ?4, ?5, ?6, ?7, ?8)",
         rusqlite::params![
             uuid::Uuid::new_v4().to_string(),
             plan.order_id,
             order_number,
             message,
-            actor.approved_by.as_deref().or(actor.staff_id.as_deref()),
+            audit_actor.staff_id,
+            audit_actor.staff_name,
             evidence.to_string(),
             now,
         ],
@@ -12339,22 +12695,14 @@ pub async fn order_change_driver(
             let conn = db.conn.lock().map_err(|e| e.to_string())?;
             plan_driver_change(&conn, &order_id_raw, &driver_id)?
         };
-        let session = crate::auth::get_session_json(&auth_state);
-        let session_staff = ["databaseStaffId", "staffId"].iter().find_map(|key| {
-            session
-                .get(*key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string)
-        });
+        let session = crate::auth::get_session_json(&auth_state, &db);
         let mut actor = DriverChangeActor {
-            staff_id: session_staff,
+            staff_id: session["databaseStaffId"].as_str().map(str::to_owned),
             ..DriverChangeActor::default()
         };
         if plan.is_correction() {
-            let approver = crate::auth::authorize_permitted_money_action(
-                crate::auth::MoneyApproval::VoidPayments,
+            let approver = crate::auth::authorize_money_operation(
+                crate::auth::MoneyOperation::CorrectDeliveryDriver,
                 &db,
                 &auth_state,
             )?;
@@ -13892,6 +14240,73 @@ mod dto_tests {
         assert!(!order_is_platform_fleet(&conn, "walk-in"));
         assert!(!order_is_platform_fleet(&conn, "corrupt"));
         assert!(!order_is_platform_fleet(&conn, "missing-order"));
+    }
+
+    /// Founder rule 06/12/2026 (trial #78): the platform's own rider carries a
+    /// `platform_delivery` order, so «Driver» must never give it to a store
+    /// driver, whichever id the renderer sends.
+    #[test]
+    fn store_driver_assignment_refuses_platform_rider_orders() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open assignment guard test db");
+        conn.execute_batch(
+            "CREATE TABLE orders (id TEXT PRIMARY KEY, supabase_id TEXT, order_context TEXT, ghost_metadata TEXT);
+             INSERT INTO orders (id, supabase_id, ghost_metadata) VALUES
+                ('efood-rider', 'remote-rider', '{\"food_delivery\":{\"platform\":\"efood\",\"delivery_provider\":\"platform_delivery\"}}'),
+                ('efood-own-driver', 'remote-own', '{\"food_delivery\":{\"platform\":\"efood\",\"delivery_provider\":\"vendor_delivery\"}}'),
+                ('walk-in', NULL, NULL);",
+        )
+        .expect("seed orders");
+
+        for id in ["efood-rider", "remote-rider"] {
+            let refusal = refuse_store_driver_for_platform_fleet(&conn, id)
+                .expect_err("a platform rider's order is refused");
+            assert!(
+                refusal.starts_with("DRIVER_CHANGE_PLATFORM_FLEET: "),
+                "{refusal}"
+            );
+        }
+        for id in ["efood-own-driver", "remote-own", "walk-in"] {
+            refuse_store_driver_for_platform_fleet(&conn, id)
+                .unwrap_or_else(|error| panic!("{id} keeps its store driver: {error}"));
+        }
+        assert_eq!(
+            refuse_store_driver_for_platform_fleet(&conn, "missing-order"),
+            Err("PAYMENT_ORDER_NOT_FOUND".to_string())
+        );
+
+        let source = include_str!("orders.rs");
+        let command = &source[source
+            .find("pub async fn order_assign_driver(")
+            .expect("assign command source")..];
+        let guard = command
+            .find("refuse_store_driver_for_platform_fleet(&conn, &order_id_raw)?")
+            .expect("the command checks the platform rider first");
+        let write = command
+            .find("assign_driver_locally_with_platform_cash(")
+            .expect("the command writes through the local half");
+        assert!(
+            guard < write,
+            "the platform rider check precedes the assignment"
+        );
+
+        // `driver_record_earning` is the other native door to a driver earning.
+        assert!(refuse_platform_fleet_store_driver_earning(&conn, "efood-rider").is_err());
+        refuse_platform_fleet_store_driver_earning(&conn, "efood-own-driver")
+            .expect("a store-delivered order keeps its driver earning");
+        let analytics = include_str!("analytics.rs");
+        let command = &analytics[analytics
+            .find("pub async fn driver_record_earning(")
+            .expect("earning command source")..];
+        let guard = command
+            .find("refuse_platform_fleet_store_driver_earning(&conn, &order_id)?")
+            .expect("the earning command checks the platform rider first");
+        let write = command
+            .find("driver_record_earning_inner(")
+            .expect("the earning command writes through its inner half");
+        assert!(
+            guard < write,
+            "the platform rider check precedes the earning"
+        );
     }
 
     #[test]
@@ -18427,6 +18842,24 @@ mod paid_edit_ledger_tests {
             "action":{"type":"collect","payments":[{"method":"cash","amount":4.5,"paymentOrigin":"manual","collectedBy":"cashier_drawer"}]}})
     }
 
+    /// The fixture's cashier on shift holds the right to return money.
+    fn cashier_may_refund(conn: &Connection) {
+        let roster = serde_json::json!({
+            "version": 1, "branch_id": "edit-branch", "synced_at": "2026-10-05T14:00:00Z",
+            "staff": [{
+                "id": "cashier", "is_active": true, "can_login_pos": true,
+                "permissions": ["pos.refunds.process"],
+            }],
+        });
+        db::set_setting(
+            conn,
+            "staff_auth_cache",
+            "branch_edit-branch",
+            &roster.to_string(),
+        )
+        .unwrap();
+    }
+
     fn run_journaled_edit(conn: &Connection, request: &Value) -> Result<Value, String> {
         let (payload, action) = parse_order_edit_settlement_apply_payload(Some(request.clone()))?;
         apply_journaled_edit_settlement(
@@ -18437,6 +18870,154 @@ mod paid_edit_ledger_tests {
             request,
             "2026-10-05T14:00:00Z",
         )
+    }
+
+    mod win6_tests {
+        use super::*;
+        use serde_json::json;
+
+        fn refund_request(conn: &Connection) -> Value {
+            let mut request = journaled_edit_fixture(conn, false);
+            request["items"] = json!([{"id":"22222222-2222-4222-8222-222222222222", "name":"Original",
+                "quantity":1,"unit_price":5,"total_price":5}]);
+            request["financials"] = json!({"totalAmount":5,"subtotal":5});
+            request["action"] = json!({"type":"refund","refunds":[{"paymentId":"original-six",
+                "amount":1,"reason":"Edit refund","refundMethod":"card"}]});
+            request
+        }
+
+        fn authorize(
+            conn: &Connection,
+            auth: &crate::auth::AuthState,
+            request: &Value,
+            prepare: bool,
+        ) -> Result<(), String> {
+            let (payload, action) =
+                parse_order_edit_settlement_apply_payload(Some(request.clone()))?;
+            authorize_new_edit_refund(
+                conn,
+                auth,
+                "legacy-edit",
+                &payload,
+                &action,
+                request,
+                prepare,
+            )
+        }
+
+        // Expected red on 06o. Both entry modes refuse before creating even
+        // the journal table, with the native reason intact at the IPC boundary.
+        #[test]
+        #[serial_test::serial]
+        fn refund_edit_refusal_leaves_no_event_hold_or_adjustment() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let db = test_db();
+            let conn = db.conn.lock().unwrap();
+            let mut request = refund_request(&conn);
+            let auth = crate::auth::AuthState::new();
+            crate::auth::tests::win3_staff_session(&auth, Utc::now());
+            let changes = || {
+                conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            };
+            let before = changes();
+            for prepare in [true, false] {
+                let error = authorize(&conn, &auth, &request, prepare).unwrap_err();
+                let error = crate::edit_settlement_recovery::normalize_edit_error(error);
+                let refusal: Value = serde_json::from_str(&error).unwrap();
+                assert_eq!(refusal["code"], "REAUTH_REQUIRED");
+                assert_eq!(refusal["operation"], "refund");
+                assert_eq!(refusal["reasonCode"], "approver_required");
+                assert_eq!(changes(), before);
+                assert!(
+                    existing_edit_refund_attempt(&conn, "legacy-edit", Some("edit-event"))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            // The action flag alone cannot turn a native refund into a free edit.
+            request["action"] = json!({"type":"none"});
+            let error: Value =
+                serde_json::from_str(&authorize(&conn, &auth, &request, false).unwrap_err())
+                    .unwrap();
+            assert_eq!(error["operation"], "refund");
+            assert_eq!(changes(), before);
+        }
+
+        // Characterization: no right or session is needed at the refund gate
+        // for collection, no delta, or a contact/header edit.
+        #[test]
+        #[serial_test::serial]
+        fn no_refund_guard_for_collection_or_nonfinancial_edits() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let db = test_db();
+            let conn = db.conn.lock().unwrap();
+            let auth = crate::auth::AuthState::new();
+            let mut request = journaled_edit_fixture(&conn, false);
+            authorize(&conn, &auth, &request, false).unwrap();
+            request["items"].as_array_mut().unwrap().pop();
+            request["action"] = json!({"type":"none"});
+            authorize(&conn, &auth, &request, false).unwrap();
+            request["orderUpdates"] =
+                json!({"customerName":"Contact", "customerPhone":"", "orderNotes":"Changed"});
+            authorize(&conn, &auth, &request, false).unwrap();
+        }
+
+        // Characterization: recovery uses the original journal without asking
+        // for the refund right, even in a new authentication session.
+        #[test]
+        #[serial_test::serial]
+        fn persisted_refund_resumes_without_new_approval() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let db = test_db();
+            let conn = db.conn.lock().unwrap();
+            let request = refund_request(&conn);
+            prepare_authorized_edit_refund(&conn, "legacy-edit", "edit-event", &request).unwrap();
+            let auth = crate::auth::AuthState::new();
+            assert_eq!(
+                existing_edit_refund_attempt(&conn, "legacy-edit", Some("edit-event"))
+                    .unwrap()
+                    .unwrap()["state"],
+                "prepared"
+            );
+            authorize(&conn, &auth, &request, false).unwrap();
+            authorize(&conn, &auth, &request, true).unwrap();
+            let mut changed = request.clone();
+            changed["action"]["refunds"][0]["amount"] = json!(2);
+            assert_eq!(
+                authorize(&conn, &auth, &changed, false).unwrap_err(),
+                "RECOVERY_ORIGINAL_REQUEST_REQUIRED"
+            );
+        }
+
+        // The held close asks its own approval, for a held refund too.
+        #[test]
+        #[serial_test::serial]
+        fn a_held_refund_reconciles_with_the_held_close_approval() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let _isolation = crate::repairs::isolate_lifecycle_for_test();
+            let db = test_db();
+            {
+                let conn = db.conn.lock().unwrap();
+                let request = refund_request(&conn);
+                prepare_authorized_edit_refund(&conn, "legacy-edit", "edit-event", &request)
+                    .unwrap();
+            }
+            let auth = crate::auth::AuthState::new();
+            crate::auth::tests::win3_staff_session(&auth, Utc::now());
+            let close = || {
+                reconcile_unapplied_edit_settlement(
+                    &db,
+                    &auth,
+                    &json!({"orderId":"legacy-edit",
+                "client_event_id":"edit-event","reconcile":{"decision":"close_without_money","reason":"Checked drawer"}}),
+                )
+            };
+            assert!(close().is_err());
+            cashier_may_refund(&db.conn.lock().unwrap());
+            let answer = close().unwrap();
+            assert_eq!(answer["state"], "reconciled");
+        }
     }
 
     #[test]
@@ -18634,6 +19215,363 @@ mod paid_edit_ledger_tests {
         .unwrap();
         request["expected_version"] = serde_json::json!(wire);
         request["expected_local_version"] = serde_json::json!(local);
+    }
+
+    // ORD-00008: the picker stays open across a pull of an already verified revision.
+    const PICKUP_REFUND_PROOF_KEY: &str =
+        "edit-org:edit-branch:11111111-1111-4111-8111-111111111111:edit-event";
+
+    fn pickup_refund_proof(conn: &Connection) -> Value {
+        serde_json::from_str(
+            &db::get_setting(
+                conn,
+                "edit_settlement_preflight_v1",
+                PICKUP_REFUND_PROOF_KEY,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The till's remote revision when the preview recorded its proof. The
+    /// generic reset acknowledgement projects no revision, so the realistic
+    /// case is the one the acknowledgement left (`AsAcknowledged`).
+    #[derive(Clone, Copy, Debug)]
+    enum RemoteBeforePreview {
+        Verified,
+        AsAcknowledged,
+        Unknown,
+    }
+
+    const REMOTE_BEFORE_PREVIEW: [RemoteBeforePreview; 3] = [
+        RemoteBeforePreview::Verified,
+        RemoteBeforePreview::AsAcknowledged,
+        RemoteBeforePreview::Unknown,
+    ];
+
+    fn request_remote(remote_before: RemoteBeforePreview) -> Value {
+        match remote_before {
+            RemoteBeforePreview::Verified => serde_json::json!(8),
+            RemoteBeforePreview::AsAcknowledged => serde_json::json!(7),
+            RemoteBeforePreview::Unknown => Value::Null,
+        }
+    }
+
+    fn preview_pickup_refund_after_reset(
+        conn: &mut Connection,
+        remote_before: RemoteBeforePreview,
+    ) -> (Value, Value) {
+        let mut request = journaled_edit_fixture(conn, false);
+        conn.execute(
+            "UPDATE orders SET supabase_id='4f1a0e2c-1111-4111-8111-000000000019',
+             status='completed',version=7,remote_version=7,currency='EUR' WHERE id='legacy-edit'",
+            [],
+        )
+        .unwrap();
+        reset_order_to_active_locally(conn, "legacy-edit", "2026-12-05T18:21:39Z").unwrap();
+        let answer = serde_json::json!({"success":true,"data":{
+            "id":"4f1a0e2c-1111-4111-8111-000000000019","status":"pending","version":8
+        }});
+        let sent =
+            crate::sync_queue::apply_ack_for_test(conn, "orders", "legacy-edit", &answer).unwrap();
+        assert_eq!(sent["status"], "pending");
+        let acknowledged =
+            crate::edit_settlement_recovery::capture_preflight(conn, "legacy-edit").unwrap();
+        assert_eq!(acknowledged["status"], "pending");
+        assert_eq!(acknowledged["order_type"], "pickup");
+        assert_eq!(acknowledged["localVersion"], 7);
+        assert_eq!(acknowledged["remoteVersion"], 7);
+
+        // The generic reset ACK does not project the server revision. `Verified`
+        // seeds a remote-only projection (a header or paid-edit acknowledgement
+        // can write one); `Unknown` is a mirror that never recorded one.
+        match remote_before {
+            RemoteBeforePreview::Verified => {
+                conn.execute(
+                    "UPDATE orders SET remote_version=?1,sync_status='synced',last_synced_at=?2 WHERE id=?3",
+                    rusqlite::params![8, "2026-12-05T18:21:39Z", "legacy-edit"],
+                )
+                .unwrap();
+            }
+            RemoteBeforePreview::AsAcknowledged => {}
+            RemoteBeforePreview::Unknown => {
+                conn.execute(
+                    "UPDATE orders SET remote_version=NULL WHERE id='legacy-edit'",
+                    [],
+                )
+                .unwrap();
+            }
+        }
+        let (original, remote) = canonical_preflight_fixture(conn, 8);
+        let (wire, local) = crate::edit_settlement_recovery::remember_canonical_preflight_detailed(
+            conn,
+            "legacy-edit",
+            "edit-event",
+            &original,
+            &remote,
+        )
+        .unwrap();
+        assert_eq!((wire, local), (8, 7));
+        request["expected_version"] = serde_json::json!(wire);
+        request["expected_local_version"] = serde_json::json!(local);
+        assert_eq!(pickup_refund_proof(conn)["original"], original);
+
+        request["items"] = serde_json::json!([{
+            "id":"22222222-2222-4222-8222-222222222222","name":"Original",
+            "quantity":1,"unit_price":5.2,"total_price":5.2
+        }]);
+        let financials = financials_from_server_quote(&serde_json::json!({
+            "total_amount":5.2,"subtotal":5.2,"tax_amount":0,"discount_amount":0,
+            "delivery_fee":0,"tip_amount":0,"tax_breakdown":[]
+        }))
+        .unwrap();
+        request["financials"] = financials_for_renderer(&financials);
+        let payload = parse_order_edit_settlement_preview_payload(Some(request.clone())).unwrap();
+        let input = quoted_edit_input(conn, "legacy-edit", &payload).unwrap();
+        db::set_setting(
+            conn,
+            "edit_settlement_quote_v1",
+            PICKUP_REFUND_PROOF_KEY,
+            &serde_json::json!({"orderId":"legacy-edit","input":input,"financials":request["financials"]})
+                .to_string(),
+        )
+        .unwrap();
+        let mut preview = preview_edit_settlement_in_connection(conn, &payload).unwrap();
+        dry_run_edit_settlement_preview(conn, &payload, &[], &mut preview).unwrap();
+        assert_eq!(preview["requiredAction"], "refund");
+        assert_eq!(preview["requiredRefundCents"], 80);
+        assert!(preview["allowedMethods"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("card")));
+        request["action"] = serde_json::json!({"type":"refund","refunds":[{
+            "paymentId":"original-six","amount":0.8,"reason":"Correction","refundMethod":"card"
+        }]});
+        let mut incoming = remote["order"].clone();
+        incoming["updated_at"] = serde_json::json!("2026-12-05T18:21:40Z");
+        (request, incoming)
+    }
+
+    fn pull_pickup_refund_revision(conn: &Connection, incoming: Value) {
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(conn, vec![incoming]),
+            None
+        );
+        let fresh =
+            crate::edit_settlement_recovery::capture_preflight(conn, "legacy-edit").unwrap();
+        let mut expected = pickup_refund_proof(conn)["original"].clone();
+        assert_eq!(expected["localVersion"], 7);
+        expected["localVersion"] = serde_json::json!(8);
+        expected["remoteVersion"] = serde_json::json!(8);
+        assert_eq!(fresh, expected, "only the revisions may change");
+    }
+
+    fn commit_frozen_pickup_refund(conn: &Connection, request: &Value) -> Value {
+        let (payload, action) =
+            parse_order_edit_settlement_apply_payload(Some(request.clone())).unwrap();
+        let methods = edit_settlement_action_methods(&action);
+        apply_journaled_edit_settlement_admitted(
+            conn,
+            "legacy-edit",
+            &payload,
+            action,
+            request,
+            "2026-12-05T18:21:57Z",
+            |conn| {
+                require_journaled_edit_admission(
+                    conn,
+                    "legacy-edit",
+                    &payload,
+                    "edit-event",
+                    &methods,
+                )
+                .map_err(|refusal| refusal.code)
+            },
+        )
+        .unwrap()
+    }
+
+    fn assert_pickup_refund_committed_once(
+        conn: &Connection,
+        request: &Value,
+        remote_before: RemoteBeforePreview,
+    ) {
+        let answer = commit_frozen_pickup_refund(conn, request);
+        let attempt = crate::edit_settlement_recovery::inspect(conn, "edit-event", "legacy-edit")
+            .unwrap()
+            .unwrap();
+        let held =
+            crate::edit_settlement_recovery::pending_financial_events(conn, "legacy-edit").unwrap();
+        assert_eq!(attempt["request"], *request);
+        assert_eq!(
+            answer["success"], true,
+            "{answer}, state={}, held={held:?}",
+            attempt["state"]
+        );
+        assert_eq!(attempt["state"], "applied");
+        assert!(held.is_empty());
+        let proof = pickup_refund_proof(conn);
+        assert_eq!(proof["localVersion"], 7);
+        assert_eq!(proof["original"]["localVersion"], 7);
+        assert_eq!(proof["adoptedLocalVersion"], 8);
+        assert_eq!(proof["replacedLocalVersion"], 7);
+        match remote_before {
+            RemoteBeforePreview::Verified => {
+                assert!(proof.get("adoptedRemoteVersion").is_none());
+            }
+            RemoteBeforePreview::AsAcknowledged => {
+                assert_eq!(proof["adoptedRemoteVersion"], 8);
+                assert_eq!(proof["replacedRemoteVersion"], 7);
+            }
+            RemoteBeforePreview::Unknown => {
+                assert_eq!(proof["adoptedRemoteVersion"], 8);
+                assert_eq!(proof["replacedRemoteVersion"], Value::Null);
+            }
+        }
+        assert_eq!(
+            proof["original"]["remoteVersion"],
+            request_remote(remote_before)
+        );
+        assert_eq!(commit_frozen_pickup_refund(conn, request), answer);
+        let refunds: (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*),SUM(amount_cents) FROM payment_adjustments WHERE order_id='legacy-edit'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(refunds, (1, 80));
+        let payments: (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*),SUM(amount_cents) FROM order_payments WHERE order_id='legacy-edit'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(payments, (1, 600));
+    }
+
+    #[test]
+    fn pickup_refund_commits_after_the_local_version_catches_up() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        for remote_before in REMOTE_BEFORE_PREVIEW {
+            let db = test_db();
+            let mut conn = db.conn.lock().unwrap();
+            let (request, incoming) = preview_pickup_refund_after_reset(&mut conn, remote_before);
+            pull_pickup_refund_revision(&conn, incoming);
+            // The preview's own check stays strict.
+            let strict = crate::edit_settlement_recovery::require_canonical_preflight_detailed(
+                &conn,
+                "legacy-edit",
+                "edit-event",
+                8,
+                7,
+            )
+            .unwrap_err();
+            let moved = match remote_before {
+                RemoteBeforePreview::Verified => "local_version",
+                _ => "canonical_version",
+            };
+            assert_eq!(strict.field, Some(moved), "{remote_before:?}");
+            assert_pickup_refund_committed_once(&conn, &request, remote_before);
+        }
+    }
+
+    #[test]
+    fn frozen_pickup_refund_replays_after_a_refused_attempt_and_local_catch_up() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        for remote_before in REMOTE_BEFORE_PREVIEW {
+            let db = test_db();
+            let mut conn = db.conn.lock().unwrap();
+            let (request, incoming) = preview_pickup_refund_after_reset(&mut conn, remote_before);
+            pull_pickup_refund_revision(&conn, incoming);
+            // Reopen the same frozen attempt in the state left by an older build.
+            assert!(
+                crate::edit_settlement_recovery::inspect(&conn, "edit-event", "legacy-edit")
+                    .unwrap()
+                    .is_none()
+            );
+            let refused = serde_json::json!({
+                "success":false,"code":"EDIT_SETTLEMENT_NOT_APPLIED",
+                "error":"EDIT_CANONICAL_ORIGINAL_CHANGED","clientEventId":"edit-event",
+                "orderId":"legacy-edit","transactionRolledBack":true,"paymentPersisted":false,
+                "requiresReconciliation":true,"requoteAllowed":true
+            });
+            conn.execute(
+            "INSERT INTO edit_settlement_attempts_v1
+             (organization_id,branch_id,terminal_id,client_event_id,order_id,request_json,state,created_at,response_json)
+             VALUES('edit-org','edit-branch','11111111-1111-4111-8111-111111111111',
+                 'edit-event','legacy-edit',?1,'refused','2026-12-05T18:21:57Z',?2)",
+            rusqlite::params![request.to_string(), refused.to_string()],
+        )
+        .unwrap();
+            assert_eq!(
+                crate::edit_settlement_recovery::pending_financial_events(&conn, "legacy-edit")
+                    .unwrap(),
+                ["edit-event"]
+            );
+            assert_pickup_refund_committed_once(&conn, &request, remote_before);
+        }
+    }
+
+    #[test]
+    fn pickup_refund_refuses_other_drift_even_when_the_local_version_changed() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        for (table, drift, field) in [
+            ("orders", "status='ready',remote_version=9", "status"),
+            ("orders", "order_type='delivery'", "order_type"),
+            ("orders", "items='[]'", "items"),
+            ("orders", "total_amount=7", "total_amount"),
+            ("orders", "customer_name='Changed'", "customer_name"),
+            (
+                "orders",
+                "supabase_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'",
+                "supabase_id",
+            ),
+            ("order_payments", "amount=5,amount_cents=500", "paid_cents"),
+            ("order_payments", "method='cash'", "payments"),
+            ("orders", "remote_version=9", "canonical_version"),
+            ("orders", "remote_version=7", "canonical_version"),
+            ("orders", "remote_version=NULL", "canonical_version"),
+            ("orders", "version=9", "local_version"),
+            ("orders", "version=6", "local_version"),
+        ] {
+            let db = test_db();
+            let mut conn = db.conn.lock().unwrap();
+            let (request, incoming) =
+                preview_pickup_refund_after_reset(&mut conn, RemoteBeforePreview::Verified);
+            pull_pickup_refund_revision(&conn, incoming);
+            let id = if table == "orders" {
+                "legacy-edit"
+            } else {
+                "original-six"
+            };
+            conn.execute(&format!("UPDATE {table} SET {drift} WHERE id=?1"), [id])
+                .unwrap();
+            let refused = commit_frozen_pickup_refund(&conn, &request);
+            assert_eq!(
+                refused["error"], "EDIT_CANONICAL_ORIGINAL_CHANGED",
+                "{drift}"
+            );
+            let attempt =
+                crate::edit_settlement_recovery::inspect(&conn, "edit-event", "legacy-edit")
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(attempt["state"], "refused");
+            assert_eq!(attempt["request"], request);
+            assert_eq!(refused["edit_field"], field, "{drift}");
+            assert_eq!(attempt["response"]["edit_field"], field, "{drift}");
+            assert!(pickup_refund_proof(&conn)
+                .get("adoptedLocalVersion")
+                .is_none());
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM payment_adjustments", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+                0
+            );
+        }
     }
 
     fn prepare_preview_dry_run(
@@ -22340,6 +23278,10 @@ mod paid_edit_ledger_tests {
             }
         }
 
+        mod held_order_close {
+            include!("orders_held_close_tests.rs");
+        }
+
         #[test]
         #[serial_test::serial]
         fn a_live_orders_held_correction_closes_from_the_z_checks_with_approval() {
@@ -22370,12 +23312,7 @@ mod paid_edit_ledger_tests {
                 let conn = db.conn.lock().unwrap();
                 assert_eq!(edit_journal(&conn, "edit-event")["state"], "refused");
             }
-            crate::auth::confirm_privileged_action(
-                Some(json!({"pin":"1234","scope":"cash_drawer_control"})),
-                &db,
-                &auth,
-            )
-            .unwrap();
+            cashier_may_refund(&db.conn.lock().unwrap());
             let closed = reconcile_unapplied_edit_settlement(&db, &auth, &close).unwrap();
             assert_eq!(closed["closedEvents"], json!(["edit-event"]));
             let conn = db.conn.lock().unwrap();

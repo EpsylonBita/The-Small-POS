@@ -42,10 +42,12 @@ test('Till health applies semantic colours to status words and the headline', ()
   assert.match(view, /<h3 data-health-tone=\{tillHealthTone\(props\.state\)\}/);
   assert.match(view, /<strong data-health-tone=\{tone\}/);
   assert.match(view, /<Icon aria-hidden="true"/);
-  for (const [tone, colors] of Object.entries({ok: ['#15803d','#4ade80'], warn: ['#b45309','#fbbf24'], bad: ['#b91c1c','#f87171']})) {
-    assert.ok(styles.includes(`[data-health-tone='${tone}'] { color: var(--pos-s-${tone})`));
+  // Founder 07/12: attention words are dark on light and yellow on dark; their icon is yellow in both.
+  for (const [tone, colors] of Object.entries({ok: ['#15803d','#4ade80'], 'warn-ink': ['#18181b','#facc15'], bad: ['#b91c1c','#f87171']})) {
+    assert.ok(styles.includes(`[data-health-tone='${tone.replace('-ink', '')}'] { color: var(--pos-s-${tone})`));
     for (const color of colors) assert.ok(glass.includes(`--pos-s-${tone}: ${color};`));
   }
+  assert.ok(styles.includes("[data-health-tone='warn'] svg { color: var(--pos-s-warn); }"));
   assert.match(view, /card\.family === 'wrongMoney' \|\| card\.family === 'courierMoney'/);
 });
 

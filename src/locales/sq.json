@@ -1,4 +1,17 @@
 {
+  "driverDuty": {
+    "offDuty": "Jashtë shërbimit",
+    "onBreak": "Në pushim",
+    "noContact": "Pa lidhje me telefonin",
+    "askOffDuty": "{{name}} është jashtë shërbimit. Ta caktosh gjithsesi?",
+    "askOffDutyHint": "Telefoni s'do të bjerë dhe s'do ta tregojë porosinë derisa korrieri të shtypë «Fillo».",
+    "askOnBreak": "{{name}} është në pushim. Ta caktosh gjithsesi?",
+    "askOnBreakHint": "Telefoni do të bjerë si zakonisht.",
+    "askNoContact": "{{name}}: pa lidhje me telefonin. Ta caktosh gjithsesi?",
+    "askNoContactHint": "Telefoni s'ka dhënë sinjal prej një kohe. Mund të mos bjerë.",
+    "give": "Cakto",
+    "other": "Korrier tjetër"
+  },
   "driverAcceptance": {
     "cardWaiting": "Në pritje të pranimit · {{elapsed}}",
     "cardAccepted": "<state>E pranoi</state> në {{time}}",
@@ -23,6 +36,7 @@
   },
   "deliveryDispatch": {
     "title": "Telefonat e korrierëve",
+    "settingsEntryDescription": "Aktivizoni ose çaktivizoni funksionin dhe lidhni telefonat e korrierëve",
     "functionOn": "Funksioni: Aktiv",
     "functionOff": "Funksioni: I fikur",
     "confirmOff": "Ta fikim funksionin? Telefonat e korrierëve nuk do ta dërgojnë më vendndodhjen.",
@@ -64,7 +78,6 @@
     "driverNotFound": "Korrieri nuk u gjet. Hapi turnin dhe provo përsëri.",
     "generalError": "Diçka nuk shkoi mirë. Provo përsëri.",
     "retry": "Provo përsëri",
-    "staffRequired": "Hyr me PIN-in tënd.",
     "states": {
       "atStore": "Në dyqan",
       "away": "Në dërgesë",
@@ -109,7 +122,7 @@
     "returned": {
       "button": "U kthye me TWINT jashtë arkës",
       "title": "Pagesa TWINT u kthye jashtë arkës",
-      "body": "Vetëm nëse klienti i mori mbrapsht {{amount}} me TWINT jashtë arkës. Këtu nuk tarifohet dhe nuk kthehet asgjë. E konfirmon një menaxher dhe shuma mbetet jashtë shitjeve dhe keshit të arkës.",
+      "body": "Vazhdoni vetëm nëse klienti i ka marrë tashmë mbrapsht {{amount}} me TWINT. Këtu vetëm regjistrohet kthimi dhe shuma mbetet jashtë shitjeve dhe keshit të arkës. Kërkojini dikujt që ka të drejtë të regjistrojë kthimin me TWINT të vendosë PIN-in e vet.",
       "referenceLabel": "Referenca (e detyrueshme)",
       "referencePlaceholder": "Referenca e kthimit TWINT ose shënim",
       "confirm": "Konfirmo kthimin",
@@ -120,9 +133,9 @@
       "notRetained": "Arkëtari e konfirmoi pagesën TWINT, por kjo arkë nuk arriti ta ruante. Mos e arkëto përsëri. Mbaje kuponin dhe njofto një menaxher para se ta mbyllësh ose ta rindezësh POS-in.",
       "referenceRequired": "Vendosni referencën e kthimit TWINT ose një shënim (3 deri në 200 karaktere).",
       "saveFirst": "Ky arkëtim TWINT mund të ruhet ende. Ruani fillimisht arkëtimin fillestar.",
-      "managerPin": "PIN-i i menaxherit",
-      "pinRequired": "Një menaxher fut PIN-in e vet për ta konfirmuar.",
-      "wrongPin": "Me këtë PIN nuk mund të konfirmohet. Një menaxher me të drejtë miratimi fut PIN-in e vet. Nuk u regjistrua asgjë."
+      "managerPin": "PIN-i personal për miratim",
+      "pinRequired": "Kërkojini dikujt që ka të drejtë të regjistrojë kthimin me TWINT të vendosë PIN-in e vet.",
+      "wrongPin": "Ky PIN nuk e miraton veprimin. Kërkojini dikujt që ka të drejtë të regjistrojë kthimin me TWINT të vendosë PIN-in e vet."
     },
     "confirmNotSaved": "Arkëtimi TWINT nuk është ruajtur ende. Mos arkëtoni përsëri. Një menaxher e kontrollon para se të mbyllet POS-i.",
     "admission": {
@@ -762,6 +775,59 @@
     }
   },
   "auth": {
+    "moneyConfirmation": {
+      "note": {
+        "closeHeldCorrection": "Kontrolloni fillimisht POS-in e bankës dhe sirtarin. Nuk tarifohet dhe nuk kthehet asgjë.",
+        "setAsideCheckout": "Nuk tarifohet asgjë.",
+        "recordMissingPayment": "Regjistrohet vetëm një pagesë e marrë më parë. Nuk tarifohet asgjë.",
+        "clearRefusedTableCancellation": "Porosia mbetet siç është. Nuk tarifohet dhe nuk kthehet asgjë.",
+        "recordPaymentReturned": "Regjistrohet vetëm se paratë janë kthyer tashmë. Nuk tarifohet dhe nuk kthehet asgjë.",
+        "cashHandover": "Në këtë sirtar nuk shtohet kesh."
+      },
+      "title": {
+        "refund": "Rimbursimi",
+        "voidPayment": "Anuloni pagesën",
+        "correctPaymentMethod": "Korrigjoni mënyrën e pagesës",
+        "closeHeldCorrection": "Mbyll korrigjimin në pritje",
+        "setAsideCheckout": "Lëre mënjanë arkëtimin",
+        "recordMissingPayment": "Regjistroni pagesën që mungon",
+        "setAsideRefusedRecord": "Lëreni mënjanë regjistrimin e refuzuar",
+        "restoreRefusedRecord": "Riktheni regjistrimin e refuzuar",
+        "cancelOrder": "Anuloni porosinë",
+        "clearRefusedTableCancellation": "Hiqni përpjekjen e pasuksesshme për anulimin e tryezës",
+        "correctDeliveryDriver": "Korrigjoni korrierin e porosisë",
+        "recordPaymentReturned": "Regjistroni kthimin e parave",
+        "recordTwintReturn": "Regjistroni kthimin me TWINT",
+        "confirmShiftCurrency": "Konfirmoni monedhën e turnit",
+        "releaseCashHandover": "Lironi dorëzimin e keshit",
+        "closePhoneShiftWithoutHandover": "Mbyllni turnin e telefonit pa dorëzim keshi"
+      },
+      "reason": {
+        "tillPinStale": "Konfirmojeni me PIN-in e arkës. Çdo konfirmim vlen për 5 minuta.",
+        "noEligibleShift": "Në këtë arkë nuk është në turn askush që mund të konfirmojë me PIN-in e arkës.",
+        "noEligiblePaymentShift": "Nuk ka askënd në turn për këtë arkë.",
+        "shiftUnavailable": "Nuk mund të verifikojmë se kush është në turn në këtë arkë. Provoni përsëri pas pak.",
+        "sessionNotSignedIn": "Hyni në këtë arkë për të vazhduar.",
+        "approverRequired": {
+          "refund": "Kërkojini dikujt që mund të bëjë rimbursime të vendosë PIN-in e vet.",
+          "voidPayment": "Kërkojini dikujt që ka të drejtë ta anulojë këtë pagesë të vendosë PIN-in e vet.",
+          "correctPaymentMethod": "Kërkojini dikujt që ka të drejtë të korrigjojë mënyrën e pagesës të vendosë PIN-in e vet.",
+          "closeHeldCorrection": "Kërkojini dikujt që mund të miratojë mbylljen e këtij korrigjimi të vendosë PIN-in e vet.",
+          "setAsideCheckout": "Kërkojini dikujt që mund ta lërë mënjanë këtë arkëtim të vendosë PIN-in e vet.",
+          "recordMissingPayment": "Kërkojini dikujt që ka të drejtë të regjistrojë pagesën që mungon të vendosë PIN-in e vet.",
+          "setAsideRefusedRecord": "Kërkojini dikujt që ka të drejtë ta lërë mënjanë këtë regjistrim të refuzuar të vendosë PIN-in e vet.",
+          "restoreRefusedRecord": "Kërkojini dikujt që ka të drejtë ta rikthejë këtë regjistrim të refuzuar të vendosë PIN-in e vet.",
+          "cancelOrder": "Kërkojini dikujt që ka të drejtë ta anulojë këtë porosi të vendosë PIN-in e vet.",
+          "clearRefusedTableCancellation": "Kërkojini dikujt që ka të drejtë ta heqë përpjekjen e pasuksesshme për anulimin e tryezës të vendosë PIN-in e vet.",
+          "correctDeliveryDriver": "Kërkojini dikujt që ka të drejtë ta korrigjojë korrierin e porosisë të vendosë PIN-in e vet.",
+          "recordPaymentReturned": "Kërkojini dikujt që ka të drejtë të regjistrojë se paratë janë kthyer të vendosë PIN-in e vet.",
+          "recordTwintReturn": "Kërkojini dikujt që ka të drejtë të regjistrojë kthimin me TWINT të vendosë PIN-in e vet.",
+          "confirmShiftCurrency": "Kërkojini dikujt që ka të drejtë të konfirmojë monedhën e këtij turni të vendosë PIN-in e vet.",
+          "releaseCashHandover": "Kërkojini dikujt që ka të drejtë ta lirojë këtë dorëzim keshi të vendosë PIN-in e vet.",
+          "closePhoneShiftWithoutHandover": "Kërkojini dikujt që ka të drejtë ta mbyllë turnin e telefonit pa dorëzim keshi të vendosë PIN-in e vet."
+        }
+      }
+    },
     "managerApproval": {
       "subtitle": "Askush nuk është në turn në këtë arkë. Një menaxher me të drejtë miratimi fut PIN-in e vet. Nuk tarifohet asgjë.",
       "checking": "Po kontrollojmë kush mund të miratojë në dyqan…",
@@ -784,6 +850,7 @@
       "noStaff": "S'u gjet asnjë punonjës",
       "selectStaff": "Zgjidh punonjësin",
       "enterPin": "Shkruaj PIN-in",
+      "pinConfirmationRequired": "Kërkohet konfirmim me PIN",
       "forgotPin": "Harrove PIN-in?",
       "contactManager": "Fol me menaxherin"
     },
@@ -1037,6 +1104,8 @@
     "searchPlaceholder": "Kërko me numër porosie, emër klienti ose telefon...",
     "clearSearch": "Pastro kërkimin",
     "itemsCount": "{{count}} artikuj",
+    "itemsCount_one": "{{count}} artikull",
+    "itemsCount_other": "{{count}} artikuj",
     "emptyTitle": "S'u gjet asnjë porosi",
     "emptyDescription": "S'ka porosi që përputhen me këta filtra.",
     "pageOf": "Faqja {{current}} nga {{total}}",
@@ -1750,6 +1819,11 @@
         "enRoute": "Në rrugë",
         "delivered": "Dorëzuar"
       }
+    },
+    "elapsed": {
+      "minutes": "{{count}} min më parë",
+      "hours": "{{count}} orë më parë",
+      "days": "{{count}} ditë më parë"
     }
   },
   "payment": {
@@ -4625,6 +4699,14 @@
     },
     "menu": {
       "title": "Menu",
+      "legacyCurrency": {
+        "title": "Konfirmoni monedhën e turnit",
+        "message": "Konfirmoni që turni i hapur përdor monedhën {{currency}}.",
+        "pin": "Nëse duhet miratim personal, kërkojini dikujt që ka të drejtë të vendosë PIN-in e vet.",
+        "confirm": "Konfirmoni {{currency}}",
+        "ready": "Monedha e turnit u konfirmua.",
+        "failed": "Monedha e turnit nuk u konfirmua."
+      },
       "delivery": "Dërgesa",
       "pickup": "Marrje në lokal",
       "order": "Porosia",
@@ -4934,6 +5016,17 @@
       "title": "Vendos çmimet"
     },
     "staffShift": {
+      "phoneShifts": {
+        "closeWithoutHandover": {
+          "action": "Mbyllni turnin e telefonit pa dorëzim keshi",
+          "explain": "Kërkojini dikujt që ka të drejtë ta mbyllë turnin e telefonit pa dorëzim keshi të vendosë PIN-in e vet. Në këtë sirtar nuk shtohet kesh. Paratë e turnit ende duhen sistemuar veçmas.",
+          "errors": {
+            "pinRequired": "Kërkojini dikujt që ka të drejtë ta mbyllë turnin e telefonit pa dorëzim keshi të vendosë PIN-in e vet.",
+            "approvalRequired": "Ky PIN nuk e miraton veprimin. Kërkojini dikujt që ka të drejtë ta mbyllë turnin e telefonit pa dorëzim keshi të vendosë PIN-in e vet.",
+            "wrongPin": "Ky PIN nuk e miraton veprimin. Kërkojini dikujt që ka të drejtë ta mbyllë turnin e telefonit pa dorëzim keshi të vendosë PIN-in e vet."
+          }
+        }
+      },
       "varianceMeaning": "Diferenca midis parave në dorë që numëruat dhe atyre të pritura",
       "checkInTitle": "Hyrja e stafit në turn",
       "paymentIntegrityTitle": "Porosi që duhen rregulluar para mbylljes së turnit",
@@ -5343,11 +5436,11 @@
           "staffCustodyRefused": "Korrierë ose kamerierë të këtij turni të arkës dytësore mbanin ende kesh kur u dërgua, ndaj serveri e refuzoi. Mbylle atë turn në vetë arkën dytësore.",
           "movementsRefused": "Lëvizjet e keshit të arkës dytësore nuk ishin në server kur u dërgua, ndaj serveri e refuzoi. Mbylle atë turn në vetë arkën dytësore."
         },
-        "releaseHint": "Një menaxher mund ta lirojë që ky turn të mbyllet. Keshi i arkës dytësore nuk i shtohet këtij sirtari.",
-        "releaseTitle": "Dorëzimi i keshit nga arka dytësore u refuzua",
-        "releasePin": "PIN-i i menaxherit",
+        "releaseHint": "Kërkojini dikujt që ka të drejtë ta lirojë këtë dorëzim keshi të vendosë PIN-in e vet. Në këtë sirtar nuk shtohet kesh.",
+        "releaseTitle": "Lironi dorëzimin e keshit",
+        "releasePin": "PIN-i personal për miratim",
         "releaseAction": "Liroje pa ia shtuar keshin këtij sirtari",
-        "releaseWrongPin": "Me këtë PIN nuk mund të lirohet. Një menaxher me të drejtë anulimi porosish fut PIN-in e vet.",
+        "releaseWrongPin": "Ky PIN nuk e miraton veprimin. Kërkojini dikujt që ka të drejtë ta lirojë këtë dorëzim keshi të vendosë PIN-in e vet.",
         "releaseFailed": "Dorëzimi nuk u lirua. Nuk ndryshoi asgjë; provo përsëri.",
         "released": "U lirua. Keshi i arkës dytësore nuk iu shtua këtij sirtari. Tani mund ta mbyllësh turnin."
       },
@@ -11026,5 +11119,159 @@
     "tryAgain": "Provo përsëri",
     "notSolved": "Problemi nuk u zgjidh. Njofto përgjegjësin.",
     "noRemedy": "Ky problem nuk mund të zgjidhet këtu. Njofto përgjegjësin."
+  },
+  "tillHealth": {
+    "history": {
+      "supportActor": "Mbështetja",
+      "kinds": {
+        "cancelOwingOrder": {
+          "resolved": "Porosia me shumë të papaguar u anulua.",
+          "pending": "Pritet konfirmimi për anulimin e porosisë me shumë të papaguar.",
+          "failed": "Përpjekja për anulimin e porosisë me shumë të papaguar dështoi.",
+          "unknown": "Rezultati për anulimin e porosisë me shumë të papaguar nuk u konfirmua."
+        },
+        "checkPrinter": {
+          "resolved": "Kontrolli i printerit kaloi me sukses.",
+          "pending": "Pritet konfirmimi për kontrollin e printerit.",
+          "failed": "Përpjekja për kontrollin e printerit dështoi.",
+          "unknown": "Rezultati për kontrollin e printerit nuk u konfirmua."
+        },
+        "closeOldPrintAttempt": {
+          "resolved": "Arka mbylli një përpjekje të vjetër printimi që kishte mbetur e hapur."
+        },
+        "closeWithoutHandover": {
+          "resolved": "Turni në telefon u mbyll pa dorëzim të parave në dorë.",
+          "pending": "Pritet konfirmimi për mbylljen e turnit në telefon pa dorëzim të parave në dorë.",
+          "failed": "Përpjekja për mbylljen e turnit në telefon pa dorëzim të parave në dorë dështoi.",
+          "unknown": "Rezultati për mbylljen e turnit në telefon pa dorëzim të parave në dorë nuk u konfirmua."
+        },
+        "defaultAddress": {
+          "resolved": "Ndryshimi i adresës kryesore të klientit u konfirmua.",
+          "pending": "Pritet konfirmimi për dërgimin e adresës kryesore të klientit.",
+          "failed": "Përpjekja për dërgimin e adresës kryesore të klientit dështoi.",
+          "unknown": "Rezultati për dërgimin e adresës kryesore të klientit nuk u konfirmua."
+        },
+        "driverUpdate": {
+          "resolved": "Dërgimi i ndryshimit për porosinë me problemin e shpërndarësit u konfirmua.",
+          "pending": "Pritet konfirmimi për dërgimin e ndryshimit për porosinë me problemin e shpërndarësit.",
+          "failed": "Përpjekja për dërgimin e ndryshimit për porosinë me problemin e shpërndarësit dështoi.",
+          "unknown": "Rezultati për dërgimin e ndryshimit për porosinë me problemin e shpërndarësit nuk u konfirmua."
+        },
+        "duplicateCustomer": {
+          "resolved": "Arka përdor kartelën ekzistuese të klientit.",
+          "pending": "Pritet konfirmimi për përdorimin e kartelës ekzistuese të klientit.",
+          "failed": "Përpjekja për përdorimin e kartelës ekzistuese të klientit dështoi.",
+          "unknown": "Rezultati për përdorimin e kartelës ekzistuese të klientit nuk u konfirmua."
+        },
+        "keepCustomerDetails": {
+          "resolved": "Porosia përdor të dhënat e klientit që ishin regjistruar më parë.",
+          "pending": "Pritet konfirmimi për mbajtjen e të dhënave të regjistruara më parë për klientin e porosisë.",
+          "failed": "Përpjekja për mbajtjen e të dhënave të regjistruara më parë për klientin e porosisë dështoi.",
+          "unknown": "Rezultati për mbajtjen e të dhënave të regjistruara më parë për klientin e porosisë nuk u konfirmua."
+        },
+        "manualOrderCancellation": {
+          "recorded": "Porosia u anulua dhe paratë u shënuan si të kthyera tashmë te klienti."
+        },
+        "oldPaymentEntries": {
+          "resolved": "Shënimet e vjetra në pritje që ishin kontrolluar u hoqën.",
+          "pending": "Pritet konfirmimi për heqjen e shënimeve të vjetra në pritje që ishin kontrolluar.",
+          "failed": "Përpjekja për heqjen e shënimeve të vjetra në pritje që ishin kontrolluar dështoi.",
+          "unknown": "Rezultati për heqjen e shënimeve të vjetra në pritje që ishin kontrolluar nuk u konfirmua."
+        },
+        "orderCustomerDetails": {
+          "recorded": "Të dhënat e klientit në porosi u korrigjuan."
+        },
+        "orderDetails": {
+          "recorded": "Ndryshimet në hollësitë e porosisë u ruajtën."
+        },
+        "orderDriver": {
+          "recorded": "Ndryshimi i shpërndarësit për porosinë u ruajt."
+        },
+        "paymentSetAside": {
+          "recorded": "Pagesa u la mënjanë për kontroll dhe u përjashtua nga totalet."
+        },
+        "paymentSetAsideReturn": {
+          "recorded": "Pagesa e lënë mënjanë për kontroll u shënua si e kthyer te klienti."
+        },
+        "paymentTotal": {
+          "resolved": "Korrigjimi i mospërputhjes mes pagesës dhe totalit të porosisë u konfirmua.",
+          "pending": "Pritet konfirmimi për korrigjimin e mospërputhjes mes pagesës dhe totalit të porosisë.",
+          "failed": "Përpjekja për korrigjimin e mospërputhjes mes pagesës dhe totalit të porosisë dështoi.",
+          "unknown": "Rezultati për korrigjimin e mospërputhjes mes pagesës dhe totalit të porosisë nuk u konfirmua."
+        },
+        "platformTakings": {
+          "resolved": "Regjistrimi i parave që platforma mban për porosinë u konfirmua.",
+          "pending": "Pritet konfirmimi për regjistrimin e parave që platforma mban për porosinë.",
+          "failed": "Përpjekja për regjistrimin e parave që platforma mban për porosinë dështoi.",
+          "unknown": "Rezultati për regjistrimin e parave që platforma mban për porosinë nuk u konfirmua."
+        },
+        "printerBrand": {
+          "resolved": "Prodhuesi i fundit i njohur i printerit u rivendos.",
+          "pending": "Pritet konfirmimi për rivendosjen e prodhuesit të printerit.",
+          "failed": "Përpjekja për rivendosjen e prodhuesit të printerit dështoi.",
+          "unknown": "Rezultati për rivendosjen e prodhuesit të printerit nuk u konfirmua."
+        },
+        "recordMissingPayment": {
+          "recorded": "Pagesa që mungonte u regjistrua për porosinë."
+        },
+        "releaseCashHandover": {
+          "recorded": "Dorëzimi i refuzuar i parave në dorë nuk e pengon më mbylljen."
+        },
+        "releaseTableCancellation": {
+          "recorded": "Përpjekja e refuzuar për të anuluar porosinë e tavolinës u hoq."
+        },
+        "resendCustomerDetails": {
+          "resolved": "Ridërgimi i të dhënave të korrigjuara të klientit për porosinë u konfirmua.",
+          "pending": "Pritet konfirmimi për ridërgimin e të dhënave të korrigjuara të klientit për porosinë.",
+          "failed": "Përpjekja për ridërgimin e të dhënave të korrigjuara të klientit për porosinë dështoi.",
+          "unknown": "Rezultati për ridërgimin e të dhënave të korrigjuara të klientit për porosinë nuk u konfirmua."
+        },
+        "retryGiftCardClose": {
+          "pending": "U planifikua një përpjekje tjetër për të dërguar mbylljen e kartave dhuratë."
+        },
+        "retrySending": {
+          "resolved": "Ridërgimi i ndryshimeve u konfirmua.",
+          "pending": "Pritet konfirmimi për përpjekjen tjetër për të dërguar ndryshimet.",
+          "failed": "Përpjekja për përpjekjen tjetër për të dërguar ndryshimet dështoi.",
+          "unknown": "Rezultati për përpjekjen tjetër për të dërguar ndryshimet nuk u konfirmua."
+        },
+        "scheduleSupportRetry": {
+          "pending": "Ekipi i mbështetjes planifikoi një përpjekje tjetër për të dërguar ndryshimet."
+        },
+        "sendChanges": {
+          "resolved": "Dërgimi i ndryshimeve të kontrolluara u konfirmua.",
+          "pending": "Pritet konfirmimi për dërgimin e ndryshimeve të arkës.",
+          "failed": "Përpjekja për dërgimin e ndryshimeve të arkës dështoi.",
+          "unknown": "Rezultati për dërgimin e ndryshimeve të arkës nuk u konfirmua."
+        },
+        "sendOrderChanges": {
+          "resolved": "Dërgimi i ndryshimeve të kontrolluara në porosi u konfirmua.",
+          "pending": "Pritet konfirmimi për dërgimin e ndryshimeve në porosi.",
+          "failed": "Përpjekja për dërgimin e ndryshimeve në porosi dështoi.",
+          "unknown": "Rezultati për dërgimin e ndryshimeve në porosi nuk u konfirmua."
+        },
+        "setAside": {
+          "recorded": "Ndryshimet u ruajtën në arkë dhe u lanë mënjanë për kontroll."
+        },
+        "shiftCurrency": {
+          "recorded": "U konfirmua monedha e përdorur në turnin e hapur."
+        },
+        "testPrint": {
+          "resolved": "Printimi provë u konfirmua.",
+          "pending": "Pritet konfirmimi për printimin provë.",
+          "failed": "Përpjekja për printimin provë dështoi.",
+          "unknown": "Rezultati për printimin provë nuk u konfirmua."
+        },
+        "twintReturn": {
+          "recorded": "U regjistrua se paratë iu kthyen klientit me TWINT jashtë arkës."
+        },
+        "undoSetAside": {
+          "recorded": "Ndryshimet e lëna mënjanë mund të dërgohen përsëri."
+        },
+        "unsavedPaymentReturn": {
+          "recorded": "Pagesa e paruajtur u shënua si e kthyer te klienti."
+        }
+      }
+    }
   }
 }

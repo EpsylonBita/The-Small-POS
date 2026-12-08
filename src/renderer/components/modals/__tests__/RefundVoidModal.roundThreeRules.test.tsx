@@ -16,12 +16,14 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import toast from 'react-hot-toast';
+import en from '../../../../locales/en.json';
 
 const mocks = vi.hoisted(() => ({
   // Stable across renders, as the real hooks are: the modal's loaders depend
   // on them.
   t: (key: string, options?: Record<string, unknown>) =>
-    key === 'modals.refund.refunded' ? 'Refunded {{amount}}' :
+    key.startsWith('auth.moneyConfirmation.') ? key.split('.').reduce<any>((item, part) => item?.[part], en) || key :
+      key === 'modals.refund.refunded' ? 'Refunded {{amount}}' :
       key === 'modals.refund.maxRefund' ? `Maximum refundable: ${options?.amount ?? '{{amount}}'}` :
       typeof options?.defaultValue === 'string' ? (options.defaultValue as string) : key,
   shift: {
@@ -29,6 +31,7 @@ const mocks = vi.hoisted(() => ({
     activeShift: { id: '22222222-2222-4222-8222-222222222222', staff_id: 'staff-1' },
   },
   bridge: {
+    auth: { confirmPrivilegedAction: vi.fn() },
     orders: { getById: vi.fn() },
     payments: {
       getOrderPayments: vi.fn(),
@@ -72,6 +75,16 @@ vi.mock('../../ui/pos-glass-components', () => ({
     isOpen ? <div role="dialog">{children}</div> : null,
 }));
 
+vi.mock('../../auth/PINLoginModal', () => ({
+  default: ({ isOpen, title, subtitle, onSubmit }: any) => isOpen && (
+    <section aria-label="Payment approval">
+      <h2>{title}</h2>
+      <p>{subtitle}</p>
+      <button type="button" onClick={() => void onSubmit('')}>Confirm approval</button>
+    </section>
+  ),
+}));
+
 import RefundVoidModal from '../RefundVoidModal';
 
 const payment = (id: string, method: string, extra: Record<string, unknown> = {}) => ({
@@ -113,9 +126,36 @@ const openRefundForm = async (reason = 'Synthetic refund') => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.bridge.auth.confirmPrivilegedAction.mockResolvedValue({ success: true });
 });
 
 afterEach(() => cleanup());
+
+describe('WIN6 expected red on 06o', () => {
+  it.each([
+    ['Refund', 'Refund', 'refund', 'This refund needs the PIN of someone allowed to give money back.'],
+    ['Void', 'Void payment', 'void_payment', 'Ask someone who can void this payment to enter their own PIN.'],
+  ])('%s shows the native approval reason and retries the same call once', async (button, title, operation, reason) => {
+    await openModal([payment('cash', 'cash')], {});
+    const action = operation === 'refund' ? mocks.bridge.refunds.refundPayment : mocks.bridge.payments.voidPayment;
+    action.mockRejectedValueOnce({ code: 'REAUTH_REQUIRED', scope: 'cash_drawer_control',
+      operation, approval: 'void_payments', reasonCode: 'approver_required' }).mockResolvedValue({ success: true });
+    if (operation === 'refund') {
+      await openRefundForm();
+    } else {
+      fireEvent.click(await screen.findByRole('button', { name: /^Void$/ }));
+      fireEvent.change(screen.getByPlaceholderText('Enter reason for void...'), { target: { value: 'Incorrect entry' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: `Confirm ${button}` }));
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(action).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(2));
+    expect(action.mock.calls[1]).toEqual(action.mock.calls[0]);
+    expect(mocks.bridge.auth.confirmPrivilegedAction).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('the refund screen follows the shared rules (round 3 review)', () => {
   it('blocks refund and void when the canonical balance refresh fails', async () => {

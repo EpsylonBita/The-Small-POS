@@ -206,7 +206,7 @@ test('every control gets press and focus feedback from one shared rule', () => {
   assert.match(read('styles', 'globals.css'), /-webkit-tap-highlight-color: transparent;/);
   // Touch tills (founder 30/10/2026): no hover effects, because a tapped control keeps :hover.
   assert.doesNotMatch(rules, /:hover|\(hover: hover\)/);
-  assert.match(base, /:focus-visible \{\s*outline: 2px solid var\(--pos-focus-ring, #b45309\);/);
+  assert.match(base, /:focus-visible \{\s*outline: 2px solid var\(--pos-focus-ring, #18181b\);/);
   // Reduce motion: a press still changes colour, but nothing scales anywhere.
   assert.match(base, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?:active,\s*\[data-pressed\] \{\s*scale: none !important;/);
   assert.match(base, /\.liquid-glass-modal-button:active,[\s\S]*?\{\s*transform: none !important;/);

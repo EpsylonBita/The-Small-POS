@@ -153,9 +153,10 @@ fn support_connect_does_not_authorize_the_apps_manual_restore() {
     };
     let auth = crate::auth::AuthState::new();
     crate::auth::login(Some(serde_json::json!({"pin":pin})), &db, &auth).unwrap();
-    assert!(crate::auth::has_permission(
+    assert!(crate::auth::has_support_permission(
         &auth,
-        Some("pos.support.connect")
+        &db,
+        "pos.support.connect"
     ));
     assert!(crate::support::restore::authorize_state(&db, &auth).is_err());
 }

@@ -353,6 +353,7 @@ impl Core {
         );
         let a = Admission {
             confirmed: false,
+            app_commands: false,
             session_id: info.session_id.clone(),
             active: false,
             online: true,
@@ -429,6 +430,7 @@ impl Core {
         let fresh =
             now.saturating_sub(observed_at) < contracts::cap("transport", "heartbeatMs") as i64;
         let mode = s.info.confirmation_mode.as_deref() == Some("founder_conversation");
+        let consent = h.consent["text_version"].as_str().unwrap_or_default();
         let allowed = mode
             && fresh
             && h.confirmed_commands == Some(true)
@@ -442,19 +444,20 @@ impl Core {
                 .iter()
                 .any(|tool| tool == super::confirmed::KIND)
             && h.consent["state"] == "valid"
-            && h.consent["text_version"] == super::confirmed::CONSENT_VERSION
+            && (consent == super::confirmed::CONSENT_VERSION
+                || consent == super::app_commands::consent_version())
             && h.unattended.is_none()
             && h.session_status != "ended";
         if allowed && !s.admission.active {
             tx.execute(
                 "INSERT INTO support_confirmed_sessions VALUES(?,?,'founder_conversation') ON CONFLICT(session_id) DO NOTHING",
-                params![s.info.session_id, super::confirmed::CONSENT_VERSION],
+                params![s.info.session_id, consent],
             )
             .map_err(|_| "INTERNAL_ERROR")?;
         }
         let confirmed = allowed && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM support_confirmed_sessions WHERE session_id=? AND consent_version=? AND mode='founder_conversation')",
-            params![s.info.session_id, super::confirmed::CONSENT_VERSION],
+            params![s.info.session_id, consent],
             |r| r.get::<_, bool>(0),
         ).map_err(|_| "INTERNAL_ERROR")?;
         for id in &h.revoked_key_ids {
@@ -478,6 +481,7 @@ impl Core {
             critical_op::global().cancel_support();
         }
         s.admission.confirmed = confirmed;
+        s.admission.app_commands &= confirmed && consent == super::app_commands::consent_version();
         s.confirmed_observation = confirmed.then_some((received, observed_at));
         self.schedule.success();
         let last_seq: i64 = self

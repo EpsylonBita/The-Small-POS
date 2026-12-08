@@ -1,4 +1,17 @@
 {
+  "driverDuty": {
+    "offDuty": "Fuori servizio",
+    "onBreak": "In pausa",
+    "noContact": "Nessun contatto con il telefono",
+    "askOffDuty": "{{name}} è fuori servizio. Assegnare comunque?",
+    "askOffDutyHint": "Il telefono non squillerà e non mostrerà l'ordine finché il fattorino non preme «Inizia».",
+    "askOnBreak": "{{name}} è in pausa. Assegnare comunque?",
+    "askOnBreakHint": "Il telefono squillerà come sempre.",
+    "askNoContact": "{{name}}: nessun contatto con il telefono. Assegnare comunque?",
+    "askNoContactHint": "Il telefono non dà segnale da un po'. Potrebbe non squillare.",
+    "give": "Assegna",
+    "other": "Altro fattorino"
+  },
   "driverAcceptance": {
     "cardWaiting": "In attesa di accettazione · {{elapsed}}",
     "cardAccepted": "<state>Accettato</state> alle {{time}}",
@@ -23,6 +36,7 @@
   },
   "deliveryDispatch": {
     "title": "Telefoni dei corrieri",
+    "settingsEntryDescription": "Attivare o disattivare la funzione e collegare i telefoni dei corrieri",
     "functionOn": "Funzione: Attiva",
     "functionOff": "Funzione: Disattivata",
     "confirmOff": "Disattivare la funzione? I telefoni dei corrieri smetteranno di inviare la posizione.",
@@ -64,7 +78,6 @@
     "driverNotFound": "Corriere non trovato. Apri il suo turno e riprova.",
     "generalError": "Qualcosa è andato storto. Riprova.",
     "retry": "Riprova",
-    "staffRequired": "Accedi con il tuo PIN.",
     "states": {
       "atStore": "In negozio",
       "away": "In consegna",
@@ -109,7 +122,7 @@
     "returned": {
       "button": "Restituito tramite TWINT fuori dalla cassa",
       "title": "Incasso TWINT restituito fuori dalla cassa",
-      "body": "Solo se il cliente ha riavuto i {{amount}} tramite TWINT fuori dalla cassa. Qui non si addebita né si rimborsa nulla. Lo conferma un responsabile e l'importo resta fuori dalle vendite e dal contante in cassa.",
+      "body": "Continua solo se il cliente ha già riavuto i {{amount}} tramite TWINT. Qui si registra solo il rimborso e l’importo resta fuori dalle vendite e dal contante in cassa. Chiedi a chi ha il permesso di registrare il rimborso TWINT di inserire il proprio PIN.",
       "referenceLabel": "Riferimento (obbligatorio)",
       "referencePlaceholder": "Riferimento del rimborso TWINT o nota",
       "confirm": "Conferma restituzione",
@@ -120,9 +133,9 @@
       "notRetained": "Il cassiere ha confermato l'incasso TWINT, ma questa cassa non è riuscita a conservarlo. Non incassare di nuovo. Conserva la ricevuta e avvisa un responsabile prima di chiudere o riavviare la cassa.",
       "referenceRequired": "Inserisci il riferimento del rimborso TWINT o una nota (da 3 a 200 caratteri).",
       "saveFirst": "Questo incasso TWINT può ancora essere salvato. Salva prima l'incasso originale.",
-      "managerPin": "PIN del responsabile",
-      "pinRequired": "Un responsabile inserisce il proprio PIN per confermarlo.",
-      "wrongPin": "Questo PIN non può confermarlo. Un responsabile con il permesso di approvarlo inserisce il proprio PIN. Non è stato registrato nulla."
+      "managerPin": "PIN personale di approvazione",
+      "pinRequired": "Chiedi a chi ha il permesso di registrare il rimborso TWINT di inserire il proprio PIN.",
+      "wrongPin": "Questo PIN non può approvare l’azione. Chiedi a chi ha il permesso di registrare il rimborso TWINT di inserire il proprio PIN."
     },
     "confirmNotSaved": "L'incasso TWINT non è ancora salvato. Non incassare di nuovo. Un responsabile lo verifica prima della chiusura della cassa.",
     "admission": {
@@ -762,6 +775,59 @@
     }
   },
   "auth": {
+    "moneyConfirmation": {
+      "note": {
+        "closeHeldCorrection": "Controlla prima il POS della banca e il cassetto. Non viene addebitato né restituito nulla.",
+        "setAsideCheckout": "Non viene addebitato nulla.",
+        "recordMissingPayment": "Viene solo registrato un pagamento già ricevuto. Non si addebita nulla.",
+        "clearRefusedTableCancellation": "L’ordine resta com’è. Non si addebita né si restituisce nulla.",
+        "recordPaymentReturned": "Si registra solo che il denaro è già stato restituito. Non si addebita né si restituisce nulla.",
+        "cashHandover": "Non viene aggiunto contante a questo cassetto."
+      },
+      "title": {
+        "refund": "Rimborso",
+        "voidPayment": "Annulla il pagamento",
+        "correctPaymentMethod": "Correggi il metodo di pagamento",
+        "closeHeldCorrection": "Chiudi la correzione in sospeso",
+        "setAsideCheckout": "Metti da parte il pagamento",
+        "recordMissingPayment": "Registra il pagamento mancante",
+        "setAsideRefusedRecord": "Metti da parte la registrazione rifiutata",
+        "restoreRefusedRecord": "Ripristina la registrazione rifiutata",
+        "cancelOrder": "Annulla l’ordine",
+        "clearRefusedTableCancellation": "Rimuovi il tentativo di annullamento del tavolo",
+        "correctDeliveryDriver": "Correggi il fattorino",
+        "recordPaymentReturned": "Registra il denaro restituito",
+        "recordTwintReturn": "Registra il rimborso TWINT",
+        "confirmShiftCurrency": "Conferma la valuta del turno",
+        "releaseCashHandover": "Sblocca la consegna dei contanti",
+        "closePhoneShiftWithoutHandover": "Chiudi il turno del telefono senza consegna di contanti"
+      },
+      "reason": {
+        "tillPinStale": "Conferma con il PIN della cassa. Ogni conferma dura 5 minuti.",
+        "noEligibleShift": "Su questa cassa non è in turno nessuno che possa confermare con il PIN della cassa.",
+        "noEligiblePaymentShift": "Non c’è nessuno in turno per questa cassa.",
+        "shiftUnavailable": "Al momento non possiamo verificare chi è in turno su questa cassa. Riprova tra poco.",
+        "sessionNotSignedIn": "Accedi a questa cassa per continuare.",
+        "approverRequired": {
+          "refund": "Chiedi a chi può effettuare il rimborso di inserire il proprio PIN.",
+          "voidPayment": "Chiedi a chi può annullare questo pagamento di inserire il proprio PIN.",
+          "correctPaymentMethod": "Chiedi a chi può correggere il metodo di pagamento di inserire il proprio PIN.",
+          "closeHeldCorrection": "Chiedi a chi può approvare la chiusura della correzione di inserire il proprio PIN.",
+          "setAsideCheckout": "Chiedi a chi può mettere da parte questo pagamento di inserire il proprio PIN.",
+          "recordMissingPayment": "Chiedi a chi ha il permesso di registrare il pagamento mancante di inserire il proprio PIN.",
+          "setAsideRefusedRecord": "Chiedi a chi ha il permesso di mettere da parte questa registrazione rifiutata di inserire il proprio PIN.",
+          "restoreRefusedRecord": "Chiedi a chi ha il permesso di ripristinare questa registrazione rifiutata di inserire il proprio PIN.",
+          "cancelOrder": "Chiedi a chi ha il permesso di annullare questo ordine di inserire il proprio PIN.",
+          "clearRefusedTableCancellation": "Chiedi a chi ha il permesso di rimuovere questo tentativo di annullamento del tavolo di inserire il proprio PIN.",
+          "correctDeliveryDriver": "Chiedi a chi ha il permesso di correggere il fattorino di inserire il proprio PIN.",
+          "recordPaymentReturned": "Chiedi a chi ha il permesso di registrare il denaro già restituito di inserire il proprio PIN.",
+          "recordTwintReturn": "Chiedi a chi ha il permesso di registrare il rimborso TWINT di inserire il proprio PIN.",
+          "confirmShiftCurrency": "Chiedi a chi ha il permesso di confermare la valuta di questo turno di inserire il proprio PIN.",
+          "releaseCashHandover": "Chiedi a chi ha il permesso di sbloccare questa consegna di contanti di inserire il proprio PIN.",
+          "closePhoneShiftWithoutHandover": "Chiedi a chi ha il permesso di chiudere il turno del telefono senza consegna di contanti di inserire il proprio PIN."
+        }
+      }
+    },
     "managerApproval": {
       "subtitle": "Nessuno è in turno su questa cassa. Un responsabile autorizzato inserisce il proprio PIN. Non viene addebitato nulla.",
       "checking": "Verifica di chi può approvare nel negozio…",
@@ -784,6 +850,7 @@
       "noStaff": "Nessun membro del personale trovato",
       "selectStaff": "Seleziona membro del personale",
       "enterPin": "Inserisci il PIN",
+      "pinConfirmationRequired": "Conferma con PIN richiesta",
       "forgotPin": "PIN dimenticato?",
       "contactManager": "Contatta il responsabile"
     },
@@ -1037,6 +1104,8 @@
     "searchPlaceholder": "Cerca per numero ordine, cliente o telefono...",
     "clearSearch": "Cancella ricerca",
     "itemsCount": "{{count}} articoli",
+    "itemsCount_one": "{{count}} articolo",
+    "itemsCount_other": "{{count}} articoli",
     "emptyTitle": "Nessun ordine trovato",
     "emptyDescription": "Nessun ordine corrisponde ai filtri correnti.",
     "pageOf": "Pagina {{current}} di {{total}}",
@@ -1750,6 +1819,11 @@
         "enRoute": "In viaggio",
         "delivered": "Consegnato"
       }
+    },
+    "elapsed": {
+      "minutes": "{{count}} min fa",
+      "hours": "{{count}} h fa",
+      "days": "{{count}} g fa"
     }
   },
   "payment": {
@@ -4625,6 +4699,14 @@
     },
     "menu": {
       "title": "Menu",
+      "legacyCurrency": {
+        "title": "Conferma la valuta del turno",
+        "message": "Conferma che il turno aperto usa {{currency}}.",
+        "pin": "Se serve un’approvazione personale, chiedi a chi ha il permesso di inserire il proprio PIN.",
+        "confirm": "Conferma {{currency}}",
+        "ready": "La valuta del turno è stata confermata.",
+        "failed": "Non è stato possibile confermare la valuta del turno."
+      },
       "delivery": "Consegna",
       "pickup": "Asporto",
       "order": "Ordine",
@@ -4934,6 +5016,17 @@
       "title": "Imposta prezzi"
     },
     "staffShift": {
+      "phoneShifts": {
+        "closeWithoutHandover": {
+          "action": "Chiudi il turno del telefono senza consegna di contanti",
+          "explain": "Chiedi a chi ha il permesso di chiudere il turno del telefono senza consegna di contanti di inserire il proprio PIN. Non viene aggiunto contante a questo cassetto. Il denaro del turno va ancora sistemato a parte.",
+          "errors": {
+            "pinRequired": "Chiedi a chi ha il permesso di chiudere il turno del telefono senza consegna di contanti di inserire il proprio PIN.",
+            "approvalRequired": "Questo PIN non può approvare l’azione. Chiedi a chi ha il permesso di chiudere il turno del telefono senza consegna di contanti di inserire il proprio PIN.",
+            "wrongPin": "Questo PIN non può approvare l’azione. Chiedi a chi ha il permesso di chiudere il turno del telefono senza consegna di contanti di inserire il proprio PIN."
+          }
+        }
+      },
       "varianceMeaning": "La differenza tra il contante contato e quello previsto",
       "checkInTitle": "Inizio turno personale",
       "paymentIntegrityTitle": "Ordini da sistemare prima di chiudere il turno",
@@ -5343,11 +5436,11 @@
           "staffCustodyRefused": "Fattorini o camerieri di questo turno della cassa secondaria avevano ancora contanti al momento dell'invio, quindi il server l'ha rifiutata. Chiudi quel turno sulla cassa secondaria stessa.",
           "movementsRefused": "I movimenti di contante della cassa secondaria non erano sul server al momento dell'invio, quindi il server l'ha rifiutata. Chiudi quel turno sulla cassa secondaria stessa."
         },
-        "releaseHint": "Un responsabile può sbloccarla perché questo turno si possa chiudere. I contanti della cassa secondaria non vengono aggiunti a questo cassetto.",
-        "releaseTitle": "Consegna di contanti della cassa secondaria rifiutata",
-        "releasePin": "PIN del responsabile",
+        "releaseHint": "Chiedi a chi ha il permesso di sbloccare questa consegna di contanti di inserire il proprio PIN. Non viene aggiunto contante a questo cassetto.",
+        "releaseTitle": "Sblocca la consegna dei contanti",
+        "releasePin": "PIN personale di approvazione",
         "releaseAction": "Sblocca senza aggiungere i contanti a questo cassetto",
-        "releaseWrongPin": "Questo PIN non può sbloccarla. Un responsabile con il permesso di annullare gli ordini inserisce il proprio PIN.",
+        "releaseWrongPin": "Questo PIN non può approvare l’azione. Chiedi a chi ha il permesso di sbloccare questa consegna di contanti di inserire il proprio PIN.",
         "releaseFailed": "Non è stato possibile sbloccare la consegna. Non è cambiato nulla; riprova.",
         "released": "Sbloccata. I contanti della cassa secondaria non sono stati aggiunti a questo cassetto. Ora puoi chiudere il turno."
       },
@@ -11026,5 +11119,159 @@
     "tryAgain": "Riprovare",
     "notSolved": "Il problema non è stato risolto. Avvisi il responsabile.",
     "noRemedy": "Questo problema non può essere risolto da qui. Avvisi il responsabile."
+  },
+  "tillHealth": {
+    "history": {
+      "supportActor": "Assistenza",
+      "kinds": {
+        "cancelOwingOrder": {
+          "resolved": "L’ordine con un saldo da pagare è stato annullato.",
+          "pending": "Si attende conferma per l’annullamento dell’ordine con un saldo da pagare.",
+          "failed": "Il tentativo per completare l’annullamento dell’ordine con un saldo da pagare non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per l’annullamento dell’ordine con un saldo da pagare."
+        },
+        "checkPrinter": {
+          "resolved": "Il controllo della stampante è riuscito.",
+          "pending": "Si attende conferma per il controllo della stampante.",
+          "failed": "Il tentativo per completare il controllo della stampante non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per il controllo della stampante."
+        },
+        "closeOldPrintAttempt": {
+          "resolved": "La cassa ha chiuso un vecchio tentativo di stampa rimasto aperto."
+        },
+        "closeWithoutHandover": {
+          "resolved": "Il turno sul telefono è stato chiuso senza consegna di contanti.",
+          "pending": "Si attende conferma per la chiusura del turno sul telefono senza consegna di contanti.",
+          "failed": "Il tentativo per completare la chiusura del turno sul telefono senza consegna di contanti non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per la chiusura del turno sul telefono senza consegna di contanti."
+        },
+        "defaultAddress": {
+          "resolved": "È stata confermata la modifica dell’indirizzo principale del cliente.",
+          "pending": "Si attende conferma per l’invio dell’indirizzo principale del cliente.",
+          "failed": "Il tentativo per completare l’invio dell’indirizzo principale del cliente non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per l’invio dell’indirizzo principale del cliente."
+        },
+        "driverUpdate": {
+          "resolved": "È stato confermato l’invio della modifica all’ordine con il problema di assegnazione del fattorino.",
+          "pending": "Si attende conferma per l’invio della modifica all’ordine con il problema di assegnazione del fattorino.",
+          "failed": "Il tentativo per completare l’invio della modifica all’ordine con il problema di assegnazione del fattorino non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per l’invio della modifica all’ordine con il problema di assegnazione del fattorino."
+        },
+        "duplicateCustomer": {
+          "resolved": "La cassa usa la scheda cliente esistente.",
+          "pending": "Si attende conferma per l’uso della scheda cliente esistente.",
+          "failed": "Il tentativo per completare l’uso della scheda cliente esistente non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per l’uso della scheda cliente esistente."
+        },
+        "keepCustomerDetails": {
+          "resolved": "L’ordine usa i dati del cliente già registrati.",
+          "pending": "Si attende conferma per il mantenimento dei dati del cliente già registrati per l’ordine.",
+          "failed": "Il tentativo per completare il mantenimento dei dati del cliente già registrati per l’ordine non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per il mantenimento dei dati del cliente già registrati per l’ordine."
+        },
+        "manualOrderCancellation": {
+          "recorded": "L’ordine è stato annullato ed è stata registrata la restituzione del denaro già effettuata al cliente."
+        },
+        "oldPaymentEntries": {
+          "resolved": "Le vecchie registrazioni in attesa che erano state controllate sono state sistemate.",
+          "pending": "Si attende conferma per la sistemazione delle vecchie registrazioni in attesa già controllate.",
+          "failed": "Il tentativo per completare la sistemazione delle vecchie registrazioni in attesa già controllate non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per la sistemazione delle vecchie registrazioni in attesa già controllate."
+        },
+        "orderCustomerDetails": {
+          "recorded": "I dati del cliente dell’ordine sono stati corretti."
+        },
+        "orderDetails": {
+          "recorded": "Le modifiche ai dettagli dell’ordine sono state salvate."
+        },
+        "orderDriver": {
+          "recorded": "Il cambio di fattorino per l’ordine è stato salvato."
+        },
+        "paymentSetAside": {
+          "recorded": "Il pagamento è stato messo da parte per un controllo ed escluso dai totali."
+        },
+        "paymentSetAsideReturn": {
+          "recorded": "È stata registrata la restituzione al cliente del pagamento messo da parte per un controllo."
+        },
+        "paymentTotal": {
+          "resolved": "È stata confermata la correzione della differenza tra il pagamento e il totale dell’ordine.",
+          "pending": "Si attende conferma per la correzione della differenza tra il pagamento e il totale dell’ordine.",
+          "failed": "Il tentativo per completare la correzione della differenza tra il pagamento e il totale dell’ordine non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per la correzione della differenza tra il pagamento e il totale dell’ordine."
+        },
+        "platformTakings": {
+          "resolved": "È stata confermata la registrazione del denaro trattenuto dalla piattaforma per l’ordine.",
+          "pending": "Si attende conferma per la registrazione del denaro trattenuto dalla piattaforma per l’ordine.",
+          "failed": "Il tentativo per completare la registrazione del denaro trattenuto dalla piattaforma per l’ordine non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per la registrazione del denaro trattenuto dalla piattaforma per l’ordine."
+        },
+        "printerBrand": {
+          "resolved": "È stata ripristinata l’ultima marca nota della stampante.",
+          "pending": "Si attende conferma per il ripristino della marca della stampante.",
+          "failed": "Il tentativo per completare il ripristino della marca della stampante non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per il ripristino della marca della stampante."
+        },
+        "recordMissingPayment": {
+          "recorded": "Il pagamento mancante è stato registrato sull’ordine."
+        },
+        "releaseCashHandover": {
+          "recorded": "La consegna di contanti rifiutata non blocca più la chiusura."
+        },
+        "releaseTableCancellation": {
+          "recorded": "Il tentativo rifiutato di annullare l’ordine del tavolo è stato rimosso."
+        },
+        "resendCustomerDetails": {
+          "resolved": "È stato confermato il nuovo invio dei dati corretti del cliente per l’ordine.",
+          "pending": "Si attende conferma per il nuovo invio dei dati corretti del cliente per l’ordine.",
+          "failed": "Il tentativo per completare il nuovo invio dei dati corretti del cliente per l’ordine non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per il nuovo invio dei dati corretti del cliente per l’ordine."
+        },
+        "retryGiftCardClose": {
+          "pending": "È stato programmato un nuovo invio della chiusura delle carte regalo."
+        },
+        "retrySending": {
+          "resolved": "È stato confermato il nuovo invio delle modifiche.",
+          "pending": "Si attende conferma per il nuovo tentativo di invio delle modifiche.",
+          "failed": "Il tentativo per completare il nuovo tentativo di invio delle modifiche non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per il nuovo tentativo di invio delle modifiche."
+        },
+        "scheduleSupportRetry": {
+          "pending": "L’assistenza ha programmato un nuovo invio delle modifiche."
+        },
+        "sendChanges": {
+          "resolved": "È stato confermato l’invio delle modifiche controllate.",
+          "pending": "Si attende conferma per l’invio delle modifiche della cassa.",
+          "failed": "Il tentativo per completare l’invio delle modifiche della cassa non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per l’invio delle modifiche della cassa."
+        },
+        "sendOrderChanges": {
+          "resolved": "È stato confermato l’invio delle modifiche agli ordini controllati.",
+          "pending": "Si attende conferma per l’invio delle modifiche agli ordini.",
+          "failed": "Il tentativo per completare l’invio delle modifiche agli ordini non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per l’invio delle modifiche agli ordini."
+        },
+        "setAside": {
+          "recorded": "Le modifiche sono state conservate in cassa e messe da parte per un controllo."
+        },
+        "shiftCurrency": {
+          "recorded": "È stata confermata la valuta usata dal turno aperto."
+        },
+        "testPrint": {
+          "resolved": "È stata confermata la stampa di prova.",
+          "pending": "Si attende conferma per la stampa di prova.",
+          "failed": "Il tentativo per completare la stampa di prova non è riuscito.",
+          "unknown": "Non è stato possibile confermare il risultato per la stampa di prova."
+        },
+        "twintReturn": {
+          "recorded": "È stata registrata la restituzione del denaro al cliente tramite TWINT fuori cassa."
+        },
+        "undoSetAside": {
+          "recorded": "Le modifiche messe da parte possono essere inviate di nuovo."
+        },
+        "unsavedPaymentReturn": {
+          "recorded": "È stata registrata la restituzione al cliente del pagamento che non era stato salvato."
+        }
+      }
+    }
   }
 }

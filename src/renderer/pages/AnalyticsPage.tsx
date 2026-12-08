@@ -124,7 +124,7 @@ const AnalyticsPage: React.FC = () => {
   const maxOrders = Math.max(...hourlyDistribution.map((entry) => entry.orders), 1);
 
   return (
-    <div className={`h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4 ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}>
+    <div className={`h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4 ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
       <div className="flex items-center justify-between mb-6">
         <div className="min-w-0">
           <h1 className="truncate text-3xl font-bold tracking-tight">
@@ -235,7 +235,7 @@ const AnalyticsPage: React.FC = () => {
                 </div>
                 <div className={`h-2 rounded-full ${isDark ? 'bg-gray-700' : 'bg-gray-200'}`}>
                   <div
-                    className="h-full rounded-full bg-linear-to-r from-amber-500 to-orange-500"
+                    className="h-full rounded-full bg-linear-to-r from-yellow-300 to-yellow-400"
                     style={{ width: `${Math.min(cat.percentage, 100)}%` }}
                   />
                 </div>
@@ -259,7 +259,7 @@ const AnalyticsPage: React.FC = () => {
               return (
                 <div key={entry.hour} className="flex-1 flex flex-col items-center">
                   <div
-                    className="w-full bg-linear-to-t from-amber-500 to-orange-500 rounded-t"
+                    className="w-full bg-linear-to-t from-yellow-300 to-yellow-400 rounded-t"
                     style={{ height: `${height}%`, minHeight: '4px' }}
                   />
                   <span className={`text-xs mt-1 ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>

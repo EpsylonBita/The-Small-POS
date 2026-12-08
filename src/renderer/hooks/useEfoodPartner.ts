@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useModules } from '../contexts/module-context';
+import { storeLacksEfood, useStoreLacks } from '../services/store-acquisitions';
 import { posApiGet } from '../utils/api-helpers';
 import {
   EFOOD_PARTNER_SETTINGS_EVENT,
@@ -82,8 +83,9 @@ export interface EfoodPartnerState {
 
 export function useEfoodPartner(): EfoodPartnerState {
   const { isModuleEnabled } = useModules();
+  const noEfood = useStoreLacks(storeLacksEfood);
   const [settings, setSettings] = useState<EfoodPartnerSettings>(readEfoodPartnerSettings);
-  const [efoodControllable, setEfoodControllable] = useState<boolean>(() => controllable ?? readCachedControllable());
+  const [controllableHere, setEfoodControllable] = useState<boolean>(() => controllable ?? readCachedControllable());
 
   useEffect(() => {
     const sync = () => setEfoodControllable(controllable ?? readCachedControllable());
@@ -93,12 +95,15 @@ export function useEfoodPartner(): EfoodPartnerState {
       setSettings(detail ?? readEfoodPartnerSettings());
     };
     window.addEventListener(EFOOD_PARTNER_SETTINGS_EVENT, onSettings);
-    if (controllable === null) void refreshEfoodPartnerAvailability();
     return () => {
       listeners.delete(sync);
       window.removeEventListener(EFOOD_PARTNER_SETTINGS_EVENT, onSettings);
     };
   }, []);
+
+  useEffect(() => {
+    if (!noEfood && controllable === null) void refreshEfoodPartnerAvailability();
+  }, [noEfood]);
 
   const updateSettings = useCallback((patch: Partial<EfoodPartnerSettings>) => {
     const next = writeEfoodPartnerSettings(patch);
@@ -113,6 +118,7 @@ export function useEfoodPartner(): EfoodPartnerState {
     }
   }, []);
 
+  const efoodControllable = controllableHere && !noEfood;
   const pluginIntegrationsEnabled = isModuleEnabled('plugin_integrations' as never);
   return {
     available: isEfoodPartnerAvailable({ pluginIntegrationsEnabled, efoodControllable, settings }),

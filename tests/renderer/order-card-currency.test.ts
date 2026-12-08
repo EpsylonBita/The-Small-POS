@@ -51,7 +51,7 @@ test('OrderCard delivery and pickup row icons are the founder scooter and bag, n
   assert.match(cardSource, /import \{ DeliveryScooterIcon, PickupHandBagIcon \} from '\.\.\/icons\/OrderTypeGlyphs';/);
   assert.match(cardSource, /import TableOrderIcon from '\.\.\/icons\/TableOrderIcon';/);
 
-  assert.match(cardSource, /<DeliveryScooterIcon className="h-7 w-7 text-\[#d97706\]" \/>/);
+  assert.match(cardSource, /<DeliveryScooterIcon className="h-7 w-7 text-\[#facc15\]" \/>/);
   assert.match(
     cardSource,
     /<PickupHandBagIcon\s+className=\{`h-7 w-7 \$\{resolvedTheme === 'light' \? 'text-green-600' : 'text-green-400'\}`\}\s*\/>/,

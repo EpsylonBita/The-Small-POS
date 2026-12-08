@@ -103,6 +103,13 @@ fn resolve_shift_context(
     Ok(shift_context)
 }
 
+pub(crate) const ACTIVE_CASHIER_SHIFT: &str =
+    "ss.status = 'active' AND ss.role_type IN ('cashier', 'manager')";
+
+pub(crate) const CASHIER_DRAWER_FIRST: &str = "EXISTS (SELECT 1 FROM cash_drawer_sessions cds
+              WHERE cds.staff_shift_id = ss.id AND cds.closed_at IS NULL) DESC,
+     ss.check_in_time DESC, ss.id";
+
 pub fn resolve_active_cashier_assignment(
     conn: &Connection,
     branch_id: &str,
@@ -110,25 +117,111 @@ pub fn resolve_active_cashier_assignment(
 ) -> Result<Option<(String, String)>, String> {
     let assignment = conn
         .query_row(
-            "SELECT ss.id, ss.staff_id
+            &format!(
+                "SELECT ss.id, ss.staff_id
              FROM staff_shifts ss
-             LEFT JOIN cash_drawer_sessions cds
-               ON cds.staff_shift_id = ss.id
-              AND cds.closed_at IS NULL
              WHERE ss.branch_id = ?1
                AND ss.terminal_id = ?2
-               AND ss.status = 'active'
-               AND ss.role_type IN ('cashier', 'manager')
-             ORDER BY
-               CASE WHEN cds.id IS NULL THEN 1 ELSE 0 END,
-               ss.check_in_time DESC
-             LIMIT 1",
+               AND {ACTIVE_CASHIER_SHIFT}
+             ORDER BY {CASHIER_DRAWER_FIRST}
+             LIMIT 1"
+            ),
             params![branch_id, terminal_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .ok();
 
     Ok(assignment)
+}
+
+#[derive(Default)]
+pub(crate) struct AuditActor {
+    pub staff_id: Option<String>,
+    pub staff_name: Option<String>,
+}
+
+/// Prefer the authenticated person. A till PIN identifies a role, so use the
+/// cashier or manager assigned to this till when the PIN supplies no UUID.
+/// Missing identity or a failed lookup leaves the audit fields empty.
+pub(crate) fn resolve_audit_actor(
+    conn: &Connection,
+    authenticated_staff_id: Option<&str>,
+) -> AuditActor {
+    let staff_id = authenticated_staff_id
+        .map(str::trim)
+        .filter(|id| Uuid::parse_str(id).is_ok());
+    if let Some(staff_id) = staff_id {
+        let staff_name = conn
+            .query_row(
+                "SELECT TRIM(staff_name) FROM staff_shifts
+             WHERE staff_id = ?1 AND TRIM(COALESCE(staff_name, '')) != ''
+             ORDER BY check_in_time DESC LIMIT 1",
+                [staff_id],
+                |row| row.get(0),
+            )
+            .ok()
+            .or_else(|| directory_staff_name(conn, staff_id));
+        return AuditActor {
+            staff_id: Some(staff_id.to_owned()),
+            staff_name,
+        };
+    }
+    let Some((branch, terminal)) = crate::auth::terminal_identity_value(conn, "branch_id")
+        .zip(crate::auth::terminal_identity_value(conn, "terminal_id"))
+    else {
+        return AuditActor::default();
+    };
+    let Some((shift_id, staff_id)) = resolve_active_cashier_assignment(conn, &branch, &terminal)
+        .ok()
+        .flatten()
+        .filter(|(_, id)| Uuid::parse_str(id.trim()).is_ok())
+    else {
+        return AuditActor::default();
+    };
+    let staff_name = conn.query_row(
+        "SELECT TRIM(staff_name) FROM staff_shifts WHERE id = ?1 AND TRIM(COALESCE(staff_name, '')) != ''",
+        [&shift_id],
+        |row| row.get(0),
+    ).ok();
+    AuditActor {
+        staff_id: Some(staff_id.trim().to_owned()),
+        staff_name,
+    }
+}
+
+/// A verified approver who never checked in at this till still has a name in
+/// this branch's staff directory, the one their PIN was checked against
+/// (review 05/12/2026). Only the name is read.
+fn directory_staff_name(conn: &Connection, staff_id: &str) -> Option<String> {
+    let branch_id = crate::auth::terminal_identity_value(conn, "branch_id")?;
+    let raw = crate::db::get_setting(
+        conn,
+        "staff_auth_cache",
+        &format!("branch_{}", branch_id.trim()),
+    )?;
+    let cache: Value = serde_json::from_str(&raw).ok()?;
+    let entry = cache["staff"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"].as_str().map(str::trim) == Some(staff_id))?;
+    let text = |keys: &[&str]| {
+        keys.iter().find_map(|key| {
+            entry[*key]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+    };
+    text(&["name"]).map(str::to_owned).or_else(|| {
+        let parts: Vec<&str> = [
+            text(&["firstName", "first_name"]),
+            text(&["lastName", "last_name"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    })
 }
 
 pub fn resolve_active_cashier_assignment_for_branch(
@@ -1663,6 +1756,39 @@ mod tests {
         .expect("pragma setup");
         db::run_migrations_for_test(&conn);
         conn
+    }
+
+    /// Review 05/12/2026: a manager who approves with their own PIN but never
+    /// checked in here is named from the branch's staff directory.
+    #[test]
+    fn audit_actor_names_an_approver_without_a_shift_from_the_directory() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let conn = test_conn();
+        db::set_setting(&conn, "terminal", "branch_id", "branch-1").unwrap();
+        let manager = "8a1b0c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
+        let other = "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9";
+        db::set_setting(
+            &conn,
+            "staff_auth_cache",
+            "branch_branch-1",
+            &serde_json::json!({"branch_id": "branch-1", "staff": [
+                {"id": manager, "name": "", "firstName": "Ελένη", "lastName": "Παππά"},
+                {"id": other, "name": "Νίκος Κ."}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let actor = resolve_audit_actor(&conn, Some(manager));
+        assert_eq!(actor.staff_id.as_deref(), Some(manager));
+        assert_eq!(actor.staff_name.as_deref(), Some("Ελένη Παππά"));
+        assert_eq!(
+            resolve_audit_actor(&conn, Some(other))
+                .staff_name
+                .as_deref(),
+            Some("Νίκος Κ.")
+        );
+        let unknown = "2c3d4e5f-6071-4829-93a4-b5c6d7e8f9a0";
+        assert_eq!(resolve_audit_actor(&conn, Some(unknown)).staff_name, None);
     }
 
     #[test]

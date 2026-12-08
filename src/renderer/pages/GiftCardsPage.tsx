@@ -445,7 +445,7 @@ const GiftCardsPage: React.FC = () => {
   return (
     <div
       className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${
-        isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfaf5] text-gray-900'
+        isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'
       }`}
     >
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">

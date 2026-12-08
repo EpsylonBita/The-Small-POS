@@ -846,7 +846,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
-      className={`min-h-screen ${embedded ? 'bg-transparent' : isDark ? 'bg-gray-900' : 'bg-[#fdfaf5]'}`}
+      className={`min-h-screen ${embedded ? 'bg-transparent' : isDark ? 'bg-gray-900' : 'bg-[#fdfcf5]'}`}
     >
       {/* Header */}
       <motion.div
@@ -932,7 +932,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
             label={t('ecr.stats.total', 'Total')}
             value={stats.total}
             icon={CreditCard}
-            color="#ca8a04"
+            color="#facc15"
             isDark={isDark}
           />
           <StatsCard

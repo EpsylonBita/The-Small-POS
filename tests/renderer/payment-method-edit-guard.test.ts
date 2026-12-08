@@ -46,10 +46,12 @@ test('payment-method edit exposes every completed payment row instead of blockin
     /setMissingPaymentRepairTarget\(\{[\s\S]*?amount:\s*settlement\.outstandingAmount/,
     'the collection modal must display the authoritative remaining balance',
   );
+  // 06/12/2026: the method correction asks for the refunds right like Android (signed-in
+  // holder passes, else a holder's PIN), so the bridge call runs inside the approval wrapper.
   assert.match(
     dashboardSource,
-    /nextMethod,\s*\n\s*paymentId/,
-    'the selected payment identity must cross the bridge with the requested cash/card method',
+    /runPaymentApproval\(\{\s*scope: 'cash_drawer_control',\s*action: \(\) => bridge\.payments\.updatePaymentMethod\(editPaymentTarget\.orderId,\s*nextMethod,\s*paymentId\)/,
+    'the selected payment identity must cross the bridge with the requested cash/card method, behind the approval',
   );
 });
 

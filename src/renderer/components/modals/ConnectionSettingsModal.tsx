@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'react-hot-toast'
 import { posApiGet } from '../../utils/api-helpers'
 import { useTheme } from '../../contexts/theme-context'
 import { useI18n } from '../../contexts/i18n-context'
 import type { SupportedLanguage } from '../../contexts/i18n-state'
-import { Wifi, Lock, Sun, Moon, Monitor, Database, Printer, Eye, EyeOff, Clipboard, CreditCard, Cable, Copy, Check, AlertTriangle, ChevronDown, RefreshCw, Smartphone, Store } from 'lucide-react'
+import { Wifi, Lock, Sun, Moon, Monitor, Database, Printer, Eye, EyeOff, Clipboard, CreditCard, Cable, Copy, Check, AlertTriangle, ChevronDown, RefreshCw, Smartphone, Store, Bike } from 'lucide-react'
 import { inputBase, liquidGlassModalButton } from '../../styles/designSystem';
 import { LiquidGlassModal, POSGlassSwitch } from '../ui/pos-glass-components';
 import PrinterSettingsModal from './PrinterSettingsModal';
@@ -19,6 +19,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useHardwareManager } from '../../hooks/useHardwareManager';
 import { usePrivilegedActionConfirmation } from '../../hooks/usePrivilegedActionConfirmation';
 import { useFeatures } from '../../hooks/useFeatures';
+import { useModules } from '../../contexts/module-context';
 import { tillHealthTone, type TillHealthState } from '../recovery/till-health-model';
 import PrintQueuePanel from '../printing/PrintQueuePanel';
 import { DirtyFooter, SegmentedControl, SettingsDirtyProvider, SettingsGroup, SettingsRow, StatusLine, TechDisclosure, solidButton, useSettingsDirtyRegistry, type StatusTone } from '../settings/SettingsKit';
@@ -30,7 +31,7 @@ import {
   refreshTerminalCredentialCache,
   updateTerminalCredentialCache,
 } from '../../services/terminal-credentials';
-import { getBridge, offEvent, onEvent, type DiagnosticsAboutInfo } from '../../../lib';
+import { emitCompatEvent, getBridge, offEvent, onEvent, type DiagnosticsAboutInfo } from '../../../lib';
 import { resolveTerminalConfigHealth } from '../../utils/terminal-config-health';
 import { requireSettingsSuccess } from '../../utils/settings-operation';
 import { rememberLoginPinLength } from '../../utils/loginPinLength';
@@ -41,6 +42,9 @@ import {
   normalizeAdminDashboardUrl,
 } from '../../utils/connection-code';
 import { getErrorMessage } from '../../utils/privileged-actions';
+
+// Loaded only when the driver phones section opens (it reads the dispatch routes).
+const DriverPhonesSettingsPane = lazy(() => import('../../features/delivery-dispatch/DriverPhonesSettingsPane'));
 import {
   getResetStartingMessage,
   startResetAction,
@@ -113,6 +117,8 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const bridge = getBridge()
   const allowManualCredentials = Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV)
   const { terminalType, ownerTerminalId, posOperatingMode } = useFeatures()
+  const { isModuleEnabled } = useModules()
+  const hasDeliveryDispatch = isModuleEnabled('delivery_dispatch')
   const [connectionCode, setConnectionCode] = useState('')
   // The last code saved in this session, so a saved code no longer counts as an unsaved draft.
   const [savedConnectionCode, setSavedConnectionCode] = useState('')
@@ -709,6 +715,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
       const syncResult: any = requireSettingsSuccess(await bridge.terminalConfig.syncFromAdmin())
       const runtimeConfig = syncResult?.data?.config || syncResult?.config || await bridge.terminalConfig.getFullConfig()
       applyRuntimeConfig(runtimeConfig)
+      emitCompatEvent('modules:refresh-needed', { reason: 'manual' })
 
       const localSettings = await bridge.settings.getLocal()
       const settingsMap = (localSettings && typeof localSettings === 'object')
@@ -982,6 +989,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     payments: t('settings.settingsHub.nav.payments', 'Cards & cash register'),
     hardware: t('settings.settingsHub.nav.hardware', 'Scale, display, scanner'),
     waiter_devices: t('settings.settingsHub.nav.waiter_devices', 'Waiter phones'),
+    driver_phones: t('deliveryDispatch.title', 'Driver phones'),
     terminal: t('settings.settingsHub.nav.terminal', 'Display & sound'),
     security: t('settings.settingsHub.nav.security', 'PIN & lock'),
     database: t('settings.settingsHub.nav.database', 'Backups & recovery'),
@@ -992,6 +1000,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     hardware: t('settings.peripherals.helpText', 'Configure external hardware devices'),
     printing: t('settings.settingsHub.intro.printing', 'The printers of this till and how receipts print.'),
     payments: t('settings.settingsHub.intro.payments', 'The card machines (bank POS) and the cash register of this till.'),
+    driver_phones: t('deliveryDispatch.settingsEntryDescription', "Turn the function on or off and connect your drivers' phones"),
   }
   const navGroupLabels: Record<SettingsNavGroupId, string> = {
     register: t('settings.settingsHub.navGroups.register', 'This till'),
@@ -1007,15 +1016,23 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     { id: 'payments', icon: <CreditCard className="pos-rail-item__icon" aria-hidden="true" /> },
     { id: 'hardware', icon: <Cable className="pos-rail-item__icon" aria-hidden="true" /> },
     { id: 'waiter_devices', icon: <Smartphone className="pos-rail-item__icon" aria-hidden="true" /> },
+    { id: 'driver_phones', icon: <Bike className="pos-rail-item__icon" aria-hidden="true" /> },
     { id: 'terminal', icon: <Monitor className="pos-rail-item__icon" aria-hidden="true" /> },
     { id: 'security', icon: <Lock className="pos-rail-item__icon" aria-hidden="true" /> },
     { id: 'database', icon: <Database className="pos-rail-item__icon" aria-hidden="true" /> },
   ]
 
   // Nine sections in three groups; waiter phones only on the main till (the server enforces
-  // the same rule with 403 WAITER_MGMT_MAIN_ONLY).
+  // the same rule with 403 WAITER_MGMT_MAIN_ONLY). Driver phones also need Delivery Dispatch.
   const isMainTerminal = terminalType === 'main'
-  const settingsNavGroups = buildSettingsNavGroups(isMainTerminal)
+  const showDriverPhones = isMainTerminal && hasDeliveryDispatch
+  const settingsNavGroups = buildSettingsNavGroups(isMainTerminal, hasDeliveryDispatch)
+  // The store lost the module (or this till stopped being the main one) while the section was open.
+  useEffect(() => {
+    if (activeSettingsSection === 'driver_phones' && !showDriverPhones) setActiveSettingsSection('status')
+  }, [activeSettingsSection, showDriverPhones])
+  // Stable on purpose: the dispatch screen reloads whenever this callback changes.
+  const leaveDriverPhones = useCallback(() => setActiveSettingsSection('status'), [])
   const efoodPartner = useEfoodPartner()
 
   // Calm, non-clickable header for a detail section: a standalone line icon beside
@@ -1883,6 +1900,13 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
             <WaiterDevicesSection />
             <CafeLanSettings isMain={isMainTerminal} />
           </>
+        )}
+
+        {/* Driver phones — Delivery Dispatch on/off and the drivers' phones (main till only) */}
+        {isOpen && activeSettingsSection === 'driver_phones' && showDriverPhones && (
+          <Suspense fallback={<p role="status">{t('common.loading', 'Loading...')}</p>}>
+            <DriverPhonesSettingsPane onModuleLost={leaveDriverPhones} />
+          </Suspense>
         )}
 
         {/* Platforms Section — connected delivery platforms, open/close switches */}

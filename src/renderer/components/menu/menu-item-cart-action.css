@@ -6,4 +6,4 @@
   box-shadow: var(--pos-s-depth-yellow); backdrop-filter: none;
 }
 .menu-item-customizer-modal .menu-item-cart-action:active { background: #eab308; border-color: #eab308; box-shadow: var(--pos-s-depth-yellow-press); translate: 0 1px; }
-.menu-item-customizer-modal .menu-item-cart-action:focus-visible { outline: 2px solid #ca8a04; outline-offset: 3px; }
+.menu-item-customizer-modal .menu-item-cart-action:focus-visible { outline: 2px solid var(--pos-focus-ring, #18181b); outline-offset: 3px; }

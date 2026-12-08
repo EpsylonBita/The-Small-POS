@@ -5767,7 +5767,7 @@ fn dequeue_due_by_with_repair_gate(
 /// Whether any canonical repair row is waiting to be claimed. The queue pass
 /// asks once, so a terminal without Repairs never pays for a repair lease
 /// per item.
-fn has_pending_canonical_repair_rows(conn: &Connection) -> Result<bool, String> {
+pub(crate) fn has_pending_canonical_repair_rows(conn: &Connection) -> Result<bool, String> {
     let canonical = canonical_repair_owner_predicate("parity_sync_queue");
     conn.query_row(
         &format!(
@@ -5780,6 +5780,28 @@ fn has_pending_canonical_repair_rows(conn: &Connection) -> Result<bool, String> 
         |row| row.get(0),
     )
     .map_err(|e| format!("sync_queue repair rows: {e}"))
+}
+
+/// Repair rows parked because nobody on shift had the right to send them
+/// (`mark_repair_prerequisite`) are due now that a right has arrived. Only
+/// their retry time changes; a row parked for another reason keeps it.
+pub(crate) fn release_rows_waiting_for_repair_right(conn: &Connection) -> Result<usize, String> {
+    let canonical = canonical_repair_owner_predicate("parity_sync_queue");
+    conn.execute(
+        &format!(
+            "UPDATE parity_sync_queue
+                SET next_retry_at = NULL
+              WHERE status = 'pending' AND next_retry_at IS NOT NULL AND {canonical}
+                AND error_message IN (
+                    'REPAIR_ACTOR_ATTESTATION_REQUIRED', 'REPAIR_ACTOR_ATTESTATION_INVALID',
+                    'REPAIR_ACTOR_EXPIRED', 'REPAIR_ACTOR_MISMATCH', 'REPAIR_EXPIRED_SESSION',
+                    'REPAIR_PERMISSION_DENIED', 'REPAIR_STAFF_SESSION_REQUIRED',
+                    'STAFF_SESSION_INVALID'
+                )"
+        ),
+        [],
+    )
+    .map_err(|e| format!("sync_queue release repair rows: {e}"))
 }
 
 fn claim_next_internal_item(
@@ -14792,9 +14814,54 @@ fn classify_obsolete_table_session_close(
     }))
 }
 
+/// The uploaded order of a queued table open, when it has been paid or has
+/// ended since. A new table order queues its own open, and the upload of the
+/// order opens the table too: sent after the payment closed the check, the
+/// queued open opened the paid table again, and the next order on that table
+/// was refused (07/12/2026).
+fn ended_order_of_table_open(conn: &Connection, payload: &Value) -> Result<Option<String>, String> {
+    if !matches!(
+        payload.get("action").and_then(Value::as_str),
+        None | Some("open")
+    ) {
+        return Ok(None);
+    }
+    for key in ["active_order_id", "active_order_client_id"] {
+        let Some(reference) = string_field(payload, &[key]) else {
+            continue;
+        };
+        let order = conn
+            .query_row(
+                "SELECT id, COALESCE(status, ''), COALESCE(payment_status, '')
+                 FROM orders
+                 WHERE ?1 IN (id, client_request_id, supabase_id)
+                   AND NULLIF(TRIM(COALESCE(supabase_id, '')), '') IS NOT NULL
+                 LIMIT 1",
+                params![reference],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sync_queue table open order: {e}"))?;
+        if let Some((order_id, status, payment_status)) = order {
+            let ended = local_order_payment_is_settled(&payment_status)
+                || local_order_lifecycle_is_complete(&status)
+                || status.trim().eq_ignore_ascii_case("cancelled");
+            return Ok(ended.then_some(order_id));
+        }
+    }
+    Ok(None)
+}
+
 /// Build the request for a `restaurant_table_sessions` row.
 ///
-/// INSERT rows POST to the collection endpoint unchanged. UPDATE/DELETE rows are
+/// INSERT rows POST to the collection endpoint unchanged, unless their order
+/// has ended ([`ended_order_of_table_open`]). UPDATE/DELETE rows are
 /// keyed by the renderer's session id, which is the remote UUID once the open
 /// INSERT has synced but a `local-table-session:{localOrderId}` placeholder
 /// while it is still pending. For the placeholder we resolve the remote UUID
@@ -14808,6 +14875,11 @@ fn prepare_table_session_request(
     terminal_id: &str,
 ) -> Result<RequestPreparation, String> {
     if item.operation == "INSERT" {
+        if let Some(order_id) = ended_order_of_table_open(conn, payload)? {
+            return Ok(RequestPreparation::Consumed {
+                reason: format!("Obsolete table open consumed; order {order_id} has ended"),
+            });
+        }
         return Ok(RequestPreparation::Ready(RequestSpec {
             endpoint: "/api/pos/table-sessions".to_string(),
             method: Method::POST,
@@ -32559,6 +32631,73 @@ pub(crate) mod tests {
             }
             other => panic!("expected local consume outcome, got {other:?}"),
         }
+    }
+
+    /// 07/12/2026: a table paid before its order was uploaded (without
+    /// internet, or within seconds) opened again on the server, and the next
+    /// order on it was refused. The open its order had queued went out after
+    /// the payment had closed the check.
+    #[test]
+    fn a_queued_table_open_is_not_sent_once_its_order_is_paid_or_ended() {
+        let conn = test_connection();
+        seed_terminal_context(&conn);
+        conn.execute(
+            "INSERT INTO orders (id, client_request_id, items, total_amount, status, sync_status,
+                 branch_id, created_at, updated_at)
+             VALUES ('local-order', 'client-order', '[]', 9.0, 'pending', 'pending', ?1,
+                     datetime('now'), datetime('now'))",
+            params![TEST_BRANCH_ID],
+        )
+        .expect("seed the table order");
+        let is_sent = |action: &str, client_order_id: &str| {
+            let item = queue_item(
+                "restaurant_table_sessions",
+                "INSERT",
+                "pos-tauri-table-session-client-order",
+                json!({
+                    "action": action,
+                    "table_id": "table-1",
+                    "active_order_id": "local-order",
+                    "active_order_client_id": client_order_id,
+                    "client_order_id": client_order_id,
+                    "branch_id": TEST_BRANCH_ID
+                }),
+            );
+            match prepare_request(&conn, &item).expect("prepare the table open") {
+                RequestPreparation::Ready(_) => true,
+                RequestPreparation::Consumed { .. } => false,
+                other => panic!("unexpected table open outcome {other:?}"),
+            }
+        };
+
+        let remote = "19b13a49-dc22-4dcf-b9c8-054afdf2a0e9";
+        for (supabase_id, status, payment_status, sent) in [
+            // Not uploaded yet: the server answers that it waits for the order.
+            (None, "pending", "paid", true),
+            (Some(remote), "pending", "pending", true),
+            (Some(remote), "ready", "partially_paid", true),
+            (Some(remote), "pending", "paid", false),
+            (Some(remote), "completed", "pending", false),
+            (Some(remote), "cancelled", "pending", false),
+        ] {
+            conn.execute(
+                "UPDATE orders SET supabase_id = ?1, status = ?2, payment_status = ?3",
+                params![supabase_id, status, payment_status],
+            )
+            .expect("move the order on");
+            for client_order_id in ["client-order", "local-order"] {
+                assert_eq!(
+                    is_sent("open", client_order_id),
+                    sent,
+                    "{supabase_id:?} {status} {payment_status} {client_order_id}"
+                );
+            }
+            assert!(is_sent("reopen", "client-order"));
+        }
+
+        // An order this till does not hold is the server's to judge.
+        conn.execute("DELETE FROM orders", []).expect("forget it");
+        assert!(is_sent("open", "client-order"));
     }
 
     /// Item D1 (fix review 30/09/2026): a queued table close sent without

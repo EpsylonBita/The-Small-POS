@@ -69,13 +69,19 @@ test('ConnectionSettingsModal uses a responsive settings hub shell', () => {
 });
 
 
-test('ConnectionSettingsModal exposes nine settings sections in three groups via the hub left rail', () => {
-  // UI audit wave 7B: one rail of nine plain rows; the section ids and groups live in settings-sections.ts.
+test('ConnectionSettingsModal exposes ten settings sections in three groups via the hub left rail', () => {
+  // UI audit wave 7B: one rail of plain rows; the section ids and groups live in settings-sections.ts.
+  // Driver phones (Smart Delivery Dispatch, 06/12/2026) made it ten; they show only on the main till
+  // of a store with the module.
   const sections = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'components', 'settings', 'settings-sections.ts'), 'utf8');
-  assert.match(source, /const settingsNavGroups = buildSettingsNavGroups\(isMainTerminal\)/);
+  assert.match(source, /const settingsNavGroups = buildSettingsNavGroups\(isMainTerminal, hasDeliveryDispatch\)/);
   assert.match(sections, /\{ id: 'register', items: \['status', 'platforms'\] \}/);
-  assert.match(sections, /items: \(\['printing', 'payments', 'hardware', 'waiter_devices'\] as SettingsSectionId\[\]\)\.filter\(/);
-  assert.match(sections, /\(id\) => id !== 'waiter_devices' \|\| isMainTerminal/);
+  assert.match(sections, /items: \(\['printing', 'payments', 'hardware', 'waiter_devices', 'driver_phones'\] as SettingsSectionId\[\]\)\.filter\(/);
+  assert.match(sections, /\(id !== 'waiter_devices' \|\| isMainTerminal\) &&/);
+  // Driver phones: the main till only, and only with the store's Delivery Dispatch module. The label is the screen's own title.
+  assert.match(source, /driver_phones: t\('deliveryDispatch\.title'/);
+  assert.match(source, /activeSettingsSection === 'driver_phones' && showDriverPhones/);
+  assert.match(sections, /\(id !== 'driver_phones' \|\| \(isMainTerminal && hasDeliveryDispatch\)\)/);
   assert.match(sections, /\{ id: 'appearance', items: \['terminal', 'security', 'database'\] \}/);
 
   // A left-rail row selects its section via openSection -> setActiveSettingsSection, marked aria-current.
@@ -89,6 +95,8 @@ test('ConnectionSettingsModal exposes nine settings sections in three groups via
     assert.match(source, new RegExp(`activeSettingsSection === '${section}'`), `section ${section} must render conditionally`);
     assert.match(source, new RegExp(`${section}: t\\('settings\\.settingsHub\\.nav\\.${section}'`), `${section} needs a rail label`);
   }
+  assert.match(source, /activeSettingsSection === 'driver_phones' && showDriverPhones/);
+  assert.match(source, /driver_phones: t\('deliveryDispatch\.title'/);
   assert.match(source, /<h3 className="pos-pane-title">\{sectionLabels\[activeSettingsSection\]\}<\/h3>/);
   // This register, Connection and Info are one section now.
   assert.doesNotMatch(source, /activeSettingsSection === '(admin|connection|about)'/);
@@ -111,7 +119,7 @@ test('Settings left-rail icons are neutral line icons without decorative tiles',
 
   // UI audit wave 7B: the open row's fill and bar are the only accent; icons are neutral.
   const iconCount = (navBlock.match(/className="pos-rail-item__icon" aria-hidden="true"/g) ?? []).length;
-  assert.equal(iconCount, 9, `all nine Settings nav icons use the neutral rail icon class (found ${iconCount})`);
+  assert.equal(iconCount, 10, `all ten Settings nav icons use the neutral rail icon class (found ${iconCount})`);
   assert.doesNotMatch(navBlock, /text-yellow|text-black/);
 
   const navRenderStart = source.indexOf('aria-current={isActive');

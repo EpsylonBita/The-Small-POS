@@ -9,7 +9,7 @@
  *
  * - no `backdrop-blur` on the card surface, in either theme;
  * - the surface is the sampled solid/near-opaque equivalent (dark
- *   `bg-[#26231e]/95`, light `bg-[#fef8ee]`), not the old translucent glass;
+ *   `bg-[#232323]/95`, light `bg-[#fefcee]`), not the old translucent glass;
  * - the overdue delivery treatment keeps its attention signal via a FINITE
  *   pulse (`order-card-overdue-pulse`, 4 cycles then steady) and a solid red
  *   border + red left edge — never `animate-pulse`; since Wave ΣΤ2 (founder
@@ -188,7 +188,7 @@ describe('OrderCard surface (de-glassed)', () => {
   it('carries no backdrop-blur in dark theme and uses the sampled near-opaque surface', () => {
     const classes = renderCardClasses(makeOrder());
     expect(classes).not.toMatch(/backdrop-blur/);
-    expect(classes).toContain('bg-[#26231e]/95');
+    expect(classes).toContain('bg-[#232323]/95');
     expect(classes).not.toContain('bg-white/10');
   });
 
@@ -196,8 +196,8 @@ describe('OrderCard surface (de-glassed)', () => {
     mocks.resolvedTheme = 'light';
     const classes = renderCardClasses(makeOrder());
     expect(classes).not.toMatch(/backdrop-blur/);
-    expect(classes).toContain('bg-[#fef8ee]');
-    expect(classes).not.toContain('bg-[#fffaf1]/90');
+    expect(classes).toContain('bg-[#fefcee]');
+    expect(classes).not.toContain('bg-[#fffdf1]/90');
   });
 });
 

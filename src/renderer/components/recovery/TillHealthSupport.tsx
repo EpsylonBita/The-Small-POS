@@ -88,6 +88,8 @@ export function TillHealthSupport({
             <div className="till-health-row">
               <time dateTime={newest.timestamp}>{when}</time>
               <strong>{row.actor.type === 'staff' ? row.actor.name
+                : row.actor.type === 'shift' ? t('tillHealth.history.shiftActor', { name: row.actor.name })
+                : row.actor.type === 'support' ? t('tillHealth.history.supportActor')
                 : t(`tillHealth.support.${row.actor.type === 'automatic' ? 'automaticActor' : 'unknownActor'}`)}</strong>
             </div>
             <p>{sentence} · <span data-health-tone={HISTORY_TONES[row.state]}>{t(`tillHealth.history.state.${row.state}`)}</span></p>

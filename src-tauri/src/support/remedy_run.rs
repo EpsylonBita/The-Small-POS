@@ -280,7 +280,7 @@ pub(crate) fn authorize_cash_drawer(
         let conn = db.conn.lock().map_err(|_| "INTERNAL_ERROR")?;
         super::identity::for_session(&conn, core, session)?
     };
-    crate::auth::authorize_support_cash_drawer(db, auth, &scope.terminal_id)?;
+    crate::auth::authorize_support_cash_drawer(db, auth, &scope.terminal_id, &scope.branch_id)?;
     Ok(())
 }
 

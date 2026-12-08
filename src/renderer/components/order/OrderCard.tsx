@@ -152,9 +152,9 @@ export const OrderCard = memo<OrderCardProps>(({
   // παραγγελίας» -- it stands beside the payment icon again (the translated word stays beside the number).
   const OrderTypeIcon = ({ orderType }: { orderType: string }) => {
     if (orderType === 'delivery') {
-      // Founder 31/10: delivery is his scooter rider, in the orange the truck had; 28px, since the
-      // drawing has more in it than a 24px glyph can hold.
-      return <DeliveryScooterIcon className="h-7 w-7 text-[#d97706]" />;
+      // Founder 31/10: delivery is his scooter rider; 28px, since the drawing has more in it than a 24px
+      // glyph can hold. Yellow since 07/12/2026 (no orange on the POS).
+      return <DeliveryScooterIcon className="h-7 w-7 text-[#facc15]" />;
     } else if (orderType === 'dine-in' || orderType === 'dine_in' || orderType === 'table') {
       // Table / dine-in order: same glyph as the OrderDashboard/OrderFlow chooser (TableOrderIcon)
       return (
@@ -458,17 +458,17 @@ export const OrderCard = memo<OrderCardProps>(({
       // De-glass (founder-approved): the card used to be `backdrop-blur-sm` over a
       // translucent bg, which made EVERY card a live compositor blur surface. The
       // replacement paints what that blur actually averaged out to over the app's
-      // AnimatedBackground: dark = white/10 over a black field with warm blurred
-      // orbs ~= a warm dark gray (#26231e, kept at /95 so a whisper of the orb glow
+      // AnimatedBackground: dark = white/10 over a black field with blurred
+      // orbs ~= a dark gray (#232323, kept at /95 so a whisper of the orb glow
       // still reads through — plain alpha blending, no backdrop read); light =
-      // #fffaf1 at 90% over the warm-white field ~= solid #fef8ee. The overdue
+      // #fffdf1 at 90% over the near-white field ~= solid #fefcee. The overdue
       // (>40 min) delivery treatment keeps its attention signal but is no longer a
       // perpetual repaint: a solid red border and left edge (Wave ΣΤ2 removed the red
       // inset wash) and a FINITE pulse (`order-card-overdue-pulse`, 4 cycles then
       // steady — see OrderCard.css) instead of infinite `animate-pulse`.
       className={`relative rounded-2xl sm:rounded-full py-3 sm:py-3 px-3 sm:px-6 cursor-pointer transform transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] touch-feedback ${resolvedTheme === 'light'
-        ? 'bg-[#fef8ee] border border-(--pos-s-border) shadow-xs active:bg-[#f8ecd9]'
-        : 'bg-[#26231e]/95 border border-white/20 shadow-lg active:bg-[#38342c]/95'
+        ? 'bg-[#fefcee] border border-(--pos-s-border) shadow-xs active:bg-[#f4f4f5]'
+        : 'bg-[#232323]/95 border border-white/20 shadow-lg active:bg-[#343434]/95'
         } ${deliveryOlderThan40
           ? 'border-red-600 order-card-overdue-pulse'
           : ''

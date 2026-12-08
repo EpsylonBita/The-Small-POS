@@ -352,6 +352,36 @@ fn cancellation_attempt_scoped(
     Ok(replacement)
 }
 
+/// Who approved this check's saved cancellation, when it may have applied
+/// money: only they resume it ([`cancellation_attempt_scoped`]).
+pub(crate) fn pinned_cancellation_actor(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<String>, String> {
+    use crate::table_manual_cancellation::{event_money_state, EventMoneyState};
+    let captured = crate::terminal_helpers::TerminalScopeSnapshot::capture(conn)?;
+    let scope = scope_from_snapshot(&captured)?;
+    schema(conn)?;
+    let saved: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT client_event_id,approved_staff_id FROM table_cancel_attempts_v1
+             WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND session_id=?4",
+            params![scope.organization, scope.branch, scope.terminal, session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("Read cancellation attempt: {error}"))?;
+    let Some((event, actor)) = saved else {
+        return Ok(None);
+    };
+    Ok(
+        match event_money_state(conn, &scope.organization, &scope.branch, &event)? {
+            EventMoneyState::Unresolved | EventMoneyState::Applied => actor,
+            EventMoneyState::None | EventMoneyState::Refused => None,
+        },
+    )
+}
+
 pub(crate) fn invalidate_scoped(
     conn: &Connection,
     scope: &Scope,

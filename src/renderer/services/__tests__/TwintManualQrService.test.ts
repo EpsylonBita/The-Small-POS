@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadTwintManualConfiguration, configuredStoreCurrency } from '../TwintManualQrService';
+import { loadTwintManualConfiguration, configuredStoreCurrency, storeHasTwint } from '../TwintManualQrService';
+import { rememberStorePlugins } from '../store-acquisitions';
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), settings: vi.fn(), scope: { organizationId: 'org-a', branchId: '11111111-1111-4111-8111-111111111111', terminalId: 'terminal-a' } }));
 vi.mock('../../../lib', () => ({ getBridge: () => ({ adminApi: { fetchFromAdmin: mocks.fetch }, terminalConfig: { getSettings: mocks.settings } }) }));
 vi.mock('../terminal-credentials', () => ({ getCachedTerminalCredentials: () => mocks.scope }));
@@ -36,9 +37,25 @@ describe('Fresh TWINT manual eligibility', () => {
   if(reason==='currency') mocks.settings.mockResolvedValue({'organization.currency':'EUR'});
   expect(await loadTwintManualConfiguration()).toBeNull();
  });
+ it('asks the server nothing in a store that does not trade in CHF', async () => {
+  mocks.settings.mockResolvedValue({ ...currencySettings(), 'restaurant.currency': 'EUR' });
+  expect(await loadTwintManualConfiguration()).toBeNull();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+ });
  it('drops a response from the previous organization', async () => {
   mocks.fetch.mockImplementation(async () => { mocks.scope.organizationId='org-b'; return {success:true,meta:{source:'remote'},data:{integrations:[integration()]}}; });
   expect(await loadTwintManualConfiguration()).toBeNull();
  });
  it('requires authoritative store country metadata and ignores stale organization currency', () => { expect(configuredStoreCurrency(currencySettings())).toBe('CHF'); expect(configuredStoreCurrency({'organization.currency':'EUR','terminal.currency':'CHF'})).toBeNull(); expect(configuredStoreCurrency({ ...currencySettings(), 'restaurant.store_currency_available': 'false' })).toBeNull(); });
+});
+// Founder, 07/12/2026: the till learns at start which plugins its store has and asks nothing about the others.
+describe('What the till learned at start about TWINT', () => {
+ it('knows of no TWINT before the start has answered', () => { expect(storeHasTwint()).toBe(false); });
+ it('knows TWINT when this store has bought and enabled it', () => { rememberStorePlugins([integration()]); expect(storeHasTwint()).toBe(true); });
+ it.each([['not bought',{is_purchased:false}],['switched off',{is_enabled:false}],['another plugin',{plugin_id:'efood',provider:'efood'}]])('knows no TWINT from one that is %s', (_, change) => {
+  rememberStorePlugins([integration()]); rememberStorePlugins([{ ...integration(), ...change }]); expect(storeHasTwint()).toBe(false);
+ });
+ it('carries nothing over to another store', () => {
+  rememberStorePlugins([integration()]); mocks.scope.organizationId='org-b'; expect(storeHasTwint()).toBe(false);
+ });
 });

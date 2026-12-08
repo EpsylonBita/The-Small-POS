@@ -261,18 +261,22 @@ impl PlatformCash {
             "actor": actor.unwrap_or("unknown"),
             "declaration": self.declaration,
         });
+        let audit_actor = actor
+            .map(|id| crate::order_ownership::resolve_audit_actor(conn, Some(id)))
+            .unwrap_or_default();
         let inserted = conn
             .execute(
                 "INSERT INTO recovery_action_log
                     (id, action_id, issue_code, success, entity_type, entity_id, order_id,
-                     shift_id, actor_staff_id, payload_json, created_at)
-                 VALUES (?1, ?2, ?2, 1, 'order', ?3, ?3, ?4, ?5, ?6, ?7)",
+                     shift_id, actor_staff_id, actor_staff_name, payload_json, created_at)
+                 VALUES (?1, ?2, ?2, 1, 'order', ?3, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     uuid::Uuid::new_v4().to_string(),
                     RULE,
                     self.order_id,
                     self.shift_id,
-                    actor,
+                    audit_actor.staff_id,
+                    audit_actor.staff_name,
                     payload.to_string(),
                     now
                 ],

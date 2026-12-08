@@ -574,7 +574,8 @@ pub(super) fn notice_served(banner: &Value) {
     let shown = banner["confirmed_history"].as_array().is_some_and(|rows| {
         rows.iter().any(|row| {
             row["command_id"] == id
-                && row["label"]["key"] == "restorePaymentReceiptMirror"
+                && (row["label"]["key"] == "restorePaymentReceiptMirror"
+                    || row["app_command_close"] == true)
                 && row["state"] == "started"
         })
     });
@@ -602,7 +603,7 @@ pub(super) fn retain_compatible_notice(banner: &mut Value) {
     }
 }
 
-fn wait_for_notice(
+pub(super) fn wait_for_notice(
     command: &Command,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {

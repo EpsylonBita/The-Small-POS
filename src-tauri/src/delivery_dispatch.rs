@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
 use crate::commands::orders::{driver_return_reset_allowed, reset_order_to_active_in_transaction};
@@ -37,6 +37,10 @@ struct DriverAssignment {
 struct AssignmentRead {
     server_time: DateTime<Utc>,
     assignments: Vec<DriverAssignment>,
+    /// What each driver last said on the phone. The renderer reads it: an older
+    /// server sends none, and nothing in it may cost the till its assignments.
+    #[serde(default)]
+    drivers: Value,
     #[serde(skip_deserializing)]
     received_at_ms: i64,
 }
@@ -353,16 +357,22 @@ fn apply_driver_return(
     Ok((settlement, Some(notice)))
 }
 
-fn ready(app: &AppHandle, db: &DbState, scope: &Scope) -> bool {
+/// Whether the background tick may talk to the server and write locally.
+///
+/// It needs no staff sign-in, like Android's `DriverDispatchPoller`. Dispatch
+/// trial, 06/12/2026 (findings 6 and 16): with a sign-in condition the tick
+/// stopped silently once the sign-in expired or staff signed out, so returns,
+/// acceptance lines, the 2-minute notice and the hand-in froze while the till
+/// kept selling. Nothing here uses a staff identity: the returns GET is
+/// terminal-authenticated, a settle sends `acting_staff_id: null`, the
+/// hand-in names no staff, and an applied return keeps its notice in
+/// `local_settings` until staff dismiss it.
+fn ready(db: &DbState, scope: &Scope) -> bool {
     !critical_op::global().active()
         && crate::commands::settings::try_terminal_connection_stable(db)
         && !scope.organization.is_empty()
         && !scope.branch.is_empty()
         && !scope.terminal.is_empty()
-        && app
-            .try_state::<crate::auth::AuthState>()
-            .and_then(|auth| crate::auth::try_current_audit_staff_id(&auth))
-            .is_some()
         && Scope::read(db) == *scope
         && crate::read_module_cache(db).is_ok_and(|cache| {
             cache["apiModules"].as_array().is_some_and(|modules| {
@@ -400,14 +410,14 @@ impl DispatchTick {
                 ..Self::default()
             };
         }
-        if !ready(app, db, &scope) {
+        if !ready(db, &scope) {
             return;
         }
         if let Ok(conn) = db.conn.try_lock() {
             let _ = prune_closed_return_metadata(&conn, &scope);
         }
         self.poll_returns(app, db, &scope).await;
-        self.publish_handins(app, db, &scope).await;
+        self.publish_handins(db, &scope).await;
     }
 
     async fn poll_returns(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
@@ -437,7 +447,7 @@ impl DispatchTick {
             }
         };
         let received_at_ms = Utc::now().timestamp_millis();
-        if !ready(app, db, scope) {
+        if !ready(db, scope) {
             let _ = app.emit(ASSIGNMENT_EVENT, Option::<AssignmentRead>::None);
             return;
         }
@@ -469,7 +479,7 @@ impl DispatchTick {
                 }
                 continue;
             };
-            if !ready(app, db, scope) {
+            if !ready(db, scope) {
                 return;
             }
             let applied = {
@@ -509,7 +519,7 @@ impl DispatchTick {
             }
         }
         for (id, settlement) in pending {
-            if !ready(app, db, scope) {
+            if !ready(db, scope) {
                 break;
             }
             let mut body = json!(settlement);
@@ -526,7 +536,7 @@ impl DispatchTick {
             {
                 Ok(response) if response["success"] == true => {
                     self.refused.remove(&id);
-                    if settlement.outcome == "applied" && ready(app, db, scope) {
+                    if settlement.outcome == "applied" && ready(db, scope) {
                         if let Ok(conn) = db.conn.try_lock() {
                             let _ = acknowledge_receipt(&conn, scope, id);
                         }
@@ -543,8 +553,8 @@ impl DispatchTick {
         }
     }
 
-    async fn publish_handins(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
-        let Some((_, before)) = handin_snapshot(app, db, scope) else {
+    async fn publish_handins(&mut self, db: &DbState, scope: &Scope) {
+        let Some((_, before)) = handin_snapshot(db, scope) else {
             return;
         };
         self.acknowledged
@@ -556,14 +566,14 @@ impl DispatchTick {
             return;
         }
         tokio::time::sleep(HANDIN_DEBOUNCE).await;
-        let Some((computed_at, after)) = handin_snapshot(app, db, scope) else {
+        let Some((computed_at, after)) = handin_snapshot(db, scope) else {
             return;
         };
         for shift in after {
             if !publication_changed(&self.acknowledged, &shift) || !before.contains(&shift) {
                 continue;
             }
-            if !ready(app, db, scope) {
+            if !ready(db, scope) {
                 break;
             }
             let mut body = json!(shift);
@@ -592,12 +602,8 @@ fn publication_changed(last: &HashMap<String, DriverHandin>, shift: &DriverHandi
     last.get(&shift.staff_shift_id) != Some(shift)
 }
 
-fn handin_snapshot(
-    app: &AppHandle,
-    db: &DbState,
-    scope: &Scope,
-) -> Option<(String, Vec<DriverHandin>)> {
-    if !ready(app, db, scope) {
+fn handin_snapshot(db: &DbState, scope: &Scope) -> Option<(String, Vec<DriverHandin>)> {
+    if !ready(db, scope) {
         return None;
     }
     let conn = db.conn.try_lock().ok()?;
@@ -723,6 +729,23 @@ mod tests {
         assert_eq!(row["assigned_at"], "2026-10-07T18:58:00Z");
         assert_eq!(row["accepted_at"], "2026-10-07T18:59:30Z");
         assert_eq!(row["has_live_device"], true);
+    }
+
+    #[test]
+    fn passes_the_driver_states_on_and_never_loses_the_assignments_over_them() {
+        let mut response = assignments_answer();
+        let payload = serde_json::to_value(read_assignments(&response, 0).unwrap()).unwrap();
+        assert_eq!(payload["drivers"], Value::Null);
+        for drivers in [
+            json!([{ "staff_id": EARNING, "state": "off_duty" }]),
+            json!([{ "staff_id": 1, "state": "unknown later" }]),
+            Value::Null,
+        ] {
+            response["drivers"] = drivers.clone();
+            let payload = serde_json::to_value(read_assignments(&response, 0).unwrap()).unwrap();
+            assert_eq!(payload["drivers"], drivers);
+            assert_eq!(payload["assignments"][0]["order_id"], EARNING);
+        }
     }
 
     #[test]
@@ -1015,5 +1038,57 @@ mod tests {
         )
         .unwrap();
         assert!(publication_changed(&last, &read()));
+    }
+
+    /// Dispatch trial, 06/12/2026 (findings 6 and 16): the tick stopped once
+    /// nobody was signed in on the till. It now runs on the terminal's scope
+    /// and module mark alone, as on Android; no auth state exists here at all.
+    #[test]
+    fn background_tick_runs_with_nobody_signed_in() {
+        const ORG: &str = "10000000-0000-4000-8000-000000000001";
+        const BRANCH: &str = "10000000-0000-4000-8000-000000000002";
+        const TERMINAL: &str = "dispatch-till";
+        const ADMIN_URL: &str = "https://dispatch-ready.invalid";
+        // Other tests open checkouts on the process-wide gate in parallel.
+        let _gate = crate::support::critical_op::install_test_gate();
+        let _keyring = crate::tests::fake_keyring::install_seeded([
+            ("organization_id", ORG),
+            ("branch_id", BRANCH),
+            ("terminal_id", TERMINAL),
+            ("admin_dashboard_url", ADMIN_URL),
+        ]);
+        let test_db = crate::tests::harness::TestDb::open();
+        let db = &test_db.state;
+        let modules = |ids: &[&str]| {
+            crate::core_helpers::write_module_cache(
+                db,
+                &json!({
+                    "storeScopeVersion": 3,
+                    "adminDashboardUrl": ADMIN_URL,
+                    "organizationId": ORG,
+                    "branchId": BRANCH,
+                    "terminalId": TERMINAL,
+                    "apiModules": ids.iter().map(|id| json!({ "module_id": id })).collect::<Vec<_>>(),
+                }),
+            )
+            .unwrap();
+        };
+        let scope = Scope::read(db);
+
+        modules(&["delivery", "delivery_dispatch"]);
+        assert!(ready(db, &scope), "no sign-in is needed for the tick");
+
+        modules(&["delivery"]);
+        assert!(!ready(db, &scope), "the module mark still gates it");
+
+        modules(&["delivery", "delivery_dispatch"]);
+        let other_branch = Scope {
+            branch: "10000000-0000-4000-8000-000000000009".into(),
+            ..scope.clone()
+        };
+        assert!(
+            !ready(db, &other_branch),
+            "the till's own scope still gates it"
+        );
     }
 }

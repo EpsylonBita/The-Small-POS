@@ -75,7 +75,7 @@ export const ReceiptScaleSlider: React.FC<ReceiptScaleSliderProps> = ({
         disabled={disabled}
         className="receipt-scale-slider w-full disabled:cursor-not-allowed"
         style={{
-          background: `linear-gradient(to right, rgb(245 158 11 / 0.78) 0%, rgb(245 158 11 / 0.78) ${pct}%, rgb(100 116 139 / 0.28) ${pct}%, rgb(100 116 139 / 0.28) 100%)`,
+          background: `linear-gradient(to right, rgb(250 204 21 / 0.78) 0%, rgb(250 204 21 / 0.78) ${pct}%, rgb(100 116 139 / 0.28) ${pct}%, rgb(100 116 139 / 0.28) 100%)`,
         }}
       />
       <div className="flex justify-between text-[11px] tabular-nums liquid-glass-modal-text-muted px-0.5">

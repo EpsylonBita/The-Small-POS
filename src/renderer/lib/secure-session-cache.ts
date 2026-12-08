@@ -202,6 +202,21 @@ export async function clearSecureSession(): Promise<void> {
 }
 
 /**
+ * Start-up only: the stored sign-in did not outlive the last run of the till.
+ * Nobody signed out, so native keeps the right to work on repairs of the person
+ * who is still checked in and on shift. A sign-out uses `clearSecureSession`.
+ */
+export async function expireSecureSession(): Promise<void> {
+  cached = null;
+  hydrated = true;
+  try {
+    await getBridge().secureSession.expire();
+  } catch (err) {
+    console.warn('[secure-session] expiring the stored sign-in failed', err);
+  }
+}
+
+/**
  * Visible-for-testing. Reset the module to its un-hydrated state.
  */
 export function __resetForTesting(): void {

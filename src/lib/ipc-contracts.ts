@@ -24,7 +24,31 @@ export interface PrivilegedActionConfirmRequest {
   scope: PrivilegedActionScope;
   /** Set when the till asked for a manager's approval (no shift here). */
   approval?: MoneyApproval;
+  /**
+   * The money operation that asked for the approval, echoed back for the
+   * audit row. The reason is never sent: the till keeps its own decision.
+   */
+  operation?: MoneyOperation;
 }
+
+/** The money operation a till names in its approval answer (ORD-00008, 9.3). */
+export type MoneyOperation =
+  | 'void_payment'
+  | 'correct_payment_method'
+  | 'refund'
+  | 'close_held_correction'
+  | 'set_aside_checkout'
+  | 'record_missing_payment'
+  | 'set_aside_refused_record'
+  | 'restore_refused_record'
+  | 'cancel_order'
+  | 'clear_refused_table_cancellation'
+  | 'correct_delivery_driver'
+  | 'record_payment_returned'
+  | 'record_twint_return'
+  | 'confirm_shift_currency'
+  | 'release_cash_handover'
+  | 'close_phone_shift_without_handover';
 
 export interface PrivilegedActionConfirmResponse {
   success: boolean;
@@ -1711,5 +1735,11 @@ export type {
   RecoveryActionRequest,
   RecoveryActionResult,
   RecoveryActionOutcome,
-  RecoveryActionLogEntry,
 } from '../../../shared/pos/health/health-contract';
+
+import type { RecoveryActionLogEntry as SharedRecoveryActionLogEntry } from '../../../shared/pos/health/health-contract';
+
+export interface RecoveryActionLogEntry extends SharedRecoveryActionLogEntry {
+  actorSource?: 'shift';
+  approval?: 'void_payments' | 'void_orders';
+}

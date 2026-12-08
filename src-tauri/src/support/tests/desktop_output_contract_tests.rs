@@ -98,6 +98,45 @@ pub(crate) fn confirmed_result(value: &Value) {
         "confirmed result: {body}"
     );
 }
+pub(crate) fn app_command_result(body: &Value) {
+    let schema = &crate::support::contracts::shared().other["schemas"]["AppCommandResultSchema"];
+    assert!(
+        crate::support::delivery::valid_schema(schema, body, 0),
+        "app command: {body}"
+    );
+    assert_eq!(
+        body["status"] == "refused",
+        body.get("refusal_code").is_some()
+    );
+    assert_eq!(
+        body["refusal_code"] == "APP_COMMAND_DENIED",
+        body.get("denied_reason").is_some()
+    );
+    if body["status"] == "refused" {
+        assert_eq!(body["effect"], json!({"money_legs":[],"writes":[]}));
+    }
+    if body["operation"] == "held_edit.close" {
+        assert_eq!(body["effect"]["money_legs"], json!([]));
+        assert!(body["effect"].get("fiscal").is_none());
+        if body["status"] == "done" {
+            assert_eq!(body["verification"]["application"], "not_applied");
+        }
+    }
+    let tables = body["effect"]["writes"].as_array().unwrap();
+    let unique: std::collections::BTreeSet<_> = tables
+        .iter()
+        .map(|row| row["table"].as_str().unwrap())
+        .collect();
+    assert_eq!(unique.len(), tables.len());
+    assert!(
+        tables
+            .iter()
+            .map(|row| row["count"].as_u64().unwrap())
+            .sum::<u64>()
+            <= crate::support::contracts::cap("confirmed", "maxRows")
+    );
+}
+
 fn text() -> Shape {
     Text(usize::MAX)
 }

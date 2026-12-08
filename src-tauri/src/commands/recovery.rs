@@ -470,6 +470,14 @@ pub async fn recovery_record_action_log(
         let conn = db.conn.lock().map_err(|e| format!("db lock: {e}"))?;
         let native: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM recovery_action_log WHERE id=?1 AND (json_extract(payload_json,'$.nativeOrderCorrection')=1 OR json_extract(payload_json,'$.automaticIntent')=1))", [&id], |r|r.get(0)).map_err(|e|e.to_string())?;
         if native { return Err("Native correction evidence cannot be replaced".into()); }
+        let audit_actor = if value_field_str(&actor, "staffId").is_some()
+            || value_field_str(&actor, "staffName").is_some()
+        {
+            let session = auth::get_session_json_in_connection(&app.state::<auth::AuthState>(), &conn);
+            crate::order_ownership::resolve_audit_actor(&conn, session["databaseStaffId"].as_str())
+        } else {
+            crate::order_ownership::AuditActor::default()
+        };
         raw_entry = crate::incident_reporting::recipe_audit_scope(&conn, raw_entry);
         let payload_json = serde_json::to_string(&raw_entry)
             .map_err(|e| format!("serialize recovery log: {e}"))?;
@@ -503,8 +511,8 @@ pub async fn recovery_record_action_log(
                 if success { 1 } else { 0 },
                 value_field_str(&entry, "message"),
                 value_field_str(&entry, "errorMessage"),
-                value_field_str(&actor, "staffId"),
-                value_field_str(&actor, "staffName"),
+                audit_actor.staff_id,
+                audit_actor.staff_name,
                 payload_json,
                 timestamp,
             ],
@@ -590,6 +598,18 @@ fn recovery_action_log_timestamp(raw: &str) -> String {
 /// The inner query picks the rows; the name and print-job lookups run for
 /// those rows only, however long the log has grown.
 fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<Vec<Value>, String> {
+    let terminal = auth::terminal_identity_value(conn, "terminal_id");
+    let branch = auth::terminal_identity_value(conn, "branch_id");
+    let mut shift_actor = conn
+        .prepare(
+            "SELECT CASE WHEN COUNT(*) = 1 THEN MAX(NULLIF(TRIM(staff_name), '')) END
+         FROM staff_shifts
+         WHERE terminal_id = ?1 AND (?2 IS NULL OR branch_id = ?2)
+           AND role_type IN ('cashier', 'manager')
+           AND julianday(check_in_time) <= julianday(?3)
+           AND (check_out_time IS NULL OR julianday(check_out_time) >= julianday(?3))",
+        )
+        .map_err(|error| format!("prepare historical shift actor lookup: {error}"))?;
     let mut stmt = conn
         .prepare(
             "SELECT
@@ -632,6 +652,20 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
                 let success: i64 = row.get(3)?;
                 let created_at: String = row.get(4)?;
                 let message: Option<String> = row.get(9)?;
+                let staff_id: Option<String> = row.get(11)?;
+                let mut staff_name: Option<String> = row.get(12)?;
+                let mut shift_inferred = false;
+                if staff_name.is_none()
+                    && staff_id
+                        .as_deref()
+                        .is_none_or(|id| Uuid::parse_str(id.trim()).is_err())
+                {
+                    staff_name = shift_actor
+                        .query_row(rusqlite::params![terminal, branch, created_at], |row| {
+                            row.get(0)
+                        })?;
+                    shift_inferred = staff_name.is_some();
+                }
                 let mut entry = json!({
                     "id": row.get::<_, String>(0)?,
                     "actionId": action_id,
@@ -645,8 +679,8 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
                     "message": message,
                     "errorMessage": row.get::<_, Option<String>>(10)?,
                     "actor": {
-                        "staffId": row.get::<_, Option<String>>(11)?,
-                        "staffName": row.get::<_, Option<String>>(12)?,
+                        "staffId": staff_id,
+                        "staffName": staff_name,
                     },
                     "targetRefs": {
                         "entityId": row.get::<_, Option<String>>(13)?,
@@ -655,7 +689,27 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
                         "shiftId": row.get::<_, Option<String>>(16)?,
                     },
                 });
+                if shift_inferred {
+                    entry["actorSource"] = json!("shift");
+                }
                 let payload_json: Option<String> = row.get(17)?;
+                if action_id == "manager_approval" {
+                    let payload = payload_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                    let approval = payload
+                        .as_ref()
+                        .and_then(|payload| payload["approval"].as_str())
+                        .filter(|approval| matches!(*approval, "void_payments" | "void_orders"))
+                        .or_else(|| {
+                            entry["issueCode"].as_str().filter(|approval| {
+                                matches!(*approval, "void_payments" | "void_orders")
+                            })
+                        });
+                    if let Some(approval) = approval {
+                        entry["approval"] = json!(approval);
+                    }
+                }
                 if let Some(outcome) = recovery_action_log_outcome(payload_json.as_deref()) {
                     entry["outcome"] = Value::String(outcome);
                 } else if action_id == sync::FOOD_ITEM_HYDRATION_ACTION_ID {
@@ -2233,7 +2287,7 @@ async fn recovery_execute_action_core(
                 .unwrap_or_else(|| "card".to_string());
 
             // Item F: the audit entry names who recorded it (`charged: false`).
-            let session = auth::get_session_json(auth_state);
+            let session = auth::get_session_json(auth_state, db);
             let recorded_by = ["databaseStaffId", "staffId"].iter().find_map(|key| {
                 session
                     .get(*key)
@@ -2515,6 +2569,82 @@ pub(crate) mod tests {
         ] {
             assert_eq!(recovery_action_log_timestamp(kept), kept);
         }
+    }
+
+    #[test]
+    fn historical_shared_pin_actor_requires_one_cashier_shift_at_that_till_and_time() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        db::set_setting(&conn, "terminal", "terminal_id", "till-a").unwrap();
+        db::set_setting(&conn, "terminal", "branch_id", "branch-a").unwrap();
+        conn.execute(
+            "INSERT INTO recovery_action_log (id, action_id, issue_code, success, created_at, actor_staff_id)
+             VALUES ('old', 'manual_payment_method_correction', 'MANUAL_PAYMENT_METHOD_CORRECTION',
+                     1, '2026-12-05T18:48:00+00:00', 'staff-user')",
+            [],
+        ).unwrap();
+        let shift = |id: &str,
+                     name: &str,
+                     terminal: &str,
+                     role: &str,
+                     start: &str,
+                     end: Option<&str>| {
+            conn.execute(
+                "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id, role_type,
+                   check_in_time, check_out_time, status, created_at, updated_at)
+                 VALUES (?1, ?1, ?2, 'branch-a', ?3, ?4, ?5, ?6,
+                   CASE WHEN ?6 IS NULL THEN 'active' ELSE 'closed' END, ?5, ?5)",
+                rusqlite::params![id, name, terminal, role, start, end],
+            ).unwrap();
+        };
+        shift(
+            "cashier",
+            "Alexandra",
+            "till-a",
+            "cashier",
+            "2026-12-05 15:03:00",
+            Some("2026-12-05 19:00:00"),
+        );
+        shift(
+            "driver",
+            "Driver",
+            "till-a",
+            "driver",
+            "2026-12-05 16:38:00",
+            None,
+        );
+        shift(
+            "other-till",
+            "Other",
+            "till-b",
+            "manager",
+            "2026-12-05 16:38:00",
+            None,
+        );
+        shift(
+            "later",
+            "Later",
+            "till-a",
+            "cashier",
+            "2026-12-05 19:00:00",
+            None,
+        );
+        let entries = list_recovery_action_log(&conn, 10).unwrap();
+        assert_eq!(entries[0]["actor"]["staffName"], "Alexandra");
+        assert_eq!(entries[0]["actorSource"], "shift");
+
+        shift(
+            "overlap",
+            "Maria",
+            "till-a",
+            "manager",
+            "2026-12-05 16:00:00",
+            None,
+        );
+        let entries = list_recovery_action_log(&conn, 10).unwrap();
+        assert!(entries[0]["actor"]["staffName"].is_null());
+        assert!(entries[0]["actorSource"].is_null());
     }
 
     #[test]
@@ -3058,7 +3188,7 @@ pub(crate) mod tests {
             }
             let auth = auth::AuthState::new();
             auth::tests::login_as_staff(&db.state, &auth);
-            auth::tests::insert_active_shift(&db.state, TERMINAL, "cashier");
+            auth::tests::insert_active_shift_on_till(&db.state, TERMINAL, "cashier");
             auth::confirm_privileged_action(
                 Some(json!({"scope":"cash_drawer_control","pin":"4321"})),
                 &db.state,
@@ -3284,7 +3414,7 @@ pub(crate) mod tests {
         order_notice_tomikro_endpoint("http://127.0.0.1:15401");
         let auth = auth::AuthState::new();
         auth::tests::login_as_admin(&db.state, &auth);
-        auth::tests::insert_active_shift(&db.state, TERMINAL, "cashier");
+        auth::tests::insert_active_shift_on_till(&db.state, TERMINAL, "cashier");
         auth::tests::grant_cash_drawer_for_test(&auth);
         {
             let conn = db.state.conn.lock().unwrap();
@@ -3394,10 +3524,11 @@ pub(crate) mod tests {
         {
             let conn = db.state.conn.lock().unwrap();
             db::set_setting(&conn, "terminal", "terminal_id", TERMINAL).unwrap();
+            db::set_setting(&conn, "terminal", "branch_id", "fixture-branch").unwrap();
         }
         let auth = auth::AuthState::new();
         auth::tests::login_as_admin(&db.state, &auth);
-        auth::tests::insert_active_shift(&db.state, TERMINAL, "cashier");
+        auth::tests::insert_active_shift_on_till(&db.state, TERMINAL, "cashier");
         auth::tests::grant_cash_drawer_for_test(&auth);
         let ids = {
             let conn = db.state.conn.lock().unwrap();
@@ -3769,6 +3900,9 @@ pub(crate) mod tests {
         use crate::order_notice_recovery as owner;
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = crate::support::critical_op::install_test_gate();
+        // The support write cap (250 ms) is production behaviour; a loaded
+        // test host can exceed it, so freeze the deadline clock here.
+        let _clock = crate::support::clock::freeze_deadline_clock();
         let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
         for (action, recipe) in [
             (owner::KEEP, "order-customer-correction.keep-server"),
@@ -3803,7 +3937,7 @@ pub(crate) mod tests {
             }
             let auth = auth::AuthState::new();
             auth::tests::login_as_admin(&db.state, &auth);
-            auth::tests::insert_active_shift(&db.state, CORRECTION_TERMINAL, "manager");
+            auth::tests::insert_active_shift_on_till(&db.state, CORRECTION_TERMINAL, "manager");
             auth::tests::grant_cash_drawer_for_test(&auth);
             let snapshot = recovery::create_pre_recovery_action_snapshot(&db.state).unwrap();
             let request = json!({"actionId":action,"issueCode":"customer_correction_refused",
@@ -3885,7 +4019,7 @@ pub(crate) mod tests {
         };
         let auth = auth::AuthState::new();
         auth::tests::login_as_admin(&db.state, &auth);
-        auth::tests::insert_active_shift(&db.state, "terminal-test", "manager");
+        auth::tests::insert_active_shift_on_till(&db.state, "terminal-test", "manager");
         auth::tests::grant_cash_drawer_for_test(&auth);
         crate::diagnostics::get_system_health(&db.state).unwrap();
         (db, auth, target, other)

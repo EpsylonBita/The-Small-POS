@@ -1516,6 +1516,72 @@ async fn repair_sync_queue_missing_session_performs_no_hook_or_network_request()
     assert_eq!(attempts, 0, "sign-in prerequisite must not burn attempts");
 }
 
+/// Founder, 08/12/2026: work goes on after the server's word turned old, but it
+/// is sent only on a fresh one. Sent by a person who lost the permission
+/// meanwhile, it would be refused for good.
+#[tokio::test(flavor = "current_thread")]
+async fn repair_sync_queue_is_not_sent_on_an_old_word_of_the_server() {
+    let _keyring = install_repair_identity();
+    let mut actor = repair_actor_attestation();
+    let at = |minutes: i64| {
+        (chrono::Utc::now() + chrono::Duration::minutes(minutes))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    actor["issued_at"] = at(-121).into();
+    actor["offline_expires_at"] = at(-1).into();
+    actor["session_expires_at"] = at(300).into();
+    let connection = Arc::new(Mutex::new(
+        Connection::open_in_memory().expect("open sqlite"),
+    ));
+    let queue_id = {
+        let guard = connection.lock().expect("lock sqlite");
+        seed_repair_queue(&guard, repair_envelope())
+    };
+    let server = MockServer::new(success_response());
+    let hooks = RecordingRepairHooks::default();
+    let row = || -> (String, i64, Option<String>) {
+        connection
+            .lock()
+            .expect("lock sqlite")
+            .query_row(
+                "SELECT status, attempts, error_message FROM parity_sync_queue WHERE id = ?1",
+                [&queue_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("row remains")
+    };
+
+    for permissions in [
+        actor["permissions"].clone(),
+        serde_json::json!(["repairs.read"]),
+    ] {
+        actor["permissions"] = permissions;
+        fake_keyring::set(
+            crate::storage::KEY_REPAIR_ACTOR_ATTESTATION_V1,
+            &actor.to_string(),
+        );
+        connection
+            .lock()
+            .expect("lock sqlite")
+            .execute("UPDATE parity_sync_queue SET next_retry_at = NULL", [])
+            .expect("due now");
+        process_queue_with_repair_hooks(connection.as_ref(), &server.url, "native-api-key", &hooks)
+            .await
+            .expect("an old word parks the row safely");
+        assert_eq!(
+            row(),
+            (
+                "pending".to_string(),
+                0,
+                Some("REPAIR_ACTOR_EXPIRED".to_string())
+            ),
+            "waits for the right, whatever the old word said"
+        );
+    }
+    assert_eq!(server.count(), 0);
+    assert!(hooks.events.lock().expect("lock hook events").is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn repair_sync_queue_actor_keyring_failure_is_unavailable_and_performs_no_request() {
     let _keyring = install_repair_identity();

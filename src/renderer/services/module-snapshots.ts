@@ -65,7 +65,7 @@ export async function readModuleSnapshot(module: Module, force = false, preferCa
   const bridge = getBridge();
   const config = await bridge.terminalConfig.getFullConfig() as Record<string, unknown>;
   const scope = JSON.stringify([config?.organization_id, config?.branch_id, config?.terminal_id]);
-  const access = await getOptionalWarmupModules(config, true);
+  const access = await getOptionalWarmupModules(config);
   if (!config?.organization_id || !config?.branch_id || !config?.terminal_id || !access.has(module === 'inventory' ? 'inventory' : 'product_catalog')) {
     engine(module).revoke();
     throw new SnapshotAccessError('Module unavailable for current terminal');

@@ -8,6 +8,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { RestaurantTable, TableAPIResponse, TableStatus } from '../types/tables';
 import { transformTableFromAPI } from '../types/tables';
 import { reservationsService } from '../services/ReservationsService';
+import { storeLacksTables, useStoreLacks } from '../services/store-acquisitions';
 import { useAcquiredModules } from './useAcquiredModules';
 import { getBridge, isBrowser, offEvent, onEvent } from '../../lib';
 import { posApiGet, posApiPatch } from '../utils/api-helpers';
@@ -50,8 +51,9 @@ function formatError(error: unknown): string {
 export function useTables({
   branchId,
   organizationId,
-  enabled = true,
+  enabled: wanted = true,
 }: UseTablesOptions): UseTablesReturn {
+  const enabled = !useStoreLacks(storeLacksTables) && wanted;
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);

@@ -1,12 +1,12 @@
+/* No outer card: the lists are the cards (a card inside a card reads as clutter). */
 .driver-phones {
   container-type: inline-size;
-  margin: 16px 24px;
-  padding: 24px;
-  border-radius: 20px;
-  background: var(--pos-s-surface);
+  margin: 24px 32px;
   color: var(--pos-s-fg);
-  box-shadow: var(--pos-s-depth-card);
 }
+
+/* Inside Settings the pane gives the margins and shows the title. */
+.driver-phones--embedded { margin: 0; }
 
 .driver-phones__header,
 .driver-phones__controls,
@@ -41,17 +41,19 @@
 .driver-phones__switch label { display: flex; align-items: center; min-height: 48px; }
 .driver-phones .pos-seg__opt { min-width: 48px; min-height: 48px; }
 
+/* One column; the pairing panel takes a second column beside the lists. */
 .driver-phones__body {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-  gap: 28px;
-  padding-top: 22px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  padding-top: 20px;
 }
+.driver-phones__body--pairing { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 
-.driver-phones__lists { display: grid; align-content: start; gap: 28px; }
-.driver-phones__rows { border: 0; border-radius: 0; }
-.driver-phones__rows .pos-group__head { padding: 0 0 4px; }
-.driver-phones__rows .pos-row { padding: 12px 0; flex-wrap: wrap; }
+/* The lists keep the shared Settings group (rounded, bordered, raised, padded rows). */
+.driver-phones__lists { display: grid; align-content: start; gap: 20px; }
+.driver-phones__rows .pos-row { flex-wrap: wrap; }
+.driver-phones__rows .pos-group__head + .driver-phones__muted { margin: 0; padding: 4px 20px 16px; }
 .driver-phones__rows .pos-row__label { flex: 1 1 180px; overflow-wrap: anywhere; }
 .driver-phones__rows .pos-row__control { max-width: 100%; }
 .driver-phones :is(.pos-row__control, .driver-phones__chips) .pos-solid-btn {
@@ -64,24 +66,23 @@
 .driver-phones__detail {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
   font-variant-numeric: tabular-nums;
 }
 
-.driver-phones__detail strong { color: var(--pos-s-fg); }
-.driver-phones__detail .driver-phones__state--atStore { color: var(--pos-s-ok); }
-.driver-phones__detail .driver-phones__uncertain { color: var(--pos-s-warn); }
+/* The dot carries the colour; the words stay readable. */
+.driver-phones__detail .pos-status { margin-top: 0; }
 .driver-phones__detail :is(.driver-phones__state--onBreak, .driver-phones__state--offDuty, .driver-phones__state--noPhone) {
   color: var(--pos-s-muted);
-  font-weight: 600;
 }
 
 .driver-phones .driver-phones__revoke { color: #e11d48; }
 html.dark .driver-phones .driver-phones__revoke { color: #fb7185; }
 
-.driver-phones__pairing h2,
-.driver-phones__rows .pos-group__title {
-  margin: 0 0 4px;
+.driver-phones__pairing h2 {
+  margin: 0 0 8px;
   color: var(--pos-s-muted);
   font-size: 14px;
   font-weight: 700;

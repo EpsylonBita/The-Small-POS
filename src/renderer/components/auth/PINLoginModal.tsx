@@ -12,6 +12,7 @@ interface PINLoginModalProps {
   subtitle?: string
   /** Availability and pause states keep the dialog open without collecting a PIN. */
   blockedMessage?: string
+  keepSubtitleWhenBlocked?: boolean
   errorMessage?: string
 }
 
@@ -22,6 +23,7 @@ export const PINLoginModal: React.FC<PINLoginModalProps> = ({
   title,
   subtitle,
   blockedMessage,
+  keepSubtitleWhenBlocked,
   errorMessage,
 }) => {
   const [pin, setPin] = useState('')
@@ -131,7 +133,7 @@ export const PINLoginModal: React.FC<PINLoginModalProps> = ({
       className="max-w-[400px]! max-h-[calc(100dvh-1.5rem)] [&_.liquid-glass-modal-header]:border-b-0"
       contentClassName="space-y-3"
     >
-      <AnimatePresence initial={false}>{!blockedMessage && <motion.div key="glass-reveal-1" {...revealMotion}><div className="pos-glass-form-card px-3! py-2.5! liquid-glass-modal-text">
+      <AnimatePresence initial={false}>{(!blockedMessage || keepSubtitleWhenBlocked) && <motion.div key="glass-reveal-1" {...revealMotion}><div className="pos-glass-form-card px-3! py-2.5! liquid-glass-modal-text">
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-emerald-700 dark:text-emerald-300">
             <ShieldCheck size={16} aria-hidden="true" />

@@ -14,7 +14,7 @@ vi.mock('react-hot-toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: any) => typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key }) }));
 vi.mock('../../../contexts/theme-context', () => ({ useTheme: () => ({ theme: 'dark', setTheme: vi.fn() }) }));
 vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ language: 'en', setLanguage: vi.fn(), t: (key: string) => key }) }));
-vi.mock('../../../contexts/module-context', () => ({ useModules: () => ({ enabledModules: [] }) }));
+vi.mock('../../../contexts/module-context', () => ({ useModules: () => ({ enabledModules: [], isModuleEnabled: () => false }) }));
 vi.mock('../../../hooks/useFeatures', () => ({ useFeatures: () => ({ features: {}, terminalType: 'main', posOperatingMode: 'standalone' }) }));
 vi.mock('../../../hooks/useHardwareManager', () => ({ useHardwareManager: () => ({ status: {}, refresh: vi.fn(), loading: false, error: null }) }));
 vi.mock('../../../hooks/useBlockerRegistration', () => ({ useBlockerRegistration: () => undefined }));

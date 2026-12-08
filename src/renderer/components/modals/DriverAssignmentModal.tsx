@@ -3,6 +3,9 @@ import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { getBridge } from '../../../lib';
+import { DRIVER_DUTY_LABELS, dutyToAsk, type AskedDuty } from '../../features/delivery-dispatch/driver-duty';
+import { DriverDutyQuestion } from '../../features/delivery-dispatch/DriverDutyQuestion';
+import { useDriverDuty } from '../../features/delivery-dispatch/useDriverDuty';
 
 interface Driver {
   id: string;
@@ -49,8 +52,13 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dutyOf = useDriverDuty(isOpen);
+  // What the till is asking about. One question per choice, however many orders go out, and it
+  // stays until it is answered even if the driver's state changes meanwhile.
+  const [asked, setAsked] = useState<{ driver: Driver; duty: AskedDuty } | null>(null);
 
   useEffect(() => {
+    setAsked(null);
     if (isOpen) {
       fetchDrivers();
     }
@@ -99,9 +107,14 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
     }
   };
 
-  const handleDriverSelect = (driver: Driver) => {
+  const handleDriverSelect = (driver: Driver, confirmed = false) => {
+    if (isChange && (isSaving || driver.id === currentDriverId)) return;
+    const duty = confirmed || driver.assignable === false ? null : dutyToAsk(dutyOf(driver.id));
+    if (duty) {
+      setAsked({ driver, duty });
+      return;
+    }
     if (isChange) {
-      if (isSaving || driver.id === currentDriverId) return;
       if (driver.assignable === false) {
         toast.error(t('modals.driverAssignment.notAvailable', { name: driver.name }));
         return;
@@ -121,6 +134,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
   };
 
   return (
+    <>
     <LiquidGlassModal
       isOpen={isOpen}
       onClose={onClose}
@@ -173,6 +187,8 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
           {drivers.map((driver) => {
             const isCurrent = isChange && driver.id === currentDriverId;
             const isDisabled = driver.assignable === false || isCurrent || (isChange && isSaving);
+            const duty = dutyOf(driver.id);
+            const dutyLabel = duty && DRIVER_DUTY_LABELS[duty];
             return (
               <button
                 type="button"
@@ -195,6 +211,14 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
                       {t('modals.driverAssignment.currentLabel')}
                     </span>
                   )}
+                  {dutyLabel && (
+                    <span
+                      data-testid={`driver-duty-${driver.id}`}
+                      className="block text-sm text-yellow-700 dark:text-yellow-300"
+                    >
+                      {t(dutyLabel)}
+                    </span>
+                  )}
                 </div>
               </button>
             );
@@ -202,6 +226,18 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
         </div>
       )}
     </LiquidGlassModal>
+    {isOpen && asked && (
+      <DriverDutyQuestion
+        name={asked.driver.name}
+        duty={asked.duty}
+        onGive={() => {
+          setAsked(null);
+          handleDriverSelect(asked.driver, true);
+        }}
+        onClose={() => setAsked(null)}
+      />
+    )}
+    </>
   );
 };
 

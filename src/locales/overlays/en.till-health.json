@@ -167,6 +167,8 @@
       "tools": "Support tools and till backups"
     },
     "history": {
+      "shiftActor": "{{name}} (on shift)",
+      "signInWithPin": "Sign in to the till again with your PIN.",
       "details": "Details for support",
       "other": "Other action on the till",
       "state": {
@@ -188,6 +190,9 @@
           "recorded_one": "A cash platform order was assigned to one of the store’s drivers. The till recorded the cash under that driver’s shift.",
           "recorded_other": "{{count}} cash platform orders were assigned to the store’s drivers. The till recorded the cash under each driver’s shift."
         },
+        "managerApproval": { "recorded": "A PIN approval was recorded." },
+        "paymentApproval": { "recorded": "A refund or payment change was approved with a PIN." },
+        "orderCancellationApproval": { "recorded": "An order cancellation was approved with a PIN." },
         "paymentMethod": {
           "recorded": "The payment method of a payment was changed. Nothing was charged again."
         }

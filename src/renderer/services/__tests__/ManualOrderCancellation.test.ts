@@ -108,6 +108,13 @@ describe('shared dashboard/history cancellation commit', () => {
     const updateStatus = vi.fn().mockResolvedValue({ success: true });
     await applyPreparedOrderCancellation({ invoke, orders: { updateStatus } } as any, base, 'Returned', 'cash_drawer');
     expect(updateStatus).toHaveBeenCalledExactlyOnceWith('order', 'cancelled', { cancellationReason: 'Returned' });
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('order_prepare_manual_cancel', { orderId: 'order', rightOnly: true });
+  });
+  it('cancels nothing while the person on shift lacks the right', async () => {
+    const asked = JSON.stringify({ code: 'REAUTH_REQUIRED', approval: 'void_orders' });
+    const invoke = vi.fn().mockRejectedValue(asked);
+    const updateStatus = vi.fn();
+    await expect(applyPreparedOrderCancellation({ invoke, orders: { updateStatus } } as any, base, 'Returned', 'cash_drawer')).rejects.toBe(asked);
+    expect(updateStatus).not.toHaveBeenCalled();
   });
 });

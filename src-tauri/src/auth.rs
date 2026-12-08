@@ -76,27 +76,38 @@ struct StaffSession {
 }
 
 impl StaffSession {
-    /// Check whether this session has expired (inactivity or max duration).
-    ///
-    /// Wave 9 medium: a single `Utc::now()` sample is shared across both
-    /// checks. Previously the function called `Utc::now()` twice (once
-    /// at line 66, once inline on the inactivity check) — the wall clock
-    /// can advance between calls, so a session expiring at the exact
-    /// deadline could be observed as "not expired" by the first check
-    /// and "expired" by the second within the same invocation. The
-    /// cached `now` removes that unlikely but possible race.
-    fn is_expired(&self) -> bool {
-        self.is_expired_at(Utc::now())
+    /// Consult the local shift roster only when the time limits would expire
+    /// the sign-in. Fresh action grants have their own separate deadline.
+    fn is_expired_at(&self, now: DateTime<Utc>, cashier_on_shift: impl FnOnce() -> bool) -> bool {
+        self.past_limits_at(now) && !cashier_on_shift()
     }
 
-    fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
-        if now >= self.expires_at {
-            return true;
+    fn past_limits_at(&self, now: DateTime<Utc>) -> bool {
+        now >= self.expires_at
+            || now - self.last_activity > Duration::minutes(SESSION_INACTIVITY_MINUTES)
+    }
+
+    /// Past its own time limits a sign-in lives on only while a cashier or
+    /// manager is on shift here, and then with ordinary staff rights: an
+    /// administrator's standing rights end at the administrator's own
+    /// deadline (review 05/12/2026). A fresh administrator PIN renews them.
+    fn effective_at(
+        &self,
+        now: DateTime<Utc>,
+        cashier_on_shift: impl FnOnce() -> bool,
+    ) -> Option<StaffSession> {
+        if !self.past_limits_at(now) {
+            return Some(self.clone());
         }
-        if now - self.last_activity > Duration::minutes(SESSION_INACTIVITY_MINUTES) {
-            return true;
+        if !cashier_on_shift() {
+            return None;
         }
-        false
+        let mut session = self.clone();
+        if session.role != "staff" {
+            session.role = "staff".to_string();
+            session.permissions = STAFF_PERMISSIONS.iter().map(|p| p.to_string()).collect();
+        }
+        Some(session)
     }
 
     fn database_staff_id(&self) -> Option<&str> {
@@ -255,6 +266,114 @@ impl MoneyApproval {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoneyOperation {
+    Refund,
+    VoidPayment,
+    CorrectPaymentMethod,
+    CloseHeldCorrection,
+    SetAsideCheckout,
+    RecordMissingPayment,
+    SetAsideRefusedRecord,
+    RestoreRefusedRecord,
+    CancelOrder,
+    ClearRefusedTableCancellation,
+    CorrectDeliveryDriver,
+    RecordPaymentReturned,
+    RecordTwintReturn,
+    ConfirmShiftCurrency,
+    ReleaseCashHandover,
+    ClosePhoneShiftWithoutHandover,
+}
+
+impl MoneyOperation {
+    fn approval(self) -> MoneyApproval {
+        match self {
+            Self::CancelOrder
+            | Self::ClearRefusedTableCancellation
+            | Self::ConfirmShiftCurrency
+            | Self::ReleaseCashHandover
+            | Self::ClosePhoneShiftWithoutHandover => MoneyApproval::VoidOrders,
+            Self::Refund
+            | Self::VoidPayment
+            | Self::CorrectPaymentMethod
+            | Self::CloseHeldCorrection
+            | Self::SetAsideCheckout
+            | Self::RecordMissingPayment
+            | Self::SetAsideRefusedRecord
+            | Self::RestoreRefusedRecord
+            | Self::CorrectDeliveryDriver
+            | Self::RecordPaymentReturned
+            | Self::RecordTwintReturn => MoneyApproval::VoidPayments,
+        }
+    }
+
+    fn uses_shift_permission_without_till_pin(self) -> bool {
+        matches!(
+            self,
+            Self::Refund | Self::VoidPayment | Self::CorrectPaymentMethod
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MoneyActionReason {
+    TillPinStale,
+    ApproverRequired,
+    NoEligibleShift,
+    ShiftUnavailable,
+    SessionNotSignedIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct MoneyRefusalDetails {
+    operation: MoneyOperation,
+    #[serde(rename = "reasonCode")]
+    reason_code: MoneyActionReason,
+}
+
+#[derive(Debug, Serialize, thiserror::Error)]
+#[error("{error}")]
+pub(crate) struct MoneyActionError {
+    #[serde(flatten)]
+    error: PrivilegedActionError,
+    #[serde(rename = "reasonCode")]
+    reason_code: MoneyActionReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<MoneyOperation>,
+}
+
+impl MoneyActionError {
+    fn new(error: PrivilegedActionError, reason_code: MoneyActionReason) -> Self {
+        Self {
+            error,
+            reason_code,
+            operation: None,
+        }
+    }
+
+    fn for_operation(mut self, operation: MoneyOperation) -> Self {
+        self.operation = Some(operation);
+        self
+    }
+
+    fn session_required(scope: PrivilegedActionScope) -> Self {
+        Self::new(
+            PrivilegedActionError::session_required(scope),
+            MoneyActionReason::SessionNotSignedIn,
+        )
+    }
+
+    fn fresh_pin_required(scope: PrivilegedActionScope) -> Self {
+        Self::new(
+            PrivilegedActionError::reauth_required(scope, "Fresh PIN confirmation required"),
+            MoneyActionReason::TillPinStale,
+        )
+    }
+}
+
 /// Why a money action asks for a manager's own PIN.
 pub(crate) const MANAGER_APPROVAL_REQUIRED_REASON: &str =
     "No cashier or manager is on shift at this terminal: a manager approves with their own PIN";
@@ -274,9 +393,23 @@ pub struct PrivilegedActionError {
     pub permission: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<i64>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    money: Option<MoneyRefusalDetails>,
 }
 
 impl PrivilegedActionError {
+    fn with_money_reason(
+        mut self,
+        operation: MoneyOperation,
+        reason_code: MoneyActionReason,
+    ) -> Self {
+        self.money = Some(MoneyRefusalDetails {
+            operation,
+            reason_code,
+        });
+        self
+    }
+
     fn refusal(scope: PrivilegedActionScope, code: &'static str, reason: &str) -> Self {
         let mut error = Self::unauthorized(Some(scope), reason);
         error.code = code;
@@ -313,6 +446,7 @@ impl PrivilegedActionError {
             approval: None,
             permission: None,
             minutes: None,
+            money: None,
         }
     }
 
@@ -325,6 +459,7 @@ impl PrivilegedActionError {
             approval: None,
             permission: None,
             minutes: None,
+            money: None,
         }
     }
 
@@ -337,6 +472,7 @@ impl PrivilegedActionError {
             approval: Some(approval.as_str()),
             permission: None,
             minutes: None,
+            money: None,
         }
     }
 
@@ -353,6 +489,7 @@ impl PrivilegedActionError {
             approval: Some(approval.as_str()),
             permission: None,
             minutes: None,
+            money: None,
         }
     }
 
@@ -372,6 +509,7 @@ impl PrivilegedActionError {
             approval: Some(approval.as_str()),
             permission: approval.catalogue_permissions().first().copied(),
             minutes,
+            money: None,
         }
     }
 }
@@ -383,6 +521,16 @@ pub enum GuardedCommandError {
     Structured(#[from] PrivilegedActionError),
     #[error("{0}")]
     Message(String),
+}
+
+impl From<MoneyActionError> for GuardedCommandError {
+    fn from(error: MoneyActionError) -> Self {
+        let structured = match error.operation {
+            Some(operation) => error.error.with_money_reason(operation, error.reason_code),
+            None => error.error,
+        };
+        Self::Structured(structured)
+    }
 }
 
 impl From<&str> for GuardedCommandError {
@@ -409,6 +557,9 @@ pub struct AuthState {
     /// Single-use approvals a manager gave with their own PIN while nobody
     /// was on shift at this terminal, by session, scope and approval.
     manager_grants: Mutex<HashMap<String, ManagerGrant>>,
+    /// Keep the decision that asked for a personal PIN until confirmation.
+    /// The renderer returns the operation; the reason comes from this till.
+    money_prompts: Mutex<HashMap<(String, MoneyOperation), (MoneyApproval, MoneyActionReason)>>,
 }
 
 /// A manager's approval, used once within its time to live.
@@ -444,6 +595,7 @@ impl AuthState {
             }),
             privileged_grants: Mutex::new(HashMap::new()),
             manager_grants: Mutex::new(HashMap::new()),
+            money_prompts: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -1102,6 +1254,9 @@ fn clear_privileged_grants_for_session(auth: &AuthState, session_id: &str) {
     if let Ok(mut grants) = auth.manager_grants.lock() {
         grants.retain(|key, _| !key.starts_with(&prefix));
     }
+    if let Ok(mut prompts) = auth.money_prompts.lock() {
+        prompts.retain(|(owner, _), _| owner != session_id);
+    }
 }
 
 fn manager_grant_key(session_id: &str, approval: MoneyApproval) -> String {
@@ -1118,6 +1273,7 @@ fn record_manager_grant_at(
     approval: MoneyApproval,
     approver_staff_id: &str,
     now: DateTime<Utc>,
+    local_operation: Option<MoneyOperation>,
 ) -> Result<DateTime<Utc>, String> {
     let expires_at = now + Duration::seconds(PRIVILEGED_ACTION_TTL_SECONDS);
     let mut grants = auth
@@ -1125,13 +1281,20 @@ fn record_manager_grant_at(
         .lock()
         .map_err(|e| format!("manager grants mutex poisoned: {e}"))?;
     grants.insert(
-        manager_grant_key(session_id, approval),
+        local_operation.map_or_else(
+            || manager_grant_key(session_id, approval),
+            |operation| local_manager_grant_key(session_id, operation),
+        ),
         ManagerGrant {
             approver_staff_id: approver_staff_id.to_string(),
             expires_at,
         },
     );
     Ok(expires_at)
+}
+
+fn local_manager_grant_key(session_id: &str, operation: MoneyOperation) -> String {
+    format!("{session_id}:local_money:{operation:?}")
 }
 
 /// Use the manager's approval: once, while fresh.
@@ -1152,17 +1315,27 @@ const TERMINAL_GRANT_OWNER: &str = "terminal";
 /// A manager's approval belongs to the terminal session it was given in, or to
 /// the terminal itself when there is none: a paid cancellation needs no
 /// session (07/10/2026, the session had expired while the till stayed open).
-fn manager_grant_owner(auth: &AuthState) -> String {
-    get_current_session(auth)
-        .map(|session| session.session_id)
+fn manager_grant_owner(session: Option<&StaffSession>) -> String {
+    session
+        .map(|session| session.session_id.clone())
         .unwrap_or_else(|| TERMINAL_GRANT_OWNER.to_string())
 }
 
 /// Use a manager's own-PIN approval of `approval` given at this till: once,
 /// while fresh. Answers whose PIN approved it.
-pub fn take_manager_approval(auth: &AuthState, approval: MoneyApproval) -> Option<String> {
-    take_manager_grant_at(auth, &manager_grant_owner(auth), approval, Utc::now())
-        .map(|grant| grant.approver_staff_id)
+pub fn take_manager_approval(
+    auth: &AuthState,
+    conn: &rusqlite::Connection,
+    approval: MoneyApproval,
+) -> Option<String> {
+    let session = get_current_session_in_connection(auth, conn);
+    take_manager_grant_at(
+        auth,
+        &manager_grant_owner(session.as_ref()),
+        approval,
+        Utc::now(),
+    )
+    .map(|grant| grant.approver_staff_id)
 }
 
 /// The staff who may give `approval` with their own PIN, with their PIN
@@ -1323,24 +1496,59 @@ fn resolve_current_branch_id(db: &db::DbState) -> Result<String, String> {
 
 fn current_terminal_has_cash_drawer_role(db: &db::DbState) -> Result<bool, String> {
     let terminal_id = resolve_current_terminal_id(db)?;
-    terminal_has_cash_drawer_role(db, &terminal_id)
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    // A till with no branch has no shift of this branch: nobody is on shift
+    // (not an error), as before the branch scope.
+    let Some(branch_id) = terminal_identity_value(&conn, "branch_id") else {
+        return Ok(false);
+    };
+    terminal_has_cash_drawer_role_in_connection(&conn, &terminal_id, &branch_id)
 }
 
-fn terminal_has_cash_drawer_role(db: &db::DbState, terminal_id: &str) -> Result<bool, String> {
+fn terminal_has_cash_drawer_role(
+    db: &db::DbState,
+    terminal_id: &str,
+    branch_id: &str,
+) -> Result<bool, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let role: Option<String> = conn
-        .query_row(
-            "SELECT role_type
-             FROM staff_shifts
-             WHERE terminal_id = ?1 AND status = 'active'
-             ORDER BY check_in_time DESC
-             LIMIT 1",
-            rusqlite::params![terminal_id],
-            |row| row.get(0),
-        )
-        .ok();
+    terminal_has_cash_drawer_role_in_connection(&conn, terminal_id, branch_id)
+}
 
-    Ok(matches!(role.as_deref(), Some("cashier" | "manager")))
+/// The caller names the till's terminal AND branch, from the source it is
+/// allowed to read: support and delivery pass their bound non-secret identity
+/// and never reach the keyring here.
+fn terminal_has_cash_drawer_role_in_connection(
+    conn: &rusqlite::Connection,
+    terminal_id: &str,
+    branch_id: &str,
+) -> Result<bool, String> {
+    use crate::order_ownership::ACTIVE_CASHIER_SHIFT;
+    // The same terminal id in another branch is another till (review
+    // 05/12/2026): only this branch's shifts count.
+    let branch_id = branch_id.trim();
+    if branch_id.is_empty() {
+        return Ok(false);
+    }
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM staff_shifts ss
+                  WHERE ss.terminal_id = ?1 AND ss.branch_id = ?2 AND {ACTIVE_CASHIER_SHIFT})"
+        ),
+        rusqlite::params![terminal_id, branch_id],
+        |row| row.get(0),
+    )
+    .map_err(|error| format!("read active cashier shifts: {error}"))
+}
+
+pub(crate) fn terminal_identity_value(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    storage::get_credential(key)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            db::get_setting(conn, "terminal", key)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        })
 }
 
 fn verify_privileged_pin_with_lockout(
@@ -1544,51 +1752,89 @@ fn persist_approval_lockout_to_db(
     )
 }
 
+#[derive(Clone, Copy)]
+enum MoneyApprovalAudit {
+    Prompt(MoneyOperation),
+    Explicit(MoneyOperation),
+}
+
 /// The audit entry of a manager's approval given with their own PIN: who,
 /// when, which approval, on which terminal session (none when it had
 /// expired). Written before the grant can be used; an approval that cannot be
 /// audited is not given.
 fn record_manager_approval_audit(
     db: &db::DbState,
+    auth: &AuthState,
     session: Option<&StaffSession>,
     approval: MoneyApproval,
     approver_staff_id: &str,
     now: DateTime<Utc>,
+    money: Option<MoneyApprovalAudit>,
 ) -> Result<(), String> {
-    // An order cancellation asks for an approver's own PIN whoever is on
-    // shift; a payment fix asks for it only while nobody is.
-    let reason = match approval {
-        MoneyApproval::VoidOrders => "the order cancellation needs an approver's own PIN",
-        MoneyApproval::VoidPayments => "no cashier or manager on shift at this terminal",
-    };
-    let payload = serde_json::json!({
+    let prompt_key = money.map(|money| {
+        let operation = match money {
+            MoneyApprovalAudit::Prompt(operation) | MoneyApprovalAudit::Explicit(operation) => {
+                operation
+            }
+        };
+        (manager_grant_owner(session), operation)
+    });
+    let prompted = prompt_key.as_ref().and_then(|key| {
+        let prompts = auth.money_prompts.lock().ok()?;
+        let &(asked_approval, reason) = prompts.get(key)?;
+        (asked_approval == approval).then_some((key.1, reason))
+    });
+    let decision = prompted.or_else(|| match money {
+        Some(MoneyApprovalAudit::Explicit(operation)) => {
+            Some((operation, MoneyActionReason::ApproverRequired))
+        }
+        _ => None,
+    });
+    let mut payload = serde_json::json!({
         "approval": approval.as_str(),
         "scope": PrivilegedActionScope::CashDrawerControl.as_str(),
         "via": "manager_pin",
         "approvedBy": approver_staff_id,
-        "sessionStaffId": session.map(|session| session.staff_id.as_str()),
+        "sessionStaffId": session.and_then(StaffSession::database_staff_id),
         "approvedAt": now.to_rfc3339(),
-        "reason": reason,
     });
+    if let Some((operation, reason)) = decision {
+        payload["operation"] = serde_json::json!(operation);
+        payload["reasonCode"] = serde_json::json!(reason);
+    } else {
+        payload["reason"] = serde_json::json!(match approval {
+            MoneyApproval::VoidOrders => "the order cancellation needs an approver's own PIN",
+            MoneyApproval::VoidPayments => "a staff member approved with their own PIN",
+        });
+    }
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let actor = if Uuid::parse_str(approver_staff_id).is_ok() {
+        crate::order_ownership::resolve_audit_actor(&conn, Some(approver_staff_id))
+    } else {
+        crate::order_ownership::AuditActor::default()
+    };
     conn.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id,
-             success, message, actor_staff_id, payload_json, created_at
-         ) VALUES (?1, 'manager_approval', ?2, 'approval', ?2, 1, ?3, ?4, ?5, ?6)",
+             success, message, actor_staff_id, actor_staff_name, payload_json, created_at
+         ) VALUES (?1, 'manager_approval', ?2, 'approval', ?2, 1, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
             Uuid::new_v4().to_string(),
             approval.as_str(),
-            format!(
-                "Approved with a manager PIN ({}): {reason}",
-                approval.as_str()
-            ),
-            approver_staff_id,
+            format!("Approved with a manager PIN ({})", approval.as_str()),
+            actor.staff_id,
+            actor.staff_name,
             payload.to_string(),
             now.to_rfc3339(),
         ],
     )
     .map_err(|e| format!("write the manager approval audit entry: {e}"))?;
+    drop(conn);
+    if let Some(key) = prompt_key.filter(|_| prompted.is_some()) {
+        if let Ok(mut prompts) = auth.money_prompts.lock() {
+            prompts.remove(&key);
+        }
+    }
     Ok(())
 }
 
@@ -1720,21 +1966,24 @@ fn create_session(auth: &AuthState, role: &str, staff_id: &str) -> Value {
 }
 
 /// Get the current active session (if it exists and is not expired).
-fn get_current_session(auth: &AuthState) -> Option<StaffSession> {
-    current_session_for_pin(auth).filter(|session| !session.is_expired())
+fn get_current_session(auth: &AuthState, db: &db::DbState) -> Option<StaffSession> {
+    current_session_for_pin(auth)?.effective_at(Utc::now(), || {
+        current_terminal_has_cash_drawer_role(db).unwrap_or(false)
+    })
 }
 
-/// Best-effort attribution for an optional audit that cannot wait on auth.
-pub(crate) fn try_current_audit_staff_id(auth: &AuthState) -> Option<String> {
-    let current_id = auth.current_session_id.try_lock().ok()?.clone()?;
-    let sessions = auth.sessions.try_lock().ok()?;
-    let session = sessions
-        .get(&current_id)
-        .filter(|session| !session.is_expired())?;
-    let id = session
-        .database_staff_id()
-        .unwrap_or(session.staff_id.trim());
-    (!id.is_empty()).then(|| id.to_owned())
+fn get_current_session_in_connection(
+    auth: &AuthState,
+    conn: &rusqlite::Connection,
+) -> Option<StaffSession> {
+    current_session_for_pin(auth)?.effective_at(Utc::now(), || {
+        terminal_identity_value(conn, "terminal_id")
+            .zip(terminal_identity_value(conn, "branch_id"))
+            .is_some_and(|(terminal_id, branch_id)| {
+                terminal_has_cash_drawer_role_in_connection(conn, &terminal_id, &branch_id)
+                    .unwrap_or(false)
+            })
+    })
 }
 
 /// Expired sessions are proof of the previous identity only. The terminal
@@ -2268,48 +2517,93 @@ pub fn logout(auth: &AuthState) {
 }
 
 /// Handle auth:get-current-session — return the current session or null.
-pub fn get_session_json(auth: &AuthState) -> Value {
-    match get_current_session(auth) {
+pub fn get_session_json(auth: &AuthState, db: &db::DbState) -> Value {
+    match get_current_session(auth, db) {
         Some(s) => s.to_user_json(),
         None => Value::Null,
     }
 }
 
+pub(crate) fn get_session_json_in_connection(
+    auth: &AuthState,
+    conn: &rusqlite::Connection,
+) -> Value {
+    get_current_session_in_connection(auth, conn).map_or(Value::Null, |s| s.to_user_json())
+}
+
 /// Handle auth:validate-session.
-pub fn validate_session(auth: &AuthState) -> Value {
-    match get_current_session(auth) {
+pub fn validate_session(auth: &AuthState, db: &db::DbState) -> Value {
+    match get_current_session(auth, db) {
         Some(_) => serde_json::json!({ "valid": true }),
         None => serde_json::json!({ "valid": false, "reason": "Session expired or not found" }),
     }
 }
 
 /// Handle auth:has-permission.
-pub fn has_permission(auth: &AuthState, permission: Option<&str>) -> bool {
+pub fn has_permission(auth: &AuthState, db: &db::DbState, permission: Option<&str>) -> bool {
     let perm = match permission {
         Some(p) => p,
         None => return false,
     };
-    match get_current_session(auth) {
+    match get_current_session(auth, db) {
         Some(s) => s.permissions.iter().any(|p| p == perm),
         None => false,
     }
 }
 
+/// Local support permission uses the identity mirror. Its callers may run while
+/// checkout holds the connection, so the shift roster (read only past the
+/// sign-in's own limits) waits a bounded time for it instead of blocking: a
+/// short write no longer refuses an authorized person (review 05/12/2026).
+pub(crate) fn has_support_permission(auth: &AuthState, db: &db::DbState, permission: &str) -> bool {
+    const ROSTER_WAIT_ATTEMPTS: u32 = 40;
+    const ROSTER_WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(25);
+    let Some(session) = current_session_for_pin(auth) else {
+        return false;
+    };
+    session
+        .effective_at(Utc::now(), || {
+            for attempt in 0..ROSTER_WAIT_ATTEMPTS {
+                if let Ok(conn) = db.conn.try_lock() {
+                    return db::get_setting(&conn, "terminal", "terminal_id")
+                        .zip(db::get_setting(&conn, "terminal", "branch_id"))
+                        .is_some_and(|(terminal_id, branch_id)| {
+                            terminal_has_cash_drawer_role_in_connection(
+                                &conn,
+                                &terminal_id,
+                                &branch_id,
+                            )
+                            .unwrap_or(false)
+                        });
+                }
+                if attempt + 1 < ROSTER_WAIT_ATTEMPTS {
+                    std::thread::sleep(ROSTER_WAIT_STEP);
+                }
+            }
+            false
+        })
+        .is_some_and(|session| session.permissions.iter().any(|value| value == permission))
+}
+
 /// Handle staff-auth:has-any-permission.
-pub fn has_any_permission(auth: &AuthState, permissions: Option<&[String]>) -> bool {
+pub fn has_any_permission(
+    auth: &AuthState,
+    db: &db::DbState,
+    permissions: Option<&[String]>,
+) -> bool {
     let perms = match permissions {
         Some(p) => p,
         None => return false,
     };
-    match get_current_session(auth) {
+    match get_current_session(auth, db) {
         Some(s) => perms.iter().any(|p| s.permissions.contains(p)),
         None => false,
     }
 }
 
 /// Handle auth:get-session-stats.
-pub fn get_session_stats(auth: &AuthState) -> Value {
-    match get_current_session(auth) {
+pub fn get_session_stats(auth: &AuthState, db: &db::DbState) -> Value {
+    match get_current_session(auth, db) {
         Some(s) => serde_json::json!({
             "sessionId": s.session_id,
             "role": s.role,
@@ -2370,25 +2664,26 @@ pub fn setup_pin(arg0: Option<Value>, db: &db::DbState) -> Result<Value, String>
 }
 
 /// Handle staff-auth:track-activity — refresh the inactivity timer.
-pub fn track_activity(auth: &AuthState) {
-    let current_id = auth.current_session_id.lock().ok().and_then(|g| g.clone());
-    if let Some(sid) = current_id {
-        let Ok(mut sessions) = auth.sessions.lock() else {
-            return;
-        };
-        let now = Utc::now();
-        if let Some(session) = sessions
-            .get_mut(&sid)
-            .filter(|session| !session.is_expired_at(now))
-        {
-            session.last_activity = now;
+pub fn track_activity(auth: &AuthState, db: &db::DbState) {
+    let Some(current) = get_current_session(auth, db) else {
+        return;
+    };
+    if let Ok(mut sessions) = auth.sessions.lock() {
+        if let Some(session) = sessions.get_mut(&current.session_id) {
+            let now = Utc::now();
+            // Activity never restores an administrator's rights to a sign-in
+            // that only a shift keeps: a fresh administrator PIN does
+            // (review 05/12/2026).
+            if session.role == "staff" || !session.past_limits_at(now) {
+                session.last_activity = now;
+            }
         }
     }
 }
 
 /// Handle staff-auth:get-current — return current user info or null.
-pub fn get_current_user(auth: &AuthState) -> Value {
-    get_session_json(auth)
+pub fn get_current_user(auth: &AuthState, db: &db::DbState) -> Value {
+    get_session_json(auth, db)
 }
 
 fn authorize_privileged_action_at(
@@ -2438,12 +2733,13 @@ pub(crate) fn authorize_support_cash_drawer(
     db: &db::DbState,
     auth: &AuthState,
     terminal_id: &str,
+    branch_id: &str,
 ) -> Result<(), PrivilegedActionError> {
     authorize_privileged_action_with_role_at(
         PrivilegedActionScope::CashDrawerControl,
         auth,
         Utc::now(),
-        || terminal_has_cash_drawer_role(db, terminal_id),
+        || terminal_has_cash_drawer_role(db, terminal_id, branch_id),
     )
     .map(|_| ())
 }
@@ -2452,7 +2748,7 @@ fn authorize_privileged_action_with_role_at(
     scope: PrivilegedActionScope,
     auth: &AuthState,
     now: DateTime<Utc>,
-    cash_drawer_role: impl FnOnce() -> Result<bool, String>,
+    cash_drawer_role: impl Fn() -> Result<bool, String>,
 ) -> Result<StaffSession, PrivilegedActionError> {
     let Some(session) = current_session_for_pin(auth) else {
         return Err(PrivilegedActionError::session_required(scope));
@@ -2465,9 +2761,9 @@ fn authorize_privileged_action_with_role_at(
         ));
     }
 
-    if scope == PrivilegedActionScope::CashDrawerControl {
+    let cashier_on_shift = if scope == PrivilegedActionScope::CashDrawerControl {
         match cash_drawer_role() {
-            Ok(true) => {}
+            Ok(true) => true,
             Ok(false) => {
                 return Err(PrivilegedActionError::shift_required(scope));
             }
@@ -2475,9 +2771,13 @@ fn authorize_privileged_action_with_role_at(
                 return Err(PrivilegedActionError::unauthorized(Some(scope), error));
             }
         }
-    }
+    } else {
+        false
+    };
 
-    if session.is_expired_at(now) {
+    if session.is_expired_at(now, || {
+        cashier_on_shift || cash_drawer_role().unwrap_or(false)
+    }) {
         return Err(PrivilegedActionError::session_expired(scope));
     }
     if !has_fresh_privileged_grant_at(auth, &session.session_id, scope, now) {
@@ -2498,39 +2798,56 @@ pub fn authorize_privileged_action(
     authorize_privileged_action_at(scope, db, auth, Utc::now()).map(|_| ())
 }
 
+/// Use a holder's own-PIN approval to cancel an order: once, while fresh, with
+/// or without a terminal session.
+fn take_void_orders_grant_at(
+    db: &db::DbState,
+    auth: &AuthState,
+    now: DateTime<Utc>,
+) -> Option<MoneyApprover> {
+    let session = get_current_session(auth, db);
+    take_manager_grant_at(
+        auth,
+        &manager_grant_owner(session.as_ref()),
+        MoneyApproval::VoidOrders,
+        now,
+    )
+    .map(|grant| MoneyApprover {
+        manager_staff_id: Some(grant.approver_staff_id),
+        via: "manager_pin",
+    })
+}
+
 fn authorize_money_action_at(
     approval: MoneyApproval,
     db: &db::DbState,
     auth: &AuthState,
     now: DateTime<Utc>,
-) -> Result<MoneyApprover, PrivilegedActionError> {
+    operation: Option<MoneyOperation>,
+) -> Result<MoneyApprover, MoneyActionError> {
     let scope = PrivilegedActionScope::CashDrawerControl;
     // Canonical table cancellation needs a real staff identity. An explicit
     // own-PIN approval remains single-use even while a cashier is on shift,
     // and names its approver without a terminal session (07/10/2026).
     if approval == MoneyApproval::VoidOrders {
-        if let Some(grant) = take_manager_grant_at(auth, &manager_grant_owner(auth), approval, now)
-        {
-            return Ok(MoneyApprover {
-                manager_staff_id: Some(grant.approver_staff_id),
-                via: "manager_pin",
-            });
+        if let Some(approver) = take_void_orders_grant_at(db, auth, now) {
+            return Ok(approver);
         }
     }
-    let session = current_session_for_pin(auth)
-        .ok_or_else(|| PrivilegedActionError::session_required(scope))?;
-    if session.is_expired_at(now) {
-        return Err(PrivilegedActionError::session_expired(scope));
+    let session =
+        current_session_for_pin(auth).ok_or_else(|| MoneyActionError::session_required(scope))?;
+    let cashier_on_shift = current_terminal_has_cash_drawer_role(db);
+    if session.is_expired_at(now, || {
+        cashier_on_shift.as_ref().is_ok_and(|active| *active)
+    }) {
+        return Err(money_session_expired(scope, cashier_on_shift.is_err()));
     }
-    match current_terminal_has_cash_drawer_role(db) {
+    match cashier_on_shift {
         // A cashier or manager is on shift here: the session and a fresh PIN,
         // as before.
         Ok(true) => {
             if !has_fresh_privileged_grant_at(auth, &session.session_id, scope, now) {
-                return Err(PrivilegedActionError::reauth_required(
-                    scope,
-                    "Fresh PIN confirmation required",
-                ));
+                return Err(MoneyActionError::fresh_pin_required(scope));
             }
             Ok(MoneyApprover {
                 manager_staff_id: None,
@@ -2544,11 +2861,19 @@ fn authorize_money_action_at(
                 manager_staff_id: Some(grant.approver_staff_id),
                 via: "manager_pin",
             }),
-            None => Err(PrivilegedActionError::manager_approval_required(
-                scope, approval,
+            None => Err(money_approval_prompt(
+                auth,
+                &session.session_id,
+                operation,
+                approval,
+                PrivilegedActionError::manager_approval_required(scope, approval),
+                MoneyActionReason::NoEligibleShift,
             )),
         },
-        Err(error) => Err(PrivilegedActionError::unauthorized(Some(scope), error)),
+        Err(error) => Err(MoneyActionError::new(
+            PrivilegedActionError::unauthorized(Some(scope), error),
+            MoneyActionReason::ShiftUnavailable,
+        )),
     }
 }
 
@@ -2556,17 +2881,25 @@ fn authorize_money_action_at(
 /// cashier or manager on shift at this terminal, the session and a fresh PIN;
 /// with nobody on shift, a manager's own PIN whose store permissions allow
 /// `approval` (fix review 30/09/2026). Answers who approved it.
+#[cfg(test)]
 pub fn authorize_money_action(
     approval: MoneyApproval,
     db: &db::DbState,
     auth: &AuthState,
 ) -> Result<MoneyApprover, PrivilegedActionError> {
-    authorize_money_action_at(approval, db, auth, Utc::now())
+    authorize_money_action_at(approval, db, auth, Utc::now(), None).map_err(|error| error.error)
 }
 
 /// Why setting money work aside asks for an approver's own PIN.
 const PERMITTED_APPROVAL_REASON: &str =
     "Nobody on shift at this terminal holds this right: a staff member who holds it approves with their own PIN";
+
+#[derive(Debug, PartialEq, Eq)]
+enum OnShiftApproval {
+    NoEligibleShift,
+    NoPermissionHolder,
+    Permitted(String),
+}
 
 /// The staff member checked in as cashier or manager at this terminal, when
 /// this branch's staff directory grants them `approval` (Android: the staff on
@@ -2574,52 +2907,74 @@ const PERMITTED_APPROVAL_REASON: &str =
 fn on_shift_staff_holding(
     db: &db::DbState,
     approval: MoneyApproval,
-) -> Result<Option<String>, String> {
+    distinguish_empty_roster: bool,
+) -> Result<OnShiftApproval, String> {
     let terminal_id = resolve_current_terminal_id(db)?;
     let branch_id = resolve_current_branch_id(db)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let on_shift: Option<(String, String)> = conn
-        .query_row(
-            "SELECT staff_id, role_type
-             FROM staff_shifts
-             WHERE terminal_id = ?1 AND status = 'active'
-             ORDER BY check_in_time DESC
-             LIMIT 1",
-            rusqlite::params![terminal_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .ok();
-    let Some((staff_id, role)) = on_shift else {
-        return Ok(None);
-    };
-    if !matches!(role.as_str(), "cashier" | "manager") {
-        return Ok(None);
-    }
-    let Some(raw) = db::get_setting(
+    on_shift_staff_holding_in_connection(
         &conn,
+        &terminal_id,
+        &branch_id,
+        approval,
+        distinguish_empty_roster,
+    )
+}
+
+fn on_shift_staff_holding_in_connection(
+    conn: &rusqlite::Connection,
+    terminal_id: &str,
+    branch_id: &str,
+    approval: MoneyApproval,
+    distinguish_empty_roster: bool,
+) -> Result<OnShiftApproval, String> {
+    let cache = db::get_setting(
+        conn,
         STAFF_AUTH_CACHE_CATEGORY,
-        &staff_auth_cache_key(&branch_id),
-    ) else {
-        return Ok(None);
-    };
-    let Ok(cache) = parse_staff_auth_cache(&raw) else {
-        return Ok(None);
-    };
-    if !cache.branch_id.trim().is_empty() && cache.branch_id.trim() != branch_id.trim() {
-        return Ok(None);
-    }
-    let staff_id = staff_id.trim().to_string();
-    let required = approval.catalogue_permissions();
-    let holds = cache.staff.iter().any(|entry| {
-        entry.id.trim() == staff_id
-            && entry.is_active == Some(true)
-            && entry.can_login_pos == Some(true)
-            && entry
-                .permissions
-                .iter()
-                .any(|name| required.contains(&name.as_str()))
+        &staff_auth_cache_key(branch_id),
+    )
+    .and_then(|raw| parse_staff_auth_cache(&raw).ok())
+    .filter(|cache| {
+        cache.branch_id.trim().is_empty() || cache.branch_id.trim() == branch_id.trim()
     });
-    Ok(holds.then_some(staff_id))
+    if cache.is_none() && !distinguish_empty_roster {
+        return Ok(OnShiftApproval::NoPermissionHolder);
+    }
+    let required = approval.catalogue_permissions();
+    use crate::order_ownership::{ACTIVE_CASHIER_SHIFT, CASHIER_DRAWER_FIRST};
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT ss.staff_id FROM staff_shifts ss
+         WHERE ss.terminal_id = ?1 AND ss.branch_id = ?2 AND {ACTIVE_CASHIER_SHIFT}
+         ORDER BY {CASHIER_DRAWER_FIRST}",
+        ))
+        .map_err(|error| error.to_string())?;
+    let staff = stmt
+        .query_map([terminal_id, branch_id], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    let mut has_eligible_shift = false;
+    for staff_id in staff {
+        let staff_id = staff_id.map_err(|error| error.to_string())?;
+        has_eligible_shift = true;
+        if cache.as_ref().is_some_and(|cache| {
+            cache.staff.iter().any(|entry| {
+                entry.id.trim() == staff_id.trim()
+                    && entry.is_active == Some(true)
+                    && entry.can_login_pos == Some(true)
+                    && entry
+                        .permissions
+                        .iter()
+                        .any(|name| required.contains(&name.as_str()))
+            })
+        }) {
+            return Ok(OnShiftApproval::Permitted(staff_id.trim().to_owned()));
+        }
+    }
+    Ok(if has_eligible_shift {
+        OnShiftApproval::NoPermissionHolder
+    } else {
+        OnShiftApproval::NoEligibleShift
+    })
 }
 
 fn authorize_permitted_money_action_at(
@@ -2627,52 +2982,337 @@ fn authorize_permitted_money_action_at(
     db: &db::DbState,
     auth: &AuthState,
     now: DateTime<Utc>,
-) -> Result<MoneyApprover, PrivilegedActionError> {
-    let scope = PrivilegedActionScope::CashDrawerControl;
-    let session = current_session_for_pin(auth)
-        .ok_or_else(|| PrivilegedActionError::session_required(scope))?;
-    if session.is_expired_at(now) {
-        return Err(PrivilegedActionError::session_expired(scope));
+    operation: Option<MoneyOperation>,
+) -> Result<MoneyApprover, MoneyActionError> {
+    let distinguish_empty_roster = matches!(
+        operation,
+        Some(MoneyOperation::Refund | MoneyOperation::SetAsideCheckout)
+    );
+    authorize_money_action_for_shift_permission_at(
+        approval,
+        auth,
+        now,
+        operation,
+        true,
+        || current_terminal_has_cash_drawer_role(db),
+        || on_shift_staff_holding(db, approval, distinguish_empty_roster),
+    )
+}
+
+fn authorize_money_action_without_till_pin_at(
+    operation: MoneyOperation,
+    db: &db::DbState,
+    auth: &AuthState,
+    now: DateTime<Utc>,
+) -> Result<MoneyApprover, MoneyActionError> {
+    let approval = operation.approval();
+    authorize_money_action_for_shift_permission_at(
+        approval,
+        auth,
+        now,
+        Some(operation),
+        false,
+        || current_terminal_has_cash_drawer_role(db),
+        || on_shift_staff_holding(db, approval, true),
+    )
+}
+
+/// Whose right decides the cancellation of an order at this till.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShiftCancelRight {
+    /// This cashier or manager on shift here may cancel.
+    Holder(String),
+    /// Nobody on shift here may, and somebody can approve it with their PIN.
+    Missing,
+    /// Nobody is on shift here, or nobody could approve it on this till.
+    Unknown,
+}
+
+/// The right of whoever is on shift at this till decides (founder,
+/// 07/12/2026): a till signed in as administrator lends it to nobody.
+pub(crate) fn shift_cancel_right(
+    conn: &rusqlite::Connection,
+    terminal_id: &str,
+    branch_id: &str,
+) -> Result<ShiftCancelRight, String> {
+    let approval = MoneyApproval::VoidOrders;
+    Ok(
+        match on_shift_staff_holding_in_connection(conn, terminal_id, branch_id, approval, true)? {
+            OnShiftApproval::Permitted(staff_id) => ShiftCancelRight::Holder(staff_id),
+            OnShiftApproval::NoPermissionHolder
+                if manager_approval_available(conn, branch_id, approval) =>
+            {
+                ShiftCancelRight::Missing
+            }
+            _ => ShiftCancelRight::Unknown,
+        },
+    )
+}
+
+/// The cashier or manager on shift at this till who may cancel an order without
+/// a PIN, or nobody. Uses up no PIN approval.
+pub(crate) fn on_shift_cancel_approver(
+    db: &db::DbState,
+    auth: &AuthState,
+) -> Option<MoneyApprover> {
+    let session = current_session_for_pin(auth)?;
+    if session.past_limits_at(Utc::now()) && current_terminal_has_cash_drawer_role(db) != Ok(true) {
+        return None;
     }
-    if let Some(grant) = take_manager_grant_at(auth, &session.session_id, approval, now) {
+    match on_shift_staff_holding(db, MoneyApproval::VoidOrders, true) {
+        Ok(OnShiftApproval::Permitted(staff_id)) => Some(MoneyApprover {
+            manager_staff_id: Some(staff_id),
+            via: "shift_permission",
+        }),
+        _ => None,
+    }
+}
+
+/// The paid-edit command already holds the connection across its money
+/// decision and journal write. Use the same local guard within that snapshot.
+pub(crate) fn authorize_edit_refund_in_connection(
+    conn: &rusqlite::Connection,
+    auth: &AuthState,
+) -> Result<MoneyApprover, MoneyActionError> {
+    let operation = MoneyOperation::Refund;
+    let approval = operation.approval();
+    let terminal = || {
+        terminal_identity_value(conn, "terminal_id")
+            .ok_or_else(|| "Current terminal is not configured in local storage".to_string())
+    };
+    let branch = || terminal_identity_value(conn, "branch_id");
+    authorize_money_action_for_shift_permission_at(
+        approval,
+        auth,
+        Utc::now(),
+        Some(operation),
+        false,
+        || {
+            let terminal = terminal()?;
+            match branch() {
+                Some(branch) => {
+                    terminal_has_cash_drawer_role_in_connection(conn, &terminal, &branch)
+                }
+                None => Ok(false),
+            }
+        },
+        || {
+            let terminal = terminal()?;
+            let branch = branch().ok_or("Current branch is not configured in local storage")?;
+            on_shift_staff_holding_in_connection(conn, &terminal, &branch, approval, true)
+        },
+    )
+    .map_err(|error| error.for_operation(operation))
+}
+
+fn authorize_money_action_for_shift_permission_at(
+    approval: MoneyApproval,
+    auth: &AuthState,
+    now: DateTime<Utc>,
+    operation: Option<MoneyOperation>,
+    require_fresh_pin: bool,
+    has_drawer_shift: impl FnOnce() -> Result<bool, String>,
+    shift_permission: impl FnOnce() -> Result<OnShiftApproval, String>,
+) -> Result<MoneyApprover, MoneyActionError> {
+    let scope = PrivilegedActionScope::CashDrawerControl;
+    let session =
+        current_session_for_pin(auth).ok_or_else(|| MoneyActionError::session_required(scope))?;
+    if session.past_limits_at(now) {
+        match has_drawer_shift() {
+            Ok(true) => {}
+            Ok(false) => return Err(money_session_expired(scope, false)),
+            Err(_) => return Err(money_session_expired(scope, true)),
+        }
+    }
+    let local_grant = operation
+        .filter(|op| op.uses_shift_permission_without_till_pin())
+        .and_then(|op| {
+            let mut grants = auth.manager_grants.lock().ok()?;
+            grants.retain(|_, grant| grant.expires_at > now);
+            grants.remove(&local_manager_grant_key(&session.session_id, op))
+        });
+    if let Some(grant) =
+        local_grant.or_else(|| take_manager_grant_at(auth, &session.session_id, approval, now))
+    {
         return Ok(MoneyApprover {
             manager_staff_id: Some(grant.approver_staff_id),
             via: "manager_pin",
         });
     }
-    match on_shift_staff_holding(db, approval) {
-        Ok(Some(staff_id)) => {
-            if !has_fresh_privileged_grant_at(auth, &session.session_id, scope, now) {
-                return Err(PrivilegedActionError::reauth_required(
-                    scope,
-                    "Fresh PIN confirmation required",
-                ));
+    match shift_permission() {
+        Ok(OnShiftApproval::Permitted(staff_id)) => {
+            if require_fresh_pin
+                && !has_fresh_privileged_grant_at(auth, &session.session_id, scope, now)
+            {
+                return Err(MoneyActionError::fresh_pin_required(scope));
             }
             Ok(MoneyApprover {
                 manager_staff_id: Some(staff_id),
                 via: "shift_permission",
             })
         }
-        Ok(None) => Err(PrivilegedActionError::manager_approval(
+        Ok(shift) => Err(money_approval_prompt(
+            auth,
+            &session.session_id,
+            operation,
             approval,
-            PERMITTED_APPROVAL_REASON,
+            PrivilegedActionError::manager_approval(approval, PERMITTED_APPROVAL_REASON),
+            if shift == OnShiftApproval::NoEligibleShift {
+                MoneyActionReason::NoEligibleShift
+            } else {
+                MoneyActionReason::ApproverRequired
+            },
         )),
-        Err(error) => Err(PrivilegedActionError::unauthorized(Some(scope), error)),
+        Err(error) => Err(MoneyActionError::new(
+            PrivilegedActionError::unauthorized(Some(scope), error),
+            MoneyActionReason::ShiftUnavailable,
+        )),
     }
 }
 
-/// A money action only the holder of its right approves (review 22/10/2026:
-/// setting a checkout aside accepted any cashier on shift with a fresh PIN).
-/// Android's `resolvePrivilegedStaffId([approval])` boundary: the staff member
-/// on shift at this terminal whose store role grants it, with a fresh PIN, else
-/// a staff member who holds it approving with their own PIN, used once.
-/// Answers who approved it.
-pub fn authorize_permitted_money_action(
+pub(crate) fn authorize_money_operation(
+    operation: MoneyOperation,
+    db: &db::DbState,
+    auth: &AuthState,
+) -> Result<MoneyApprover, MoneyActionError> {
+    authorize_money_operation_at(operation, db, auth, Utc::now())
+}
+
+fn money_session_expired(
+    scope: PrivilegedActionScope,
+    shift_unavailable: bool,
+) -> MoneyActionError {
+    MoneyActionError::new(
+        PrivilegedActionError::session_expired(scope),
+        if shift_unavailable {
+            MoneyActionReason::ShiftUnavailable
+        } else {
+            MoneyActionReason::SessionNotSignedIn
+        },
+    )
+}
+
+fn authorize_money_operation_at(
+    operation: MoneyOperation,
+    db: &db::DbState,
+    auth: &AuthState,
+    now: DateTime<Utc>,
+) -> Result<MoneyApprover, MoneyActionError> {
+    let approval = operation.approval();
+    match operation {
+        // Managing the till's own orders (founder, 07/12/2026): the cashier or
+        // manager on shift here who holds the right needs no second PIN, as on
+        // Android. Anyone else needs a holder's own PIN.
+        MoneyOperation::Refund
+        | MoneyOperation::VoidPayment
+        | MoneyOperation::CorrectPaymentMethod
+        | MoneyOperation::CloseHeldCorrection
+        | MoneyOperation::RecordPaymentReturned
+        | MoneyOperation::CorrectDeliveryDriver => {
+            authorize_money_action_without_till_pin_at(operation, db, auth, now)
+        }
+        // An approver's PIN given for this cancellation comes first: it names
+        // who approved it, and needs no terminal session.
+        MoneyOperation::CancelOrder => match take_void_orders_grant_at(db, auth, now) {
+            Some(approver) => Ok(approver),
+            None => authorize_money_action_without_till_pin_at(operation, db, auth, now),
+        },
+        MoneyOperation::SetAsideCheckout
+        | MoneyOperation::SetAsideRefusedRecord
+        | MoneyOperation::RestoreRefusedRecord => {
+            authorize_permitted_money_action_at(approval, db, auth, now, Some(operation))
+        }
+        MoneyOperation::RecordMissingPayment
+        | MoneyOperation::ClearRefusedTableCancellation
+        | MoneyOperation::RecordTwintReturn
+        | MoneyOperation::ConfirmShiftCurrency
+        | MoneyOperation::ReleaseCashHandover
+        | MoneyOperation::ClosePhoneShiftWithoutHandover => {
+            authorize_money_action_at(approval, db, auth, now, Some(operation))
+        }
+    }
+    .map_err(|error| error.for_operation(operation))
+}
+
+/// TWINT return recording keeps the existing choice of right on and off shift.
+pub(crate) fn authorize_twint_return(
     approval: MoneyApproval,
     db: &db::DbState,
     auth: &AuthState,
-) -> Result<MoneyApprover, PrivilegedActionError> {
-    authorize_permitted_money_action_at(approval, db, auth, Utc::now())
+) -> Result<MoneyApprover, MoneyActionError> {
+    let operation = MoneyOperation::RecordTwintReturn;
+    authorize_money_action_at(approval, db, auth, Utc::now(), Some(operation))
+        .map_err(|error| error.for_operation(operation))
+}
+
+/// The currency form also has an existing till-PIN route that uses the
+/// drawer guard. Keep its refusals and attach the approval wording.
+pub(crate) fn authorize_shift_currency_drawer(
+    db: &db::DbState,
+    auth: &AuthState,
+) -> Result<(), PrivilegedActionError> {
+    authorize_privileged_action(PrivilegedActionScope::CashDrawerControl, db, auth).map_err(
+        |error| {
+            let reason = match error.code {
+                "REAUTH_REQUIRED" => MoneyActionReason::TillPinStale,
+                "AUTH_SESSION_REQUIRED" | "AUTH_SESSION_EXPIRED" => {
+                    MoneyActionReason::SessionNotSignedIn
+                }
+                "AUTH_SHIFT_REQUIRED" => MoneyActionReason::NoEligibleShift,
+                _ => MoneyActionReason::ShiftUnavailable,
+            };
+            error.with_money_reason(MoneyOperation::ConfirmShiftCurrency, reason)
+        },
+    )
+}
+
+/// Some cancellations ask for a named approver before entering the shift
+/// guard, even when the shared till PIN is fresh.
+pub(crate) fn require_order_money_approver(
+    operation: MoneyOperation,
+    reason: &str,
+    db: &db::DbState,
+    auth: &AuthState,
+) -> PrivilegedActionError {
+    let approval = operation.approval();
+    let mut error = PrivilegedActionError::manager_approval(approval, reason);
+    error.ttl_seconds = None;
+    let owner = manager_grant_owner(get_current_session(auth, db).as_ref());
+    remember_money_prompt(
+        auth,
+        &owner,
+        operation,
+        approval,
+        MoneyActionReason::ApproverRequired,
+    );
+    error.with_money_reason(operation, MoneyActionReason::ApproverRequired)
+}
+
+fn money_approval_prompt(
+    auth: &AuthState,
+    owner: &str,
+    operation: Option<MoneyOperation>,
+    approval: MoneyApproval,
+    error: PrivilegedActionError,
+    reason: MoneyActionReason,
+) -> MoneyActionError {
+    if let Some(operation) = operation {
+        remember_money_prompt(auth, owner, operation, approval, reason);
+    }
+    MoneyActionError::new(error, reason)
+}
+
+fn remember_money_prompt(
+    auth: &AuthState,
+    owner: &str,
+    operation: MoneyOperation,
+    approval: MoneyApproval,
+    reason: MoneyActionReason,
+) {
+    if let Ok(mut prompts) = auth.money_prompts.lock() {
+        prompts.retain(|(existing_owner, _), _| existing_owner == owner);
+        prompts.insert((owner.to_owned(), operation), (approval, reason));
+    }
 }
 
 fn confirm_privileged_action_at(
@@ -2680,6 +3320,16 @@ fn confirm_privileged_action_at(
     db: &db::DbState,
     auth: &AuthState,
     now: DateTime<Utc>,
+) -> Result<Value, PrivilegedActionError> {
+    confirm_privileged_action_with_money_at(arg0, db, auth, now, None)
+}
+
+fn confirm_privileged_action_with_money_at(
+    arg0: Option<Value>,
+    db: &db::DbState,
+    auth: &AuthState,
+    now: DateTime<Utc>,
+    explicit_operation: Option<MoneyOperation>,
 ) -> Result<Value, PrivilegedActionError> {
     let payload = arg0.ok_or_else(|| {
         PrivilegedActionError::unauthorized(None, "Missing privileged action confirmation payload")
@@ -2702,6 +3352,13 @@ fn confirm_privileged_action_at(
             None => return Err(PrivilegedActionError::session_required(scope)),
         },
         PrivilegedActionScope::CashDrawerControl => {
+            let money = explicit_operation
+                .map(MoneyApprovalAudit::Explicit)
+                .or_else(|| {
+                    serde_json::from_value(payload["operation"].clone())
+                        .ok()
+                        .map(MoneyApprovalAudit::Prompt)
+                });
             // The approver of a cancellation is whoever's own PIN this is, so
             // it needs no terminal session (07/10/2026: the session had
             // expired and a paid order could not be cancelled at all).
@@ -2709,51 +3366,42 @@ fn confirm_privileged_action_at(
                 return confirm_manager_approval_at(
                     &pin,
                     MoneyApproval::VoidOrders,
-                    get_current_session(auth).as_ref(),
+                    money,
+                    get_current_session(auth, db).as_ref(),
                     db,
                     auth,
                     now,
                 );
             }
             let approval = extract_approval(&payload);
-            let Some(session) = current_session_for_pin(auth)
-                .filter(|session| approval.is_none() || !session.is_expired_at(now))
-            else {
+            let Some(session) = current_session_for_pin(auth) else {
                 return Err(PrivilegedActionError::session_required(scope));
             };
-            match current_terminal_has_cash_drawer_role(db) {
-                // The till asked for an approver's own PIN although someone is
-                // on shift: they lack the right (setting a checkout aside,
-                // review 22/10/2026). Verify that staff member, not the session.
-                Ok(true) => match approval {
-                    Some(approval) => {
-                        return confirm_manager_approval_at(
-                            &pin,
-                            approval,
-                            Some(&session),
-                            db,
-                            auth,
-                            now,
-                        );
-                    }
-                    None => session,
-                },
-                Ok(false) => {
-                    // Nobody is on shift here: a manager approves with their
-                    // own PIN (fix review 30/09/2026).
-                    let Some(approval) = approval else {
-                        return Err(PrivilegedActionError::shift_required(scope));
-                    };
+            let cashier_on_shift = current_terminal_has_cash_drawer_role(db);
+            if approval.is_some()
+                && session.is_expired_at(now, || {
+                    cashier_on_shift.as_ref().is_ok_and(|active| *active)
+                })
+            {
+                return Err(PrivilegedActionError::session_required(scope));
+            }
+            match (cashier_on_shift, approval) {
+                (Ok(true), None) => session,
+                (Ok(false), None) => {
+                    return Err(PrivilegedActionError::shift_required(scope));
+                }
+                (Ok(_), Some(approval)) => {
                     return confirm_manager_approval_at(
                         &pin,
                         approval,
+                        money,
                         Some(&session),
                         db,
                         auth,
                         now,
                     );
                 }
-                Err(error) => {
+                (Err(error), _) => {
                     return Err(PrivilegedActionError::unauthorized(Some(scope), error));
                 }
             }
@@ -2783,6 +3431,11 @@ fn confirm_privileged_action_at(
         ));
     }
 
+    // Read the shift before taking auth locks. Checkout can hold db.conn
+    // while reading the current sign-in.
+    let expired = session.is_expired_at(now, || {
+        current_terminal_has_cash_drawer_role(db).unwrap_or(false)
+    });
     // A logout or new login during bcrypt must win. Hold the current-session
     // lock through renewal and grant publication, in logout's lock order.
     let current = auth
@@ -2799,7 +3452,7 @@ fn confirm_privileged_action_at(
     let session = sessions
         .get_mut(&session.session_id)
         .ok_or_else(|| PrivilegedActionError::session_required(scope))?;
-    let renewed_until = if session.is_expired_at(now) {
+    let renewed_until = if expired {
         clear_privileged_grants_for_session(auth, &session.session_id);
         session.login_time = now;
         session.last_activity = now;
@@ -2828,6 +3481,7 @@ fn confirm_privileged_action_at(
 fn confirm_manager_approval_at(
     pin: &str,
     approval: MoneyApproval,
+    money: Option<MoneyApprovalAudit>,
     session: Option<&StaffSession>,
     db: &db::DbState,
     auth: &AuthState,
@@ -2842,13 +3496,31 @@ fn confirm_manager_approval_at(
             "Invalid PIN",
         ));
     };
-    record_manager_approval_audit(db, session, approval, &approver_staff_id, now)
+    record_manager_approval_audit(db, auth, session, approval, &approver_staff_id, now, money)
         .map_err(|error| PrivilegedActionError::unauthorized(Some(scope), error))?;
     let owner = session
         .map(|session| session.session_id.clone())
         .unwrap_or_else(|| TERMINAL_GRANT_OWNER.to_string());
-    let expires_at = record_manager_grant_at(auth, &owner, approval, &approver_staff_id, now)
-        .map_err(|error| PrivilegedActionError::unauthorized(Some(scope), error))?;
+    // An approval checked against the local roster must not be consumed by
+    // a different operation whose confirmation refreshes that roster.
+    let local_operation = match money {
+        Some(MoneyApprovalAudit::Prompt(operation))
+            if operation.uses_shift_permission_without_till_pin()
+                && operation.approval() == approval =>
+        {
+            Some(operation)
+        }
+        _ => None,
+    };
+    let expires_at = record_manager_grant_at(
+        auth,
+        &owner,
+        approval,
+        &approver_staff_id,
+        now,
+        local_operation,
+    )
+    .map_err(|error| PrivilegedActionError::unauthorized(Some(scope), error))?;
     Ok(serde_json::json!({
         "success": true,
         "scope": scope.as_str(),
@@ -2869,10 +3541,49 @@ pub fn confirm_privileged_action(
     confirm_privileged_action_at(arg0, db, auth, Utc::now())
 }
 
-/// Whether a confirmation asks for a manager's approval ([`MoneyApproval`]):
-/// the command refreshes the staff directory first when it can.
+/// Commands with an existing personal-PIN form already know why it asks.
+/// Carry that native decision through the same confirmation and grant path.
+pub(crate) fn confirm_money_approval(
+    pin: &str,
+    approval: MoneyApproval,
+    operation: MoneyOperation,
+    db: &db::DbState,
+    auth: &AuthState,
+) -> Result<Value, PrivilegedActionError> {
+    confirm_privileged_action_with_money_at(
+        Some(serde_json::json!({
+            "pin": pin,
+            "scope": "cash_drawer_control",
+            "approval": approval.as_str(),
+        })),
+        db,
+        auth,
+        Utc::now(),
+        Some(operation),
+    )
+    .map_err(|error| {
+        let reason = if error.code == "AUTH_SESSION_REQUIRED" {
+            MoneyActionReason::SessionNotSignedIn
+        } else {
+            MoneyActionReason::ApproverRequired
+        };
+        error.with_money_reason(operation, reason)
+    })
+}
+
+/// Whether a confirmation needs the existing foreground directory refresh.
+/// The refund, void and method-correction approvals use the local roster.
 pub fn confirmation_asks_manager_approval(arg0: Option<&Value>) -> bool {
-    arg0.and_then(extract_approval).is_some()
+    arg0.is_some_and(|payload| {
+        extract_approval(payload).is_some_and(|approval| {
+            !serde_json::from_value::<MoneyOperation>(payload["operation"].clone()).is_ok_and(
+                |operation| {
+                    operation.uses_shift_permission_without_till_pin()
+                        && operation.approval() == approval
+                },
+            )
+        })
+    })
 }
 
 #[cfg(test)]
@@ -2882,7 +3593,1153 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    fn test_db_state() -> db::DbState {
+    const WIN3_OPERATIONS: [&str; 3] = ["refund", "close_held_correction", "set_aside_checkout"];
+
+    fn win3_authorize(
+        operation: &str,
+        db: &db::DbState,
+        auth: &AuthState,
+        now: DateTime<Utc>,
+    ) -> Result<MoneyApprover, Value> {
+        let operation = serde_json::from_value(serde_json::json!(operation)).unwrap();
+        authorize_money_operation_at(operation, db, auth, now)
+            .map_err(|error| serde_json::to_value(error).unwrap())
+    }
+
+    fn win3_write_audit(operation: &str, db: &db::DbState, auth: &AuthState, now: DateTime<Utc>) {
+        let operation = serde_json::from_value(serde_json::json!(operation)).unwrap();
+        record_manager_approval_audit(
+            db,
+            auth,
+            current_session_for_pin(auth).as_ref(),
+            MoneyApproval::VoidPayments,
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            now,
+            Some(MoneyApprovalAudit::Prompt(operation)),
+        )
+        .unwrap();
+    }
+
+    fn win3_till() -> db::DbState {
+        let db = test_db_state();
+        {
+            let conn = db.conn.lock().unwrap();
+            db::set_setting(&conn, "terminal", "terminal_id", "win3-test-till").unwrap();
+            db::set_setting(&conn, "terminal", "branch_id", "branch-1").unwrap();
+        }
+        db
+    }
+
+    pub(crate) fn win3_staff_session(auth: &AuthState, now: DateTime<Utc>) {
+        let session = StaffSession {
+            session_id: "win3-test-session".into(),
+            staff_id: "staff-cashier".into(),
+            role: "staff".into(),
+            permissions: Vec::new(),
+            login_time: now,
+            last_activity: now,
+            expires_at: now + Duration::hours(2),
+        };
+        *auth.current_session_id.lock().unwrap() = Some(session.session_id.clone());
+        auth.sessions
+            .lock()
+            .unwrap()
+            .insert(session.session_id.clone(), session);
+    }
+
+    fn win3_cashier_permission(db: &db::DbState, allowed: bool) {
+        set_staff_auth_cache(
+            db,
+            "branch-1",
+            serde_json::json!([{
+                "id": "staff-cashier",
+                "is_active": true,
+                "can_login_pos": true,
+                "permissions": if allowed { vec!["pos.refunds.process"] } else { vec![] },
+            }]),
+        );
+    }
+
+    fn win5_approval_directory(db: &db::DbState) -> (String, String) {
+        let fixture_number = Uuid::new_v4().as_u128() % 99_999_999;
+        let approver_pin = format!("{fixture_number:08}");
+        let other_pin = format!("{:08}", fixture_number + 1);
+        set_staff_auth_cache(
+            db,
+            "branch-1",
+            serde_json::json!([
+                {
+                    "id": "test-approver",
+                    "is_active": true,
+                    "can_login_pos": true,
+                    "has_pin": true,
+                    "pin_hash": bcrypt::hash(approver_pin.as_str(), 4).unwrap(),
+                    "permissions": ["pos.refunds.process", "pos.orders.cancel"],
+                },
+                {
+                    "id": "test-without-right",
+                    "is_active": true,
+                    "can_login_pos": true,
+                    "has_pin": true,
+                    "pin_hash": bcrypt::hash(other_pin.as_str(), 4).unwrap(),
+                    "permissions": [],
+                },
+            ]),
+        );
+        (approver_pin, other_pin)
+    }
+
+    fn win5_latest_money_audit(db: &db::DbState) -> Value {
+        let conn = db.conn.lock().unwrap();
+        let payload: String = conn
+            .query_row(
+                "SELECT payload_json FROM recovery_action_log
+                 WHERE action_id = 'manager_approval'
+                 ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&payload).unwrap()
+    }
+
+    fn win5_assert_refusal_and_audit(
+        refusal: Value,
+        audit: Value,
+        operation: &str,
+        reason: &str,
+        right: &str,
+    ) {
+        assert_eq!(refusal["code"], "REAUTH_REQUIRED");
+        assert_eq!(refusal["approval"], right);
+        assert_eq!(audit["approval"], right);
+        assert_eq!(audit["approvedBy"], "test-approver");
+        assert_eq!(
+            [
+                &refusal["operation"],
+                &refusal["reasonCode"],
+                &audit["operation"],
+                &audit["reasonCode"],
+            ],
+            [operation, reason, operation, reason]
+                .map(Value::from)
+                .each_ref()
+        );
+        assert!(audit.get("reason").is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_recording_a_missing_payment_names_what_was_approved() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        let (approver_pin, _) = win5_approval_directory(&db);
+        let refusal = crate::commands::analytics::record_payment_blocker_guarded(
+            &db,
+            &auth,
+            Some(serde_json::json!({
+                "orderId": "test-order",
+                "method": "cash",
+                "amountCents": 1300,
+            })),
+        )
+        .unwrap_err();
+
+        confirm_privileged_action_at(
+            Some(serde_json::json!({
+                "pin": approver_pin,
+                "scope": "cash_drawer_control",
+                "approval": "void_payments",
+                "operation": "record_missing_payment",
+                "reasonCode": "approver_required",
+            })),
+            &db,
+            &auth,
+            now,
+        )
+        .unwrap();
+        win5_assert_refusal_and_audit(
+            serde_json::to_value(refusal).unwrap(),
+            win5_latest_money_audit(&db),
+            "record_missing_payment",
+            "no_eligible_shift",
+            "void_payments",
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_order_cancellation_names_why_the_personal_pin_was_needed() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        let (approver_pin, _) = win5_approval_directory(&db);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO orders (id, order_number, items, total_amount, total_amount_cents,
+                    status, order_type, payment_status, sync_status, branch_id, terminal_id,
+                    created_at, updated_at)
+                 VALUES ('test-order', 'A1', '[]', 13.0, 1300, 'pending', 'dine-in', 'pending',
+                         'synced', 'branch-1', 'win3-test-till', ?1, ?1)",
+                [now.to_rfc3339()],
+            )
+            .unwrap();
+
+        for (table_session, reason) in [
+            (None, "no_eligible_shift"),
+            (Some("test-table"), "approver_required"),
+        ] {
+            let refusal = crate::commands::orders::authorize_owing_order_cancel(
+                &db,
+                &auth,
+                Some(serde_json::json!({
+                    "orderId": "test-order",
+                    "reason": "Customer cancelled",
+                    "tableSessionId": table_session,
+                })),
+            )
+            .unwrap_err();
+            confirm_privileged_action_at(
+                Some(serde_json::json!({
+                    "pin": approver_pin,
+                    "scope": "cash_drawer_control",
+                    "approval": "void_orders",
+                    "operation": "cancel_order",
+                })),
+                &db,
+                &auth,
+                now,
+            )
+            .unwrap();
+            win5_assert_refusal_and_audit(
+                serde_json::to_value(refusal).unwrap(),
+                win5_latest_money_audit(&db),
+                "cancel_order",
+                reason,
+                "void_orders",
+            );
+            assert!(take_manager_grant_at(
+                &auth,
+                &current_session_id(&auth),
+                MoneyApproval::VoidOrders,
+                now
+            )
+            .is_some());
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_currency_form_names_the_personal_pin_approval_in_its_audit() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        let (approver_pin, other_pin) = win5_approval_directory(&db);
+        let submit = |pin: &str| {
+            crate::legacy_shift_currency::confirm(
+                &db,
+                &auth,
+                serde_json::json!({
+                    "confirmed": true,
+                    "shiftId": "missing-test-shift",
+                    "currency": "EUR",
+                    "managerPin": pin,
+                }),
+            )
+            .unwrap_err()
+        };
+
+        let refused = serde_json::to_value(submit(&other_pin)).unwrap();
+        assert_eq!(refused["code"], "UNAUTHORIZED");
+        // Approval is audited before the deliberately missing shift can stop the repair.
+        assert!(submit(&approver_pin)
+            .to_string()
+            .starts_with("LEGACY_SHIFT_"));
+        let audit = win5_latest_money_audit(&db);
+        assert_eq!(audit["approvedBy"], "test-approver");
+        assert_eq!(audit["approval"], "void_orders");
+        assert_eq!(
+            [
+                &refused["operation"],
+                &refused["reasonCode"],
+                &audit["operation"],
+                &audit["reasonCode"],
+            ],
+            [
+                "confirm_shift_currency",
+                "approver_required",
+                "confirm_shift_currency",
+                "approver_required",
+            ]
+            .map(Value::from)
+            .each_ref()
+        );
+        assert!(audit.get("reason").is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_holder_of_the_right_refusal_and_audit_name_the_operation() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        insert_active_shift(&db, "win3-test-till", "cashier");
+        let (approver_pin, _) = win5_approval_directory(&db);
+
+        for name in [
+            "set_aside_refused_record",
+            "restore_refused_record",
+            "correct_delivery_driver",
+        ] {
+            // Before the command had a typed operation it used the same
+            // holder-of-the-right guard with no operation.
+            let refusal = match serde_json::from_value(serde_json::json!(name)) {
+                Ok(operation) => authorize_money_operation_at(operation, &db, &auth, now),
+                Err(_) => authorize_permitted_money_action_at(
+                    MoneyApproval::VoidPayments,
+                    &db,
+                    &auth,
+                    now,
+                    None,
+                ),
+            }
+            .unwrap_err();
+            confirm_privileged_action_at(
+                Some(serde_json::json!({
+                    "pin": approver_pin,
+                    "scope": "cash_drawer_control",
+                    "approval": "void_payments",
+                    "operation": name,
+                })),
+                &db,
+                &auth,
+                now,
+            )
+            .unwrap();
+            win5_assert_refusal_and_audit(
+                serde_json::to_value(refusal).unwrap(),
+                win5_latest_money_audit(&db),
+                name,
+                "approver_required",
+                "void_payments",
+            );
+            assert!(take_manager_grant_at(
+                &auth,
+                &current_session_id(&auth),
+                MoneyApproval::VoidPayments,
+                now
+            )
+            .is_some());
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_guard_decisions_and_approver_are_the_same_with_typed_wording() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let now = Utc::now();
+        let scope = PrivilegedActionScope::CashDrawerControl;
+        for (operation, approval, needs_right) in [
+            ("record_missing_payment", MoneyApproval::VoidPayments, false),
+            (
+                "clear_refused_table_cancellation",
+                MoneyApproval::VoidOrders,
+                false,
+            ),
+            (
+                "set_aside_refused_record",
+                MoneyApproval::VoidPayments,
+                true,
+            ),
+        ] {
+            let db = win3_till();
+            let auth = AuthState::new();
+            win3_staff_session(&auth, now);
+            let session = current_session_id(&auth);
+            insert_active_shift(&db, "win3-test-till", "cashier");
+            win3_cashier_permission(&db, true);
+            let authorize = || match serde_json::from_value(serde_json::json!(operation)) {
+                Ok(operation) => authorize_money_operation_at(operation, &db, &auth, now),
+                Err(_) if needs_right => {
+                    authorize_permitted_money_action_at(approval, &db, &auth, now, None)
+                }
+                Err(_) => authorize_money_action_at(approval, &db, &auth, now, None),
+            };
+
+            let stale = authorize().unwrap_err();
+            assert_eq!(stale.error.code, "REAUTH_REQUIRED", "{operation}");
+            assert_eq!(stale.error.approval, None, "{operation}");
+            record_privileged_grant_at(&auth, &session, scope, now - Duration::seconds(300))
+                .unwrap();
+            let stale = authorize().unwrap_err();
+            assert_eq!(stale.error.code, "REAUTH_REQUIRED", "{operation}");
+            assert_eq!(stale.error.approval, None, "{operation}");
+            record_privileged_grant_at(&auth, &session, scope, now - Duration::seconds(299))
+                .unwrap();
+            let fresh = authorize().unwrap();
+            if needs_right {
+                assert_eq!(fresh.via, "shift_permission");
+                assert_eq!(fresh.manager_staff_id.as_deref(), Some("staff-cashier"));
+            } else {
+                assert_eq!(fresh.via, "shift_session");
+                assert_eq!(fresh.manager_staff_id, None);
+            }
+
+            win3_cashier_permission(&db, false);
+            if needs_right {
+                let refused = authorize().unwrap_err().error;
+                assert_eq!(refused.code, "REAUTH_REQUIRED");
+                assert_eq!(refused.approval, Some(approval.as_str()));
+            } else {
+                assert_eq!(authorize().unwrap().via, "shift_session");
+            }
+
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM staff_shifts", [])
+                .unwrap();
+            let (approver_pin, other_pin) = win5_approval_directory(&db);
+            let confirm = |pin: &str| {
+                confirm_privileged_action_at(
+                    Some(serde_json::json!({
+                        "scope": "cash_drawer_control",
+                        "approval": approval.as_str(),
+                        "pin": pin,
+                    })),
+                    &db,
+                    &auth,
+                    now,
+                )
+            };
+            assert_eq!(
+                authorize().unwrap_err().error.approval,
+                Some(approval.as_str())
+            );
+            assert_eq!(confirm(&other_pin).unwrap_err().code, "UNAUTHORIZED");
+            assert_eq!(
+                authorize().unwrap_err().error.approval,
+                Some(approval.as_str())
+            );
+            confirm(&approver_pin).unwrap();
+            let approved = authorize().unwrap();
+            assert_eq!(approved.via, "manager_pin");
+            assert_eq!(approved.manager_staff_id.as_deref(), Some("test-approver"));
+            assert_eq!(
+                authorize().unwrap_err().error.approval,
+                Some(approval.as_str())
+            );
+
+            db.conn
+                .lock()
+                .unwrap()
+                .execute_batch("DROP TABLE staff_shifts")
+                .unwrap();
+            assert_eq!(authorize().unwrap_err().error.code, "UNAUTHORIZED");
+
+            // With no directory the legacy holder-of-right guard asks for
+            // personal approval before it tries to read the shift roster.
+            db::set_setting(
+                &db.conn.lock().unwrap(),
+                STAFF_AUTH_CACHE_CATEGORY,
+                &staff_auth_cache_key("branch-1"),
+                "",
+            )
+            .unwrap();
+            let refusal = authorize().unwrap_err().error;
+            if needs_right {
+                assert_eq!(refusal.code, "REAUTH_REQUIRED");
+                assert_eq!(refusal.approval, Some(approval.as_str()));
+            } else {
+                assert_eq!(refusal.code, "UNAUTHORIZED");
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_explicit_phone_shift_approvals_keep_the_order_right_and_name_the_action() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let (approver_pin, other_pin) = win5_approval_directory(&db);
+        for operation in [
+            MoneyOperation::ReleaseCashHandover,
+            MoneyOperation::ClosePhoneShiftWithoutHandover,
+        ] {
+            let approval = MoneyApproval::VoidOrders;
+            let refused =
+                confirm_money_approval(&other_pin, approval, operation, &db, &auth).unwrap_err();
+            assert_eq!(refused.code, "UNAUTHORIZED");
+            let refusal = serde_json::to_value(refused).unwrap();
+            assert_eq!(refusal["operation"], serde_json::json!(operation));
+            assert_eq!(refusal["reasonCode"], "approver_required");
+
+            confirm_money_approval(&approver_pin, approval, operation, &db, &auth).unwrap();
+            let audit = win5_latest_money_audit(&db);
+            assert_eq!(audit["operation"], serde_json::json!(operation));
+            assert_eq!(audit["reasonCode"], "approver_required");
+            assert_eq!(audit["approval"], "void_orders");
+            assert!(audit["sessionStaffId"].is_null());
+            let approver = authorize_money_operation_at(operation, &db, &auth, Utc::now()).unwrap();
+            assert_eq!(approver.via, "manager_pin");
+            assert_eq!(approver.manager_staff_id.as_deref(), Some("test-approver"));
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win5_twint_return_keeps_the_right_selected_by_the_caller() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        win3_staff_session(&auth, Utc::now());
+        let (approver_pin, _) = win5_approval_directory(&db);
+        let operation = MoneyOperation::RecordTwintReturn;
+        for approval in [MoneyApproval::VoidPayments, MoneyApproval::VoidOrders] {
+            if approval == MoneyApproval::VoidOrders {
+                insert_active_shift(&db, "win3-test-till", "cashier");
+            }
+            confirm_money_approval(&approver_pin, approval, operation, &db, &auth).unwrap();
+            let audit = win5_latest_money_audit(&db);
+            assert_eq!(audit["approval"], approval.as_str());
+            assert_eq!(audit["operation"], "record_twint_return");
+            assert_eq!(audit["reasonCode"], "approver_required");
+            let approver = authorize_twint_return(approval, &db, &auth).unwrap();
+            assert_eq!(approver.via, "manager_pin");
+            assert_eq!(approver.manager_staff_id.as_deref(), Some("test-approver"));
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win3_each_operation_names_its_sign_in_and_stale_pin_decisions() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+
+        for operation in WIN3_OPERATIONS {
+            let error = win3_authorize(operation, &db, &auth, now).unwrap_err();
+            assert_eq!(error["code"], "AUTH_SESSION_REQUIRED", "{operation}");
+            assert_eq!(error["reasonCode"], "session_not_signed_in", "{operation}");
+            assert_eq!(error["operation"], operation);
+        }
+
+        win3_staff_session(&auth, now);
+        insert_active_shift(&db, "win3-test-till", "cashier");
+        win3_cashier_permission(&db, true);
+        // Each authorization prunes its expired grant, so seed it per operation.
+        for operation in WIN3_OPERATIONS {
+            record_privileged_grant_at(
+                &auth,
+                &current_session_id(&auth),
+                PrivilegedActionScope::CashDrawerControl,
+                now - Duration::seconds(300),
+            )
+            .unwrap();
+            if operation != "set_aside_checkout" {
+                // Founder decisions (06 and 07/12/2026): an on-shift holder
+                // refunds and corrects as on Android, without a till PIN.
+                assert_eq!(
+                    win3_authorize(operation, &db, &auth, now).unwrap().via,
+                    "shift_permission"
+                );
+                continue;
+            }
+            let error = win3_authorize(operation, &db, &auth, now).unwrap_err();
+            assert_eq!(error["code"], "REAUTH_REQUIRED", "{operation}");
+            assert_eq!(error["ttlSeconds"], 300);
+            assert!(error["approval"].is_null(), "{operation}");
+            assert_eq!(error["reasonCode"], "till_pin_stale", "{operation}");
+            assert_eq!(error["operation"], operation);
+        }
+    }
+
+    mod win6_tests {
+        use super::*;
+
+        // Characterization of the 06/12 decision (Refund's old stale-PIN
+        // expectation deliberately changes, and the other two uses are new).
+        #[test]
+        #[serial_test::serial]
+        fn on_shift_right_passes_without_a_till_pin_grant() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let db = win3_till();
+            let auth = AuthState::new();
+            let now = Utc::now();
+            win3_staff_session(&auth, now);
+            insert_active_shift(&db, "win3-test-till", "cashier");
+            win3_cashier_permission(&db, true);
+            for operation in [
+                MoneyOperation::Refund,
+                MoneyOperation::VoidPayment,
+                MoneyOperation::CorrectPaymentMethod,
+            ] {
+                let approver = authorize_money_operation_at(operation, &db, &auth, now).unwrap();
+                assert_eq!(approver.via, "shift_permission");
+                assert_eq!(approver.manager_staff_id.as_deref(), Some("staff-cashier"));
+            }
+        }
+
+        // Characterization: the allowed personal-PIN grant wins before the
+        // roster decision and is used only once. Scope local grants to the action.
+        #[test]
+        #[serial_test::serial]
+        fn manager_grant_passes_first_and_is_only_used_for_its_operation() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let db = win3_till();
+            let auth = AuthState::new();
+            let now = Utc::now();
+            win3_staff_session(&auth, now);
+            win3_cashier_permission(&db, false);
+            insert_active_shift(&db, "win3-test-till", "cashier");
+            let operation = MoneyOperation::Refund;
+            record_manager_grant_at(
+                &auth,
+                &current_session_id(&auth),
+                MoneyApproval::VoidPayments,
+                "approving-staff",
+                now,
+                Some(operation),
+            )
+            .unwrap();
+            assert!(
+                authorize_money_operation_at(MoneyOperation::VoidPayment, &db, &auth, now).is_err()
+            );
+            let approver = authorize_money_operation_at(operation, &db, &auth, now).unwrap();
+            assert_eq!(approver.via, "manager_pin");
+            assert_eq!(
+                approver.manager_staff_id.as_deref(),
+                Some("approving-staff")
+            );
+            assert!(authorize_money_operation_at(operation, &db, &auth, now).is_err());
+        }
+
+        // Characterization: every other money operation keeps its fresh-PIN
+        // decision with a signed-in till, a cashier on shift and no fresh grant.
+        #[test]
+        #[serial_test::serial]
+        fn other_operations_keep_the_fresh_till_pin_decision() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let db = win3_till();
+            let auth = AuthState::new();
+            let now = Utc::now();
+            win3_staff_session(&auth, now);
+            win3_cashier_permission(&db, true);
+            insert_active_shift(&db, "win3-test-till", "cashier");
+            for operation in [
+                MoneyOperation::SetAsideCheckout,
+                MoneyOperation::RecordMissingPayment,
+                MoneyOperation::SetAsideRefusedRecord,
+                MoneyOperation::RestoreRefusedRecord,
+                MoneyOperation::ClearRefusedTableCancellation,
+                MoneyOperation::RecordTwintReturn,
+                MoneyOperation::ConfirmShiftCurrency,
+                MoneyOperation::ReleaseCashHandover,
+                MoneyOperation::ClosePhoneShiftWithoutHandover,
+            ] {
+                let refusal = authorize_money_operation_at(operation, &db, &auth, now).unwrap_err();
+                assert_eq!(
+                    refusal.reason_code,
+                    MoneyActionReason::TillPinStale,
+                    "{operation:?}"
+                );
+            }
+        }
+    }
+
+    /// Founder, 07/12/2026: the cashier on shift manages the orders of their
+    /// own till; nobody else does without a holder's own PIN.
+    mod cashier_order_rights {
+        use super::*;
+
+        const ORDER_MANAGEMENT: [MoneyOperation; 7] = [
+            MoneyOperation::Refund,
+            MoneyOperation::VoidPayment,
+            MoneyOperation::CorrectPaymentMethod,
+            MoneyOperation::CloseHeldCorrection,
+            MoneyOperation::RecordPaymentReturned,
+            MoneyOperation::CorrectDeliveryDriver,
+            MoneyOperation::CancelOrder,
+        ];
+
+        /// What a store's Cashier role holds (production, read 07/12/2026).
+        const CASHIER: &[&str] = &[
+            "pos.orders.update",
+            "pos.orders.cancel",
+            "pos.refunds.process",
+            "pos.cash_drawer.access",
+        ];
+
+        fn till() -> (db::DbState, AuthState) {
+            let db = win3_till();
+            let auth = AuthState::new();
+            win3_staff_session(&auth, Utc::now());
+            (db, auth)
+        }
+
+        fn roster(db: &db::DbState, staff: &[(&str, &[&str])]) {
+            let staff: Vec<Value> = staff
+                .iter()
+                .map(|(id, permissions)| {
+                    serde_json::json!({
+                        "id": id, "is_active": true, "can_login_pos": true,
+                        "permissions": permissions,
+                    })
+                })
+                .collect();
+            set_staff_auth_cache(db, "branch-1", Value::Array(staff));
+        }
+
+        fn open_shift(db: &db::DbState, id: &str, staff: &str, terminal: &str, role: &str) {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id,
+                        role_type, check_in_time, status, sync_status, created_at, updated_at)
+                     VALUES (?1, ?2, ?2, 'branch-1', ?3, ?4, '2026-12-07T06:00:00Z', 'active',
+                        'pending', '2026-12-07T06:00:00Z', '2026-12-07T06:00:00Z')",
+                    rusqlite::params![id, staff, terminal, role],
+                )
+                .unwrap();
+        }
+
+        fn close_shift(db: &db::DbState, id: &str) {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE staff_shifts SET status = 'closed',
+                        check_out_time = '2026-12-07T12:00:00Z' WHERE id = ?1",
+                    [id],
+                )
+                .unwrap();
+        }
+
+        fn allowed(db: &db::DbState, auth: &AuthState, by: &str, operations: &[MoneyOperation]) {
+            for operation in operations {
+                let approver =
+                    authorize_money_operation_at(*operation, db, auth, Utc::now()).unwrap();
+                assert_eq!(approver.via, "shift_permission", "{operation:?}");
+                assert_eq!(
+                    approver.manager_staff_id.as_deref(),
+                    Some(by),
+                    "{operation:?}"
+                );
+            }
+        }
+
+        /// Asks for a named holder's own PIN, never the till's shared one.
+        fn refused(
+            db: &db::DbState,
+            auth: &AuthState,
+            reason: &str,
+            operations: &[MoneyOperation],
+        ) {
+            for operation in operations {
+                let error =
+                    authorize_money_operation_at(*operation, db, auth, Utc::now()).unwrap_err();
+                let error = serde_json::to_value(error).unwrap();
+                assert_eq!(error["code"], "REAUTH_REQUIRED", "{operation:?}");
+                assert_eq!(
+                    error["approval"],
+                    operation.approval().as_str(),
+                    "{operation:?}"
+                );
+                assert_eq!(error["reasonCode"], reason, "{operation:?}");
+            }
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn the_cashier_on_shift_manages_orders_without_a_second_pin_and_is_named() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            roster(&db, &[("maria", CASHIER)]);
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            allowed(&db, &auth, "maria", &ORDER_MANAGEMENT);
+            let approver = on_shift_cancel_approver(&db, &auth).unwrap();
+            assert_eq!(approver.manager_staff_id.as_deref(), Some("maria"));
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn someone_without_the_right_needs_a_holders_pin_even_after_the_till_pin() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            record_privileged_grant_at(
+                &auth,
+                &current_session_id(&auth),
+                PrivilegedActionScope::CashDrawerControl,
+                Utc::now(),
+            )
+            .unwrap();
+            // The cashier here lost the right; a waiter here and a cashier of
+            // another till hold it.
+            roster(
+                &db,
+                &[
+                    ("maria", &["pos.orders.update"]),
+                    ("nikos", CASHIER),
+                    ("eleni", CASHIER),
+                ],
+            );
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            open_shift(&db, "s2", "nikos", "win3-test-till", "server");
+            open_shift(&db, "s3", "eleni", "another-till", "cashier");
+            refused(&db, &auth, "approver_required", &ORDER_MANAGEMENT);
+            assert!(on_shift_cancel_approver(&db, &auth).is_none());
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn each_right_covers_only_its_own_acts() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            for (right, approval) in [
+                ("pos.orders.cancel", MoneyApproval::VoidOrders),
+                ("pos.refunds.process", MoneyApproval::VoidPayments),
+            ] {
+                roster(&db, &[("maria", &[right])]);
+                let (own, others): (Vec<_>, Vec<_>) = ORDER_MANAGEMENT
+                    .into_iter()
+                    .partition(|operation| operation.approval() == approval);
+                allowed(&db, &auth, "maria", &own);
+                refused(&db, &auth, "approver_required", &others);
+            }
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn a_shift_change_hands_the_rights_over_and_the_last_check_out_ends_them() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            roster(
+                &db,
+                &[
+                    ("maria", CASHIER),
+                    ("giorgos", &["pos.orders.update"]),
+                    ("eleni", CASHIER),
+                ],
+            );
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            allowed(&db, &auth, "maria", &ORDER_MANAGEMENT);
+
+            // Maria checks out: the same till sign-in cancels nothing.
+            close_shift(&db, "s1");
+            refused(&db, &auth, "no_eligible_shift", &ORDER_MANAGEMENT);
+            assert!(on_shift_cancel_approver(&db, &auth).is_none());
+
+            // The next cashier without the right does not inherit Maria's.
+            open_shift(&db, "s2", "giorgos", "win3-test-till", "cashier");
+            refused(&db, &auth, "approver_required", &ORDER_MANAGEMENT);
+            close_shift(&db, "s2");
+            open_shift(&db, "s3", "eleni", "win3-test-till", "cashier");
+            allowed(&db, &auth, "eleni", &ORDER_MANAGEMENT);
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn the_cashier_is_no_administrator() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            roster(&db, &[("maria", CASHIER)]);
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            allowed(&db, &auth, "maria", &ORDER_MANAGEMENT);
+            // Settings, users and remote support stay the administrator's, and
+            // no approval of them was left behind.
+            assert!(authorize_privileged_action_at(
+                PrivilegedActionScope::SystemControl,
+                &db,
+                &auth,
+                Utc::now(),
+            )
+            .is_err());
+            assert!(auth.privileged_grants.lock().unwrap().is_empty());
+            assert!(auth.manager_grants.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn the_saved_staff_list_decides_offline_and_a_missing_one_allows_nothing() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            refused(&db, &auth, "approver_required", &ORDER_MANAGEMENT);
+            roster(&db, &[("maria", CASHIER)]);
+            allowed(&db, &auth, "maria", &ORDER_MANAGEMENT);
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn an_approvers_pin_names_them_even_with_the_cashier_on_shift() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            let now = Utc::now();
+            roster(&db, &[("maria", CASHIER)]);
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            record_manager_grant_at(
+                &auth,
+                &current_session_id(&auth),
+                MoneyApproval::VoidOrders,
+                "eleni",
+                now,
+                None,
+            )
+            .unwrap();
+            // Asking who is on shift does not use the PIN up.
+            assert!(on_shift_cancel_approver(&db, &auth).is_some());
+            let approver =
+                authorize_money_operation_at(MoneyOperation::CancelOrder, &db, &auth, now).unwrap();
+            assert_eq!(approver.via, "manager_pin");
+            assert_eq!(approver.manager_staff_id.as_deref(), Some("eleni"));
+            allowed(&db, &auth, "maria", &[MoneyOperation::CancelOrder]);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win3_each_operation_names_the_empty_shift_and_permission_guard_decisions() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        win3_cashier_permission(&db, false);
+        record_privileged_grant_at(
+            &auth,
+            &current_session_id(&auth),
+            PrivilegedActionScope::CashDrawerControl,
+            now,
+        )
+        .unwrap();
+
+        for operation in WIN3_OPERATIONS {
+            let error = win3_authorize(operation, &db, &auth, now).unwrap_err();
+            assert_eq!(error["code"], "REAUTH_REQUIRED", "{operation}");
+            assert_eq!(error["approval"], "void_payments");
+            assert_eq!(error["reasonCode"], "no_eligible_shift", "{operation}");
+            assert_eq!(error["operation"], operation);
+        }
+
+        insert_active_shift(&db, "win3-test-till", "cashier");
+        for operation in WIN3_OPERATIONS {
+            let error = win3_authorize(operation, &db, &auth, now).unwrap_err();
+            assert_eq!(error["code"], "REAUTH_REQUIRED", "{operation}");
+            assert_eq!(error["approval"], "void_payments");
+            assert_eq!(error["reasonCode"], "approver_required", "{operation}");
+            assert_eq!(error["operation"], operation);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win3_fresh_cashier_with_the_right_passes_even_after_a_waiter_checks_in() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        win3_cashier_permission(&db, true);
+        insert_active_shift(&db, "win3-test-till", "cashier");
+        insert_active_shift(&db, "win3-test-till", "server");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE staff_shifts SET check_in_time = CASE role_type
+                    WHEN 'cashier' THEN '2026-12-05T15:03:00Z'
+                    ELSE '2026-12-05T16:38:00Z' END",
+                [],
+            )
+            .unwrap();
+        record_privileged_grant_at(
+            &auth,
+            &current_session_id(&auth),
+            PrivilegedActionScope::CashDrawerControl,
+            now - Duration::seconds(299),
+        )
+        .unwrap();
+
+        for operation in WIN3_OPERATIONS {
+            let approver = win3_authorize(operation, &db, &auth, now).unwrap();
+            assert_eq!(approver.via, "shift_permission");
+            assert_eq!(approver.manager_staff_id.as_deref(), Some("staff-cashier"));
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win3_unreadable_roster_is_unavailable_even_with_a_fresh_till_grant() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        record_privileged_grant_at(
+            &auth,
+            &current_session_id(&auth),
+            PrivilegedActionScope::CashDrawerControl,
+            now,
+        )
+        .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE staff_shifts")
+            .unwrap();
+
+        // Check the same failed roster read before and after loading a directory.
+        for directory_loaded in [false, true] {
+            if directory_loaded {
+                win3_cashier_permission(&db, true);
+            }
+            for operation in WIN3_OPERATIONS {
+                let error = win3_authorize(operation, &db, &auth, now).unwrap_err();
+                assert_eq!(error["code"], "UNAUTHORIZED", "{operation}");
+                assert!(error["approval"].is_null(), "{operation}");
+                assert_eq!(error["reasonCode"], "shift_unavailable", "{operation}");
+                assert_eq!(error["operation"], operation);
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn win3_manager_audit_uses_the_original_decision_for_each_operation() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        win3_cashier_permission(&db, false);
+        win3_authorize("close_held_correction", &db, &auth, now).unwrap_err();
+        insert_active_shift(&db, "win3-test-till", "cashier");
+        win3_authorize("refund", &db, &auth, now).unwrap_err();
+        win3_authorize("set_aside_checkout", &db, &auth, now).unwrap_err();
+
+        for operation in WIN3_OPERATIONS {
+            win3_write_audit(operation, &db, &auth, now);
+            let conn = db.conn.lock().unwrap();
+            let payload: String = conn
+                .query_row(
+                    "SELECT payload_json FROM recovery_action_log
+                     WHERE action_id = 'manager_approval'
+                     ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let payload: Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(
+                payload["approvedBy"],
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            );
+            assert_eq!(payload["operation"], operation);
+            let reason = if operation == "close_held_correction" {
+                "no_eligible_shift"
+            } else {
+                "approver_required"
+            };
+            assert_eq!(payload["reasonCode"], reason);
+            assert!(payload.as_object().unwrap().keys().all(|key| matches!(
+                key.as_str(),
+                "approval"
+                    | "scope"
+                    | "via"
+                    | "approvedBy"
+                    | "sessionStaffId"
+                    | "approvedAt"
+                    | "operation"
+                    | "reasonCode"
+            )));
+        }
+    }
+
+    /// The renderer sends back only the operation with the approver's PIN; the
+    /// reason comes from this till's own refusal (orchestrator, 9.3 seam).
+    #[test]
+    #[serial_test::serial]
+    fn win3_confirming_the_prompt_records_the_tills_reason_not_the_renderers() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let now = Utc::now();
+        win3_staff_session(&auth, now);
+        seed_approval_staff(&db, &["pos.refunds.process"]);
+        let latest_approval = || -> Value {
+            let conn = db.conn.lock().unwrap();
+            let payload: String = conn
+                .query_row(
+                    "SELECT payload_json FROM recovery_action_log
+                     WHERE action_id = 'manager_approval'
+                     ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&payload).unwrap()
+        };
+        let confirm = |operation: &str| {
+            confirm_privileged_action_at(
+                Some(serde_json::json!({
+                    "pin": "9876",
+                    "scope": "cash_drawer_control",
+                    "approval": "void_payments",
+                    "operation": operation,
+                })),
+                &db,
+                &auth,
+                now,
+            )
+            .unwrap();
+        };
+
+        // Nobody is on shift: the held close asks for an approver's own PIN.
+        let error = win3_authorize("close_held_correction", &db, &auth, now).unwrap_err();
+        assert_eq!(error["reasonCode"], "no_eligible_shift");
+        confirm("close_held_correction");
+        let payload = latest_approval();
+        assert_eq!(payload["approvedBy"], "approver-1");
+        assert_eq!(payload["operation"], "close_held_correction");
+        assert_eq!(payload["reasonCode"], "no_eligible_shift");
+        assert!(payload.get("reason").is_none());
+        // The single-use approval lets the held close through once.
+        assert_eq!(
+            win3_authorize("close_held_correction", &db, &auth, now)
+                .unwrap()
+                .via,
+            "manager_pin"
+        );
+
+        // An operation this till never asked about gets no reason from the
+        // renderer: the row keeps the legacy wording.
+        confirm("refund");
+        let payload = latest_approval();
+        assert_eq!(payload["approvedBy"], "approver-1");
+        assert!(payload.get("operation").is_none());
+        assert!(payload.get("reasonCode").is_none());
+        assert_eq!(
+            payload["reason"],
+            "a staff member approved with their own PIN"
+        );
+    }
+
+    pub(super) fn test_db_state() -> db::DbState {
         let conn = Connection::open_in_memory().expect("open in-memory db");
         db::run_migrations_for_test(&conn);
         db::DbState {
@@ -3005,6 +4862,7 @@ pub(crate) mod tests {
             "123456",
             MoneyApproval::VoidPayments,
             None,
+            None,
             &db_state,
             &auth,
             Utc::now(),
@@ -3049,6 +4907,7 @@ pub(crate) mod tests {
         let error = confirm_manager_approval_at(
             "123456",
             MoneyApproval::VoidPayments,
+            None,
             None,
             &db_state,
             &auth,
@@ -3307,6 +5166,10 @@ pub(crate) mod tests {
     fn set_terminal_id(db_state: &db::DbState, terminal_id: &str) {
         let conn = db_state.conn.lock().expect("db lock");
         db::set_setting(&conn, "terminal", "terminal_id", terminal_id).expect("store terminal id");
+        // The shift fixtures belong to branch-1: only this branch's shifts count.
+        if db::get_setting(&conn, "terminal", "branch_id").is_none() {
+            db::set_setting(&conn, "terminal", "branch_id", "branch-1").expect("store branch id");
+        }
         // Also seed the OS keyring so `resolve_current_terminal_id` (which is
         // keyring-first in production) returns the expected value. Tests that
         // call this helper must be `#[serial_test::serial]` because the
@@ -3334,6 +5197,29 @@ pub(crate) mod tests {
             ],
         )
         .expect("insert active shift");
+    }
+
+    /// An active shift on this till as its local settings name it: the
+    /// fixture's own branch, not the `branch-1` default above.
+    pub(crate) fn insert_active_shift_on_till(
+        db_state: &db::DbState,
+        terminal_id: &str,
+        role_type: &str,
+    ) {
+        let branch_id = {
+            let conn = db_state.conn.lock().expect("db lock");
+            db::get_setting(&conn, "terminal", "branch_id").expect("fixture branch id")
+        };
+        insert_active_shift(db_state, terminal_id, role_type);
+        db_state
+            .conn
+            .lock()
+            .expect("db lock")
+            .execute(
+                "UPDATE staff_shifts SET branch_id = ?1 WHERE id = ?2",
+                rusqlite::params![branch_id, format!("shift-{role_type}")],
+            )
+            .expect("move the shift to the till's branch");
     }
 
     fn current_session_id(auth: &AuthState) -> String {
@@ -3497,8 +5383,8 @@ pub(crate) mod tests {
         let auth = AuthState::new();
         login_as_admin(&db_state, &auth);
         // A production login names nobody: this is what support had to work with.
-        assert_eq!(get_session_json(&auth)["staffId"], "admin-user");
-        assert!(get_session_json(&auth)["databaseStaffId"].is_null());
+        assert_eq!(get_session_json(&auth, &db_state)["staffId"], "admin-user");
+        assert!(get_session_json(&auth, &db_state)["databaseStaffId"].is_null());
         let roster =
             || actors_on_shift(&db_state.conn.lock().unwrap(), "terminal-1", Utc::now()).unwrap();
         assert_eq!(roster().state, "staff_required");
@@ -4490,7 +6376,6 @@ pub(crate) mod tests {
         let db = test_db_state();
         let auth = AuthState::new();
         login_as_admin(&db, &auth);
-        insert_active_shift(&db, "your-terminal", "manager");
         {
             let conn = db.conn.lock().unwrap();
             for (key, value) in [
@@ -4501,6 +6386,7 @@ pub(crate) mod tests {
                 crate::db::set_setting(&conn, "terminal", key, value).unwrap();
             }
         }
+        insert_active_shift_on_till(&db, "your-terminal", "manager");
         record_privileged_grant_at(
             &auth,
             &current_session_id(&auth),
@@ -4523,28 +6409,35 @@ pub(crate) mod tests {
         login_as_admin(&db, &auth);
         insert_active_shift(&db, "your-terminal", "manager");
         let now = Utc::now();
-        let sid = get_current_session(&auth).unwrap().session_id;
+        let sid = get_current_session(&auth, &db).unwrap().session_id;
         crate::tests::fake_keyring::before_each_read(|key| {
             panic!("unexpected keyring read: {key}")
         });
         assert_eq!(
-            authorize_support_cash_drawer(&db, &auth, "your-terminal")
+            authorize_support_cash_drawer(&db, &auth, "your-terminal", "branch-1")
                 .unwrap_err()
                 .code,
             "REAUTH_REQUIRED"
         );
         record_privileged_grant_at(&auth, &sid, PrivilegedActionScope::SystemControl, now).unwrap();
         assert_eq!(
-            authorize_support_cash_drawer(&db, &auth, "your-terminal")
+            authorize_support_cash_drawer(&db, &auth, "your-terminal", "branch-1")
                 .unwrap_err()
                 .code,
             "REAUTH_REQUIRED"
         );
         record_privileged_grant_at(&auth, &sid, PrivilegedActionScope::CashDrawerControl, now)
             .unwrap();
-        authorize_support_cash_drawer(&db, &auth, "your-terminal").unwrap();
+        authorize_support_cash_drawer(&db, &auth, "your-terminal", "branch-1").unwrap();
         assert_eq!(
-            authorize_support_cash_drawer(&db, &auth, "your-other-terminal")
+            authorize_support_cash_drawer(&db, &auth, "your-other-terminal", "branch-1")
+                .unwrap_err()
+                .code,
+            "AUTH_SHIFT_REQUIRED"
+        );
+        // The same terminal id in another branch is another till.
+        assert_eq!(
+            authorize_support_cash_drawer(&db, &auth, "your-terminal", "branch-2")
                 .unwrap_err()
                 .code,
             "AUTH_SHIFT_REQUIRED"
@@ -4557,7 +6450,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(
-            authorize_support_cash_drawer(&db, &auth, "your-terminal")
+            authorize_support_cash_drawer(&db, &auth, "your-terminal", "branch-1")
                 .unwrap_err()
                 .code,
             "REAUTH_REQUIRED"
@@ -4568,7 +6461,7 @@ pub(crate) mod tests {
             .execute("UPDATE staff_shifts SET role_type='server'", [])
             .unwrap();
         assert_eq!(
-            authorize_support_cash_drawer(&db, &auth, "your-terminal")
+            authorize_support_cash_drawer(&db, &auth, "your-terminal", "branch-1")
                 .unwrap_err()
                 .code,
             "AUTH_SHIFT_REQUIRED"
@@ -4834,7 +6727,12 @@ pub(crate) mod tests {
             Some(manager_id)
         );
         assert!(authorize_money_action(MoneyApproval::VoidOrders, &db_state, &auth).is_err());
-        assert!(take_manager_approval(&auth, MoneyApproval::VoidOrders).is_none());
+        assert!(take_manager_approval(
+            &auth,
+            &db_state.conn.lock().unwrap(),
+            MoneyApproval::VoidOrders
+        )
+        .is_none());
     }
 
     #[test]
@@ -4889,63 +6787,227 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn expired_privileged_sessions_require_the_same_role_pin_and_renew_in_place() {
-        let _keyring = crate::tests::fake_keyring::install_empty();
-        for (scope, pin) in [
-            (PrivilegedActionScope::SystemControl, "1234"),
-            (PrivilegedActionScope::CashDrawerControl, "4321"),
+    fn a_later_driver_does_not_hide_the_cashier_from_money_actions() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let auth = AuthState::new();
+        set_terminal_id(&db, "terminal-cashier");
+        db::set_setting(
+            &db.conn.lock().unwrap(),
+            "terminal",
+            "branch_id",
+            "branch-1",
+        )
+        .unwrap();
+        login_as_staff(&db, &auth);
+        insert_active_shift(&db, "terminal-cashier", "cashier");
+        insert_active_shift(&db, "terminal-cashier", "manager");
+        insert_active_shift(&db, "terminal-cashier", "driver");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE staff_shifts SET check_in_time = CASE role_type
+               WHEN 'cashier' THEN '2026-12-05T15:03:00Z'
+               WHEN 'manager' THEN '2026-12-05T16:00:00Z'
+               ELSE '2026-12-05T16:38:00Z' END",
+                [],
+            )
+            .unwrap();
+        set_staff_auth_cache(
+            &db,
+            "branch-1",
+            serde_json::json!([{
+                "id":"staff-cashier", "is_active":true, "can_login_pos":true,
+                "permissions":["pos.refunds.process"]
+            }]),
+        );
+
+        let error = authorize_money_action(MoneyApproval::VoidPayments, &db, &auth).unwrap_err();
+        assert_eq!(error.code, "REAUTH_REQUIRED");
+        assert_eq!(error.approval, None);
+        assert_eq!(
+            on_shift_staff_holding(&db, MoneyApproval::VoidPayments, true).unwrap(),
+            OnShiftApproval::Permitted("staff-cashier".to_string())
+        );
+    }
+
+    #[test]
+    fn local_session_time_limits_apply_only_without_a_cashier_or_manager() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let auth = AuthState::new();
+        set_terminal_id(&db, "terminal-cashier");
+        login_as_staff(&db, &auth);
+        insert_active_shift(&db, "terminal-cashier", "cashier");
+        let now = Utc::now();
+        let original = get_current_session(&auth, &db).unwrap();
+        for (last_activity, expires_at) in [
+            (now - Duration::minutes(31), now + Duration::hours(1)),
+            (now, now - Duration::minutes(1)),
         ] {
-            let db = test_db_state();
-            let auth = AuthState::new();
-            set_terminal_id(&db, "terminal-cashier");
-            let confirm = |pin| {
-                confirm_privileged_action(
-                    Some(serde_json::json!({"pin":pin,"scope":scope.as_str()})),
-                    &db,
-                    &auth,
-                )
-            };
-            assert_eq!(confirm(pin).unwrap_err().code, "AUTH_SESSION_REQUIRED");
-            if scope == PrivilegedActionScope::SystemControl {
-                login_as_admin(&db, &auth);
-            } else {
-                login_as_staff(&db, &auth);
-                assert_eq!(confirm(pin).unwrap_err().code, "AUTH_SHIFT_REQUIRED");
-                insert_active_shift(&db, "terminal-cashier", "cashier");
-            }
-            let original = get_current_session(&auth).unwrap();
             {
                 let mut sessions = auth.sessions.lock().unwrap();
                 let session = sessions.get_mut(&original.session_id).unwrap();
-                if scope == PrivilegedActionScope::SystemControl {
-                    session.expires_at = Utc::now() - Duration::seconds(1);
-                } else {
-                    session.last_activity = Utc::now() - Duration::minutes(31);
-                }
+                session.login_time = expires_at - Duration::hours(2);
+                session.last_activity = last_activity;
+                session.expires_at = expires_at;
             }
-            track_activity(&auth);
-            assert_eq!(validate_session(&auth)["valid"], false);
-            assert_eq!(
-                authorize_privileged_action(scope, &db, &auth)
-                    .unwrap_err()
-                    .code,
-                "AUTH_SESSION_EXPIRED"
-            );
-            assert_eq!(confirm("9999").unwrap_err().code, "AUTH_PIN_WRONG");
-            assert!(get_current_session(&auth).is_none());
-            assert_eq!(load_lockout_from_db(&db.conn.lock().unwrap()).attempts, 1);
-            let renewed = confirm(pin).unwrap();
-            assert!(renewed["sessionRenewedUntil"].is_string());
-            let active = get_current_session(&auth).unwrap();
-            assert_eq!(active.session_id, original.session_id);
-            assert_eq!(active.staff_id, original.staff_id);
-            assert_eq!(active.role, original.role);
-            assert_eq!(active.permissions, original.permissions);
-            assert_eq!(load_lockout_from_db(&db.conn.lock().unwrap()).attempts, 0);
-            assert_eq!(authorize_privileged_action(scope, &db, &auth), Ok(()));
-            logout(&auth);
-            assert_eq!(confirm(pin).unwrap_err().code, "AUTH_SESSION_REQUIRED");
+            let error =
+                authorize_money_action_at(MoneyApproval::VoidPayments, &db, &auth, now, None)
+                    .unwrap_err();
+            assert_eq!(error.error.code, "REAUTH_REQUIRED");
+            assert_eq!(error.error.approval, None);
+            assert_eq!(validate_session(&auth, &db)["valid"], true);
+
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("UPDATE staff_shifts SET role_type = 'driver'", [])
+                .unwrap();
+            let error =
+                authorize_money_action_at(MoneyApproval::VoidPayments, &db, &auth, now, None)
+                    .unwrap_err();
+            assert_eq!(error.error.code, "AUTH_SESSION_EXPIRED");
+            assert_eq!(validate_session(&auth, &db)["valid"], false);
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("UPDATE staff_shifts SET role_type = 'cashier'", [])
+                .unwrap();
         }
+        logout(&auth);
+        assert_eq!(validate_session(&auth, &db)["valid"], false);
+    }
+
+    /// Review 05/12/2026: a shift keeps the till signed in, never an
+    /// administrator's standing rights past the administrator's own deadline.
+    #[test]
+    fn a_shift_keeps_an_administrator_signed_in_with_staff_rights_only() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let auth = AuthState::new();
+        set_terminal_id(&db, "terminal-cashier");
+        login_as_admin(&db, &auth);
+        insert_active_shift(&db, "terminal-cashier", "cashier");
+        let admin = get_current_session(&auth, &db).unwrap();
+        assert_eq!(admin.role, "admin");
+        assert!(has_permission(&auth, &db, Some("delete_order")));
+        auth.sessions
+            .lock()
+            .unwrap()
+            .get_mut(&admin.session_id)
+            .unwrap()
+            .expires_at = Utc::now() - Duration::minutes(1);
+
+        let kept = get_current_session(&auth, &db).unwrap();
+        assert_eq!(kept.session_id, admin.session_id);
+        assert_eq!(kept.role, "staff");
+        let staff: Vec<String> = STAFF_PERMISSIONS.iter().map(|p| p.to_string()).collect();
+        assert_eq!(kept.permissions, staff);
+        assert_eq!(validate_session(&auth, &db)["valid"], true);
+        assert!(!has_permission(&auth, &db, Some("delete_order")));
+        assert!(!has_permission(&auth, &db, Some("system_settings")));
+        let json = get_session_json_in_connection(&auth, &db.conn.lock().unwrap());
+        assert_eq!(json["role"]["name"], "staff");
+        assert!(has_support_permission(&auth, &db, "pos.support.connect"));
+
+        // An inactivity lapse ends standing administrator rights too, and
+        // touching the till afterwards does not bring them back.
+        {
+            let mut sessions = auth.sessions.lock().unwrap();
+            let session = sessions.get_mut(&admin.session_id).unwrap();
+            session.expires_at = Utc::now() + Duration::hours(1);
+            session.last_activity = Utc::now() - Duration::minutes(SESSION_INACTIVITY_MINUTES + 1);
+        }
+        assert_eq!(get_current_session(&auth, &db).unwrap().role, "staff");
+        track_activity(&auth, &db);
+        assert_eq!(get_current_session(&auth, &db).unwrap().role, "staff");
+        assert!(!has_permission(&auth, &db, Some("delete_order")));
+    }
+
+    /// Review 05/12/2026: the same terminal id in another branch is another
+    /// till, and its shifts keep no sign-in here alive.
+    #[test]
+    fn a_shift_in_another_branch_keeps_no_sign_in_alive() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let auth = AuthState::new();
+        set_terminal_id(&db, "terminal-cashier");
+        db::set_setting(
+            &db.conn.lock().unwrap(),
+            "terminal",
+            "branch_id",
+            "branch-2",
+        )
+        .unwrap();
+        login_as_staff(&db, &auth);
+        insert_active_shift(&db, "terminal-cashier", "cashier");
+        let session = get_current_session(&auth, &db).unwrap();
+        auth.sessions
+            .lock()
+            .unwrap()
+            .get_mut(&session.session_id)
+            .unwrap()
+            .expires_at = Utc::now() - Duration::minutes(1);
+        assert!(get_current_session(&auth, &db).is_none());
+        assert_eq!(validate_session(&auth, &db)["valid"], false);
+        assert!(!has_support_permission(&auth, &db, "pos.support.connect"));
+
+        db::set_setting(
+            &db.conn.lock().unwrap(),
+            "terminal",
+            "branch_id",
+            "branch-1",
+        )
+        .unwrap();
+        assert_eq!(validate_session(&auth, &db)["valid"], true);
+    }
+
+    #[test]
+    fn expired_privileged_session_without_a_shift_renews_in_place_after_the_same_role_pin() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let auth = AuthState::new();
+        let scope = PrivilegedActionScope::SystemControl;
+        let confirm = |pin| {
+            confirm_privileged_action(
+                Some(serde_json::json!({"pin":pin,"scope":scope.as_str()})),
+                &db,
+                &auth,
+            )
+        };
+        assert_eq!(confirm("1234").unwrap_err().code, "AUTH_SESSION_REQUIRED");
+        login_as_admin(&db, &auth);
+        let original = get_current_session(&auth, &db).unwrap();
+        auth.sessions
+            .lock()
+            .unwrap()
+            .get_mut(&original.session_id)
+            .unwrap()
+            .expires_at = Utc::now() - Duration::seconds(1);
+        track_activity(&auth, &db);
+        assert_eq!(validate_session(&auth, &db)["valid"], false);
+        assert_eq!(
+            authorize_privileged_action(scope, &db, &auth)
+                .unwrap_err()
+                .code,
+            "AUTH_SESSION_EXPIRED"
+        );
+        assert_eq!(confirm("9999").unwrap_err().code, "AUTH_PIN_WRONG");
+        assert!(get_current_session(&auth, &db).is_none());
+        assert_eq!(load_lockout_from_db(&db.conn.lock().unwrap()).attempts, 1);
+        let renewed = confirm("1234").unwrap();
+        assert!(renewed["sessionRenewedUntil"].is_string());
+        let active = get_current_session(&auth, &db).unwrap();
+        assert_eq!(active.session_id, original.session_id);
+        assert_eq!(active.staff_id, original.staff_id);
+        assert_eq!(active.role, original.role);
+        assert_eq!(active.permissions, original.permissions);
+        assert_eq!(load_lockout_from_db(&db.conn.lock().unwrap()).attempts, 0);
+        assert_eq!(authorize_privileged_action(scope, &db, &auth), Ok(()));
+        logout(&auth);
+        assert_eq!(confirm("1234").unwrap_err().code, "AUTH_SESSION_REQUIRED");
     }
 
     #[test]
@@ -4973,7 +7035,7 @@ pub(crate) mod tests {
         let locked = confirm("1234").unwrap_err();
         assert_eq!(locked.code, "AUTH_LOCKED_OUT");
         assert!(locked.minutes.unwrap() > 0);
-        assert!(get_current_session(&auth).is_none());
+        assert!(get_current_session(&auth, &db).is_none());
         assert_eq!(
             load_lockout_from_db(&db.conn.lock().unwrap()).attempts,
             MAX_FAILED_ATTEMPTS
@@ -5052,7 +7114,8 @@ mod support_permissions_tests {
         for role in ["admin", "staff"] {
             let auth = AuthState::new();
             let _session = create_session(&auth, role, "your-test-staff");
-            assert!(get_current_session(&auth)
+            let db = super::tests::test_db_state();
+            assert!(get_current_session(&auth, &db)
                 .unwrap()
                 .permissions
                 .iter()

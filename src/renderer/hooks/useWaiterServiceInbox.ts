@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useShift } from '../contexts/shift-context'
 import { getSecureSessionSync } from '../lib/secure-session-cache'
+import { storeLacksTables, useStoreLacks } from '../services/store-acquisitions'
 import { getResolvedTerminalIdentity } from '../services/terminal-credentials'
 import { posApiGet, posApiFetch, posApiPost } from '../utils/api-helpers'
 import { onEvent, offEvent, emitCompatEvent } from '../../lib'
@@ -10,7 +11,8 @@ import { buildMainServiceResolution, MainServiceResolutionRefused, mainResolutio
 import type { MainServiceResolutionAction } from '../../../../shared/types/waiter-service-request'
 import { serviceRequestActor, serviceRequestIdentityMatches } from '../../../../shared/pos/tables/service-request-actor'
 
-export function useWaiterServiceInbox(enabled: boolean) {
+export function useWaiterServiceInbox(active: boolean) {
+  const enabled = !useStoreLacks(storeLacksTables) && active
   const { staff, activeShift } = useShift()
   const [state, setState] = useState(emptyServiceInbox)
   const [available, setAvailable] = useState(false)

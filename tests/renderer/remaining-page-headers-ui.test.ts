@@ -106,7 +106,7 @@ test('IntegrationsPage uses neutral stat icon wrappers with colored status icons
   assert.match(source, /color="#facc15"/);
   assert.match(source, /color="#22c55e"/);
   assert.match(source, /color="#ef4444"/);
-  assert.match(source, /color="#f59e0b"/);
+  assert.match(source, /color="#facc15"/);
 });
 
 test('IntegrationsPage renders plugin status chips without pill wrappers', () => {

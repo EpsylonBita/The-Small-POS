@@ -54,6 +54,7 @@ import {
   getSecureSessionSync,
   setSecureSession,
   clearSecureSession,
+  expireSecureSession,
 } from "./lib/secure-session-cache";
 import AnimatedBackground from "./components/AnimatedBackground";
 import ThemeToggle from "./components/ThemeToggle";
@@ -156,8 +157,8 @@ const TOAST_OPTIONS = {
     border: '1px solid var(--toast-glass-border)',
     borderRadius: '14px',
     boxShadow: 'var(--toast-glass-shadow)',
-    backdropFilter: 'blur(24px) saturate(1.15)',
-    WebkitBackdropFilter: 'blur(24px) saturate(1.15)',
+    backdropFilter: 'blur(24px) grayscale(1)',
+    WebkitBackdropFilter: 'blur(24px) grayscale(1)',
   },
   success: { iconTheme: { primary: '#10B981', secondary: 'white' } },
   error: { iconTheme: { primary: '#EF4444', secondary: 'white' } },
@@ -1436,13 +1437,13 @@ function AppContent() {
                 if (!validationResult || !validationResult.valid) {
                   console.warn('Session invalid or expired, clearing local storage');
                   invalidateFinancialOpening();
-                  void clearSecureSession();
+                  void expireSecureSession();
                   return;
                 }
               } catch (err) {
                 console.error('Session validation failed:', err);
                 invalidateFinancialOpening();
-                void clearSecureSession();
+                void expireSecureSession();
                 return;
               }
             }
@@ -1477,7 +1478,7 @@ function AppContent() {
           } catch (err) {
             console.error('Error restoring session:', err);
             invalidateFinancialOpening();
-            void clearSecureSession();
+            void expireSecureSession();
           }
         }
       } finally {

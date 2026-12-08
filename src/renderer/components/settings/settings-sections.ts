@@ -1,4 +1,4 @@
-// Settings shell (UI audit wave 7B, founder-approved 30/10/2026): nine sections in three groups.
+// Settings shell (UI audit wave 7B, founder-approved 30/10/2026): ten sections in three groups (driver phones since 06/12/2026).
 // «Κατάσταση & σύνδεση» merges the former This register, Connection and Info sections.
 
 export type SettingsSectionId =
@@ -8,6 +8,7 @@ export type SettingsSectionId =
   | 'payments'
   | 'hardware'
   | 'waiter_devices'
+  | 'driver_phones'
   | 'terminal'
   | 'security'
   | 'database';
@@ -25,14 +26,18 @@ export interface SettingsNavGroup {
 /**
  * The rail. Waiter phones are managed only from the main till (the server answers
  * 403 WAITER_MGMT_MAIN_ONLY to every other terminal type), so other tills do not list it.
+ * Driver phones (founder, 06/12/2026: «Στις Ρυθμίσεις») follow the same rule and also need the
+ * store's Delivery Dispatch module: the dispatch routes answer only the responsible main till.
  */
-export function buildSettingsNavGroups(isMainTerminal: boolean): SettingsNavGroup[] {
+export function buildSettingsNavGroups(isMainTerminal: boolean, hasDeliveryDispatch = false): SettingsNavGroup[] {
   return [
     { id: 'register', items: ['status', 'platforms'] },
     {
       id: 'devices',
-      items: (['printing', 'payments', 'hardware', 'waiter_devices'] as SettingsSectionId[]).filter(
-        (id) => id !== 'waiter_devices' || isMainTerminal,
+      items: (['printing', 'payments', 'hardware', 'waiter_devices', 'driver_phones'] as SettingsSectionId[]).filter(
+        (id) =>
+          (id !== 'waiter_devices' || isMainTerminal) &&
+          (id !== 'driver_phones' || (isMainTerminal && hasDeliveryDispatch)),
       ),
     },
     { id: 'appearance', items: ['terminal', 'security', 'database'] },

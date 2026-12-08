@@ -167,6 +167,8 @@
       "tools": "Outils d’assistance et sauvegardes de la caisse"
     },
     "history": {
+      "shiftActor": "{{name}} (en service)",
+      "signInWithPin": "Reconnectez-vous à la caisse avec votre code PIN.",
       "details": "Informations pour l’assistance",
       "other": "Autre action sur la caisse",
       "state": {
@@ -188,6 +190,9 @@
           "recorded_one": "Une commande de plateforme payée en espèces a été confiée à un livreur du magasin. La caisse a enregistré les espèces dans son service.",
           "recorded_other": "{{count}} commandes de plateforme payées en espèces ont été confiées à des livreurs du magasin. La caisse a enregistré les espèces dans le service de chacun."
         },
+        "managerApproval": { "recorded": "Une approbation par code PIN a été enregistrée." },
+        "paymentApproval": { "recorded": "Un remboursement ou une modification du paiement a été approuvé par code PIN." },
+        "orderCancellationApproval": { "recorded": "Une annulation de commande a été approuvée par code PIN." },
         "paymentMethod": {
           "recorded": "Le mode de paiement d’un paiement a été modifié. Rien n’a été débité de nouveau."
         }

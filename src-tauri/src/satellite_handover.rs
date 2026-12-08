@@ -848,13 +848,15 @@ pub(crate) fn release(
             );
         }
     }
-    crate::auth::confirm_privileged_action(
-        Some(json!({"pin": pin, "scope": "cash_drawer_control", "approval": "void_orders"})),
+    crate::auth::confirm_money_approval(
+        &pin,
+        crate::auth::MoneyApproval::VoidOrders,
+        crate::auth::MoneyOperation::ReleaseCashHandover,
         db,
         auth_state,
     )?;
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidOrders,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::ReleaseCashHandover,
         db,
         auth_state,
     )?;
@@ -988,13 +990,15 @@ async fn close_without_handover_at(
         "managerPin",
         "SATELLITE_HANDOVER_MANAGER_PIN_REQUIRED",
     )?;
-    crate::auth::confirm_privileged_action(
-        Some(json!({"pin": pin, "scope": "cash_drawer_control", "approval": "void_orders"})),
+    crate::auth::confirm_money_approval(
+        &pin,
+        crate::auth::MoneyApproval::VoidOrders,
+        crate::auth::MoneyOperation::ClosePhoneShiftWithoutHandover,
         db,
         auth_state,
     )?;
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidOrders,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::ClosePhoneShiftWithoutHandover,
         db,
         auth_state,
     )?;

@@ -1,6 +1,7 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import useTerminalSettings from './useTerminalSettings'
+import { storeLacksWorkCard, useStoreLacks } from '../services/store-acquisitions'
 import { posApiGet } from '../utils/api-helpers'
 // Informational only. No work-card write is ever sent by a till.
 export const WORK_CARD_POLL_MS = 60_000
@@ -72,7 +73,8 @@ export function workCardLineKey(data: WorkCardStatus | null, staffId: string | n
   return person && person.state !== 'none' ? `workCard.${person.state}` : null
 }
 
-export function useWorkCardStatus(active: boolean, staffIds: readonly string[] = [], enabledPollingOnly = false) {
+export function useWorkCardStatus(wanted: boolean, staffIds: readonly string[] = [], enabledPollingOnly = false) {
+  const active = !useStoreLacks(storeLacksWorkCard) && wanted
   const { getSetting } = useTerminalSettings()
   const scope = JSON.stringify(['organization_id', 'branch_id', 'terminal_id'].map(key => getSetting('terminal', key)))
   const ready = ['organization_id', 'branch_id', 'terminal_id'].every(key => Boolean(getSetting('terminal', key)))

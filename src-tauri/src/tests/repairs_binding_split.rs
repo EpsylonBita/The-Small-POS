@@ -9,6 +9,9 @@ use crate::tests::fake_keyring;
 use crate::tests::harness::TestDb;
 use std::time::Duration;
 
+#[path = "repair_right.rs"]
+mod repair_right;
+
 const ORG: &str = "11111111-1111-4111-8111-111111111111";
 const BRANCH: &str = "22222222-2222-4222-8222-222222222222";
 const TERMINAL: &str = "terminal-alpha";

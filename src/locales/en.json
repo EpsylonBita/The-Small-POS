@@ -1,4 +1,17 @@
 {
+  "driverDuty": {
+    "offDuty": "Off duty",
+    "onBreak": "On a break",
+    "noContact": "No contact with the phone",
+    "askOffDuty": "{{name}} is off duty. Assign anyway?",
+    "askOffDutyHint": "The phone will not ring or show the order until the driver presses “Start”.",
+    "askOnBreak": "{{name}} is on a break. Assign anyway?",
+    "askOnBreakHint": "The phone will ring as usual.",
+    "askNoContact": "{{name}}: no contact with the phone. Assign anyway?",
+    "askNoContactHint": "The phone has not been heard from for a while. It may not ring.",
+    "give": "Assign",
+    "other": "Another driver"
+  },
   "driverAcceptance": {
     "cardWaiting": "Waiting for acceptance · {{elapsed}}",
     "cardAccepted": "<state>Accepted</state> {{time}}",
@@ -23,6 +36,7 @@
   },
   "deliveryDispatch": {
     "title": "Driver phones",
+    "settingsEntryDescription": "Turn the function on or off and connect your drivers' phones",
     "functionOn": "Dispatch: On",
     "functionOff": "Dispatch: Off",
     "confirmOff": "Turn off dispatch? Driver phones will stop sharing their location.",
@@ -64,7 +78,6 @@
     "driverNotFound": "Driver not found. Start a shift for the driver and try again.",
     "generalError": "Something went wrong. Try again.",
     "retry": "Try again",
-    "staffRequired": "Sign in with your own PIN.",
     "states": {
       "atStore": "At the store",
       "away": "Out on delivery",
@@ -109,7 +122,7 @@
     "returned": {
       "button": "Returned via TWINT outside the POS",
       "title": "TWINT receipt returned outside the POS",
-      "body": "Only if the customer got the {{amount}} back through TWINT outside the POS. Nothing is charged or refunded here. A manager confirms it and it is kept out of sales and drawer cash.",
+      "body": "Continue only if the customer already got the {{amount}} back through TWINT. This just records the return and keeps it out of sales and drawer cash. Ask someone who has the right to record the TWINT return to enter their own PIN.",
       "referenceLabel": "Reference (required)",
       "referencePlaceholder": "TWINT refund reference or note",
       "confirm": "Confirm return",
@@ -120,9 +133,9 @@
       "notRetained": "The cashier confirmed TWINT receipt, but this till could not retain it. Do not collect again. Keep the receipt and contact a manager before closing or restarting the POS.",
       "referenceRequired": "Enter the TWINT refund reference or a note (3 to 200 characters).",
       "saveFirst": "This TWINT receipt can still be saved. Save the original receipt first.",
-      "managerPin": "Manager PIN",
-      "pinRequired": "A manager enters their own PIN to confirm it.",
-      "wrongPin": "That PIN can't confirm it. A manager with the right to approve it enters their own PIN. Nothing was recorded."
+      "managerPin": "Personal approval PIN",
+      "pinRequired": "Ask someone who has the right to record the TWINT return to enter their own PIN.",
+      "wrongPin": "This PIN cannot approve the action. Ask someone who has the right to record the TWINT return to enter their own PIN."
     },
     "confirmNotSaved": "The TWINT receipt is not saved yet. Do not collect again. A manager checks it before the POS is closed.",
     "admission": {
@@ -762,6 +775,59 @@
     }
   },
   "auth": {
+    "moneyConfirmation": {
+      "note": {
+        "closeHeldCorrection": "Check the bank POS and the drawer first. Nothing is charged or returned.",
+        "setAsideCheckout": "Nothing is charged.",
+        "recordMissingPayment": "This only records money already paid. Nothing is charged.",
+        "clearRefusedTableCancellation": "The order stays as it is. Nothing is charged or returned.",
+        "recordPaymentReturned": "This only records money already given back. Nothing is charged or returned.",
+        "cashHandover": "No cash is added to this drawer."
+      },
+      "title": {
+        "refund": "Refund",
+        "voidPayment": "Void payment",
+        "correctPaymentMethod": "Correct payment method",
+        "closeHeldCorrection": "Close the held correction",
+        "setAsideCheckout": "Set aside the checkout",
+        "recordMissingPayment": "Record the missing payment",
+        "setAsideRefusedRecord": "Set aside the refused record",
+        "restoreRefusedRecord": "Restore the refused record",
+        "cancelOrder": "Cancel the order",
+        "clearRefusedTableCancellation": "Clear the failed table cancellation",
+        "correctDeliveryDriver": "Correct the delivery driver",
+        "recordPaymentReturned": "Record money given back",
+        "recordTwintReturn": "Record the TWINT return",
+        "confirmShiftCurrency": "Confirm the shift currency",
+        "releaseCashHandover": "Release the cash handover",
+        "closePhoneShiftWithoutHandover": "Close the phone shift without cash handover"
+      },
+      "reason": {
+        "tillPinStale": "Confirm with your till PIN. Each confirmation lasts 5 minutes.",
+        "noEligibleShift": "No one who can use the till PIN is on shift at this till.",
+        "noEligiblePaymentShift": "No one is on shift for this till.",
+        "shiftUnavailable": "We can’t confirm who is on shift at this till. Try again in a moment.",
+        "sessionNotSignedIn": "Sign in on this till to continue.",
+        "approverRequired": {
+          "refund": "This refund needs the PIN of someone allowed to give money back.",
+          "voidPayment": "Ask someone who can void this payment to enter their own PIN.",
+          "correctPaymentMethod": "Ask someone who can correct the payment method to enter their own PIN.",
+          "closeHeldCorrection": "Ask someone who can approve closing this correction to enter their own PIN.",
+          "setAsideCheckout": "Ask someone who can set aside this checkout to enter their own PIN.",
+          "recordMissingPayment": "Ask someone who has the right to record the missing payment to enter their own PIN.",
+          "setAsideRefusedRecord": "Ask someone who has the right to set aside this refused record to enter their own PIN.",
+          "restoreRefusedRecord": "Ask someone who has the right to restore this refused record to enter their own PIN.",
+          "cancelOrder": "Ask someone who has the right to cancel this order to enter their own PIN.",
+          "clearRefusedTableCancellation": "Ask someone who has the right to clear this failed table cancellation to enter their own PIN.",
+          "correctDeliveryDriver": "Ask someone who has the right to correct the delivery driver to enter their own PIN.",
+          "recordPaymentReturned": "Ask someone who has the right to record that the money was given back to enter their own PIN.",
+          "recordTwintReturn": "Ask someone who has the right to record the TWINT return to enter their own PIN.",
+          "confirmShiftCurrency": "Ask someone who has the right to confirm this shift’s currency to enter their own PIN.",
+          "releaseCashHandover": "Ask someone who has the right to release this cash handover to enter their own PIN.",
+          "closePhoneShiftWithoutHandover": "Ask someone who has the right to close the phone shift without handing over cash to enter their own PIN."
+        }
+      }
+    },
     "managerApproval": {
       "subtitle": "Nobody is checked in on this till. A manager with the right to approve it enters their own PIN. Nothing is charged.",
       "checking": "Checking who can approve this in the store…",
@@ -784,6 +850,7 @@
       "noStaff": "No staff members found",
       "selectStaff": "Select Staff Member",
       "enterPin": "Enter PIN",
+      "pinConfirmationRequired": "PIN confirmation required",
       "forgotPin": "Forgot PIN?",
       "contactManager": "Contact your manager"
     },
@@ -1037,6 +1104,8 @@
     "searchPlaceholder": "Search by order number, customer name, or phone...",
     "clearSearch": "Clear search",
     "itemsCount": "{{count}} items",
+    "itemsCount_one": "{{count}} item",
+    "itemsCount_other": "{{count}} items",
     "emptyTitle": "No Orders Found",
     "emptyDescription": "No orders match your current filters.",
     "pageOf": "Page {{current}} of {{total}}",
@@ -1750,6 +1819,11 @@
         "enRoute": "On the Way",
         "delivered": "Delivered"
       }
+    },
+    "elapsed": {
+      "minutes": "{{count}}m ago",
+      "hours": "{{count}}h ago",
+      "days": "{{count}}d ago"
     }
   },
   "payment": {
@@ -4625,6 +4699,14 @@
     },
     "menu": {
       "title": "Menu",
+      "legacyCurrency": {
+        "title": "Confirm the shift currency",
+        "message": "Confirm that the open shift uses {{currency}}.",
+        "pin": "If personal approval is needed, ask someone who has the right to enter their own PIN.",
+        "confirm": "Confirm {{currency}}",
+        "ready": "The shift currency was confirmed.",
+        "failed": "The shift currency could not be confirmed."
+      },
       "delivery": "Delivery",
       "pickup": "Pickup",
       "order": "Order",
@@ -4934,6 +5016,17 @@
       "title": "Set Pricing"
     },
     "staffShift": {
+      "phoneShifts": {
+        "closeWithoutHandover": {
+          "action": "Close the phone shift without cash handover",
+          "explain": "Ask someone who has the right to close the phone shift without handing over cash to enter their own PIN. No cash is added to this drawer. The shift’s money still needs to be settled separately.",
+          "errors": {
+            "pinRequired": "Ask someone who has the right to close the phone shift without handing over cash to enter their own PIN.",
+            "approvalRequired": "This PIN cannot approve the action. Ask someone who has the right to close the phone shift without handing over cash to enter their own PIN.",
+            "wrongPin": "This PIN cannot approve the action. Ask someone who has the right to close the phone shift without handing over cash to enter their own PIN."
+          }
+        }
+      },
       "varianceMeaning": "The difference between the cash you counted and the cash expected",
       "checkInTitle": "Staff Check-In",
       "paymentIntegrityTitle": "Orders to settle before the shift can close",
@@ -5343,11 +5436,11 @@
           "staffCustodyRefused": "Drivers or waiters of this satellite shift still held cash when it was sent, so the server refused it. Close that shift on the satellite till itself.",
           "movementsRefused": "The satellite till's cash movements were not on the server when it was sent, so the server refused it. Close that shift on the satellite till itself."
         },
-        "releaseHint": "A manager can release it so this shift can close. The satellite cash is not added to this drawer.",
-        "releaseTitle": "Satellite cash handover refused",
-        "releasePin": "Manager PIN",
+        "releaseHint": "Ask someone who has the right to release this cash handover to enter their own PIN. No cash is added to this drawer.",
+        "releaseTitle": "Release the cash handover",
+        "releasePin": "Personal approval PIN",
         "releaseAction": "Release without adding the cash to this drawer",
-        "releaseWrongPin": "That PIN can't release it. A manager with the right to cancel orders enters their own PIN.",
+        "releaseWrongPin": "This PIN cannot approve the action. Ask someone who has the right to release this cash handover to enter their own PIN.",
         "releaseFailed": "The handover couldn't be released. Nothing changed; try again.",
         "released": "Released. The satellite cash was not added to this drawer. You can close the shift now."
       },
@@ -11026,5 +11119,159 @@
     "tryAgain": "Try again",
     "notSolved": "It was not solved. Tell the manager.",
     "noRemedy": "This cannot be solved from here. Tell the manager."
+  },
+  "tillHealth": {
+    "history": {
+      "supportActor": "Support",
+      "kinds": {
+        "cancelOwingOrder": {
+          "resolved": "The order with an unpaid balance was cancelled.",
+          "pending": "Confirmation is pending for cancelling the order with an unpaid balance.",
+          "failed": "The attempt at cancelling the order with an unpaid balance failed.",
+          "unknown": "The result of cancelling the order with an unpaid balance could not be confirmed."
+        },
+        "checkPrinter": {
+          "resolved": "The printer check passed.",
+          "pending": "Confirmation is pending for checking the printer.",
+          "failed": "The attempt at checking the printer failed.",
+          "unknown": "The result of checking the printer could not be confirmed."
+        },
+        "closeOldPrintAttempt": {
+          "resolved": "The till closed an old print attempt that had been left open."
+        },
+        "closeWithoutHandover": {
+          "resolved": "The phone’s shift was closed without a cash handover.",
+          "pending": "Confirmation is pending for closing the phone’s shift without a cash handover.",
+          "failed": "The attempt at closing the phone’s shift without a cash handover failed.",
+          "unknown": "The result of closing the phone’s shift without a cash handover could not be confirmed."
+        },
+        "defaultAddress": {
+          "resolved": "The change to the customer’s main address was confirmed.",
+          "pending": "Confirmation is pending for sending the customer’s main address.",
+          "failed": "The attempt at sending the customer’s main address failed.",
+          "unknown": "The result of sending the customer’s main address could not be confirmed."
+        },
+        "driverUpdate": {
+          "resolved": "The update for the order with the driver problem was confirmed as sent.",
+          "pending": "Confirmation is pending for sending the update for the order with the driver problem.",
+          "failed": "The attempt at sending the update for the order with the driver problem failed.",
+          "unknown": "The result of sending the update for the order with the driver problem could not be confirmed."
+        },
+        "duplicateCustomer": {
+          "resolved": "The till uses the existing customer record.",
+          "pending": "Confirmation is pending for using the existing customer record.",
+          "failed": "The attempt at using the existing customer record failed.",
+          "unknown": "The result of using the existing customer record could not be confirmed."
+        },
+        "keepCustomerDetails": {
+          "resolved": "The order uses the customer details that were already on file.",
+          "pending": "Confirmation is pending for keeping the customer details already on file for the order.",
+          "failed": "The attempt at keeping the customer details already on file for the order failed.",
+          "unknown": "The result of keeping the customer details already on file for the order could not be confirmed."
+        },
+        "manualOrderCancellation": {
+          "recorded": "The order was cancelled and the money was recorded as already returned to the customer."
+        },
+        "oldPaymentEntries": {
+          "resolved": "The old pending entries that had been checked were cleared.",
+          "pending": "Confirmation is pending for clearing the old pending entries that had been checked.",
+          "failed": "The attempt at clearing the old pending entries that had been checked failed.",
+          "unknown": "The result of clearing the old pending entries that had been checked could not be confirmed."
+        },
+        "orderCustomerDetails": {
+          "recorded": "The order’s customer details were corrected."
+        },
+        "orderDetails": {
+          "recorded": "Changes to the order details were saved."
+        },
+        "orderDriver": {
+          "recorded": "The change of driver for the order was saved."
+        },
+        "paymentSetAside": {
+          "recorded": "The payment was set aside for review and excluded from the totals."
+        },
+        "paymentSetAsideReturn": {
+          "recorded": "The payment set aside for review was recorded as returned to the customer."
+        },
+        "paymentTotal": {
+          "resolved": "The correction of the mismatch between the payment and the order total was confirmed.",
+          "pending": "Confirmation is pending for correcting the mismatch between the payment and the order total.",
+          "failed": "The attempt at correcting the mismatch between the payment and the order total failed.",
+          "unknown": "The result of correcting the mismatch between the payment and the order total could not be confirmed."
+        },
+        "platformTakings": {
+          "resolved": "The entry for the money the platform holds for the order was confirmed.",
+          "pending": "Confirmation is pending for recording the money the platform holds for the order.",
+          "failed": "The attempt at recording the money the platform holds for the order failed.",
+          "unknown": "The result of recording the money the platform holds for the order could not be confirmed."
+        },
+        "printerBrand": {
+          "resolved": "The printer’s last known make was restored.",
+          "pending": "Confirmation is pending for restoring the printer’s make.",
+          "failed": "The attempt at restoring the printer’s make failed.",
+          "unknown": "The result of restoring the printer’s make could not be confirmed."
+        },
+        "recordMissingPayment": {
+          "recorded": "The missing payment was recorded on the order."
+        },
+        "releaseCashHandover": {
+          "recorded": "The refused cash handover no longer blocks closing."
+        },
+        "releaseTableCancellation": {
+          "recorded": "The refused attempt to cancel the table order was cleared."
+        },
+        "resendCustomerDetails": {
+          "resolved": "The corrected customer details for the order were confirmed as sent again.",
+          "pending": "Confirmation is pending for resending the corrected customer details for the order.",
+          "failed": "The attempt at resending the corrected customer details for the order failed.",
+          "unknown": "The result of resending the corrected customer details for the order could not be confirmed."
+        },
+        "retryGiftCardClose": {
+          "pending": "Another attempt to send the gift card closing was scheduled."
+        },
+        "retrySending": {
+          "resolved": "The changes that were tried again were confirmed as sent.",
+          "pending": "Confirmation is pending for the new attempt to send the changes.",
+          "failed": "The attempt at the new attempt to send the changes failed.",
+          "unknown": "The result of the new attempt to send the changes could not be confirmed."
+        },
+        "scheduleSupportRetry": {
+          "pending": "Support scheduled another attempt to send the changes."
+        },
+        "sendChanges": {
+          "resolved": "The changes checked were confirmed as sent.",
+          "pending": "Confirmation is pending for sending the till’s changes.",
+          "failed": "The attempt at sending the till’s changes failed.",
+          "unknown": "The result of sending the till’s changes could not be confirmed."
+        },
+        "sendOrderChanges": {
+          "resolved": "The order changes that were checked were confirmed as sent.",
+          "pending": "Confirmation is pending for sending the order changes.",
+          "failed": "The attempt at sending the order changes failed.",
+          "unknown": "The result of sending the order changes could not be confirmed."
+        },
+        "setAside": {
+          "recorded": "The changes were kept on the till and set aside for review."
+        },
+        "shiftCurrency": {
+          "recorded": "The currency used by the open shift was confirmed."
+        },
+        "testPrint": {
+          "resolved": "The test print was confirmed.",
+          "pending": "Confirmation is pending for the test print.",
+          "failed": "The attempt at the test print failed.",
+          "unknown": "The result of the test print could not be confirmed."
+        },
+        "twintReturn": {
+          "recorded": "The money was recorded as returned to the customer through TWINT outside the till."
+        },
+        "undoSetAside": {
+          "recorded": "The changes that were set aside can be sent again."
+        },
+        "unsavedPaymentReturn": {
+          "recorded": "The unsaved payment was recorded as returned to the customer."
+        }
+      }
+    }
   }
 }

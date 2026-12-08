@@ -1,5 +1,6 @@
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { confirmPaymentAdmission as confirmedAdmissionDraft, createCheckoutDraft, getCheckoutDraftStore, type CheckoutDraft, type CheckoutDraftStore } from '../services/CheckoutDraftStore';
+import { confirmPaymentAdmission as confirmedAdmissionDraft, createCheckoutDraft, getCheckoutDraftStore, type CheckoutDraft, type CheckoutDraftStore, type SupportCheckoutRefresh } from '../services/CheckoutDraftStore';
 
 // Native refuses with this exact code on the binding lease, before touching
 // SQLite, while a terminal binding decision drains. Tomikro's windows lasted
@@ -26,9 +27,13 @@ async function retryPrewriteScopeRefusal(write: () => Promise<unknown>, isCurren
 }
 
 /** Hydration is explicit: an empty first render must never overwrite a saved cart. */
-export function useCheckoutDraftPersistence(enabled: boolean) {
+export function useCheckoutDraftPersistence(enabled: boolean, canInstallSupportDraft = (_draft: CheckoutDraft | null) => true) {
+  const supportDraftAdmission = useRef(canInstallSupportDraft);
+  supportDraftAdmission.current = canInstallSupportDraft;
   const [status, setStatus] = useState<'loading' | 'loaded' | 'ready' | 'error' | 'invalidated'>('loading');
   const [restored, setRestored] = useState<CheckoutDraft | null>(null);
+  const [supportRefresh, setSupportRefresh] = useState<SupportCheckoutRefresh | null>(null);
+  const [restoringClosedEdit, setRestoringClosedEdit] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const store = useRef<CheckoutDraftStore | null>(null);
   const current = useRef<CheckoutDraft>(createCheckoutDraft());
@@ -45,6 +50,8 @@ export function useCheckoutDraftPersistence(enabled: boolean) {
     active.current = false;
     pendingSave.current = false;
     setStatus('loading');
+    setSupportRefresh(null);
+    setRestoringClosedEdit(false);
     setError(null);
     void getCheckoutDraftStore().then(async owner => {
       let draft = await owner.load();
@@ -83,7 +90,60 @@ export function useCheckoutDraftPersistence(enabled: boolean) {
     return () => { ++epoch.current; active.current = false; };
   }, [enabled]);
 
-  const markHydrated = useCallback(() => { active.current = true; setStatus('ready'); }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let mounted = true;
+    let newestRequest: string | undefined;
+    let unlisten: UnlistenFn | undefined;
+    void listen<SupportCheckoutRefresh>('support-checkout-refresh', async ({ payload: request }) => {
+      const owner = store.current;
+      if (!mounted || !active.current || !owner || freezeInFlight.current || pendingSave.current
+        || !request || typeof request.requestId !== 'string' || !request.scope
+        || !Number.isSafeInteger(request.generation) || request.generation < 0
+        || !Number.isSafeInteger(request.expiresAt) || request.expiresAt <= Date.now()
+        || !['empty', 'active', 'parked'].includes(request.state)) return;
+      newestRequest = request.requestId;
+      const generation = epoch.current;
+      const persistId = persistRequest.current;
+      const previous = current.current;
+      const isCurrent = () => mounted && active.current && generation === epoch.current &&
+        newestRequest === request.requestId && request.expiresAt > Date.now() && store.current === owner &&
+        persistRequest.current === persistId && current.current === previous && !freezeInFlight.current && !pendingSave.current;
+      try {
+        const draft = await owner.refreshForSupport(request, isCurrent, draft => supportDraftAdmission.current(draft));
+        if (!isCurrent()) return;
+        ++epoch.current;
+        ++persistRequest.current;
+        active.current = false;
+        current.current = draft ?? createCheckoutDraft();
+        lastSaved.current = draft ? JSON.stringify(draft) : '';
+        setError(null);
+        setSupportRefresh(request);
+        setRestored(draft);
+        setStatus('loaded');
+      } catch {
+        // A failed or superseded read leaves the current checkout in charge.
+      }
+    }).then(stop => {
+      if (mounted) unlisten = stop;
+      else stop();
+    }).catch(() => {});
+    return () => { mounted = false; unlisten?.(); };
+  }, [enabled]);
+
+  const acknowledgedRefresh = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enabled || status !== 'ready' || !supportRefresh || supportRefresh.expiresAt <= Date.now() ||
+      acknowledgedRefresh.current === supportRefresh.requestId) return;
+    acknowledgedRefresh.current = supportRefresh.requestId;
+    void store.current?.acknowledgeSupportRefresh(supportRefresh).catch(() => {});
+  }, [enabled, status, supportRefresh]);
+
+  const markHydrated = useCallback(() => {
+    active.current = true;
+    setRestoringClosedEdit(false);
+    setStatus('ready');
+  }, []);
 
   const persist = useCallback(async (snapshot: Pick<CheckoutDraft, 'cartItems' | 'context' | 'state'>,
     options: { retryPrewriteRefusal?: boolean } = {}) => {
@@ -97,11 +157,12 @@ export function useCheckoutDraftPersistence(enabled: boolean) {
     if (signature !== lastSaved.current) {
       // Only an explicit checkout waits out a binding refusal. A newer save of
       // the cart supersedes it, so an older snapshot is never written over it.
-      const isCurrent = () => request === persistRequest.current && generation === epoch.current &&
+      const canWrite = () => generation === epoch.current;
+      const isCurrent = () => request === persistRequest.current && canWrite() &&
         active.current && owner === store.current && current.current.phase === 'editing';
       try {
-        if (options.retryPrewriteRefusal) await retryPrewriteScopeRefusal(() => owner.save(draft), isCurrent);
-        else await owner.save(draft);
+        if (options.retryPrewriteRefusal) await retryPrewriteScopeRefusal(() => owner.save(draft, canWrite), isCurrent);
+        else await owner.save(draft, canWrite);
       }
       catch (cause) {
         if (generation !== epoch.current || owner !== store.current) throw new Error('CHECKOUT_DRAFT_CHANGED');
@@ -271,6 +332,44 @@ export function useCheckoutDraftPersistence(enabled: boolean) {
     setRestored(null);
   }, []);
 
+  const finishHeldEdit = useCallback(async (
+    close: () => Promise<void>, retain: Pick<CheckoutDraft, 'cartItems' | 'context' | 'state'> | null,
+  ) => {
+    if (!active.current || !store.current || freezeInFlight.current || pendingSave.current ||
+      current.current.context.editMode !== true) throw new Error('CHECKOUT_DRAFT_NOT_READY');
+    const owner = store.current;
+    const previous = current.current;
+    const generation = ++epoch.current;
+    ++persistRequest.current;
+    active.current = false;
+    setStatus('loading');
+    const isCurrent = () => epoch.current === generation && store.current === owner;
+    let closed = false;
+    try {
+      await close();
+      closed = true;
+      if (!isCurrent()) return null;
+      const result = await owner.finishClosedEdit(previous, retain, isCurrent);
+      if (!isCurrent()) return null;
+      const draft = result.draft;
+      current.current = draft ?? createCheckoutDraft();
+      lastSaved.current = draft ? JSON.stringify(draft) : '';
+      setSupportRefresh(null);
+      setRestoringClosedEdit(Boolean(draft));
+      setRestored(draft);
+      const cancelled = owner.invalidation?.reason === 'edit_target_cancelled';
+      setError(cancelled ? 'draftTargetCancelled' : null);
+      setStatus(cancelled ? 'invalidated' : 'loaded');
+      return result;
+    } catch (cause) {
+      if (!isCurrent()) return null;
+      active.current = !closed;
+      if (closed) setError('draftReadFailed');
+      setStatus(closed ? 'error' : 'ready');
+      throw cause;
+    }
+  }, []);
+
   const failedSave = useCallback((cause?: unknown) => {
     // An explicit no-cause call also reports a failed controlled hydration.
     if ((cause !== undefined && !active.current) || String(cause).includes('CHECKOUT_DRAFT_EDIT_TARGET_CANCELLED') ||
@@ -329,7 +428,7 @@ export function useCheckoutDraftPersistence(enabled: boolean) {
     return renewed;
   }, []);
 
-  return { status, restored, error, markHydrated, persist, freeze, clear, park, setAsideEdit, failedSave, resumeDeclined, renewRefusedEdit,
+  return { status, restored, error, supportRefresh, restoringClosedEdit, finishHeldEdit, markHydrated, persist, freeze, clear, park, setAsideEdit, failedSave, resumeDeclined, renewRefusedEdit,
     abandonFailedFreeze,
     /** A freeze whose write did not confirm, before any collection. */
     hasUncommittedFreeze: () => pendingSave.current && current.current.phase === 'checkout_pending' &&

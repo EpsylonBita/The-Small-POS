@@ -131,24 +131,45 @@
   --color-pink-900: #18181b;
   --color-pink-950: #09090b;
 
-  --color-orange-50: #fffbeb;
-  --color-orange-100: #fef3c7;
-  --color-orange-200: #fde68a;
-  --color-orange-300: #fcd34d;
-  --color-orange-400: #fbbf24;
-  --color-orange-500: #f59e0b;
-  --color-orange-600: #d97706;
-  --color-orange-700: #b45309;
-  --color-orange-800: #92400e;
-  --color-orange-900: #78350f;
-  --color-orange-950: #451a03;
+  /* No orange and no brown on the POS (founder 07/12/2026: «βγάλε το πορτοκαλί/καφέ χρώμα όπου υπάρχει και
+     αντικατάστησέ το με κίτρινο»): amber and orange are the brand yellow, and their dark steps, which were brown,
+     are the dark ink. On dark surfaces the dark steps read as yellow (glassmorphism.css, "Attention colours"). */
+  --color-amber-50: #fefce8;
+  --color-amber-100: #fef9c3;
+  --color-amber-200: #fef08a;
+  --color-amber-300: #fde047;
+  --color-amber-400: #facc15;
+  --color-amber-500: #facc15;
+  --color-amber-600: #eab308;
+  --color-amber-700: #18181b;
+  --color-amber-800: #18181b;
+  --color-amber-900: #18181b;
+  --color-amber-950: #27272a;
+
+  --color-orange-50: #fefce8;
+  --color-orange-100: #fef9c3;
+  --color-orange-200: #fef08a;
+  --color-orange-300: #fde047;
+  --color-orange-400: #facc15;
+  --color-orange-500: #facc15;
+  --color-orange-600: #eab308;
+  --color-orange-700: #18181b;
+  --color-orange-800: #18181b;
+  --color-orange-900: #18181b;
+  --color-orange-950: #27272a;
+
+  --color-yellow-600: #eab308;
+  --color-yellow-700: #18181b;
+  --color-yellow-800: #18181b;
+  --color-yellow-900: #18181b;
+  --color-yellow-950: #27272a;
 
   --color-pos-primary: #3f3f46;
   --color-pos-secondary: #64748b;
   --color-pos-success: #10b981;
-  --color-pos-warning: #f59e0b;
+  --color-pos-warning: #facc15;
   --color-pos-error: #ef4444;
-  --color-pos-pending: #f59e0b;
+  --color-pos-pending: #facc15;
   --color-pos-preparing: #52525b;
   --color-pos-ready: #10b981;
   --color-pos-completed: #6b7280;
@@ -358,7 +379,7 @@ a {
   cursor: pointer;
 }
 .receipt-scale-slider:focus-visible {
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.6);
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.6);
 }
 .receipt-scale-slider::-webkit-slider-thumb {
   -webkit-appearance: none;

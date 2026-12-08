@@ -100,6 +100,7 @@ mod receipt_renderer;
 mod recovery;
 mod refunds;
 mod repair_attachment_cache;
+mod repair_right;
 mod repair_transport;
 pub(crate) mod repairs;
 mod reset;
@@ -628,6 +629,29 @@ async fn admin_fetch_detailed_with_timeout(
         method,
         body,
         timeout,
+    )
+    .await
+}
+
+/// [`admin_fetch_detailed`] for a checked-in staff member: their hosted session
+/// is a header the renderer never sees.
+async fn admin_fetch_detailed_as_staff(
+    db: Option<&db::DbState>,
+    path: &str,
+    method: &str,
+    body: Option<serde_json::Value>,
+    staff_session_id: Option<&str>,
+) -> Result<serde_json::Value, api::AdminFetchError> {
+    validate_admin_api_path(path)?;
+    let (normalized_admin_url, api_key) = resolve_admin_endpoint(db).await?;
+    api::fetch_from_admin_detailed_with_staff_session(
+        &normalized_admin_url,
+        &api_key,
+        path,
+        method,
+        body,
+        staff_session_id,
+        api::DEFAULT_TIMEOUT,
     )
     .await
 }
@@ -1602,6 +1626,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::auth::auth_secure_session_get,
             commands::auth::auth_secure_session_set,
             commands::auth::auth_secure_session_clear,
+            commands::auth::auth_secure_session_expire,
             // Staff auth
             commands::auth::staff_auth_authenticate_pin,
             commands::auth::staff_auth_verify_check_in_pin,
@@ -2128,6 +2153,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::repairs::repairs_list,
             // #141: the staff member on shift becomes the desktop repair actor.
             commands::repairs::repairs_publish_shift_actor,
+            commands::repairs::repairs_ensure_right,
             commands::repairs::repairs_workspace,
             commands::repairs::repairs_settings,
             commands::repairs::repairs_money_request,

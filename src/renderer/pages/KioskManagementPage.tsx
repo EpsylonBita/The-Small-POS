@@ -403,7 +403,7 @@ const KioskManagementPage: React.FC = () => {
                       {formatCompactOrderNumberForDisplay(order.order_number || '') || `#${order.order_number}`}
                     </p>
                     <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                      {order.items_count} {t('common.items', { defaultValue: 'items' })} • {formatTime(order.created_at)}
+                      {t('orders.itemsCount', { count: order.items_count ?? 0 })} • {formatTime(order.created_at)}
                     </p>
                   </div>
                 </div>

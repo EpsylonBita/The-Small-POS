@@ -39,14 +39,14 @@ test('AnalyticsPage refresh button keeps aria-label, handler, disabled-loading, 
   assert.doesNotMatch(source, /border border-black bg-black text-white/);
 });
 
-test('AnalyticsPage keeps warm amber/orange chart accents and no blue/cyan/purple/pink tokens', () => {
+test('AnalyticsPage keeps yellow chart accents and no blue/cyan/purple/pink tokens', () => {
   const source = analyticsPageSource();
 
   assert.match(source, /h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4/);
-  // Warm chart palette preserved.
+  // Yellow chart palette (founder 07/12: no orange or brown; the amber steps are yellow).
   assert.match(source, /text-amber-500/);
   assert.match(source, /bg-amber-500/);
-  assert.match(source, /from-amber-500 to-orange-500/);
+  assert.match(source, /bg-linear-to-r from-yellow-300 to-yellow-400/);
   assert.match(source, /color="bg-zinc-600"/);
   assert.match(source, /color="bg-yellow-500"/);
   assert.match(source, /<BarChart3 className="w-5 h-5 text-yellow-500" \/>/);

@@ -1033,7 +1033,7 @@ pub async fn support_undo_device_apply(
     app: tauri::AppHandle,
 ) -> Result<Value, String> {
     crate::database_lock::run_blocking_command("support_undo_device_apply",move || {
-        if !crate::auth::has_permission(&app.state::<crate::auth::AuthState>(),Some("pos.support.connect")){return Err("POLICY_REFUSED".into())}
+        if !crate::auth::has_support_permission(&app.state::<crate::auth::AuthState>(), &app.state::<crate::db::DbState>(), "pos.support.connect"){return Err("POLICY_REFUSED".into())}
         let input=arg0.unwrap_or(json!({"action":"list"}));
         let rt=super::session::runtime(&app)?;let core=rt.core.lock().map_err(|_|"INTERNAL_ERROR")?;
         if input["action"]=="list" {

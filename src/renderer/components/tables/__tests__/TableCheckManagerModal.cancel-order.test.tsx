@@ -11,6 +11,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   patch: vi.fn(),
+  post: vi.fn(),
+  record: vi.fn(),
+  enqueueOpen: vi.fn(),
+  retryable: vi.fn().mockReturnValue(false),
   invoke: vi.fn(),
   emit: vi.fn(),
   orders: vi.fn(),
@@ -29,7 +33,7 @@ vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ t: mocks.t 
 vi.mock('../../../utils/api-helpers', () => ({
   posApiGet: mocks.get,
   posApiPatch: mocks.patch,
-  posApiPost: vi.fn(),
+  posApiPost: mocks.post,
 }));
 vi.mock('../../../../lib', () => ({
   getBridge: () => ({
@@ -39,6 +43,7 @@ vi.mock('../../../../lib', () => ({
       getOrderPayments: mocks.payments,
       getPaidItems: async () => [],
       getSettlementSnapshot: mocks.snapshot,
+      recordPayment: mocks.record,
     },
     staffAuth: { refreshDirectory: mocks.directory },
     auth: { confirmPrivilegedAction: mocks.confirmPrivilegedAction },
@@ -46,7 +51,8 @@ vi.mock('../../../../lib', () => ({
   emitCompatEvent: mocks.emit,
 }));
 vi.mock('../../../utils/tableSessionOfflineQueue', () => ({
-  isRetryableTableServiceError: () => false,
+  isRetryableTableServiceError: mocks.retryable,
+  enqueueTableSessionOpen: mocks.enqueueOpen,
   enqueueTableSessionUpdate: vi.fn(async () => 'queued'),
 }));
 vi.mock('../../../utils/format', () => ({
@@ -180,6 +186,136 @@ describe('cancelling an owing order from its table check', { timeout: 20_000 }, 
     expect(onClose).toHaveBeenCalled();
   });
 
+  // 07/12/2026: a paid check left on screen opened its table again. Staff saw the server's English refusal, and an open
+  // that can never be sent was queued every 30 seconds. Opening a check before its order was uploaded also sent that
+  // order's own open again, changed, and the server refused one of the two for good.
+  describe('a table the server has no open check for', () => {
+    const openTable = { ...table, tableSessionId: null, currentOrderId: 'local-order' };
+    const uploaded = { ...order, table_session_id: null };
+    const base = { isOpen: true, table: openTable, tables: [openTable], onClose,
+      onAddItems: vi.fn(), onRefreshOrders: refresh, onRefreshTables: refresh };
+    const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    const opensNothing = () => {
+      expect(mocks.post).not.toHaveBeenCalled();
+      expect(mocks.enqueueOpen).not.toHaveBeenCalled();
+    };
+    beforeEach(() => {
+      mocks.post.mockReset().mockResolvedValue({ success: false, error: 'Waiting for parent order sync' });
+      mocks.enqueueOpen.mockReset().mockResolvedValue(undefined);
+      mocks.retryable.mockImplementation((error: Error) => /parent order sync/.test(error.message));
+      mocks.get.mockReset().mockResolvedValue({ success: true, data: { success: true, sessions: [] } });
+    });
+    afterEach(() => { mocks.retryable.mockReturnValue(false); });
+
+    it('closes a paid check once the server has closed it', async () => {
+      mocks.orders.mockResolvedValue([uploaded]);
+      mocks.get.mockImplementation(async (path: string) => ({ success: true, data: path.includes('?')
+        ? { success: true, sessions: [{ id: sessionId }] } : { success: true, session } }));
+      const view = render(<TableCheckManagerModal {...base} localOrders={[uploaded] as any} />);
+      await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+
+      const paid = { ...uploaded, payment_status: 'paid' };
+      mocks.orders.mockResolvedValue([paid]);
+      mocks.get.mockImplementation(async (path: string) => ({ success: true, data: path.includes('?')
+        ? { success: true, sessions: [] }
+        : { success: true, session: { ...session, status: 'closed', balance: { order_total: 30, paid_total: 30, outstanding_balance: 0 } } } }));
+      view.rerender(<TableCheckManagerModal {...base} localOrders={[paid] as any} />);
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      opensNothing();
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it('keeps the check on screen when its table goes to the next party', async () => {
+      mocks.orders.mockResolvedValue([uploaded]);
+      const answer = (listed: string) => mocks.get.mockImplementation(async (path: string) => ({ success: true, data: path.includes('?')
+        ? { success: true, sessions: [{ id: listed }] } : { success: true, session: { ...session, id: path.split('/').at(-1) } } }));
+      answer(sessionId);
+      const view = render(<TableCheckManagerModal {...base} localOrders={[uploaded] as any} />);
+      await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+      mocks.get.mockClear();
+      answer('next-party');
+      view.rerender(<TableCheckManagerModal {...base} localOrders={[{ ...uploaded }] as any} />);
+      await settle();
+      expect(mocks.get.mock.calls.map(([path]) => path)).toEqual([`/api/pos/table-sessions/${sessionId}`]);
+    });
+
+    it('shows a new order that is not uploaded without opening its table a second time', async () => {
+      const fresh = { ...uploaded, supabase_id: null };
+      mocks.orders.mockResolvedValue([fresh]);
+      const view = render(<TableCheckManagerModal {...base} localOrders={[fresh] as any} />);
+      await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+      view.rerender(<TableCheckManagerModal {...base} localOrders={[{ ...fresh }] as any} />);
+      await settle();
+      opensNothing();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    // 07/12/2026: without internet the server's answers are saved copies. The table's previous party was shown as the
+    // new order's check, and its payment went to their order.
+    describe('whose saved check is the previous party\'s', () => {
+      const theirs = { ...session, id: 'their-check', active_order_id: 'their-order' };
+      beforeEach(() => {
+        mocks.record.mockReset().mockResolvedValue({ success: true });
+        mocks.get.mockImplementation(async (path: string) => ({ success: true, stale: true, data: { success: true,
+          ...(path.includes('?') ? { sessions: [theirs] } : { session: path.endsWith('their-check') ? theirs : session }) } }));
+      });
+      const pay = async (shown: any) => {
+        mocks.orders.mockResolvedValue([shown]);
+        render(<TableCheckManagerModal {...base} localOrders={[shown] as any} />);
+        await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+        fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
+        await act(async () => { fireEvent.click(within(screen.getAllByRole('dialog').at(-1)!).getByRole('button', { name: 'Card' })); });
+        expect(mocks.record).toHaveBeenCalledTimes(1);
+        return mocks.record.mock.calls[0][0].orderId;
+      };
+
+      it('pays a new order that is not uploaded', async () => {
+        expect(await pay({ ...uploaded, supabase_id: null })).toBe('local-order');
+      });
+
+      it('pays an uploaded order by its own check', async () => {
+        expect(await pay({ ...uploaded, table_session_id: sessionId })).toBe('remote-order');
+      });
+
+      it('pays an uploaded order by its own check in the saved list', async () => {
+        mocks.get.mockImplementation(async (path: string) => ({ success: true, stale: true, data: { success: true,
+          ...(path.includes('?') ? { sessions: [theirs, session] } : { session: path.endsWith('their-check') ? theirs : session }) } }));
+        expect(await pay(uploaded)).toBe('remote-order');
+      });
+    });
+
+    it('closes the till\'s own copy of a check that was paid and has since been uploaded', async () => {
+      const fresh = { ...uploaded, supabase_id: null, payment_status: 'paid' };
+      mocks.orders.mockResolvedValue([fresh]);
+      const view = render(<TableCheckManagerModal {...base} localOrders={[fresh] as any} />);
+      await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+      mocks.orders.mockResolvedValue([{ ...fresh, supabase_id: 'remote-order' }]);
+      view.rerender(<TableCheckManagerModal {...base} localOrders={[{ ...fresh, supabase_id: 'remote-order' }] as any} />);
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      opensNothing();
+    });
+
+    it.each([
+      ['paid', [{ ...uploaded, payment_status: 'paid' }]],
+      ['not on this till', []],
+    ])('does not open it for an order that is %s', async (_what, orders) => {
+      mocks.orders.mockResolvedValue(orders);
+      render(<TableCheckManagerModal {...base} localOrders={orders as any} />);
+      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('Failed to load table check'));
+      opensNothing();
+    });
+
+    it('opens it again for an uploaded order still to be paid', async () => {
+      mocks.orders.mockResolvedValue([uploaded]);
+      mocks.post.mockResolvedValue({ success: false, error: 'Open retry conflicts with recorded event' });
+      render(<TableCheckManagerModal {...base} localOrders={[uploaded] as any} />);
+      await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+      expect(mocks.post).toHaveBeenCalledWith('/api/pos/table-sessions', expect.objectContaining({ client_order_id: 'remote-order' }));
+      // Staff never see the server's own words.
+      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('Failed to load table check'));
+    });
+  });
+
   it('keeps waiter selection open when the standalone caller omits localOrders', async () => {
     // Bound subsequent reads so the broken reload loop fails through observable UI,
     // rather than leaving the test runner in an unbounded promise/render loop.
@@ -223,7 +359,113 @@ describe('cancelling an owing order from its table check', { timeout: 20_000 }, 
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
-  it('invalidates a payment draft visibly when the same check has a newer canonical version', async () => {
+  it.each(['Pay', 'Cancel the order'])('keeps the %s dialog when an upload only moves the check\'s revision and version', async (opener) => {
+    const canonical = { ...session, snapshot_revision: 12, order: { ...session.order, version: 5 } };
+    mocks.get.mockResolvedValue({ success: true, data: { success: true, session: canonical } });
+    const base = { isOpen: true, table, tables: [table], localOrders: [order] as any, onClose,
+      onAddItems: vi.fn(), onRefreshOrders: refresh, onRefreshTables: refresh };
+    const view = render(<TableCheckManagerModal {...base} />);
+    await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: opener })); });
+    const field = within(screen.getAllByRole('dialog').at(-1)!).getAllByRole('textbox')[0];
+    mocks.get.mockResolvedValue({ success: true, data: { success: true,
+      session: { ...canonical, snapshot_revision: 16, order: { ...canonical.order, version: 6 } } } });
+    view.rerender(<TableCheckManagerModal {...base} localOrders={[{ ...order, version: 6 }] as any} />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(field).toBeInTheDocument();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  // 07/12/2026: the payment of a check opened seconds after its order closed by itself with "The check changed" once
+  // the order was uploaded: the same lines and money came back under the server's ids.
+  describe('a check opened before its order is uploaded', () => {
+    const lines = [line, { ...line, id: 'line-2', name: 'Tea', menu_item_id: 'menu-2', quantity: 1, unit_price: 5, total_price: 5 }];
+    const fresh = { ...order, supabase_id: null, table_session_id: null, total_amount: 35, items: lines };
+    const freshTable = { ...table, tableSessionId: null, currentOrderId: 'local-order' };
+    // Another order of the lines, another id for each, and the fields only the server keeps.
+    const uploaded = (extra: Record<string, unknown> = {}) => ({
+      ...session, snapshot_revision: 1,
+      order: { ...session.order, version: 1, total_amount: 35, order_items: [...lines].reverse().map(item => ({ ...item, id: `server-${item.id}` })) },
+      items: lines.map(item => ({ id: `allocation-${item.id}`, order_item_id: `server-${item.id}`, quantity: item.quantity, status: 'open', updated_at: 'now' })),
+      balance: { order_total: 35, paid_total: 0, outstanding_balance: 35, order_status: 'pending' }, ...extra,
+    });
+    const open = async () => {
+      mocks.record.mockReset().mockResolvedValue({ success: true });
+      mocks.orders.mockResolvedValue([fresh]);
+      mocks.get.mockResolvedValue({ success: true, data: { success: true, sessions: [] } });
+      mocks.post.mockReset().mockResolvedValue({ success: false, error: 'busy' });
+      const base = { isOpen: true, table: freshTable, tables: [freshTable], localOrders: [fresh] as any, onClose,
+        onAddItems: vi.fn(), onRefreshOrders: refresh, onRefreshTables: refresh };
+      const view = render(<TableCheckManagerModal {...base} />);
+      await waitFor(() => expect(screen.getByText('Tea')).toBeInTheDocument());
+      return async (next: unknown) => {
+        mocks.get.mockReset().mockImplementation(async (path: string) => ({ success: true, data: path.includes('?')
+          ? { success: true, sessions: [{ id: sessionId }] } : { success: true, session: next } }));
+        const sent = { ...fresh, supabase_id: 'remote-order' };
+        mocks.orders.mockResolvedValue([sent]);
+        view.rerender(<TableCheckManagerModal {...base} localOrders={[sent] as any} />);
+        await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+      };
+    };
+
+    it('keeps its payment open and collects for the uploaded check', async () => {
+      const upload = await open();
+      fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
+      const sheet = screen.getByRole('dialog', { name: 'Pay Table' });
+      await upload(uploaded());
+      expect(sheet).toBeInTheDocument();
+      expect(mocks.toastError).not.toHaveBeenCalled();
+
+      await act(async () => { fireEvent.click(within(sheet).getByRole('button', { name: 'Card' })); });
+      expect(mocks.record).toHaveBeenCalledTimes(1);
+      expect(mocks.record).toHaveBeenCalledWith(expect.objectContaining({
+        orderId: 'remote-order', tableSessionId: sessionId, method: 'card', amount: 35 }));
+    });
+
+    it('follows the chosen line to its uploaded id', async () => {
+      const upload = await open();
+      fireEvent.pointerDown(screen.getByText('Tea'), { button: 0 });
+      fireEvent.pointerUp(screen.getByText('Tea'));
+      fireEvent.click(screen.getByRole('button', { name: 'Pay Item' }));
+      await upload(uploaded());
+      expect(mocks.toastError).not.toHaveBeenCalled();
+
+      await act(async () => { fireEvent.click(within(screen.getAllByRole('dialog').at(-1)!).getByRole('button', { name: /Card/ })); });
+      expect(mocks.record.mock.calls[0][0].items).toEqual([expect.objectContaining({ order_item_id: 'server-line-2', itemAmount: 5 })]);
+    });
+
+    it.each([
+      ['money', { balance: { order_total: 35, paid_total: 10, outstanding_balance: 25 } }],
+      ['lines', { order: { ...session.order, total_amount: 35, order_items: [{ ...line, id: 'server-line-1' }, { ...lines[1], id: 'server-line-2', menu_item_id: 'menu-3' }] } }],
+    ])('still closes its payment when the uploaded check has other %s', async (_what, extra) => {
+      const upload = await open();
+      fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
+      await upload(uploaded(extra));
+      expect(screen.queryByRole('dialog', { name: 'Pay Table' })).not.toBeInTheDocument();
+      expect(mocks.toastError).toHaveBeenCalledWith('The check changed. Review its updated items and balance before continuing.');
+    });
+  });
+
+  it('keeps an open payment when the kitchen moves the order on', async () => {
+    const canonical = { ...session, balance: { ...session.balance, order_status: 'pending' }, items: [{ ...session.items[0], updated_at: '1' }] };
+    mocks.get.mockResolvedValue({ success: true, data: { success: true, session: canonical } });
+    const base = { isOpen: true, table, tables: [table], localOrders: [order] as any, onClose,
+      onAddItems: vi.fn(), onRefreshOrders: refresh, onRefreshTables: refresh };
+    const view = render(<TableCheckManagerModal {...base} />);
+    await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
+    mocks.get.mockResolvedValue({ success: true, data: { success: true, session: { ...canonical,
+      balance: { ...canonical.balance, order_status: 'ready' }, items: [{ ...canonical.items[0], updated_at: '2' }] } } });
+    view.rerender(<TableCheckManagerModal {...base} localOrders={[{ ...order, status: 'ready' }] as any} />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(screen.getByRole('dialog', { name: 'Pay Table' })).toBeInTheDocument();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a payment draft visibly when the same check has new contents', async () => {
     const canonical = { ...session, snapshot_revision: 21, order: { ...session.order, version: 7 } };
     mocks.get.mockResolvedValue({ success: true, data: { success: true, session: canonical } });
     const base = { isOpen: true, table, tables: [table], localOrders: [order] as any, onClose,
@@ -232,7 +474,8 @@ describe('cancelling an owing order from its table check', { timeout: 20_000 }, 
     await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
     mocks.get.mockResolvedValue({ success: true, data: { success: true,
-      session: { ...canonical, snapshot_revision: 22, order: { ...canonical.order, version: 8 } } } });
+      session: { ...canonical, snapshot_revision: 22, order: { ...canonical.order, version: 8 },
+        balance: { order_total: 30, paid_total: 10, outstanding_balance: 20 } } } });
     view.rerender(<TableCheckManagerModal {...base} localOrders={[{ ...order, version: 8 }] as any} />);
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Pay Table' })).not.toBeInTheDocument());

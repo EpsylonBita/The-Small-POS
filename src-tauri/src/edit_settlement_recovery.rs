@@ -307,6 +307,7 @@ pub(crate) const EDIT_REFUSAL_STAGES: &[&str] = &[
 /// Field names a refusal may name in the support log (names only, never values).
 pub(crate) const EDIT_REFUSAL_FIELDS: &[&str] = &[
     "adjustments",
+    "branch_id",
     "canonical_version",
     "currency",
     "customer_email",
@@ -327,6 +328,7 @@ pub(crate) const EDIT_REFUSAL_FIELDS: &[&str] = &[
     "discount_amount",
     "driver_id",
     "driver_name",
+    "folio_charged",
     "items",
     "items.identity",
     "items.name",
@@ -334,7 +336,9 @@ pub(crate) const EDIT_REFUSAL_FIELDS: &[&str] = &[
     "local_version",
     "name_on_ringer",
     "notes",
+    "order_context",
     "order_type",
+    "organization_id",
     "paid_cents",
     "payment_status",
     "payments",
@@ -343,14 +347,17 @@ pub(crate) const EDIT_REFUSAL_FIELDS: &[&str] = &[
     "special_instructions",
     "status",
     "subtotal",
+    "supabase_id",
     "sync_status",
+    "table_id",
     "table_number",
+    "table_session_id",
     "tax_amount",
     "tip_amount",
     "total_amount",
 ];
 
-fn refusal_field(name: &str) -> Option<&'static str> {
+pub(crate) fn refusal_field(name: &str) -> Option<&'static str> {
     EDIT_REFUSAL_FIELDS
         .iter()
         .copied()
@@ -883,14 +890,19 @@ mod refusal_contract_tests {
     }
 }
 
-/// The first field two snapshots of the same order differ in.
+/// The first changed field, with revisions reported after substantive changes.
 pub(crate) fn snapshot_difference(left: &Value, right: &Value) -> Option<&'static str> {
     for (key, field) in [
-        ("localVersion", "local_version"),
-        ("remoteVersion", "canonical_version"),
+        ("id", "supabase_id"),
+        ("organization_id", "organization_id"),
+        ("branch_id", "branch_id"),
         ("sync_status", "sync_status"),
         ("status", "status"),
         ("order_type", "order_type"),
+        ("table_id", "table_id"),
+        ("table_session_id", "table_session_id"),
+        ("folio_charged", "folio_charged"),
+        ("order_context", "order_context"),
         ("items", "items"),
         ("total_amount", "total_amount"),
         ("subtotal", "subtotal"),
@@ -913,6 +925,12 @@ pub(crate) fn snapshot_difference(left: &Value, right: &Value) -> Option<&'stati
         if left["headers"].get(*column) != right["headers"].get(*column) {
             return refusal_field(column);
         }
+    }
+    if left.get("remoteVersion") != right.get("remoteVersion") {
+        return Some("canonical_version");
+    }
+    if left.get("localVersion") != right.get("localVersion") {
+        return Some("local_version");
     }
     None
 }
@@ -2082,17 +2100,31 @@ pub(crate) fn require_canonical_preflight_detailed(
     version: i64,
     local: i64,
 ) -> Result<(), EditRefusal> {
+    checked_canonical_local_version(conn, order, event, version, local, false).map(|_| ())
+}
+
+/// Inside the commit transaction, the mirror may catch up to the revision this
+/// exact preview already verified (ORD-00008, 05/12/2026): the pull writes the
+/// local and the remote revision of an order whose captured fields are all
+/// unchanged. Both revisions are adopted only forwards and never past the
+/// verified canonical revision; any other difference stays refused. The frozen
+/// request (and its wire `expected_version`) and the proof preimage are kept.
+fn checked_canonical_local_version(
+    conn: &Connection,
+    order: &str,
+    event: &str,
+    version: i64,
+    local: i64,
+    adopt_caught_up_version: bool,
+) -> Result<i64, EditRefusal> {
     let scope = table_session_cache::current_scope(conn)?;
-    let raw = db::get_setting(
-        conn,
-        "edit_settlement_preflight_v1",
-        &format!(
-            "{}:{}:{}:{event}",
-            scope.organization, scope.branch, scope.terminal
-        ),
-    )
-    .ok_or("EDIT_CANONICAL_PREFLIGHT_REQUIRED")?;
-    let proof: Value =
+    let key = format!(
+        "{}:{}:{}:{event}",
+        scope.organization, scope.branch, scope.terminal
+    );
+    let raw = db::get_setting(conn, "edit_settlement_preflight_v1", &key)
+        .ok_or("EDIT_CANONICAL_PREFLIGHT_REQUIRED")?;
+    let mut proof: Value =
         serde_json::from_str(&raw).map_err(|_| "EDIT_CANONICAL_PREFLIGHT_REQUIRED")?;
     let changed = |field| {
         Err(EditRefusal::at(
@@ -2103,14 +2135,58 @@ pub(crate) fn require_canonical_preflight_detailed(
     if proof["orderId"] != order || proof["canonicalVersion"] != version {
         return changed("canonical_version");
     }
-    if proof["localVersion"] != local {
+    let mut now = capture_preflight(conn, order)?;
+    let original = &proof["original"];
+    // Revisions are named last, so they never hide a substantive change.
+    if let Some(field) = snapshot_difference(original, &now)
+        .filter(|field| !matches!(*field, "local_version" | "canonical_version"))
+    {
+        return changed(field);
+    }
+    if proof["localVersion"] != local || original["localVersion"] != local {
         return changed("local_version");
     }
-    let now = capture_preflight(conn, order)?;
-    if proof["original"] != now {
-        return changed(snapshot_difference(&proof["original"], &now).unwrap_or("items"));
+    if *original == now {
+        return Ok(local);
     }
-    Ok(())
+    let fresh_local = now["localVersion"].as_i64().ok_or(EditRefusal::at(
+        "EDIT_CANONICAL_SNAPSHOT_INVALID",
+        Some("local_version"),
+    ))?;
+    let known_remote = original["remoteVersion"].as_i64();
+    let fresh_remote = now["remoteVersion"].as_i64();
+    now["localVersion"] = json!(local);
+    now["remoteVersion"] = original["remoteVersion"].clone();
+    if *original != now {
+        return changed("items");
+    }
+    if fresh_remote != known_remote {
+        // A remote revision is never forgotten (Some → None) and never goes back.
+        let forwards = match (known_remote, fresh_remote) {
+            (None, Some(fresh)) => fresh <= version,
+            (Some(known), Some(fresh)) => known < fresh && fresh <= version,
+            _ => false,
+        };
+        if !adopt_caught_up_version || !forwards {
+            return changed("canonical_version");
+        }
+        proof["adoptedRemoteVersion"] = json!(fresh_remote);
+        proof["replacedRemoteVersion"] = json!(known_remote);
+    }
+    if fresh_local != local {
+        if !adopt_caught_up_version || fresh_local < local || fresh_local > version {
+            return changed("local_version");
+        }
+        proof["adoptedLocalVersion"] = json!(fresh_local);
+        proof["replacedLocalVersion"] = json!(local);
+    }
+    db::set_setting(
+        conn,
+        "edit_settlement_preflight_v1",
+        &key,
+        &proof.to_string(),
+    )?;
+    Ok(fresh_local)
 }
 
 pub(crate) fn require_fulfillment_capability(
@@ -2223,6 +2299,10 @@ pub(crate) fn proven_not_applied(
     if !matches!(journal["state"].as_str(), Some("prepared" | "refused")) {
         return Ok(false);
     }
+    has_no_application_records(conn, event)
+}
+
+pub(crate) fn has_no_application_records(conn: &Connection, event: &str) -> Result<bool, String> {
     let key = format!("edit:{event}:%");
     let carried:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM order_payments WHERE idempotency_key LIKE ?1)
         OR EXISTS(SELECT 1 FROM payment_adjustments WHERE idempotency_key LIKE ?1)
@@ -2386,21 +2466,16 @@ pub(crate) fn reconcile_unapplied(
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(storage_error)?;
         let result = (|| -> Result<(), String> {
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS edit_settlement_reconciliations_v1 (
-                organization_id TEXT NOT NULL, branch_id TEXT NOT NULL, terminal_id TEXT NOT NULL,
-                client_event_id TEXT NOT NULL, order_id TEXT NOT NULL, request_json TEXT NOT NULL,
-                previous_response_json TEXT, audit_json TEXT NOT NULL, created_at TEXT NOT NULL,
-                PRIMARY KEY(organization_id,branch_id,terminal_id,client_event_id));",
-            )
-            .map_err(storage_error)?;
-            let changed=conn.execute("UPDATE edit_settlement_attempts_v1 SET state='reconciled',
-                response_json=json_set(CASE WHEN json_valid(response_json) THEN response_json ELSE '{}' END,'$.reconciliation',json(?1))
-                WHERE organization_id=?2 AND branch_id=?3 AND terminal_id=?4 AND client_event_id=?5 AND order_id=?6 AND state IN ('prepared','refused')",
-                params![audit.to_string(),scope.organization,scope.branch,scope.terminal,event,order]).map_err(storage_error)?;
-            if changed != 1 {
-                return Err("EDIT_RECONCILIATION_NOT_PROVEN".into());
-            }
+            begin_reconciliations(conn)?;
+            mark_reconciled(
+                conn,
+                &scope.organization,
+                &scope.branch,
+                &scope.terminal,
+                order,
+                event,
+                &audit,
+            )?;
             conn.execute(
                 "INSERT INTO edit_settlement_reconciliations_v1 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
@@ -2428,6 +2503,77 @@ pub(crate) fn reconcile_unapplied(
     })?;
     Ok(
         json!({"success":true,"state":"reconciled","clientEventId":event,"orderId":order,"audit":audit}),
+    )
+}
+
+pub(crate) fn begin_reconciliations(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS edit_settlement_reconciliations_v1 (
+                organization_id TEXT NOT NULL, branch_id TEXT NOT NULL, terminal_id TEXT NOT NULL,
+                client_event_id TEXT NOT NULL, order_id TEXT NOT NULL, request_json TEXT NOT NULL,
+                previous_response_json TEXT, audit_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY(organization_id,branch_id,terminal_id,client_event_id));",
+    )
+    .map_err(storage_error)?;
+    Ok(())
+}
+
+fn mark_reconciled(
+    conn: &Connection,
+    organization: &str,
+    branch: &str,
+    terminal: &str,
+    order: &str,
+    event: &str,
+    audit: &Value,
+) -> Result<(), String> {
+    let changed=conn.execute("UPDATE edit_settlement_attempts_v1 SET state='reconciled',
+                response_json=json_set(CASE WHEN json_valid(response_json) THEN response_json ELSE '{}' END,'$.reconciliation',json(?1))
+                WHERE organization_id=?2 AND branch_id=?3 AND terminal_id=?4 AND client_event_id=?5 AND order_id=?6 AND state IN ('prepared','refused')",
+                params![audit.to_string(),organization,branch,terminal,event,order]).map_err(storage_error)?;
+    if changed != 1 {
+        return Err("EDIT_RECONCILIATION_NOT_PROVEN".into());
+    }
+    Ok(())
+}
+
+/// The caller owns the immediate transaction and proves the whole set before
+/// entering the same reconciliation transition as `reconcile_unapplied`: the
+/// support executor, and the manager's order-wide close, whose `approval`
+/// names the real approver.
+pub(crate) fn reconcile_support_attempt(
+    tx: &Connection,
+    scope: &crate::support::guards::Scope,
+    order: &str,
+    event: &str,
+    state: &str,
+    approval: &Value,
+    reason: &str,
+) -> Result<(), String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let audit = json!({"decision":"closed_without_money","reason":reason,"approval":approval,"at":now,
+        "previousState":state,"charged":false});
+    let inserted = tx.execute(
+        "INSERT INTO edit_settlement_reconciliations_v1
+         SELECT organization_id,branch_id,terminal_id,client_event_id,order_id,request_json,
+                COALESCE(previous.response_json,'null'),?6,?7
+           FROM edit_settlement_attempts_v1 previous
+          WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND order_id=?4 AND client_event_id=?5
+            AND state IN ('prepared','refused') AND json_valid(request_json)
+            AND (response_json IS NULL OR json_valid(response_json))",
+        params![scope.organization_id, scope.branch_id, scope.terminal_id, order, event, audit.to_string(), now],
+    ).map_err(storage_error)?;
+    if inserted != 1 {
+        return Err("EDIT_RECONCILIATION_NOT_PROVEN".into());
+    }
+    mark_reconciled(
+        tx,
+        &scope.organization_id,
+        &scope.branch_id,
+        &scope.terminal_id,
+        order,
+        event,
+        &audit,
     )
 }
 
@@ -2810,16 +2956,16 @@ pub(crate) fn run(
         Some(&format!("edit:{event}:")),
         &replacements,
     )?;
-    let not_applied = |error: String| {
-        // Rollback (or a refusal before the transaction) proves no new
-        // database writes, NOT that physical cash/card confirmation never
-        // happened. Retain the confirmed action: an exact save retry, a
-        // re-quote under a new event, or a manager reconciliation; never
-        // authorize recollection.
-        let mut response = json!({"success":false,"code":"EDIT_SETTLEMENT_NOT_APPLIED","error":refusal_code(&error),
+    let not_applied = |refusal: EditRefusal| {
+        // Rollback only describes the edit transaction. Retain the confirmed
+        // action for an exact retry, a re-quote or manager reconciliation.
+        let mut response = json!({"success":false,"code":"EDIT_SETTLEMENT_NOT_APPLIED","error":refusal.code,
             "clientEventId":event,"orderId":order,"transactionRolledBack":true,
             "paymentPersisted":false,"requiresReconciliation":true,"requoteAllowed":true});
-        if let Some(hash) = edit_detail_hash(&error) {
+        if let Some(field) = refusal.field {
+            response["edit_field"] = json!(field);
+        }
+        if let Some(hash) = refusal.detail_hash {
             response["edit_detail_hash"] = json!(hash);
         }
         response
@@ -2850,32 +2996,36 @@ pub(crate) fn run(
             supersede_unapplied(&tx, &scope, order, &replacements, event)?;
             tx.commit().map_err(storage_error)?;
         }
-        if let Err(error) = admission(conn) {
-            let response = not_applied(error);
-            finish(conn, &scope, event, "refused", &response)?;
-            return Ok(response);
-        }
-        conn.execute_batch("BEGIN IMMEDIATE")
-            .map_err(storage_error)?;
-        let target = match request
-            .get("expected_local_version")
-            .or_else(|| request.get("expectedLocalVersion"))
-            .and_then(Value::as_i64)
-        {
-            Some(local) => validate_local_target(conn, order, local),
-            None => validate_target(conn, order, expected),
-        };
-        let applied = target.and_then(|_| apply(conn)).and_then(|response| {
-            finish(conn, &scope, event, "applied", &response)?;
+        // The proof, the effective local revision and all edit writes share
+        // the same SQLite snapshot once the confirmed request is durable.
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+        let applied = (|| -> Result<Value, EditRefusal> {
+            let local = request
+                .get("expected_local_version")
+                .or_else(|| request.get("expectedLocalVersion"))
+                .and_then(Value::as_i64);
+            if let Some(local) = local {
+                let effective =
+                    checked_canonical_local_version(&tx, order, event, expected, local, true)?;
+                validate_local_target(&tx, order, effective)?;
+            }
+            admission(&tx)?;
+            if local.is_none() {
+                validate_target(&tx, order, expected)?;
+            }
+            let response = apply(&tx)?;
+            finish(&tx, &scope, event, "applied", &response)?;
             Ok(response)
-        });
+        })();
         match applied {
             Ok(response) => {
-                conn.execute_batch("COMMIT").map_err(storage_error)?;
+                tx.commit().map_err(storage_error)?;
                 Ok(response)
             }
             Err(error) => {
-                conn.execute_batch("ROLLBACK").map_err(storage_error)?;
+                tx.rollback().map_err(storage_error)?;
                 let response = not_applied(error);
                 finish(conn, &scope, event, "refused", &response)?;
                 Ok(response)

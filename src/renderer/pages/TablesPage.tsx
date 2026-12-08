@@ -80,9 +80,9 @@ const AUTO_REFRESH_INTERVAL = 30000; // 30 seconds
 const STATUS_COLORS: Record<TableStatus, string> = {
   available: '#22c55e',
   occupied: '#27272a', // near-black: table in use (was brand blue)
-  reserved: '#f59e0b',
+  reserved: '#facc15',
   cleaning: '#a1a1aa',
-  maintenance: '#d97706',
+  maintenance: '#52525b',
   unavailable: '#71717a',
 };
 
@@ -845,7 +845,7 @@ const TablesPage: React.FC = () => {
   // Loading state
   if (isLoading && tables.length === 0) {
     return (
-      <div className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}>
+      <div className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
         <div className="text-center">
           <div className="animate-spin w-12 h-12 border-4 border-yellow-400 border-t-transparent rounded-full mx-auto mb-4" />
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -861,7 +861,7 @@ const TablesPage: React.FC = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
-      className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}
+      className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}
     >
       {/* Header */}
       <motion.div variants={pageMotionItem} className="px-6 py-4 flex items-center justify-between">

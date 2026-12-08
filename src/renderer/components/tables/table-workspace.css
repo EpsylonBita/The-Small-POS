@@ -7,9 +7,9 @@
   --table-text: #18181b;
   --table-muted: #58616c;
   --table-green: #047857;
-  --table-amber: #92400e;
+  --table-amber: #18181b;
   --table-blue: #1d4ed8;
-  --table-red: #c2410c;
+  --table-red: #3f3f46;
   --table-yellow: #facc15;
   color: var(--table-text);
   background: var(--table-canvas);
@@ -31,9 +31,9 @@
   --table-text: #f8fafc;
   --table-muted: #aeb4bc;
   --table-green: #6ee7b7;
-  --table-amber: #fcd34d;
+  --table-amber: #facc15;
   --table-blue: #93c5fd;
-  --table-red: #fdba74;
+  --table-red: #d4d4d8;
 }
 .table-workspace button {
   min-height: 44px;
@@ -144,10 +144,10 @@
 .table-workspace-tile-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .table-workspace .table-workspace-shape { width: 46px; height: 40px; flex-shrink: 0; color: var(--table-icon-color, var(--table-action-border)); }
 .table-workspace-card[data-status='available'] { --table-icon-color: #16a34a; }
-.table-workspace-card[data-status='occupied'] { --table-icon-color: #f59e0b; }
+.table-workspace-card[data-status='occupied'] { --table-icon-color: #facc15; }
 .table-workspace-card[data-status='reserved'] { --table-icon-color: #3b82f6; }
 .table-workspace-card[data-status='cleaning'] { --table-icon-color: #9ca3af; }
-.table-workspace-card[data-status='maintenance'] { --table-icon-color: #f97316; }
+.table-workspace-card[data-status='maintenance'] { --table-icon-color: #52525b; }
 .table-workspace-card[data-status='unavailable'] { --table-icon-color: #64748b; }
 /* Layered strokes match Android without blur filters or a per-tile animation. */
 .table-shape-halo-outer { opacity: 0.05; }

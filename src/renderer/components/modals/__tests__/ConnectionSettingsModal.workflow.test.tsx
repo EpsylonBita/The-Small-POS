@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => {
     hardware: { scaleConnect: vi.fn(), scaleDisconnect: vi.fn() },
   }
   const efood = { available: false, efoodControllable: false, settings: { enabled: false, muted: false }, updateSettings: vi.fn() }
-  return { bridge, efood, success: vi.fn(), error: vi.fn(), refreshHardware: vi.fn(), hardwareStatus: { scale: { connected: false } }, events: new Map<string, Set<(payload: any) => void>>() }
+  return { bridge, efood, modules: [] as string[], terminalType: 'main', success: vi.fn(), error: vi.fn(), emit: vi.fn(), refreshHardware: vi.fn(), hardwareStatus: { scale: { connected: false } }, events: new Map<string, Set<(payload: any) => void>>() }
 })
 vi.mock('../../../../lib', () => ({
   getBridge: () => mocks.bridge,
@@ -20,6 +20,7 @@ vi.mock('../../../../lib', () => ({
     mocks.events.get(event)!.add(callback)
   },
   offEvent: (event: string, callback: (payload: any) => void) => mocks.events.get(event)?.delete(callback),
+  emitCompatEvent: mocks.emit,
 }))
 vi.mock('react-hot-toast', () => ({ toast: { success: mocks.success, error: mocks.error } }))
 vi.mock('react-i18next', async () => {
@@ -32,8 +33,8 @@ vi.mock('react-i18next', async () => {
 })
 vi.mock('../../../contexts/theme-context', () => ({ useTheme: () => ({ theme: 'dark', setTheme: vi.fn() }) }))
 vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ language: 'en', setLanguage: vi.fn() }) }))
-vi.mock('../../../contexts/module-context', () => ({ useModules: () => ({ enabledModules: [] }) }))
-vi.mock('../../../hooks/useFeatures', () => ({ useFeatures: () => ({ features: {}, terminalType: 'main', posOperatingMode: 'standalone' }) }))
+vi.mock('../../../contexts/module-context', () => ({ useModules: () => ({ enabledModules: [], isModuleEnabled: (id: string) => mocks.modules.includes(id) }) }))
+vi.mock('../../../hooks/useFeatures', () => ({ useFeatures: () => ({ features: {}, terminalType: mocks.terminalType, posOperatingMode: 'standalone' }) }))
 vi.mock('../../../hooks/useHardwareManager', () => ({ useHardwareManager: () => ({ status: mocks.hardwareStatus, refresh: mocks.refreshHardware, loading: false, error: null }) }))
 vi.mock('../../../hooks/usePrivilegedActionConfirmation', () => ({ usePrivilegedActionConfirmation: () => ({ runWithPrivilegedConfirmation: vi.fn(), confirmationModal: null }) }))
 vi.mock('../../../services/terminal-credentials', () => ({
@@ -59,6 +60,9 @@ vi.mock('../../ecr/PaymentTerminalsSection', () => ({
       <button type="button" onClick={onOpenCashRegisterSetup}>Set up the cash register</button>
     </div>
   ),
+}))
+vi.mock('../../../features/delivery-dispatch/DriverPhonesSettingsPane', () => ({
+  default: ({ onModuleLost }: { onModuleLost: () => void }) => <button type="button" data-testid="driver-phones" onClick={onModuleLost}>module lost</button>,
 }))
 vi.mock('../../settings/WaiterDevicesSection', () => ({ WaiterDevicesSection: () => <div data-testid="waiter-devices" /> }))
 vi.mock('../../settings/CafeLanSettings', () => ({ CafeLanSettings: ({ isMain }: { isMain: boolean }) => <div data-testid="cafe-lan" data-main={String(isMain)} /> }))
@@ -87,6 +91,8 @@ beforeEach(() => {
   mocks.bridge.terminalConfig.getFullConfig.mockResolvedValue(pollingConfig)
   mocks.bridge.terminalConfig.syncFromAdmin.mockResolvedValue({ success: true, data: { config: pollingConfig } })
   mocks.hardwareStatus = { scale: { connected: false } }
+  mocks.modules = []
+  mocks.terminalType = 'main'
   mocks.efood.efoodControllable = false
   mocks.efood.settings = { enabled: false, muted: false }
   mocks.efood.updateSettings.mockReset()
@@ -161,7 +167,17 @@ describe('ConnectionSettingsModal workflow', () => {
     await act(async () => { resolveSync({ success: false, error: 'Admin unavailable' }) })
     await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('Admin unavailable'))
     expect(mocks.success).not.toHaveBeenCalled()
+    expect(mocks.emit).not.toHaveBeenCalled()
     expect(syncButton()).toBeEnabled()
+  })
+
+  it('asks once what the store has bought when a person presses Sync now', async () => {
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    expect(mocks.emit).not.toHaveBeenCalled()
+    fireEvent.click(syncButton())
+    await waitFor(() => expect(mocks.success).toHaveBeenCalled())
+    expect(mocks.emit.mock.calls).toEqual([['modules:refresh-needed', { reason: 'manual' }]])
   })
 
   it('updates the status card from terminal-config-updated and unsubscribes when closed', async () => {
@@ -362,5 +378,44 @@ describe('ConnectionSettingsModal shell (wave 7B)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Waiter phones' }))
     expect(screen.getByTestId('waiter-devices')).toBeVisible()
     expect(screen.getByTestId('cafe-lan')).toHaveAttribute('data-main', 'true')
+  })
+
+  // Founder, 06/12/2026: «Στις Ρυθμίσεις» — the dispatch switch lives next to the waiter phones.
+  it('lists driver phones right after the waiter phones when the store has Delivery Dispatch', async () => {
+    mocks.modules = ['delivery_dispatch']
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    const labels = railLabels()
+    expect(labels.indexOf('Driver phones')).toBe(labels.indexOf('Waiter phones') + 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Driver phones' }))
+    expect(paneTitle()).toBe('Driver phones')
+    expect(document.querySelector('.pos-pane-intro')?.textContent).toBe("Turn the function on or off and connect your drivers' phones")
+    expect(await screen.findByTestId('driver-phones')).toBeVisible()
+
+    // The server says the module is gone: Settings goes back to Status & connection.
+    fireEvent.click(screen.getByTestId('driver-phones'))
+    expect(paneTitle()).toBe('Status & connection')
+  })
+
+  it('leaves driver phones when the store loses Delivery Dispatch while the section is open', async () => {
+    mocks.modules = ['delivery_dispatch']
+    const { rerender } = render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Driver phones' }))
+    expect(await screen.findByTestId('driver-phones')).toBeVisible()
+    mocks.modules = []
+    rerender(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await waitFor(() => expect(paneTitle()).toBe('Status & connection'))
+    expect(railLabels()).not.toContain('Driver phones')
+  })
+
+  it.each([
+    ['a main till without Delivery Dispatch', 'main', []],
+    ['another till of a store with Delivery Dispatch', 'mobile_waiter', ['delivery_dispatch']],
+  ] as const)('does not list driver phones on %s', async (_name, terminalType, modules) => {
+    mocks.terminalType = terminalType
+    mocks.modules = [...modules]
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await waitFor(() => expect(railLabels()).toContain('Status & connection'))
+    expect(railLabels()).not.toContain('Driver phones')
   })
 })

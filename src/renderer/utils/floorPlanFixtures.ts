@@ -118,18 +118,18 @@ export const FIXTURE_PRESETS: FixturePreset[] = [
     nameFallback: 'Bar counter',
     defaultWidth: 220,
     defaultHeight: 60,
-    bgColor: '#fde68a',
-    strokeColor: '#92400e',
+    bgColor: '#fef08a',
+    strokeColor: '#3f3f46',
     category: 'bar',
     renderGlyph: (w, h) =>
       e(
         Fragment,
         null,
         // Inner counter line
-        lineEl(0, h * 0.7, w, h * 0.7, '#92400e', 2),
+        lineEl(0, h * 0.7, w, h * 0.7, '#3f3f46', 2),
         // Stool indicators along the front edge
         ...Array.from({ length: Math.max(1, Math.floor(w / 50)) }).map((_, i) =>
-          circleEl(25 + i * 50, h - 8, 6, '#92400e', '#fde68a'),
+          circleEl(25 + i * 50, h - 8, 6, '#3f3f46', '#fef08a'),
         ),
       ),
   },
@@ -193,7 +193,7 @@ export const FIXTURE_PRESETS: FixturePreset[] = [
         // Pot
         e('path', {
           d: `M ${w * 0.2} ${h * 0.65} L ${w * 0.8} ${h * 0.65} L ${w * 0.7} ${h * 0.95} L ${w * 0.3} ${h * 0.95} Z`,
-          fill: '#a16207',
+          fill: '#71717a',
           stroke: '#047857',
           strokeWidth: 1.5,
         }),
@@ -253,18 +253,18 @@ export const FIXTURE_PRESETS: FixturePreset[] = [
     nameFallback: 'Wardrobe',
     defaultWidth: 120,
     defaultHeight: 50,
-    bgColor: '#fef3c7',
-    strokeColor: '#92400e',
+    bgColor: '#fef9c3',
+    strokeColor: '#3f3f46',
     category: 'storage',
     renderGlyph: (w, h) =>
       e(
         Fragment,
         null,
         // Internal divider
-        lineEl(w * 0.5, 0, w * 0.5, h, '#92400e', 1.5),
+        lineEl(w * 0.5, 0, w * 0.5, h, '#3f3f46', 1.5),
         // Hangers indicator (small circles)
-        circleEl(w * 0.25, h * 0.5, 3, '#92400e', '#92400e'),
-        circleEl(w * 0.75, h * 0.5, 3, '#92400e', '#92400e'),
+        circleEl(w * 0.25, h * 0.5, 3, '#3f3f46', '#3f3f46'),
+        circleEl(w * 0.75, h * 0.5, 3, '#3f3f46', '#3f3f46'),
       ),
   },
 ]

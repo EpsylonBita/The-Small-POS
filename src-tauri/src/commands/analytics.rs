@@ -1103,6 +1103,8 @@ pub async fn driver_record_earning(
         let now = Utc::now().to_rfc3339();
 
         let mut conn = db.conn.lock().map_err(|e| e.to_string())?;
+        // Founder rule 06/12/2026: a platform rider's order earns no store driver anything.
+        crate::commands::orders::refuse_platform_fleet_store_driver_earning(&conn, &order_id)?;
         let (earning_id, assignment) = driver_record_earning_inner(
             &mut conn,
             &driver_id,
@@ -2452,12 +2454,12 @@ pub(crate) fn record_payment_blocker_guarded(
     let mut payload = parse_resolve_payment_blocker_payload(arg0)?;
     // With nobody on shift at this terminal (the Z needs everyone checked
     // out), a manager approves with their own PIN (fix review 30/09/2026).
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidPayments,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::RecordMissingPayment,
         db,
         auth_state,
     )?;
-    let session = crate::auth::get_session_json(auth_state);
+    let session = crate::auth::get_session_json(auth_state, db);
     let recorded_by = approver.manager_staff_id.clone().or_else(|| {
         ["databaseStaffId", "staffId"].iter().find_map(|key| {
             session

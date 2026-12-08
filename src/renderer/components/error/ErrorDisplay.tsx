@@ -58,11 +58,11 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
       case 'critical':
         return '#d32f2f'; // Red
       case 'high':
-        return '#f57c00'; // Orange
+        return '#ef4444'; // Red
       case 'medium':
-        return '#ffa726'; // Light orange
+        return '#facc15'; // Yellow
       case 'low':
-        return '#fbc02d'; // Yellow
+        return '#facc15'; // Yellow
       default:
         return '#757575'; // Gray
     }

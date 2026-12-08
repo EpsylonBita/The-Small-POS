@@ -47,19 +47,32 @@ import { claimOrdinaryCollectionOwner, releaseOrdinaryOwnerBeforeSend } from '..
 
 const qrMocks=vi.hoisted(()=>{
   const configuration={scope:'org|branch|terminal',currency:'CHF',qrImageData:'data:image/png;base64,iVBORw0KGgo='};
-  return {configuration,release:vi.fn(),loadReceipts:vi.fn(async()=>[]),saveReceipt:vi.fn(),
+  return {configuration,bought:true,load:vi.fn(),release:vi.fn(),loadReceipts:vi.fn(async()=>[]),saveReceipt:vi.fn(),
     admit:vi.fn(async()=>({admitted:true as const,configuration}))};
 });
 vi.mock('../../../services/TwintReceiptRecoveryService',async(importOriginal)=>({
   ...await importOriginal<typeof import('../../../services/TwintReceiptRecoveryService')>(),
   loadPendingTwintReceipts:qrMocks.loadReceipts,saveOriginalTwintReceipt:qrMocks.saveReceipt,admitTwintCollection:qrMocks.admit,
 }));
-vi.mock('../../../services/TwintManualQrService',()=>({loadTwintManualConfiguration:async()=>qrMocks.configuration,currentTwintScope:()=>qrMocks.configuration.scope,twintManualMetadata:(action:string)=>({provider:'twint',confirmation:'cashier',confirmation_action:action,qr_mode:'static_qr_manual'})}));
+vi.mock('../../../services/TwintManualQrService',()=>({storeHasTwint:()=>qrMocks.bought,loadTwintManualConfiguration:async()=>{qrMocks.load();return qrMocks.configuration;},currentTwintScope:()=>qrMocks.configuration.scope,twintManualMetadata:(action:string)=>({provider:'twint',confirmation:'cashier',confirmation_action:action,qr_mode:'static_qr_manual'})}));
 vi.mock('../../../services/CustomerDisplayQrOverlay',()=>({acquireCustomerTwintQr:async()=>({external:false,release:qrMocks.release})}));
 const orderScope={organizationId:'org',terminalId:'terminal'};
 const existingOrder={orderId:'existing-order',scope:orderScope} as any;
 const canClaim=()=>{const claim=claimOrdinaryCollectionOwner(orderScope,'existing-order');if(claim.claimed)releaseOrdinaryOwnerBeforeSend(claim.owner);return claim.claimed;};
 describe('PaymentModal distinct manual TWINT tender',()=>{
+ it('asks nothing about TWINT, and shows none, in a store that has not bought it',async()=>{
+  qrMocks.bought=false;qrMocks.load.mockClear();qrMocks.loadReceipts.mockClear();
+  try{
+   const view=render(<PaymentModal isOpen onClose={vi.fn()} orderTotal={12.35} onPaymentComplete={vi.fn()} allowTips={false}/>);
+   // The local look for a TWINT receipt still owed to this till stays.
+   await waitFor(()=>expect(qrMocks.loadReceipts).toHaveBeenCalledOnce());
+   view.rerender(<PaymentModal isOpen={false} onClose={vi.fn()} orderTotal={12.35} onPaymentComplete={vi.fn()} allowTips={false}/>);
+   view.rerender(<PaymentModal isOpen onClose={vi.fn()} orderTotal={12.35} onPaymentComplete={vi.fn()} allowTips={false}/>);
+   await waitFor(()=>expect(qrMocks.loadReceipts).toHaveBeenCalledTimes(2));
+   expect(qrMocks.load).not.toHaveBeenCalled();
+   expect(screen.queryByRole('button',{name:'TWINT'})).not.toBeInTheDocument();
+  }finally{qrMocks.bought=true;}
+ });
  it('refuses checkout discounts before admitting or showing a TWINT QR',async()=>{
   const before=vi.fn(async()=>false);const complete=vi.fn();
   render(<PaymentModal isOpen onClose={vi.fn()} orderTotal={12.35} onBeforePayment={before} onPaymentComplete={complete} allowTips={false}/>);

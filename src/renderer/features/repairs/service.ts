@@ -1,4 +1,5 @@
 import { getBridge } from '../../../lib/ipc-adapter'
+import { ensureRepairRight } from './right'
 import { resolveRepairStaffSessionId } from './shift-actor'
 
 import type {
@@ -88,6 +89,7 @@ export class RepairService implements RepairServicePort {
     if (!sessionId) {
       throw new Error('REPAIR_STAFF_SESSION_REQUIRED')
     }
+    await ensureRepairRight(this.bridge.repairs)
     return sessionId
   }
 

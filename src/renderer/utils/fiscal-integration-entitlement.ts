@@ -1,3 +1,4 @@
+import { storeLacksPlugin } from '../services/store-acquisitions';
 import { posApiGet } from './api-helpers';
 
 export interface PosIntegrationEntitlementPayload {
@@ -43,6 +44,7 @@ export function hasAcquiredFiscalOrderReportingIntegration(value: unknown): bool
 }
 
 export async function loadFiscalOrderReportingEntitlement(): Promise<boolean> {
+  if (storeLacksPlugin(isFiscalOrderReportingPlugin)) return false;
   const response = await posApiGet<{ integrations?: PosIntegrationEntitlementPayload[] }>('/pos/integrations');
   if (!response.success) {
     return false;

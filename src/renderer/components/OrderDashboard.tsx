@@ -47,7 +47,7 @@ import BulkActionsBar from "./BulkActionsBar";
 import DriverAssignmentModal from "./modals/DriverAssignmentModal";
 import { DriverChangeDialog, type DriverChangeTarget } from "./modals/DriverChangeDialog";
 import OrderCancellationModal, { type CancellationReturnChannel } from "./modals/OrderCancellationModal";
-import { prepareManualOrderCancellation, applyPreparedOrderCancellation, type ManualCancellationPlan, manualCancellationFailureKey, manualCancellationFailureOptions } from "../services/ManualOrderCancellation";
+import { prepareManualOrderCancellation, applyPreparedOrderCancellation, requireOrderCancelRight, type ManualCancellationPlan, manualCancellationFailureKey, manualCancellationFailureOptions } from "../services/ManualOrderCancellation";
 import { releaseRefusedTableCancellation } from "../services/TableManualCancellation";
 import EditOptionsModal from "./modals/EditOptionsModal";
 import EditPaymentMethodModal, {
@@ -132,6 +132,7 @@ import { debugLog } from "../utils/debugLog";
 import {
   canChangeOrderDriver,
   currentOrderDriver,
+  isPlatformRiderOrder,
 } from "../utils/driverChange";
 import {
   reservationsService,
@@ -186,6 +187,7 @@ import {
   type NewWorkCardId,
 } from "../new-work-cards";
 import { repairStore, useRepairStore } from "../features/repairs/store";
+import { useRepairSettingsForPicker } from "../features/repairs/useRepairSettingsForPicker";
 import { getSecureSessionSync } from "../lib/secure-session-cache";
 import { compareTablesByNumber, formatTableDisplayNumber } from "../utils/table-display";
 import { sumTableCheckDue } from "../utils/table-check-total";
@@ -234,6 +236,7 @@ import {
 } from "../utils/unsavedPayments";
 import { UnsavedChargedPaymentBanner } from "./ui/UnsavedChargedPaymentBanner";
 import { usePrivilegedActionConfirmation } from "../hooks/usePrivilegedActionConfirmation";
+import { isPrivilegedConfirmationCancelled } from "../utils/privileged-actions";
 import { useTableReleaseGuard } from "../hooks/useTableReleaseGuard";
 import {
   findCancelRefusals,
@@ -258,6 +261,7 @@ import {
 import { PAYMENT_SET_ASIDE_TOAST_MS } from "../utils/paymentSetAside";
 import { editRefusalMessageKey } from "../utils/editRefusalMessage";
 import { formatSetAsidePaymentMessage } from "../../lib/payment-integrity";
+import { foodDeliveryPlatform } from "../../../../shared/platforms/order-cancellation";
 import { isExternalPlatform } from "../utils/plugin-icons";
 import type {
   EditSettlementOrderUpdates,
@@ -623,10 +627,6 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     } = useAcquiredModules();
     const repairSettings = useRepairStore((state) => state.settings);
     const repairSettingsScopeBoundRef = useRef(false);
-    // The scoped settings request for this session has finished, answered or
-    // not: a failed load keeps Quick Service hidden but still counts as known,
-    // as on Android, so a lone option can open by itself.
-    const [repairSettingsLoadSettled, setRepairSettingsLoadSettled] = useState(false);
     const repairSessionId = getSecureSessionSync()?.sessionId ?? null;
     const hasRepairsModule = modules.some(
       (module) => module.isActive && module.moduleId === 'repairs',
@@ -635,22 +635,12 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       if (!hasRepairsModule || !repairSessionId) {
         repairStore.getState().clearSession();
         repairSettingsScopeBoundRef.current = false;
-        setRepairSettingsLoadSettled(false);
         return;
       }
       if (repairSettingsScopeBoundRef.current) return;
       repairStore.getState().clearSession();
       repairSettingsScopeBoundRef.current = true;
-      setRepairSettingsLoadSettled(false);
-      let cancelled = false;
-      void repairStore.getState().loadSettings().catch(() => {
-        // Fail closed: Quick Service remains hidden until a scoped native
-        // settings projection is available.
-      }).finally(() => {
-        if (!cancelled) setRepairSettingsLoadSettled(true);
-      });
       return () => {
-        cancelled = true;
         repairSettingsScopeBoundRef.current = false;
         repairStore.getState().clearSession();
       };
@@ -1123,6 +1113,9 @@ export const OrderDashboard = memo<OrderDashboardProps>(
 
     // State for new order flow
     const [showOrderTypeModal, setShowOrderTypeModal] = useState(false);
+    const repairSettingsRead = useRepairSettingsForPicker(
+      showOrderTypeModal && hasRepairsModule && repairSessionId !== null,
+    );
     const [showMenuModal, setShowMenuModal] = useState(false);
     // A fresh order is a fresh draft. Remount MenuModal for every New Order
     // session so its internal cart and pickup-customer fields cannot leak
@@ -1819,9 +1812,9 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     });
     const newWorkCard = (id: NewWorkCardId) => newWorkCards.find((card) => card.id === id);
     const canLaunchNewWork = hasLaunchableNewWork(newWorkCards);
-    // Every option is known once the scoped repair settings request finished
-    // (Quick Service may add a card); only then may a lone option open by itself.
-    const newWorkOptionsSettled = !hasRepairsModule || repairSettingsLoadSettled;
+    // Every option is known once the repair settings are (Quick Service may add
+    // a card); only then may a lone option open by itself.
+    const newWorkOptionsSettled = !hasRepairsModule || repairSettings !== null || repairSettingsRead;
     const visibleOrderTypeCardCount = newWorkCards.length;
     const orderTypeModalWidthClass =
       visibleOrderTypeCardCount >= 5
@@ -2382,6 +2375,14 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       }
     };
 
+    // A lone option whose Quick Service answer came after (+) opened the picker.
+    useEffect(() => {
+      if (!showOrderTypeModal || !hasRepairsModule || callerIdOrderIntentRef.current) return;
+      const directCard = resolveDirectNewWorkCard(newWorkCards, newWorkOptionsSettled);
+      if (directCard) launchNewWorkCard(directCard.id);
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- only the answer's arrival launches it
+    }, [showOrderTypeModal, newWorkOptionsSettled]);
+
     // Room flow option 1 — Room Order: choose an occupied room that has an active folio.
     const handleRoomFlowOrder = () => {
       setShowRoomFlowModal(false);
@@ -2490,6 +2491,15 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       runWithPrivilegedConfirmation: runTableReleaseApproval,
       confirmationModal: tableReleaseApprovalModal,
     } = usePrivilegedActionConfirmation();
+    const { runWithPrivilegedConfirmation: runPaymentApproval, confirmationModal: paymentApprovalModal } =
+      usePrivilegedActionConfirmation();
+    const applyRefundEditWithApproval = useCallback(
+      (request: Parameters<typeof bridge.orders.applyEditSettlement>[0]) => runPaymentApproval({
+        scope: 'cash_drawer_control',
+        action: () => bridge.orders.applyEditSettlement(request),
+      }),
+      [bridge.orders, runPaymentApproval],
+    );
     const { guardRelease: guardTableRelease, modal: tableReleaseModal } =
       useTableReleaseGuard({
         runWithPrivilegedConfirmation: runTableReleaseApproval,
@@ -5396,7 +5406,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         }
 
         const request = pendingEditRefundSettlement.request;
-        await bridge.orders.applyEditSettlement({
+        await applyRefundEditWithApproval({
           orderId: request.orderId,
           items: request.items,
           orderNotes: request.orderNotes,
@@ -5413,7 +5423,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         await loadOrders();
       },
       [
-        bridge.orders,
+        applyRefundEditWithApproval,
         loadOrders,
         pendingEditRefundSettlement,
         t,
@@ -5559,7 +5569,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
             );
             throw new Error("no-eligible-payment-for-refund");
           }
-          await bridge.orders.applyEditSettlement({
+          await applyRefundEditWithApproval({
             orderId: request.orderId,
             items: request.items,
             orderNotes: request.orderNotes,
@@ -5586,6 +5596,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         await loadOrders();
       },
       [
+        applyRefundEditWithApproval,
         bridge.orders,
         collectionScope,
         editSettlementDeltaPrompt,
@@ -6574,7 +6585,18 @@ export const OrderDashboard = memo<OrderDashboardProps>(
             );
             return;
           }
-          setPendingDeliveryOrders(deliveryOrders.map((o) => o.id));
+          // The platform's own rider carries a platform_delivery order: it never
+          // goes to a store driver (founder, 06/12/2026; Android DashboardScreen).
+          const storeDriverOrders = deliveryOrders.filter(
+            (order) => !isPlatformRiderOrder(order),
+          );
+          if (storeDriverOrders.length < deliveryOrders.length) {
+            toast.error(t("orderDashboard.driverChange.errors.platformFleet"));
+          }
+          if (storeDriverOrders.length === 0) {
+            return;
+          }
+          setPendingDeliveryOrders(storeDriverOrders.map((o) => o.id));
           setShowDriverModal(true);
           return;
         }
@@ -6942,6 +6964,19 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         ? { cancellationReason: trimmedReason }
         : undefined;
       try {
+        // Whoever is on shift without the right to cancel needs a holder's PIN,
+        // once for the whole selection and before anything is cancelled. Orders
+        // of a delivery platform keep their own cancellation.
+        const withoutPlan = [...orders, ...pendingExternalOrders].find(order =>
+          pendingCancelOrders.includes(order.id) && !manualCancelPlans[order.id] && !foodDeliveryPlatform(order));
+        if (withoutPlan) {
+          await runTableReleaseApproval({
+            scope: "cash_drawer_control",
+            action: () => requireOrderCancelRight(bridge, withoutPlan.id),
+            title: t("modals.orderCancellation.managerApprovalTitle"),
+            approvalSubtitle: t("auth.moneyConfirmation.reason.approverRequired.cancelOrder"),
+          });
+        }
         // Cancel all pending orders. The trimmed reason is threaded through
         // updateOrderStatus -> Rust IPC -> sync payload so it lands on the
         // server's `cancellation_reason` column and shows up in both the
@@ -7573,11 +7608,10 @@ export const OrderDashboard = memo<OrderDashboardProps>(
 
       setIsUpdatingPaymentMethod(true);
       try {
-        const result: any = await bridge.payments.updatePaymentMethod(
-          editPaymentTarget.orderId,
-          nextMethod,
-          paymentId,
-        );
+        const result: any = await runPaymentApproval({
+          scope: 'cash_drawer_control',
+          action: () => bridge.payments.updatePaymentMethod(editPaymentTarget.orderId, nextMethod, paymentId),
+        });
         if (!result?.success) {
           throw new Error(result?.error || "Failed to update payment method");
         }
@@ -7602,6 +7636,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         setEditingSingleOrder(null);
         clearBulkSelection();
       } catch (error) {
+        if (isPrivilegedConfirmationCancelled(error)) return;
         console.error("Failed to update payment method:", error);
         const message = localizePaymentMethodEditError(error);
         toast.error(message, { id: "payment-method-edit-error" });
@@ -9197,6 +9232,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           onSave={handlePaymentMethodSave}
           onClose={handleEditPaymentClose}
         />
+        {paymentApprovalModal}
 
         {missingPaymentRepairTarget && (
           <OutstandingPaymentMethodModal

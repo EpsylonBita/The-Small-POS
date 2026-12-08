@@ -567,26 +567,40 @@ pub async fn payment_update_payment_method(
     arg0: Option<serde_json::Value>,
     arg1: Option<String>,
     app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
     run_blocking_command("payment_update_payment_method", move || {
         let db = app.state::<db::DbState>();
         let auth_state = app.state::<crate::auth::AuthState>();
-        let _lease = crate::repairs::acquire_terminal_binding_lease()?;
-        let session = crate::auth::get_session_json(&auth_state);
-        let payload = parse_payment_method_update_payload(arg0, arg1)?;
-        let result = payments::update_payment_method_for_payment_with_actor(
-            &db,
-            &payload.order_id,
-            payload.payment_id.as_deref(),
-            &payload.payment_method,
-            session["staffId"].as_str(),
-        )?;
+        let result = update_payment_method_command(&db, &auth_state, arg0, arg1)?;
         if let Some(event_payload) = result.get("data").cloned() {
             let _ = app.emit("order_payment_updated", event_payload);
         }
         Ok(result)
     })
     .await
+}
+
+fn update_payment_method_command(
+    db: &db::DbState,
+    auth: &crate::auth::AuthState,
+    arg0: Option<serde_json::Value>,
+    arg1: Option<String>,
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
+    let _lease = crate::repairs::acquire_terminal_binding_lease()?;
+    crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::CorrectPaymentMethod,
+        db,
+        auth,
+    )?;
+    let session = crate::auth::get_session_json(auth, db);
+    let payload = parse_payment_method_update_payload(arg0, arg1)?;
+    Ok(payments::update_payment_method_for_payment_with_actor(
+        db,
+        &payload.order_id,
+        payload.payment_id.as_deref(),
+        &payload.payment_method,
+        session["databaseStaffId"].as_str(),
+    )?)
 }
 
 #[tauri::command]
@@ -1060,13 +1074,13 @@ pub(crate) fn resolve_set_aside_payment_guarded(
     // With nobody on shift at this terminal (the Z needs everyone checked
     // out), a manager approves with their own PIN and is the one named
     // (fix review 30/09/2026).
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidPayments,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::RecordPaymentReturned,
         db,
         auth_state,
     )?;
 
-    let session = crate::auth::get_session_json(auth_state);
+    let session = crate::auth::get_session_json(auth_state, db);
     let resolved_by = approver.manager_staff_id.clone().or_else(|| {
         payload
             .resolved_by
@@ -1333,19 +1347,17 @@ fn resolve_twint_returned_guarded(
         crate::unsaved_payments::twint_return_eligibility(&conn, idempotency_key)?;
         cash_drawer_shift_active_here(&conn)?
     };
-    let (approval, approval_code) = if on_shift {
-        (MoneyApproval::VoidOrders, "void_orders")
+    let approval = if on_shift {
+        MoneyApproval::VoidOrders
     } else {
-        (MoneyApproval::VoidPayments, "void_payments")
+        MoneyApproval::VoidPayments
     };
     match manager_pin.map(str::trim).filter(|pin| !pin.is_empty()) {
         Some(pin) => {
-            crate::auth::confirm_privileged_action(
-                Some(serde_json::json!({
-                    "pin": pin,
-                    "scope": "cash_drawer_control",
-                    "approval": approval_code,
-                })),
+            crate::auth::confirm_money_approval(
+                pin,
+                approval,
+                crate::auth::MoneyOperation::RecordTwintReturn,
                 db,
                 auth_state,
             )?;
@@ -1354,7 +1366,7 @@ fn resolve_twint_returned_guarded(
         None if on_shift => return Err(TWINT_RETURN_MANAGER_APPROVAL_REQUIRED.into()),
         None => {}
     }
-    let approver = crate::auth::authorize_money_action(approval, db, auth_state)?;
+    let approver = crate::auth::authorize_twint_return(approval, db, auth_state)?;
     let Some(manager) = approver.manager_staff_id.clone() else {
         return Err(TWINT_RETURN_MANAGER_APPROVAL_REQUIRED.into());
     };
@@ -1422,13 +1434,13 @@ pub(crate) fn resolve_unsaved_payment_guarded(
     // With nobody on shift at this terminal (the Z needs everyone checked
     // out), a manager approves with their own PIN and is the one named
     // (fix review 30/09/2026).
-    let approver = crate::auth::authorize_money_action(
-        crate::auth::MoneyApproval::VoidPayments,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::RecordPaymentReturned,
         db,
         auth_state,
     )?;
 
-    let session = crate::auth::get_session_json(auth_state);
+    let session = crate::auth::get_session_json(auth_state, db);
     let resolved_by = approver.manager_staff_id.clone().or_else(|| {
         payload
             .resolved_by
@@ -1491,23 +1503,33 @@ pub async fn payment_resolve_unsaved(
 pub async fn payment_void(
     arg0: Option<serde_json::Value>,
     app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
     let _support_critical = crate::support::critical_op::begin_critical(
         crate::support::critical_op::CriticalKind::Checkout,
     );
     run_blocking_command("payment_void", move || {
         let _support_critical = _support_critical;
         let db = app.state::<db::DbState>();
-        let payload = parse_payment_void_payload(arg0)?;
-        payments::void_payment(
-            &db,
-            &payload.payment_id,
-            &payload.reason,
-            payload.voided_by.as_deref(),
-            payload.staff_shift_id.as_deref(),
-        )
+        let auth_state = app.state::<crate::auth::AuthState>();
+        void_payment_command(&db, &auth_state, arg0)
     })
     .await
+}
+
+fn void_payment_command(
+    db: &db::DbState,
+    auth: &crate::auth::AuthState,
+    arg0: Option<serde_json::Value>,
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
+    crate::auth::authorize_money_operation(crate::auth::MoneyOperation::VoidPayment, db, auth)?;
+    let payload = parse_payment_void_payload(arg0)?;
+    Ok(payments::void_payment(
+        db,
+        &payload.payment_id,
+        &payload.reason,
+        payload.voided_by.as_deref(),
+        payload.staff_shift_id.as_deref(),
+    )?)
 }
 
 #[tauri::command]
@@ -1638,33 +1660,71 @@ pub async fn payment_print_split_receipt(
 pub async fn refund_payment(
     arg0: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
-) -> Result<serde_json::Value, String> {
+    auth_state: tauri::State<'_, crate::auth::AuthState>,
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
     let _support_critical = crate::support::critical_op::begin_critical(
         crate::support::critical_op::CriticalKind::Checkout,
     );
+    let db = db.inner();
+    refund_payment_command(db, &auth_state, arg0, |payment_id| async move {
+        refresh_refund_payment_if_online(db, &payment_id).await
+    })
+    .await
+}
+
+async fn refund_payment_command<F, Fut>(
+    db: &db::DbState,
+    auth: &crate::auth::AuthState,
+    arg0: Option<serde_json::Value>,
+    refresh: F,
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    crate::auth::authorize_money_operation(crate::auth::MoneyOperation::Refund, db, auth)?;
     let payload = arg0.ok_or("Missing refund payload")?;
     let payment_id = parse_payment_id_payload(Some(payload.clone()))?;
-    refresh_refund_payment_if_online(&db, &payment_id).await?;
-    refunds::refund_payment(&db, &payload)
+    refresh(payment_id).await?;
+    Ok(refunds::refund_payment(db, &payload)?)
 }
 
 #[tauri::command]
 pub async fn refund_void_payment(
     arg0: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
-) -> Result<serde_json::Value, String> {
+    auth_state: tauri::State<'_, crate::auth::AuthState>,
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError> {
     let _support_critical = crate::support::critical_op::begin_critical(
         crate::support::critical_op::CriticalKind::Checkout,
     );
+    let db = db.inner();
+    refund_void_payment_command(db, &auth_state, arg0, |payment_id| async move {
+        refresh_refund_payment_if_online(db, &payment_id).await
+    })
+    .await
+}
+
+async fn refund_void_payment_command<F, Fut>(
+    db: &db::DbState,
+    auth: &crate::auth::AuthState,
+    arg0: Option<serde_json::Value>,
+    refresh: F,
+) -> Result<serde_json::Value, crate::auth::GuardedCommandError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    crate::auth::authorize_money_operation(crate::auth::MoneyOperation::VoidPayment, db, auth)?;
     let payload = parse_refund_void_payload(arg0)?;
-    refresh_refund_payment_if_online(&db, &payload.payment_id).await?;
-    refunds::void_payment_with_adjustment(
-        &db,
+    refresh(payload.payment_id.clone()).await?;
+    Ok(refunds::void_payment_with_adjustment(
+        db,
         &payload.payment_id,
         &payload.reason,
         payload.staff_id.as_deref(),
         payload.staff_shift_id.as_deref(),
-    )
+    )?)
 }
 
 #[tauri::command]
@@ -1755,6 +1815,67 @@ mod dto_tests {
 
     fn fail_manual_write(db: &db::DbState) {
         db.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_manual_write BEFORE INSERT ON order_payments WHEN NEW.method='twint' BEGIN SELECT RAISE(ABORT,'injected ledger failure'); END;").unwrap();
+    }
+
+    mod win6_tests {
+        use super::*;
+        use serde_json::json;
+
+        // Expected red on 06o. The refresh spies stand in for the ordinary
+        // online refresh so the command-boundary assertions stay offline.
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn four_payment_commands_refuse_before_refresh_or_any_write() {
+            let _isolation = crate::repairs::isolate_lifecycle_for_test();
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (fixture, _) = manual_existing_fixture("skip");
+            let db = &fixture.state;
+            let auth = crate::auth::AuthState::new();
+            crate::auth::tests::win3_staff_session(&auth, chrono::Utc::now());
+            let before = {
+                let conn = db.conn.lock().unwrap();
+                conn.execute(
+                    "UPDATE orders SET payment_status='paid' WHERE id='manual-order'",
+                    [],
+                )
+                .unwrap();
+                conn.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,sync_status,sync_state,payment_origin,staff_shift_id,created_at,updated_at) VALUES('original','manual-order','cash',12,1200,'CHF','completed','synced','applied','manual','manual-shift','now','now')", []).unwrap();
+                conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            };
+            let refresh_calls = std::cell::Cell::new(0);
+            let refresh = |_| {
+                refresh_calls.set(refresh_calls.get() + 1);
+                std::future::ready(Ok(()))
+            };
+            let reason = "Incorrect entry";
+            let cases = [
+                ("refund_payment", "refund", refund_payment_command(db, &auth,
+                    Some(json!({"paymentId":"original","amount":1,"refundMethod":"cash","reason":reason})), refresh).await),
+                ("refund_void_payment", "void_payment", refund_void_payment_command(db, &auth,
+                    Some(json!({"paymentId":"original","reason":reason})), refresh).await),
+                ("payment_void", "void_payment", void_payment_command(db, &auth,
+                    Some(json!({"paymentId":"original","reason":reason})))),
+                ("payment_update_payment_method", "correct_payment_method", update_payment_method_command(db, &auth,
+                    Some(json!({"orderId":"manual-order","paymentId":"original","paymentMethod":"card"})), None)),
+            ];
+            for (command, operation, result) in cases {
+                let refusal = serde_json::to_value(result.expect_err(command)).unwrap();
+                assert_eq!(refusal["code"], "REAUTH_REQUIRED", "{command}");
+                assert_eq!(refusal["operation"], operation, "{command}");
+                assert_eq!(refusal["reasonCode"], "approver_required", "{command}");
+                // The dialog names the right from `approval` (void_payments ->
+                // pos.refunds.process); `permission` is only set on PIN failures.
+                assert_eq!(refusal["approval"], "void_payments", "{command}");
+            }
+            assert_eq!(refresh_calls.get(), 0);
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                before
+            );
+        }
     }
 
     #[tokio::test]
@@ -3063,9 +3184,27 @@ mod dto_tests {
             .unwrap()
     }
 
+    /// What the saved staff list lets the cashier on shift do.
+    fn seed_roster(db: &db::DbState, staff_id: &str, permissions: &[&str]) {
+        let cache = serde_json::json!({
+            "version": 1, "branch_id": "branch-sa", "synced_at": "2026-09-30T08:00:00Z",
+            "staff": [{
+                "id": staff_id, "is_active": true, "can_login_pos": true,
+                "permissions": permissions,
+            }],
+        });
+        db::set_setting(
+            &db.conn.lock().unwrap(),
+            "staff_auth_cache",
+            "branch_branch-sa",
+            &cache.to_string(),
+        )
+        .unwrap();
+    }
+
     /// "Money given back to the customer" is a money decision: it needs the
-    /// desktop's approval for money actions (a cashier or manager shift on
-    /// this terminal and a fresh PIN), and nothing changes without it.
+    /// refund right of the cashier or manager on shift here, or a holder's own
+    /// PIN, and nothing changes without it.
     #[test]
     fn resolving_a_set_aside_payment_needs_the_money_action_approval() {
         let _keyring = crate::tests::fake_keyring::install_seeded([
@@ -3116,12 +3255,7 @@ mod dto_tests {
         ));
         assert_eq!(set_aside_status(&db), "duplicate_review");
 
-        crate::auth::confirm_privileged_action(
-            Some(serde_json::json!({ "pin": "4321", "scope": "cash_drawer_control" })),
-            &db,
-            &auth,
-        )
-        .expect("PIN confirmation");
+        seed_roster(&db, "staff-cashier", &["pos.refunds.process"]);
         let resolved = resolve_set_aside_payment_guarded(
             &db,
             &auth,
@@ -3219,7 +3353,7 @@ mod dto_tests {
             conn.execute(
                 "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id,
                     role_type, check_in_time, status, created_at, updated_at)
-                 VALUES ('shift-sa', 'staff-cashier', 'Cashier', 'branch-sa', 'term-sa',
+                 VALUES ('shift-sa', '11111111-1111-4111-8111-111111111111', 'Cashier', 'branch-sa', 'term-sa',
                          'cashier', '2026-09-30T09:00:00Z', 'active',
                          '2026-09-30T09:00:00Z', '2026-09-30T09:00:00Z')",
                 [],
@@ -3240,12 +3374,11 @@ mod dto_tests {
         ));
         assert_eq!(remaining(&db), 1);
 
-        crate::auth::confirm_privileged_action(
-            Some(serde_json::json!({ "pin": "4321", "scope": "cash_drawer_control" })),
+        seed_roster(
             &db,
-            &auth,
-        )
-        .expect("PIN confirmation");
+            "11111111-1111-4111-8111-111111111111",
+            &["pos.refunds.process"],
+        );
         let resolved = resolve_unsaved_payment_guarded(
             &db,
             &auth,
@@ -3269,16 +3402,7 @@ mod dto_tests {
                 |row| row.get(0),
             )
             .unwrap();
-        let session = crate::auth::get_session_json(&auth);
-        let session_staff = ["databaseStaffId", "staffId"]
-            .iter()
-            .find_map(|key| session.get(*key).and_then(serde_json::Value::as_str))
-            .expect("the session names its staff member")
-            .to_string();
-        assert_eq!(
-            resolved_by, session_staff,
-            "who confirmed it, from the session"
-        );
+        assert_eq!(resolved_by, "11111111-1111-4111-8111-111111111111");
 
         let again = resolve_unsaved_payment_guarded(
             &db,

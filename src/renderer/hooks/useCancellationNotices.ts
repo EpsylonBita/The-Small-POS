@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { offEvent, onEvent } from '../../lib';
+import { storeLacksPlatforms, useStoreLacks } from '../services/store-acquisitions';
 import { getResolvedTerminalIdentity } from '../services/terminal-credentials';
 import {
   acknowledgeNotice,
@@ -111,7 +112,8 @@ export interface UseCancellationNoticesResult {
  * authenticated with a resolvable terminal identity); disabling hides the
  * queue immediately without touching acknowledgement state on disk.
  */
-export function useCancellationNotices(enabled: boolean): UseCancellationNoticesResult {
+export function useCancellationNotices(active: boolean): UseCancellationNoticesResult {
+  const enabled = !useStoreLacks(storeLacksPlatforms) && active;
   const [durablePending, setDurablePending] = useState<PlatformCancellationNotice[]>([]);
   const [undurable, setUndurable] = useState<PlatformCancellationNotice[]>([]);
   const [acknowledging, setAcknowledging] = useState(false);

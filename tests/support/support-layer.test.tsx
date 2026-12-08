@@ -2255,7 +2255,8 @@ test('settings hub registers the waiter_devices section gated on main terminal',
   // Main-terminal gate: derived from useFeatures' terminalType, stripping the
   // nav entry AND guarding the render block for non-main terminals.
   assert.match(source, /const isMainTerminal = terminalType === 'main'/);
-  assert.match(source, /buildSettingsNavGroups\(isMainTerminal\)/);
+  // The driver phones section (Smart Delivery Dispatch) passes its module mark second.
+  assert.match(source, /buildSettingsNavGroups\(isMainTerminal, hasDeliveryDispatch\)/);
   assert.match(sections, /id !== 'waiter_devices' \|\| isMainTerminal/);
   assert.match(
     source,

@@ -4706,6 +4706,7 @@ pub fn start_sync_loop(
         let mut parity_capacity_warning_active = false;
         let mut dispatch_tick = crate::delivery_dispatch::DispatchTick::default();
         let mut dispatch_task: Option<tokio::task::JoinHandle<_>> = None;
+        let mut repair_right_task: Option<tokio::task::JoinHandle<()>> = None;
 
         loop {
             if cancel.is_cancelled() || !is_running.load(Ordering::SeqCst) {
@@ -4904,6 +4905,20 @@ pub fn start_sync_loop(
                         tick
                     }));
                 }
+            }
+
+            // Queued repairs need the right of whoever is on shift. It is asked
+            // for beside the queue, which never waits for it.
+            if raw_probe_online
+                && !sync_state.is_remote_auth_paused()
+                && repair_right_task
+                    .as_ref()
+                    .map_or(true, |task| task.is_finished())
+            {
+                let db = db.clone();
+                repair_right_task = Some(tokio::task::spawn_blocking(move || {
+                    tauri::async_runtime::block_on(crate::repair_right::ensure_for_queue(&db));
+                }));
             }
 
             // Emit sync status events to frontend.

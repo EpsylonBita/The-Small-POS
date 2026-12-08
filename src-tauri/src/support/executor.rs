@@ -345,7 +345,9 @@ impl Executor {
         for (c, started) in unfinished {
             if started {
                 let live = self.db.path.with_file_name("pos.db");
-                if let Some(data) = super::confirmed_payment_receipt::recover(&tx, &live, &c) {
+                if let Some(data) = super::confirmed_payment_receipt::recover(&tx, &live, &c)
+                    .or_else(|| super::app_commands::recover(&tx, &live, &c))
+                {
                     let result = make_result(&tx, &c, Some(data), None, now)?;
                     complete_on(&tx, &c, &result, now, false)?;
                     continue;
@@ -603,6 +605,26 @@ fn make_result(
     if let Some(at) = started {
         timings["started_at"] = json!(at);
     }
+    let data = data.or_else(|| {
+        let code = code?;
+        if code == "OUTCOME_UNKNOWN"
+            && super::app_commands::handles(c)
+            && c.payload["action"]["inputs"]["operation"].is_string()
+        {
+            return Some(super::app_commands::unknown(c, now));
+        }
+        super::app_commands::result_for_error(c, code, now)
+    });
+    let code = if super::app_commands::handles(c) && code.is_none() {
+        data.as_ref()
+            .and_then(|body| match body["status"].as_str() {
+                Some("unknown") => Some("OUTCOME_UNKNOWN"),
+                Some("refused") => body["refusal_code"].as_str(),
+                _ => None,
+            })
+    } else {
+        code
+    };
     let owner_code = code
         .and_then(|code| code.split_once('|'))
         .filter(|(_, detail)| super::collectors::recovery_attempts::owner_refusal(detail));
@@ -619,8 +641,8 @@ fn make_result(
     if code == Some("TILL_OFFLINE") {
         result["offline_detail"] = json!({"origin":"till_transport_loss"});
     }
-    if let Some(data) = data {
-        result["data"] = data;
+    if let Some(data) = &data {
+        result["data"] = data.clone();
     } else if super::confirmed_payment_receipt::handles(c) {
         result["data"] = Value::Null;
     }
@@ -640,7 +662,8 @@ fn make_result(
                 .ok_or("INTERNAL_ERROR")?
                 .remove("data");
             result["failure_detail_code"] = json!("SCREENSHOT_ALREADY_CONSUMED");
-        } else if !super::confirmed_recovery::handles(c)
+        } else if !super::app_commands::handles(c)
+            && !super::confirmed_recovery::handles(c)
             && !super::confirmed_payment_receipt::handles(c)
             && !matches!(
                 c.kind.as_str(),

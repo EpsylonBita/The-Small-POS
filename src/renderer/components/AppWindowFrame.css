@@ -26,7 +26,7 @@
   border-radius: 0.875rem; /* pill rounded-xl (0.75rem) + the 3px outset */
   padding: 2px;
   /* Wave ΣΤ1: a still solid ring (no translucent spinning arc). */
-  background: #78350f;
+  background: #facc15;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
@@ -47,6 +47,6 @@
 @media (prefers-reduced-motion: reduce) {
   .app-frame-update-pill[data-update-status='available']::before {
     animation: none;
-    background: #78350f;
+    background: #facc15;
   }
 }

@@ -201,9 +201,10 @@ pub async fn support_onsite_decision(arg0: Option<Value>) -> Result<Value, Strin
                 super::device_apply::authorize_device_setting(app)?;
             }
         }
-        let permitted = crate::auth::has_permission(
+        let permitted = crate::auth::has_support_permission(
             &app.state::<crate::auth::AuthState>(),
-            Some("pos.support.connect"),
+            &app.state::<crate::db::DbState>(),
+            "pos.support.connect",
         );
         let mut onsite = global().lock().map_err(|_| "INTERNAL_ERROR")?;
         let now = Instant::now();

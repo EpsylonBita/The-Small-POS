@@ -35,6 +35,12 @@ export async function prepareManualOrderCancellation(bridge: Pick<PlatformBridge
   return { ...result, requestId: result.requestId || crypto.randomUUID() };
 }
 
+/** The right to cancel an order with no money to give back. The till answers
+ * from its own memory; whoever lacks the right is asked for a holder's PIN. */
+export async function requireOrderCancelRight(bridge: Pick<PlatformBridge, 'invoke'>, orderId: string): Promise<void> {
+  await bridge.invoke('order_prepare_manual_cancel', { orderId, rightOnly: true });
+}
+
 export async function commitManualOrderCancellation(bridge: Pick<PlatformBridge, 'invoke'>, plan: ManualCancellationPlan, reason: string, returnChannel: 'cash_drawer' | 'bank'): Promise<void> {
   if (plan.tableSessionId) throw new Error('TABLE_CANONICAL_CANCELLATION_REQUIRED');
   const result = await bridge.invoke('order_cancel_manual_refund', {
@@ -62,6 +68,7 @@ export async function applyPreparedOrderCancellation(
   } else if (plan.requiresReturn || plan.requiresHandback) {
     await commitManualOrderCancellation(bridge, plan, reason, returnChannel);
   } else {
+    await requireOrderCancelRight(bridge, plan.orderId);
     const result = await bridge.orders.updateStatus(plan.orderId, 'cancelled', { cancellationReason: reason });
     if (result?.success !== true) throw new Error(result?.error || 'ORDER_CANCELLATION_FAILED');
   }

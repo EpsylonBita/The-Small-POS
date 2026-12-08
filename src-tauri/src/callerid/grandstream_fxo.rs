@@ -1460,6 +1460,17 @@ impl ActivationCadence {
     }
 }
 
+/// The store's module list names no plugins at all. A list that is missing or
+/// empty says nothing (founder, 07/12/2026).
+fn store_has_no_plugins(cache: &serde_json::Value) -> bool {
+    cache["apiModules"].as_array().is_some_and(|modules| {
+        !modules.is_empty()
+            && modules
+                .iter()
+                .all(|module| module["module_id"] != "plugin_integrations")
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActivationCheck {
     Verified {
@@ -1602,6 +1613,13 @@ async fn run_connector_supervisor(
                         cadence.after_verified_snapshot(lease_expires_at, Utc::now())
                     }
                     ActivationCheck::Unavailable => cadence.after_unavailable_check(),
+                    // Asking again within the day learns nothing there.
+                    ActivationCheck::Refused
+                        if crate::read_module_cache(&app_handle.state::<crate::db::DbState>())
+                            .is_ok_and(|cache| store_has_no_plugins(&cache)) =>
+                    {
+                        ACTIVATION_RENEWAL_INTERVAL
+                    }
                     ActivationCheck::Refused => cadence.after_refused_check(),
                 };
                 next_check = tokio::time::Instant::now() + delay;
@@ -4570,6 +4588,18 @@ mod tests {
             delays,
             vec![60, 300, 1_800, 7_200, 21_600, 86_400, 86_400, 86_400]
         );
+    }
+
+    #[test]
+    fn only_a_known_list_without_plugins_stops_the_retries_of_a_refusal() {
+        let cache = |ids: &[&str]| serde_json::json!({ "apiModules": ids.iter().map(|id| serde_json::json!({ "module_id": id })).collect::<Vec<_>>() });
+        assert!(store_has_no_plugins(&cache(&["orders", "delivery"])));
+        assert!(!store_has_no_plugins(&cache(&[
+            "orders",
+            "plugin_integrations"
+        ])));
+        assert!(!store_has_no_plugins(&cache(&[])));
+        assert!(!store_has_no_plugins(&serde_json::json!({})));
     }
 
     /// Simulated clock: drives the real cadence the way the supervisor does and

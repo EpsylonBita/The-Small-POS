@@ -682,7 +682,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
                                       {isWithout && <Ban className="w-3 h-3 inline-block mr-1 text-red-400" aria-hidden="true" />}
                                       {getIngredientName(ingredient)}
                                       {isLittle && isSelected && !isWithout && (
-                                        <span className="ml-1 text-xs font-medium" style={{ color: resolvedTheme === 'dark' ? '#FCD34D' : '#92400E' }}>({t('menu.itemModal.little')})</span>
+                                        <span className="ml-1 text-xs font-medium" style={{ color: resolvedTheme === 'dark' ? '#FACC15' : '#18181B' }}>({t('menu.itemModal.little')})</span>
                                       )}
                                     </span>
                                     {getIngredientUnitPrice(ingredient) > 0 && !isWithout && (

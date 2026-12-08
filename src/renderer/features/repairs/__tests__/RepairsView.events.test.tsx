@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
   return {
     state,
     shellProps: null as Record<string, any> | null,
+    openRepairs: vi.fn(async () => {}),
     catalogSearch: vi.fn(),
     catalogBarcodeLookup: vi.fn(),
     printProjection: vi.fn(),
@@ -43,6 +44,8 @@ vi.mock('../store', () => ({
   repairStore: { getState: () => mocks.state },
   useRepairStore: (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state),
 }))
+
+vi.mock('../right', () => ({ openRepairs: mocks.openRepairs }))
 
 vi.mock('../service', () => ({
   repairService: {
@@ -134,6 +137,27 @@ describe('RepairsView native cache event integration', () => {
       cleanup()
       vi.useRealTimers()
     }
+  })
+
+  // Founder, 08/12/2026: the right to work on repairs is asked for when somebody opens them.
+  it('asks for the right before it reads, on open and manual refresh but on no event', async () => {
+    let finish!: () => void
+    mocks.openRepairs.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    await act(async () => { render(<RepairsView connectivity="online" hasActiveShift actorKey="actor-a" />) })
+    expect(mocks.state.loadRepairs).not.toHaveBeenCalled()
+    await act(async () => finish())
+    expect(mocks.state.loadRepairs).toHaveBeenCalledTimes(1)
+    await act(async () => { mocks.shellProps?.onRefresh() })
+    expect(mocks.openRepairs).toHaveBeenCalledTimes(2)
+    mocks.state.applyScopeResetEvent.mockReturnValueOnce(true)
+    await act(async () => { emitCompatEvent('repairs:scope-reset', { scopeToken: 'scope-a', reason: 'identity_rebound' }) })
+    expect(mocks.state.loadRepairs).toHaveBeenCalledTimes(3)
+    expect(mocks.openRepairs).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks for nothing while nobody is on shift', async () => {
+    await act(async () => { render(<RepairsView connectivity="online" hasActiveShift={false} actorKey={null} />) })
+    expect(mocks.openRepairs).not.toHaveBeenCalled()
   })
 
   it('ignores authoritative read events and performs one bounded refresh for a mutation event', async () => {

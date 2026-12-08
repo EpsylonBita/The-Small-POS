@@ -805,7 +805,7 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
       case 'purple':
         return 'text-[#a855f7]';
       case 'orange':
-        return 'text-[#f97316]';
+        return 'text-yellow-400';
       case 'yellow':
         return 'text-yellow-500';
       case 'blue':

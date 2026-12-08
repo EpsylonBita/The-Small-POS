@@ -693,6 +693,7 @@ fn real_session_admission_checks_expiry_visibility_switches_and_merged_kill_list
         .unwrap();
     let admission = super::super::delivery::Admission {
         confirmed: false,
+        app_commands: false,
         session_id: c.session_id.clone(),
         active: true,
         online: true,
@@ -778,6 +779,7 @@ fn closeout_catalogue_is_admitted_at_tier_one_and_cancel_stays_proposal_only() {
         .unwrap();
     let mut admission = delivery::Admission {
         confirmed: false,
+        app_commands: false,
         session_id: c.session_id.clone(),
         active: true,
         online: true,

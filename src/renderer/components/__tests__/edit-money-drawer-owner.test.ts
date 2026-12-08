@@ -24,6 +24,7 @@ function fixture() {
   const applyEditSettlement = vi.fn(async (..._args: any[]) => ({ success: true }));
   const commitMenuOrderEdit = vi.fn(async (..._args: any[]) => undefined);
   return { useCallback: (fn: any) => fn, bridge: { orders: { applyEditSettlement } }, commitMenuOrderEdit, menuEditRefundAction, editRefusalMessageKey, paymentRefusalMessage,
+    applyRefundEditWithApproval: applyEditSettlement,
     activeShift: { id: 'last-driver-shift', staff_id: 'driver' }, staff: { staffId: 'driver', databaseStaffId: 'driver-db' },
     resolveAdjustmentAttribution: vi.fn(() => ({ staffId: 'driver', staffShiftId: 'last-driver-shift' })),
     collectionScope: {}, claimOrdinaryCollectionOwner: () => ({ claimed: true, owner: {} }),

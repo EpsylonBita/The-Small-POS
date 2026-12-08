@@ -16,7 +16,7 @@ interface LoadingSpinnerProps {
  */
 export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
   size = 'medium',
-  color = '#f59e0b',
+  color = '#facc15',
   text,
   fullScreen = false,
   className = ''

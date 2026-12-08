@@ -61,6 +61,7 @@ impl Fixture {
         let admission = delivery::Admission {
             session_id: command.session_id.clone(),
             confirmed: true,
+            app_commands: false,
             active: true,
             online: true,
             visible: true,

@@ -396,6 +396,12 @@ impl ValidatedRepairSession {
         &self.terminal_id
     }
 
+    /// Until when the server's word is fresh. After it the till asks again; the
+    /// person keeps working until their session ends (founder, 08/12/2026).
+    pub(crate) fn offline_expires_at(&self) -> chrono::DateTime<chrono::Utc> {
+        self.offline_expires_at
+    }
+
     pub(crate) fn has_permission(&self, permission: &str) -> bool {
         self.permissions
             .binary_search_by(|candidate| candidate.as_str().cmp(permission))
@@ -486,7 +492,7 @@ fn validate_repair_actor_attestation(
             "REPAIR_ACTOR_ATTESTATION_INVALID",
         ));
     }
-    if now >= offline_expires_at || now >= session_expires_at {
+    if now >= session_expires_at {
         return Err(RepairHookError::sign_in("REPAIR_ACTOR_EXPIRED"));
     }
     if attestation.permissions.is_empty()
@@ -567,6 +573,20 @@ pub(crate) fn authorize_any_repair_actor_for_scope(
     authorize_repair_actor_inner(native_scope, None, None, chrono::Utc::now())
 }
 
+/// Queued work is sent only on the server's fresh word. Sent on an older one, a
+/// person who lost the permission meanwhile would be refused for good and the
+/// work lost; as it is, it waits for somebody who has it.
+fn authorize_repair_queue_actor(
+    native_scope: &NativeRepairScope,
+) -> Result<ValidatedRepairSession, RepairHookError> {
+    let now = chrono::Utc::now();
+    let actor = authorize_repair_actor_inner(native_scope, None, None, now)?;
+    if now >= actor.offline_expires_at() {
+        return Err(RepairHookError::sign_in("REPAIR_ACTOR_EXPIRED"));
+    }
+    Ok(actor)
+}
+
 fn validate_numbering_lease(
     lease: &RepairNumberingLease,
     actor: &ValidatedRepairSession,
@@ -640,6 +660,10 @@ fn validate_and_persist_repair_actor_bootstrap(
         Some(claimed_staff_session_id),
         now,
     )?;
+    // A till whose clock is hours ahead: the answer is no fresher than the old one.
+    if now >= actor.offline_expires_at() {
+        return Err(RepairHookError::sign_in("REPAIR_ACTOR_EXPIRED"));
+    }
     if matches!(raw.numbering_lease, RepairNumberingLease::Retained {}) && !requested_keep {
         return Err(RepairHookError::permanent(
             "REPAIR_OFFLINE_BOOTSTRAP_INVALID",
@@ -662,6 +686,48 @@ pub(crate) fn clear_repair_actor_credential() -> Result<(), String> {
         return Err("REPAIR_ACTOR_ATTESTATION_CLEAR_FAILED".to_string());
     }
     Ok(())
+}
+
+/// The server took this person's right back: they may not go on on the saved one.
+fn withdraw_repair_actor(staff_session_id: &str) -> Result<(), RepairHookError> {
+    match load_repair_actor_attestation() {
+        Ok(saved) if saved.staff_session_id == staff_session_id => clear_repair_actor_credential()
+            .map_err(|_| RepairHookError::unavailable("REPAIR_ACTOR_ATTESTATION_UNAVAILABLE")),
+        Err(error) if error.kind() == RepairHookErrorKind::Unavailable => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The person whose saved right rests on their check-in session on this till.
+/// The till's own sign-in is a PIN that names nobody, so neither its end nor the
+/// next one says anything about that person (founder, 08/12/2026).
+pub(crate) fn checked_in_repair_right_holder() -> Option<String> {
+    let saved = load_repair_actor_attestation().ok()?;
+    let staff_id = canonical_uuid(&saved.staff_id)?;
+    let checked_in = crate::hosted_staff_sessions::usable(&staff_id, chrono::Utc::now())?;
+    (checked_in.staff_id == staff_id
+        && checked_in.session_id == saved.staff_session_id
+        && checked_in.terminal_id == saved.terminal_public_id)
+        .then_some(staff_id)
+}
+
+/// Delete this person's saved right, unless it is of `current_session`.
+pub(crate) fn end_repair_right_of_person(
+    staff_id: &str,
+    current_session: Option<&str>,
+) -> Result<(), String> {
+    match load_repair_actor_attestation() {
+        Ok(saved)
+            if saved.staff_id.eq_ignore_ascii_case(staff_id.trim())
+                && Some(saved.staff_session_id.as_str()) != current_session =>
+        {
+            clear_repair_actor_credential()
+        }
+        Err(error) if error.kind() == RepairHookErrorKind::Unavailable => {
+            Err(error.code().to_string())
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn clear_repair_actor_attestation() -> Result<(), String> {
@@ -953,7 +1019,7 @@ pub(crate) fn prepare_repair_command_request(
     hooks: &dyn RepairQueueHooks,
 ) -> Result<PreparedRepairCommandRequest, RepairHookError> {
     let native_scope = resolve_native_repair_scope(connection)?;
-    let validated_session = authorize_any_repair_actor_for_scope(&native_scope)?;
+    let validated_session = authorize_repair_queue_actor(&native_scope)?;
     if canonical_uuid(&item.organization_id).as_deref() != Some(validated_session.organization_id())
     {
         return Err(RepairHookError::permanent("REPAIR_NATIVE_SCOPE_MISMATCH"));
@@ -1044,12 +1110,10 @@ pub(crate) fn prepare_repair_attachment_request(
         ));
     }
     let native_scope = resolve_native_repair_scope(connection)?;
-    let session = authorize_repair_actor_inner(
-        &native_scope,
-        None,
-        Some("repairs.attachments"),
-        chrono::Utc::now(),
-    )?;
+    let session = authorize_repair_queue_actor(&native_scope)?;
+    if !session.has_permission("repairs.attachments") {
+        return Err(RepairHookError::permanent("REPAIR_PERMISSION_DENIED"));
+    }
     if canonical_uuid(&item.organization_id).as_deref() != Some(session.organization_id()) {
         return Err(RepairHookError::permanent("REPAIR_NATIVE_SCOPE_MISMATCH"));
     }
@@ -5730,6 +5794,31 @@ pub(crate) async fn send_repair_actor_bootstrap_request(
             "REPAIR_OFFLINE_BOOTSTRAP_INVALID",
         ));
     }
+    let code = serde_json::from_slice::<Value>(&bounded.body)
+        .ok()
+        .and_then(|body| body.get("code")?.as_str().map(str::to_owned));
+    let refusal = match (bounded.status, code.as_deref()) {
+        (403, Some("REPAIR_PERMISSION_DENIED")) => {
+            Some(RepairHookError::permanent("REPAIR_PERMISSION_DENIED"))
+        }
+        (409, Some("REPAIR_EXPIRED_SESSION")) => {
+            Some(RepairHookError::sign_in("REPAIR_EXPIRED_SESSION"))
+        }
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        if let Err(error) = crate::storage::with_current_repair_session(
+            session_generation,
+            persisted_session,
+            || withdraw_repair_actor(&staff_session_id),
+        ) {
+            tracing::warn!(
+                error_code = error.code(),
+                "Saved repair right not withdrawn"
+            );
+        }
+        return Err(refusal);
+    }
     match bounded.status {
         200 => crate::storage::with_current_repair_session(
             session_generation,
@@ -5744,8 +5833,10 @@ pub(crate) async fn send_repair_actor_bootstrap_request(
                 )
             },
         ),
-        403 => Err(RepairHookError::permanent("REPAIR_PERMISSION_DENIED")),
-        409 => Err(RepairHookError::sign_in("REPAIR_EXPIRED_SESSION")),
+        // Refused, but not this person: the saved right stays as it is.
+        403 | 409 => Err(RepairHookError::permanent(
+            "REPAIR_OFFLINE_BOOTSTRAP_REFUSED",
+        )),
         429 => Err(RepairHookError::retryable(
             "REPAIR_OFFLINE_BOOTSTRAP_RATE_LIMITED",
         )),
@@ -6289,6 +6380,33 @@ mod actor_attestation_tests {
     }
 
     #[test]
+    fn an_answer_that_arrives_already_old_is_not_saved() {
+        let _keyring = fake_keyring::install_empty();
+        let value = bootstrap(
+            SESSION_ID,
+            &["repairs.read"],
+            serde_json::json!({ "kind": "none" }),
+        );
+        assert_eq!(
+            validate_and_persist_repair_actor_bootstrap(
+                value.to_string().as_bytes(),
+                &scope(),
+                SESSION_ID,
+                now() + chrono::Duration::hours(3),
+                false,
+            )
+            .err()
+            .map(|error| error.code()),
+            Some("REPAIR_ACTOR_EXPIRED"),
+            "a till whose clock is hours ahead"
+        );
+        assert!(
+            crate::storage::get_credential(crate::storage::KEY_REPAIR_ACTOR_ATTESTATION_V1)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn actor_permissions_are_exact_and_sequence_lease_is_create_only() {
         let _keyring = fake_keyring::install_empty();
         let read = persist(
@@ -6361,12 +6479,20 @@ mod actor_attestation_tests {
                 .code(),
             "REPAIR_ACTOR_MISMATCH"
         );
+        // Founder, 08/12/2026: no end after two hours, only the session's own.
+        authorize_repair_actor(
+            &scope(),
+            SESSION_ID,
+            "repairs.read",
+            now() + chrono::Duration::hours(8) - chrono::Duration::milliseconds(1),
+        )
+        .unwrap();
         assert_eq!(
             authorize_repair_actor(
                 &scope(),
                 SESSION_ID,
                 "repairs.read",
-                now() + chrono::Duration::hours(2),
+                now() + chrono::Duration::hours(8),
             )
             .unwrap_err()
             .code(),

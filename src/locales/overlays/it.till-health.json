@@ -167,6 +167,8 @@
       "tools": "Strumenti di assistenza e copie della cassa"
     },
     "history": {
+      "shiftActor": "{{name}} (in turno)",
+      "signInWithPin": "Accedi di nuovo alla cassa con il tuo PIN.",
       "details": "Dati per l’assistenza",
       "other": "Altra azione sulla cassa",
       "state": {
@@ -188,6 +190,9 @@
           "recorded_one": "Un ordine da piattaforma in contanti è stato assegnato a un corriere del negozio. La cassa ha registrato i contanti nel suo turno.",
           "recorded_other": "{{count}} ordini da piattaforma in contanti sono stati assegnati a corrieri del negozio. La cassa ha registrato i contanti nel turno di ciascuno."
         },
+        "managerApproval": { "recorded": "È stata registrata un’approvazione con il PIN." },
+        "paymentApproval": { "recorded": "Un rimborso o una modifica del pagamento è stato approvato con il PIN." },
+        "orderCancellationApproval": { "recorded": "L’annullamento di un ordine è stato approvato con il PIN." },
         "paymentMethod": {
           "recorded": "Il metodo di pagamento di un pagamento è stato modificato. Non è stato addebitato nulla di nuovo."
         }

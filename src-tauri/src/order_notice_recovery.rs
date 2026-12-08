@@ -21,6 +21,14 @@ pub(crate) fn online() -> bool {
     }
     REACHABLE.load(Ordering::Relaxed) == 1
 }
+/// The last probes failed. False while the first one is still to come.
+pub(crate) fn known_offline() -> bool {
+    #[cfg(test)]
+    if let Some(reachable) = TEST_REACHABLE.with(|value| value.get()) {
+        return reachable == Some(false);
+    }
+    REACHABLE.load(Ordering::Relaxed) == 0
+}
 
 #[cfg(test)]
 pub(crate) fn set_test_reachable(online: bool) {

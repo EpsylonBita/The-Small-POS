@@ -27,7 +27,7 @@ export const ContentContainer = memo<ContentContainerProps>(({
         relative
         transition-all duration-300
         ${resolvedTheme === 'light'
-          ? 'pos-shell-glow-panel bg-[#fdfaf5] border border-(--pos-s-border)'
+          ? 'pos-shell-glow-panel bg-[#fdfcf5] border border-(--pos-s-border)'
           : 'pos-shell-glow-panel bg-black border border-(--pos-s-border)'
         }
         ${className}

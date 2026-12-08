@@ -816,10 +816,28 @@ async fn fetch_session(
         {
             capabilities.push(super::confirmed_payment_receipt::CAPABILITY.into());
         }
+        let app_commands_pinned = super::app_commands::advertised() && core.executor.db.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM support_confirmed_sessions WHERE session_id=? AND consent_version=?)",
+            rusqlite::params![id, super::app_commands::consent_version()],
+            |row| row.get::<_, bool>(0),
+        ).map_err(|_| "INTERNAL_ERROR")?;
+        if app_commands_pinned
+            && capabilities
+                .iter()
+                .any(|cap| cap == super::confirmed::CAPABILITY)
+        {
+            capabilities.push(super::app_commands::CAPABILITY.into());
+        }
         let mut body = ack(&id, baseline, capabilities);
         body["pinned_approver_key_ids"] = json!(ids);
         body
     };
+    let app_commands_advertised = advertisement["capabilities"]
+        .as_array()
+        .is_some_and(|caps| {
+            caps.iter()
+                .any(|cap| cap == super::app_commands::CAPABILITY)
+        });
     let result = api
         .request("/api/pos/support/session/ack", "POST", Some(advertisement))
         .await?;
@@ -839,6 +857,7 @@ async fn fetch_session(
         .map_err(str::to_string)?;
     if let Some(s) = &mut core.session {
         s.admission.active = true;
+        s.admission.app_commands = app_commands_advertised;
     }
     core.executor.db.conn.execute("UPDATE support_session_state SET status='active' WHERE session_id=?1 AND status='pending_ack'",[id]).map_err(|_|"INTERNAL_ERROR")?;
     core.update_unattended(response.unattended.as_ref())?;

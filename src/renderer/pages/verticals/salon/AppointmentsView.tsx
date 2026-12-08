@@ -682,7 +682,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
 
   if (!branchId || !effectiveOrgId) {
     return (
-      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfaf5] text-gray-600'}`}>
+      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfcf5] text-gray-600'}`}>
         {t('appointments.selectBranch', 'Please select a branch to view appointments')}
       </motion.div>
     );

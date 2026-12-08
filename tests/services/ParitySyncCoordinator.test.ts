@@ -449,17 +449,17 @@ test('warmup excludes unacquired/disabled optional paths and stale cached paths 
   } finally { setSyncQueueBridgeInstanceForTests(null); resetBridge(); }
 });
 
-test('unknown, stale or wrong-identity module inventory cannot authorize optional network warmup', async () => {
+test('unknown or wrong-identity module inventory cannot authorize optional network warmup', async () => {
   const valid = moduleCache(['rooms', 'loyalty', 'suppliers']);
   const cases = [
-    null, { ...valid, isValid: false }, { ...valid, identityMatch: false }, { ...valid, stale: true },
+    null, { ...valid, success: false }, { ...valid, identityMatch: false },
     { ...valid, modules: { ...valid.modules, terminal_id: 'other-terminal' } },
     { ...valid, modules: { ...valid.modules, organization_id: 'other-org' } },
   ];
   for (const cached of cases) {
     const { bridge, calls } = createMockBridge({
       getCachedModules: async () => cached,
-      getFullConfig: async () => ({ terminal_id: 'terminal-1', organization_id: 'org-1', admin_url: 'https://admin.example' }),
+      getFullConfig: async () => ({ terminal_id: 'terminal-1', organization_id: 'org-1', branch_id: 'branch-1', admin_url: 'https://admin.example' }),
       invoke: async () => ({ success: true, paths: ['/api/pos/rooms?stale=true'] }),
     });
     setBridge(bridge);
@@ -475,6 +475,14 @@ test('unknown, stale or wrong-identity module inventory cannot authorize optiona
       assert.equal(calls.loyaltySyncCustomers, 0);
     } finally { setSyncQueueBridgeInstanceForTests(null); resetBridge(); }
   }
+});
+
+// Founder, 07/12/2026: the list is read at start and on a change, so hours later it is old and still right.
+test('the module list read at start prepares the pages for the whole day', async () => {
+  const { bridge } = createMockBridge({ getCachedModules: async () => ({ ...moduleCache(['rooms']), isValid: false, stale: true }) });
+  setBridge(bridge);
+  try { assert.deepEqual([...await getOptionalWarmupModules({ terminal_id: 'terminal-1', branch_id: 'branch-1' })], ['rooms']); }
+  finally { resetBridge(); }
 });
 
 test('optional access follows the filtered native module contract, not a page-cache or core flag', async () => {

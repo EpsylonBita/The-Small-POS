@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   moneyRequest: vi.fn(),
+  ensureRight: vi.fn(),
   invoke: vi.fn(),
 }))
 
@@ -56,7 +57,7 @@ describe('RepairMoneyApiService financial projection', () => {
     mocks.moneyRequest.mockReset()
     repairMoneyApiService = new RepairMoneyApiService({
       staffAuth: { getSession: vi.fn().mockResolvedValue({ sessionId: STAFF_SESSION_ID }) },
-      repairs: { moneyRequest: mocks.moneyRequest },
+      repairs: { moneyRequest: mocks.moneyRequest, ensureRight: mocks.ensureRight },
     })
   })
 
@@ -117,7 +118,7 @@ describe('RepairMoneyApiService financial projection', () => {
   it('fails closed before transport when the native staff session is absent', async () => {
     repairMoneyApiService = new RepairMoneyApiService({
       staffAuth: { getSession: vi.fn().mockResolvedValue(null) },
-      repairs: { moneyRequest: mocks.moneyRequest },
+      repairs: { moneyRequest: mocks.moneyRequest, ensureRight: mocks.ensureRight },
     })
 
     await expect(repairMoneyApiService.getSettlement(REPAIR_ID))
@@ -184,7 +185,7 @@ describe('RepairMoneyApiService repair VAT', () => {
     mocks.invoke.mockResolvedValue({ applied: true, vat: 'stored' })
     service = new RepairMoneyApiService({
       staffAuth: { getSession: vi.fn().mockResolvedValue({ sessionId: STAFF_SESSION_ID }) },
-      repairs: { moneyRequest: mocks.moneyRequest },
+      repairs: { moneyRequest: mocks.moneyRequest, ensureRight: mocks.ensureRight },
     })
   })
 
@@ -225,7 +226,7 @@ describe('RepairMoneyApiService fiscal readiness', () => {
     mocks.moneyRequest.mockReset()
     repairMoneyApiService = new RepairMoneyApiService({
       staffAuth: { getSession: vi.fn().mockResolvedValue({ sessionId: STAFF_SESSION_ID }) },
-      repairs: { moneyRequest: mocks.moneyRequest },
+      repairs: { moneyRequest: mocks.moneyRequest, ensureRight: mocks.ensureRight },
     })
   })
 
@@ -306,7 +307,7 @@ describe('RepairMoneyApiService fiscal readiness', () => {
   it('fails closed before transport when the native staff session is absent', async () => {
     repairMoneyApiService = new RepairMoneyApiService({
       staffAuth: { getSession: vi.fn().mockResolvedValue(null) },
-      repairs: { moneyRequest: mocks.moneyRequest },
+      repairs: { moneyRequest: mocks.moneyRequest, ensureRight: mocks.ensureRight },
     })
 
     await expect(repairMoneyApiService.getFiscalReadiness())

@@ -20,6 +20,6 @@ describe('PortaledToaster', () => {
 
     const toaster = screen.getByTestId('toaster')
     expect(container).not.toContainElement(toaster)
-    expect(toaster.parentElement).toBe(document.body)
+    expect(toaster.parentElement?.parentElement).toBe(document.body)
   })
 })

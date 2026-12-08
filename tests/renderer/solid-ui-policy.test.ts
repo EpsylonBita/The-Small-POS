@@ -27,10 +27,10 @@ test('modals are neutral glass (founder 30/10) over opaque controls; glass never
   const shell = css.slice(css.indexOf('.liquid-glass-modal-shell {\n  position: relative;'), css.indexOf('/* Hide scrollbar while keeping scroll functional */'));
   assert.ok(shell.length > 100, 'found the modal shell rule');
   assert.match(shell, /background: var\(--modal-glass\);/);
-  assert.match(shell, /backdrop-filter: blur\(40px\) saturate\(1\.15\);/);
+  assert.match(shell, /backdrop-filter: blur\(40px\) grayscale\(1\);/);
   assert.match(shell, /border-radius: 16px;/);
   const backdrop = css.slice(css.indexOf('.liquid-glass-modal-backdrop {'), css.indexOf('.dark .liquid-glass-modal-backdrop {'));
-  assert.match(backdrop, /backdrop-filter: blur\(24px\);/);
+  assert.match(backdrop, /backdrop-filter: blur\(24px\) grayscale\(1\);/);
   // Inside a modal the kit's cards are frosted too; its buttons (choice cards included) stay solid and raised
   // (founder 01/11: the depth comes from the shadow, never from glass), and the segmented well stays sunken.
   assert.match(css, /:is\(\.liquid-glass-modal-shell, \.pos-glass-panel\) :is\(\.pos-group, \.pos-card, \.pos-checks, \.pos-choice-row:not\(\.is-selected\)\) \{ border-color: var\(--modal-glass-card-border\); background: var\(--modal-glass-card\); \}/);

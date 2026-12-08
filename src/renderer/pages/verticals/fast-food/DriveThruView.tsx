@@ -259,10 +259,7 @@ export const DriveThruView: React.FC = memo(() => {
                         {order.customerName || t('common.customer', 'Customer')}
                       </div>
                       <div className={`text-sm ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
-                        {order.itemsCount}{' '}
-                        {order.itemsCount === 1
-                          ? t('common.item', 'item')
-                          : t('common.items', 'items')}
+                        {t('orders.itemsCount', { count: order.itemsCount })}
                       </div>
                       
                       {/* Action Buttons */}

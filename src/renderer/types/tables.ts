@@ -171,7 +171,7 @@ export function getStatusClasses(status: TableStatus): string {
     occupied: 'border-blue-500 bg-(--pos-s-surface-2)',
     reserved: 'border-yellow-500 bg-(--pos-s-surface-2)',
     cleaning: 'border-gray-500 bg-gray-500/10',
-    maintenance: 'border-orange-500 bg-(--pos-s-surface-2)',
+    maintenance: 'border-zinc-500 bg-(--pos-s-surface-2)',
     unavailable: 'border-slate-500 bg-slate-500/10',
   };
   return colors[status] || colors.available;

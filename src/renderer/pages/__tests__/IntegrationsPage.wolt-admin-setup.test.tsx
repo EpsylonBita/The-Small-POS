@@ -130,7 +130,7 @@ vi.mock('../../../lib', () => ({
 }))
 
 vi.mock('../../services/terminal-credentials', () => ({
-  getCachedTerminalCredentials: () => null,
+  getCachedTerminalCredentials: () => ({ organizationId: '', branchId: '', terminalId: '' }),
 }))
 
 import IntegrationsPage from '../IntegrationsPage'

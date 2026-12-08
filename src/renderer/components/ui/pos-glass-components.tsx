@@ -57,6 +57,11 @@ const webviewHasFocus = (): boolean => {
 // root as a viewport root and reuse the shared isolation below instead of duplicating it.
 export const MODAL_VIEWPORT_ATTR = 'data-liquid-glass-modal-viewport'
 
+// Body children above every window that take presses while one is open: the till's notices, whose press fell
+// through to the window's backdrop and closed the window (07/12/2026), and the support bar, whose End button
+// staff may press at any moment.
+const ABOVE_WINDOWS = '[data-till-notices], [data-support-banner-host]'
+
 interface SavedBackgroundA11yState {
   ariaHidden: string | null
   inert: boolean
@@ -85,6 +90,7 @@ const applyBackgroundIsolation = (): void => {
   Array.from(document.body.children).forEach((node) => {
     if (!(node instanceof HTMLElement)) return
     if (node.hasAttribute(MODAL_VIEWPORT_ATTR)) return
+    if (node.matches(ABOVE_WINDOWS)) return
     if (backgroundIsolationSaved.has(node)) return
     backgroundIsolationSaved.set(node, {
       ariaHidden: node.getAttribute('aria-hidden'),

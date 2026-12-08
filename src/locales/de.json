@@ -1,4 +1,17 @@
 {
+  "driverDuty": {
+    "offDuty": "Außer Dienst",
+    "onBreak": "In Pause",
+    "noContact": "Kein Kontakt zum Handy",
+    "askOffDuty": "{{name}} ist außer Dienst. Trotzdem zuweisen?",
+    "askOffDutyHint": "Das Handy klingelt nicht und zeigt die Bestellung nicht an, bis der Fahrer auf „Starten“ tippt.",
+    "askOnBreak": "{{name}} ist in Pause. Trotzdem zuweisen?",
+    "askOnBreakHint": "Das Handy klingelt wie gewohnt.",
+    "askNoContact": "{{name}}: kein Kontakt zum Handy. Trotzdem zuweisen?",
+    "askNoContactHint": "Das Handy hat sich seit einer Weile nicht gemeldet. Es klingelt vielleicht nicht.",
+    "give": "Zuweisen",
+    "other": "Anderer Fahrer"
+  },
   "driverAcceptance": {
     "cardWaiting": "Wartet auf Annahme · {{elapsed}}",
     "cardAccepted": "<state>Angenommen</state> um {{time}}",
@@ -23,6 +36,7 @@
   },
   "deliveryDispatch": {
     "title": "Fahrerhandys",
+    "settingsEntryDescription": "Funktion ein- oder ausschalten und die Handys der Fahrer verbinden",
     "functionOn": "Funktion: An",
     "functionOff": "Funktion: Aus",
     "confirmOff": "Funktion ausschalten? Die Fahrerhandys senden dann keinen Standort mehr.",
@@ -64,7 +78,6 @@
     "driverNotFound": "Der Fahrer wurde nicht gefunden. Starten Sie seine Schicht und versuchen Sie es erneut.",
     "generalError": "Etwas ist schiefgegangen. Versuchen Sie es erneut.",
     "retry": "Erneut versuchen",
-    "staffRequired": "Melden Sie sich mit Ihrer eigenen PIN an.",
     "states": {
       "atStore": "Im Laden",
       "away": "Auf Lieferung",
@@ -109,7 +122,7 @@
     "returned": {
       "button": "Über TWINT außerhalb der Kasse zurückgezahlt",
       "title": "TWINT-Zahlung außerhalb der Kasse zurückgezahlt",
-      "body": "Nur wenn der Kunde die {{amount}} außerhalb der Kasse über TWINT zurückbekommen hat. Hier wird nichts belastet oder erstattet. Eine Führungskraft bestätigt es; der Betrag zählt weder zum Umsatz noch zum Kassenbestand.",
+      "body": "Fahren Sie nur fort, wenn der Kunde die {{amount}} bereits über TWINT zurückerhalten hat. Hier wird die Rückzahlung nur erfasst. Der Betrag bleibt außerhalb von Umsatz und Kassenbestand. Bitten Sie eine Person, die die TWINT-Rückzahlung erfassen darf, ihre eigene PIN einzugeben.",
       "referenceLabel": "Referenz (Pflichtfeld)",
       "referencePlaceholder": "TWINT-Rückzahlungsreferenz oder Notiz",
       "confirm": "Rückzahlung bestätigen",
@@ -120,9 +133,9 @@
       "notRetained": "Die TWINT-Zahlung wurde an der Kasse bestätigt, konnte aber nicht gespeichert werden. Nicht erneut kassieren. Beleg aufbewahren und vor dem Schließen oder Neustart der Kasse eine Führungskraft informieren.",
       "referenceRequired": "Geben Sie die TWINT-Rückzahlungsreferenz oder eine Notiz ein (3 bis 200 Zeichen).",
       "saveFirst": "Dieser TWINT-Zahlungseingang kann noch gespeichert werden. Speichern Sie zuerst den ursprünglichen Zahlungseingang.",
-      "managerPin": "PIN der Leitung",
-      "pinRequired": "Eine Führungskraft gibt zur Bestätigung ihre eigene PIN ein.",
-      "wrongPin": "Mit dieser PIN kann es nicht bestätigt werden. Eine Führungskraft mit Freigaberecht gibt ihre eigene PIN ein. Es wurde nichts erfasst."
+      "managerPin": "Persönliche PIN zur Freigabe",
+      "pinRequired": "Bitten Sie eine Person, die die TWINT-Rückzahlung erfassen darf, ihre eigene PIN einzugeben.",
+      "wrongPin": "Mit dieser PIN lässt sich der Vorgang nicht freigeben. Bitten Sie eine Person, die die TWINT-Rückzahlung erfassen darf, ihre eigene PIN einzugeben."
     },
     "confirmNotSaved": "Der TWINT-Zahlungseingang ist noch nicht gespeichert. Kassieren Sie nicht erneut. Eine Führungskraft prüft ihn, bevor die Kasse geschlossen wird.",
     "admission": {
@@ -762,6 +775,59 @@
     }
   },
   "auth": {
+    "moneyConfirmation": {
+      "note": {
+        "closeHeldCorrection": "Prüfen Sie zuerst das Bankterminal und die Kassenlade. Es wird nichts belastet oder zurückgegeben.",
+        "setAsideCheckout": "Es wird nichts belastet.",
+        "recordMissingPayment": "Es wird nur eine bereits erhaltene Zahlung erfasst. Es wird nichts belastet.",
+        "clearRefusedTableCancellation": "Die Bestellung bleibt unverändert. Es wird nichts belastet oder zurückgegeben.",
+        "recordPaymentReturned": "Es wird nur erfasst, dass das Geld bereits zurückgegeben wurde. Es wird nichts belastet oder zurückgegeben.",
+        "cashHandover": "Dieser Kassenlade wird kein Bargeld hinzugefügt."
+      },
+      "title": {
+        "refund": "Rückerstattung",
+        "voidPayment": "Zahlung stornieren",
+        "correctPaymentMethod": "Zahlungsart korrigieren",
+        "closeHeldCorrection": "Zurückgestellte Korrektur abschließen",
+        "setAsideCheckout": "Kassiervorgang zurückstellen",
+        "recordMissingPayment": "Fehlende Zahlung erfassen",
+        "setAsideRefusedRecord": "Abgelehnten Eintrag zurückstellen",
+        "restoreRefusedRecord": "Abgelehnten Eintrag wiederherstellen",
+        "cancelOrder": "Bestellung stornieren",
+        "clearRefusedTableCancellation": "Fehlgeschlagene Tischstornierung zurücksetzen",
+        "correctDeliveryDriver": "Lieferfahrer korrigieren",
+        "recordPaymentReturned": "Geldrückgabe erfassen",
+        "recordTwintReturn": "TWINT-Rückzahlung erfassen",
+        "confirmShiftCurrency": "Währung der Schicht bestätigen",
+        "releaseCashHandover": "Bargeldübergabe freigeben",
+        "closePhoneShiftWithoutHandover": "Handyschicht ohne Bargeldübergabe schließen"
+      },
+      "reason": {
+        "tillPinStale": "Bestätigen Sie mit der Kassen-PIN. Jede Bestätigung gilt 5 Minuten.",
+        "noEligibleShift": "An dieser Kasse ist niemand im Dienst, der mit der Kassen-PIN bestätigen kann.",
+        "noEligiblePaymentShift": "Für diese Kasse ist niemand im Dienst.",
+        "shiftUnavailable": "Wir können gerade nicht feststellen, wer an dieser Kasse im Dienst ist. Versuchen Sie es gleich noch einmal.",
+        "sessionNotSignedIn": "Melden Sie sich an dieser Kasse an, um fortzufahren.",
+        "approverRequired": {
+          "refund": "Bitten Sie jemanden, der Geld zurückerstatten darf, die eigene PIN einzugeben.",
+          "voidPayment": "Bitten Sie jemanden, der diese Zahlung stornieren darf, die eigene PIN einzugeben.",
+          "correctPaymentMethod": "Bitten Sie jemanden, der die Zahlungsart korrigieren darf, die eigene PIN einzugeben.",
+          "closeHeldCorrection": "Bitten Sie jemanden, der den Abschluss dieser Korrektur freigeben darf, die eigene PIN einzugeben.",
+          "setAsideCheckout": "Bitten Sie jemanden, der diesen Kassiervorgang zurückstellen darf, die eigene PIN einzugeben.",
+          "recordMissingPayment": "Bitten Sie eine Person, die die fehlende Zahlung erfassen darf, ihre eigene PIN einzugeben.",
+          "setAsideRefusedRecord": "Bitten Sie eine Person, die diesen abgelehnten Eintrag zurückstellen darf, ihre eigene PIN einzugeben.",
+          "restoreRefusedRecord": "Bitten Sie eine Person, die diesen abgelehnten Eintrag wiederherstellen darf, ihre eigene PIN einzugeben.",
+          "cancelOrder": "Bitten Sie eine Person, die diese Bestellung stornieren darf, ihre eigene PIN einzugeben.",
+          "clearRefusedTableCancellation": "Bitten Sie eine Person, die die fehlgeschlagene Tischstornierung zurücksetzen darf, ihre eigene PIN einzugeben.",
+          "correctDeliveryDriver": "Bitten Sie eine Person, die den Lieferfahrer korrigieren darf, ihre eigene PIN einzugeben.",
+          "recordPaymentReturned": "Bitten Sie eine Person, die die bereits erfolgte Geldrückgabe erfassen darf, ihre eigene PIN einzugeben.",
+          "recordTwintReturn": "Bitten Sie eine Person, die die TWINT-Rückzahlung erfassen darf, ihre eigene PIN einzugeben.",
+          "confirmShiftCurrency": "Bitten Sie eine Person, die die Währung dieser Schicht bestätigen darf, ihre eigene PIN einzugeben.",
+          "releaseCashHandover": "Bitten Sie eine Person, die diese Bargeldübergabe freigeben darf, ihre eigene PIN einzugeben.",
+          "closePhoneShiftWithoutHandover": "Bitten Sie eine Person, die die Handyschicht ohne Bargeldübergabe schließen darf, ihre eigene PIN einzugeben."
+        }
+      }
+    },
     "managerApproval": {
       "subtitle": "An dieser Kasse ist niemand eingecheckt. Ein Manager mit der Berechtigung gibt seine eigene PIN ein. Es wird nichts belastet.",
       "checking": "Es wird geprüft, wer im Geschäft die Freigabe erteilen kann…",
@@ -784,6 +850,7 @@
       "noStaff": "Keine Mitarbeiter gefunden",
       "selectStaff": "Mitarbeiter auswählen",
       "enterPin": "PIN eingeben",
+      "pinConfirmationRequired": "PIN-Bestätigung erforderlich",
       "forgotPin": "PIN vergessen?",
       "contactManager": "Kontaktieren Sie Ihren Manager"
     },
@@ -1037,6 +1104,8 @@
     "searchPlaceholder": "Nach Bestellnummer, Kundenname oder Telefon suchen...",
     "clearSearch": "Suche löschen",
     "itemsCount": "{{count}} Artikel",
+    "itemsCount_one": "{{count}} Artikel",
+    "itemsCount_other": "{{count}} Artikel",
     "emptyTitle": "Keine Bestellungen gefunden",
     "emptyDescription": "Keine Bestellungen entsprechen den aktuellen Filtern.",
     "pageOf": "Seite {{current}} von {{total}}",
@@ -1750,6 +1819,11 @@
         "enRoute": "Unterwegs",
         "delivered": "Geliefert"
       }
+    },
+    "elapsed": {
+      "minutes": "vor {{count}} Min.",
+      "hours": "vor {{count}} Std.",
+      "days": "vor {{count}} Tagen"
     }
   },
   "payment": {
@@ -4625,6 +4699,14 @@
     },
     "menu": {
       "title": "Menü",
+      "legacyCurrency": {
+        "title": "Währung der Schicht bestätigen",
+        "message": "Bestätigen Sie, dass die offene Schicht in {{currency}} geführt wird.",
+        "pin": "Wenn eine persönliche Freigabe nötig ist, bitten Sie eine berechtigte Person, ihre eigene PIN einzugeben.",
+        "confirm": "{{currency}} bestätigen",
+        "ready": "Die Währung der Schicht wurde bestätigt.",
+        "failed": "Die Währung der Schicht konnte nicht bestätigt werden."
+      },
       "delivery": "Lieferung",
       "pickup": "Abholung",
       "order": "Bestellung",
@@ -4934,6 +5016,17 @@
       "title": "Preis festlegen"
     },
     "staffShift": {
+      "phoneShifts": {
+        "closeWithoutHandover": {
+          "action": "Handyschicht ohne Bargeldübergabe schließen",
+          "explain": "Bitten Sie eine Person, die die Handyschicht ohne Bargeldübergabe schließen darf, ihre eigene PIN einzugeben. Dieser Kassenlade wird kein Bargeld hinzugefügt. Das Geld der Schicht muss separat abgerechnet werden.",
+          "errors": {
+            "pinRequired": "Bitten Sie eine Person, die die Handyschicht ohne Bargeldübergabe schließen darf, ihre eigene PIN einzugeben.",
+            "approvalRequired": "Mit dieser PIN lässt sich der Vorgang nicht freigeben. Bitten Sie eine Person, die die Handyschicht ohne Bargeldübergabe schließen darf, ihre eigene PIN einzugeben.",
+            "wrongPin": "Mit dieser PIN lässt sich der Vorgang nicht freigeben. Bitten Sie eine Person, die die Handyschicht ohne Bargeldübergabe schließen darf, ihre eigene PIN einzugeben."
+          }
+        }
+      },
       "varianceMeaning": "Die Differenz zwischen dem gezählten und dem erwarteten Bargeld",
       "checkInTitle": "Mitarbeiter-Einstempeln",
       "paymentIntegrityTitle": "Bestellungen, die vor dem Schichtende zu klären sind",
@@ -5343,11 +5436,11 @@
           "staffCustodyRefused": "Fahrer oder Kellner dieser Schicht der Nebenkasse hatten beim Senden noch Bargeld, daher hat der Server sie abgelehnt. Schließen Sie diese Schicht an der Nebenkasse selbst.",
           "movementsRefused": "Die Bargeldbewegungen der Nebenkasse waren beim Senden nicht auf dem Server, daher hat der Server sie abgelehnt. Schließen Sie diese Schicht an der Nebenkasse selbst."
         },
-        "releaseHint": "Eine Führungskraft kann sie freigeben, damit diese Schicht geschlossen werden kann. Das Bargeld der Nebenkasse wird dieser Kassenlade nicht gutgeschrieben.",
-        "releaseTitle": "Bargeldübergabe der Nebenkasse abgelehnt",
-        "releasePin": "PIN der Leitung",
+        "releaseHint": "Bitten Sie eine Person, die diese Bargeldübergabe freigeben darf, ihre eigene PIN einzugeben. Dieser Kassenlade wird kein Bargeld hinzugefügt.",
+        "releaseTitle": "Bargeldübergabe freigeben",
+        "releasePin": "Persönliche PIN zur Freigabe",
         "releaseAction": "Freigeben, ohne das Bargeld dieser Kassenlade gutzuschreiben",
-        "releaseWrongPin": "Mit dieser PIN kann sie nicht freigegeben werden. Eine Führungskraft mit dem Recht, Bestellungen zu stornieren, gibt ihre eigene PIN ein.",
+        "releaseWrongPin": "Mit dieser PIN lässt sich der Vorgang nicht freigeben. Bitten Sie eine Person, die diese Bargeldübergabe freigeben darf, ihre eigene PIN einzugeben.",
         "releaseFailed": "Die Übergabe konnte nicht freigegeben werden. Es wurde nichts geändert; versuchen Sie es erneut.",
         "released": "Freigegeben. Das Bargeld der Nebenkasse wurde dieser Kassenlade nicht gutgeschrieben. Sie können die Schicht jetzt schließen."
       },
@@ -11026,5 +11119,159 @@
     "tryAgain": "Erneut versuchen",
     "notSolved": "Das Problem wurde nicht gelöst. Informieren Sie die verantwortliche Person.",
     "noRemedy": "Dieses Problem lässt sich hier nicht lösen. Informieren Sie die verantwortliche Person."
+  },
+  "tillHealth": {
+    "history": {
+      "supportActor": "Support",
+      "kinds": {
+        "cancelOwingOrder": {
+          "resolved": "Die Bestellung mit offenem Restbetrag wurde storniert.",
+          "pending": "Die Bestätigung für die Stornierung der Bestellung mit offenem Restbetrag steht noch aus.",
+          "failed": "Der Versuch, die Stornierung der Bestellung mit offenem Restbetrag abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Stornierung der Bestellung mit offenem Restbetrag konnte nicht bestätigt werden."
+        },
+        "checkPrinter": {
+          "resolved": "Die Druckerprüfung war erfolgreich.",
+          "pending": "Die Bestätigung für die Druckerprüfung steht noch aus.",
+          "failed": "Der Versuch, die Druckerprüfung abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Druckerprüfung konnte nicht bestätigt werden."
+        },
+        "closeOldPrintAttempt": {
+          "resolved": "Die Kasse hat einen alten, noch offenen Druckversuch beendet."
+        },
+        "closeWithoutHandover": {
+          "resolved": "Die Schicht am Mobilgerät wurde ohne Bargeldübergabe geschlossen.",
+          "pending": "Die Bestätigung für den Schichtabschluss am Mobilgerät ohne Bargeldübergabe steht noch aus.",
+          "failed": "Der Versuch, den Schichtabschluss am Mobilgerät ohne Bargeldübergabe abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den Schichtabschluss am Mobilgerät ohne Bargeldübergabe konnte nicht bestätigt werden."
+        },
+        "defaultAddress": {
+          "resolved": "Die Änderung der Hauptadresse des Kunden wurde bestätigt.",
+          "pending": "Die Bestätigung für den Versand der Hauptadresse des Kunden steht noch aus.",
+          "failed": "Der Versuch, den Versand der Hauptadresse des Kunden abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den Versand der Hauptadresse des Kunden konnte nicht bestätigt werden."
+        },
+        "driverUpdate": {
+          "resolved": "Der Versand der Änderung für die Bestellung mit dem Fahrerproblem wurde bestätigt.",
+          "pending": "Die Bestätigung für den Versand der Änderung für die Bestellung mit dem Fahrerproblem steht noch aus.",
+          "failed": "Der Versuch, den Versand der Änderung für die Bestellung mit dem Fahrerproblem abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den Versand der Änderung für die Bestellung mit dem Fahrerproblem konnte nicht bestätigt werden."
+        },
+        "duplicateCustomer": {
+          "resolved": "Die Kasse verwendet den vorhandenen Kundeneintrag.",
+          "pending": "Die Bestätigung für die Übernahme des vorhandenen Kundeneintrags steht noch aus.",
+          "failed": "Der Versuch, die Übernahme des vorhandenen Kundeneintrags abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Übernahme des vorhandenen Kundeneintrags konnte nicht bestätigt werden."
+        },
+        "keepCustomerDetails": {
+          "resolved": "Die Bestellung verwendet die bereits erfassten Kundendaten.",
+          "pending": "Die Bestätigung für die Übernahme der bereits erfassten Kundendaten zur Bestellung steht noch aus.",
+          "failed": "Der Versuch, die Übernahme der bereits erfassten Kundendaten zur Bestellung abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Übernahme der bereits erfassten Kundendaten zur Bestellung konnte nicht bestätigt werden."
+        },
+        "manualOrderCancellation": {
+          "recorded": "Die Bestellung wurde storniert und die Rückgabe des Geldes an den Kunden wurde erfasst."
+        },
+        "oldPaymentEntries": {
+          "resolved": "Die geprüften alten offenen Einträge wurden bereinigt.",
+          "pending": "Die Bestätigung für die Bereinigung der geprüften alten offenen Einträge steht noch aus.",
+          "failed": "Der Versuch, die Bereinigung der geprüften alten offenen Einträge abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Bereinigung der geprüften alten offenen Einträge konnte nicht bestätigt werden."
+        },
+        "orderCustomerDetails": {
+          "recorded": "Die Kundendaten der Bestellung wurden korrigiert."
+        },
+        "orderDetails": {
+          "recorded": "Die Änderungen an den Bestellangaben wurden gespeichert."
+        },
+        "orderDriver": {
+          "recorded": "Der Fahrerwechsel für die Bestellung wurde gespeichert."
+        },
+        "paymentSetAside": {
+          "recorded": "Die Zahlung wurde zur Prüfung zurückgestellt und aus den Summen herausgenommen."
+        },
+        "paymentSetAsideReturn": {
+          "recorded": "Die Rückgabe der zurückgestellten Zahlung an den Kunden wurde erfasst."
+        },
+        "paymentTotal": {
+          "resolved": "Die Korrektur der Abweichung zwischen der Zahlung und der Bestellsumme wurde bestätigt.",
+          "pending": "Die Bestätigung für die Korrektur der Abweichung zwischen Zahlung und Bestellsumme steht noch aus.",
+          "failed": "Der Versuch, die Korrektur der Abweichung zwischen Zahlung und Bestellsumme abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Korrektur der Abweichung zwischen Zahlung und Bestellsumme konnte nicht bestätigt werden."
+        },
+        "platformTakings": {
+          "resolved": "Die Buchung des von der Plattform einbehaltenen Geldes wurde bestätigt.",
+          "pending": "Die Bestätigung für die Buchung des von der Plattform einbehaltenen Geldes steht noch aus.",
+          "failed": "Der Versuch, die Buchung des von der Plattform einbehaltenen Geldes abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für die Buchung des von der Plattform einbehaltenen Geldes konnte nicht bestätigt werden."
+        },
+        "printerBrand": {
+          "resolved": "Der zuletzt bekannte Druckerhersteller wurde wieder eingestellt.",
+          "pending": "Die Bestätigung für das Wiederherstellen des Druckerherstellers steht noch aus.",
+          "failed": "Der Versuch, das Wiederherstellen des Druckerherstellers abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für das Wiederherstellen des Druckerherstellers konnte nicht bestätigt werden."
+        },
+        "recordMissingPayment": {
+          "recorded": "Die fehlende Zahlung wurde für die Bestellung erfasst."
+        },
+        "releaseCashHandover": {
+          "recorded": "Die abgelehnte Bargeldübergabe blockiert den Abschluss nicht mehr."
+        },
+        "releaseTableCancellation": {
+          "recorded": "Der abgelehnte Versuch, die Tischbestellung zu stornieren, wurde ausgeräumt."
+        },
+        "resendCustomerDetails": {
+          "resolved": "Der erneute Versand der korrigierten Kundendaten zur Bestellung wurde bestätigt.",
+          "pending": "Die Bestätigung für den erneuten Versand der korrigierten Kundendaten zur Bestellung steht noch aus.",
+          "failed": "Der Versuch, den erneuten Versand der korrigierten Kundendaten zur Bestellung abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den erneuten Versand der korrigierten Kundendaten zur Bestellung konnte nicht bestätigt werden."
+        },
+        "retryGiftCardClose": {
+          "pending": "Der erneute Versand des Gutscheinkartenabschlusses wurde eingeplant."
+        },
+        "retrySending": {
+          "resolved": "Der erneute Versand der Änderungen wurde bestätigt.",
+          "pending": "Die Bestätigung für den erneuten Versand der Änderungen steht noch aus.",
+          "failed": "Der Versuch, den erneuten Versand der Änderungen abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den erneuten Versand der Änderungen konnte nicht bestätigt werden."
+        },
+        "scheduleSupportRetry": {
+          "pending": "Der Support hat einen erneuten Versand der Änderungen eingeplant."
+        },
+        "sendChanges": {
+          "resolved": "Der Versand der geprüften Änderungen wurde bestätigt.",
+          "pending": "Die Bestätigung für den Versand der Kassenänderungen steht noch aus.",
+          "failed": "Der Versuch, den Versand der Kassenänderungen abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den Versand der Kassenänderungen konnte nicht bestätigt werden."
+        },
+        "sendOrderChanges": {
+          "resolved": "Der Versand der geprüften Bestelländerungen wurde bestätigt.",
+          "pending": "Die Bestätigung für den Versand der Bestelländerungen steht noch aus.",
+          "failed": "Der Versuch, den Versand der Bestelländerungen abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den Versand der Bestelländerungen konnte nicht bestätigt werden."
+        },
+        "setAside": {
+          "recorded": "Die Änderungen wurden auf der Kasse behalten und zur Prüfung zurückgestellt."
+        },
+        "shiftCurrency": {
+          "recorded": "Die Währung der laufenden Schicht wurde bestätigt."
+        },
+        "testPrint": {
+          "resolved": "Der Testdruck wurde bestätigt.",
+          "pending": "Die Bestätigung für den Testdruck steht noch aus.",
+          "failed": "Der Versuch, den Testdruck abzuschliessen, ist fehlgeschlagen.",
+          "unknown": "Das Ergebnis für den Testdruck konnte nicht bestätigt werden."
+        },
+        "twintReturn": {
+          "recorded": "Die Rückgabe des Geldes an den Kunden über TWINT ausserhalb der Kasse wurde erfasst."
+        },
+        "undoSetAside": {
+          "recorded": "Die zurückgestellten Änderungen können wieder gesendet werden."
+        },
+        "unsavedPaymentReturn": {
+          "recorded": "Die Rückgabe der nicht gespeicherten Zahlung an den Kunden wurde erfasst."
+        }
+      }
+    }
   }
 }

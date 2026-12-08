@@ -79,6 +79,7 @@ import {
   describeOfflineOpeningRefusal,
   giftCardOrdinaryOpeningMessage,
 } from '../../services/offlineCheckIn';
+import { storeLacksErgani } from '../../services/store-acquisitions';
 import { getCachedTerminalCredentials } from '../../services/terminal-credentials';
 import { giftCardFunding, isFundingPin } from '../../lib/gift-card-funding';
 import { financialOpening, openingMatchesScope, parseOpeningCents, type FinancialOpeningScope } from '../../lib/financial-opening';
@@ -1771,7 +1772,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     const fetchErganiPluginEntitlement = async () => {
       setHasActiveErganiPlugin(false);
 
-      if (!isOpen || mode !== 'checkin') {
+      if (!isOpen || mode !== 'checkin' || storeLacksErgani()) {
         setStaffQrCode('');
         setResolvingStaffQr(false);
         return;

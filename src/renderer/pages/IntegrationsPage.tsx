@@ -63,6 +63,7 @@ import { getOfflineActionState } from '../services/offline-page-capabilities';
 import { getPluginLogo } from '../utils/plugin-icons';
 import { pageMotionContainer, pageMotionItem } from '../components/ui/page-motion';
 import { getBridge } from '../../lib';
+import { rememberStorePlugins } from '../services/store-acquisitions';
 import { getCachedTerminalCredentials } from '../services/terminal-credentials';
 import { useIntegrationRefresh } from '../hooks/useIntegrationRefresh';
 import {
@@ -1391,10 +1392,10 @@ const IntegrationCard = memo<IntegrationCardProps>(({
             <div
               className="flex items-center gap-1.5 text-xs font-medium"
               style={{
-                color: statusColor,
+                color: statusColor === 'var(--pos-s-warn)' ? 'var(--pos-s-warn-ink)' : statusColor,
               }}
             >
-              <StatusIcon size={12} className={callerIdCard?.state === 'checking' ? 'animate-spin' : undefined} />
+              <StatusIcon size={12} style={{ color: statusColor }} className={callerIdCard?.state === 'checking' ? 'animate-spin' : undefined} />
               <span data-testid={callerIdCard ? 'caller-id-card-state' : undefined}>
                 {isLocked && t('integrations.status.partnerRequired', 'Partner credentials required')}
                 {!isLocked && paymentSetupLabel}
@@ -1943,6 +1944,8 @@ export const IntegrationsPage: React.FC = () => {
         closeConfigForms();
         throw new Error('Failed to fetch integrations');
       }
+
+      if (!integrationsResult.stale) rememberStorePlugins(integrationsResult.data?.integrations);
 
       const seenIds = new Set<string>();
       const integrationsWithStatus = verifiedIntegrations
@@ -2706,7 +2709,7 @@ export const IntegrationsPage: React.FC = () => {
   // Loading state
   if (isInitialPageLoading) {
     return (
-      <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}>
+      <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
         <div className="text-center">
           <Loader2 className={`w-8 h-8 animate-spin mx-auto mb-3 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
@@ -2722,7 +2725,7 @@ export const IntegrationsPage: React.FC = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
-      className={`min-h-screen ${isDark ? 'bg-black' : 'bg-[#fdfaf5]'}`}
+      className={`min-h-screen ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}
     >
       {/* Content */}
       <motion.div variants={pageMotionContainer} className="max-w-6xl mx-auto p-4">
@@ -2797,7 +2800,7 @@ export const IntegrationsPage: React.FC = () => {
               label={t('integrations.stats.pending', 'Pending')}
               value={stats.pending}
               icon={AlertCircle}
-              color="#f59e0b"
+              color="#facc15"
               isDark={isDark}
             />
           </motion.div>

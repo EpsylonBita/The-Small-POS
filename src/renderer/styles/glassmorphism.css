@@ -65,7 +65,7 @@
   --c-light: #fff;
   --c-dark: #000;
   --c-content: #18181b;
-  --c-action: #ca8a04;
+  --c-action: #18181b;
   --glass-reflex-dark: 1;
   --glass-reflex-light: 1;
   --saturation: 150%;
@@ -75,7 +75,7 @@
   --modal-c-light: #fff;
   --modal-c-dark: #000;
   --modal-c-content: #18181b;  /* Neutral near-black (was blue-tinted) */
-  --modal-c-action: #ca8a04;   /* Yellow accent (was brand blue) */
+  --modal-c-action: #18181b;   /* The dark ink: yellow words cannot be read on light glass */
   --modal-c-bg: #E8E8E9;
   --modal-glass-reflex-dark: 1;
   --modal-glass-reflex-light: 1;
@@ -674,14 +674,21 @@
   min-height: 0;
 }
 
+/* Over an open window only a notice with a button takes presses; a plain message lets them through to the window. */
+body.pos-modal-open [data-till-notices] > [data-rht-toaster] > * > :not(button, :has(button, [role='button'])) {
+  /* The message's own styles sit outside the layer this file is in. */
+  pointer-events: none !important;
+}
+
 .pos-glass-modal-backdrop,
 .liquid-glass-modal-backdrop {
   position: absolute;
   inset: 0;
   background: var(--modal-backdrop);
-  /* Glass modals (founder 30/10): the page behind is dimmed and blurred. */
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  /* Glass modals (founder 30/10): the page behind is dimmed and blurred. In grey: yellow
+     under a dark blur reads as brown (founder 07/12: no brown anywhere). */
+  backdrop-filter: blur(24px) grayscale(1);
+  -webkit-backdrop-filter: blur(24px) grayscale(1);
   z-index: 0;
   transition: backdrop-filter 180ms cubic-bezier(0.4, 0, 0.2, 1), background 180ms cubic-bezier(0.4, 0, 0.2, 1);
   animation: backdropEnter var(--pos-motion-base, 180ms) var(--pos-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
@@ -701,8 +708,8 @@
   /* Glass modals (founder 30/10): a frosted neutral shell, a light rim and one soft shadow. */
   background: var(--modal-glass);
   border: 1px solid var(--modal-glass-border);
-  backdrop-filter: blur(40px) saturate(1.15);
-  -webkit-backdrop-filter: blur(40px) saturate(1.15);
+  backdrop-filter: blur(40px) grayscale(1);
+  -webkit-backdrop-filter: blur(40px) grayscale(1);
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.35);
   transition: transform 180ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms cubic-bezier(0.4, 0, 0.2, 1);
   animation: liquidModalEnter var(--pos-motion-base, 180ms) var(--pos-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
@@ -776,7 +783,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-input {
 
 html:not(.dark) .plugin-setup-modal .liquid-glass-modal-input:focus {
   background: #ffffff;
-  border-color: #ca8a04;
+  border-color: #facc15;
 }
 
 html:not(.dark) .plugin-setup-modal .liquid-glass-modal-input::placeholder {
@@ -790,7 +797,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-input option:not(:checke
 }
 
 html:not(.dark) .plugin-setup-modal input[type="checkbox"] {
-  accent-color: #ca8a04;
+  accent-color: #facc15;
 }
 
 html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
@@ -1042,7 +1049,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   border-color: var(--modal-border);
 }
 .liquid-glass-modal-primary,
-.liquid-glass-modal-pending { color: #854d0e; }
+.liquid-glass-modal-pending { color: #18181b; }
 .dark .liquid-glass-modal-primary,
 .dark .liquid-glass-modal-pending { color: #fde047; }
 .liquid-glass-modal-secondary,
@@ -1055,8 +1062,8 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
 .liquid-glass-modal-ready { color: #166534; }
 .dark .liquid-glass-modal-success,
 .dark .liquid-glass-modal-ready { color: #86efac; }
-.liquid-glass-modal-warning { color: #92400e; }
-.dark .liquid-glass-modal-warning { color: #fcd34d; }
+.liquid-glass-modal-warning { color: #18181b; }
+.dark .liquid-glass-modal-warning { color: #facc15; }
 .liquid-glass-modal-error { color: #991b1b; }
 .dark .liquid-glass-modal-error { color: #fca5a5; }
 .liquid-glass-modal-info,
@@ -1121,7 +1128,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
 }
 
 .liquid-glass-modal-action {
-  color: #ca8a04;
+  color: #18181b;
 }
 
 .dark .liquid-glass-modal-action {
@@ -2133,7 +2140,7 @@ html[data-app-intro] [data-login-logo] {
 }
 
 .menu-item-customizer-modal .bg-orange-500 {
-  background-color: #d97706 !important;
+  background-color: #facc15 !important;
 }
 
 .menu-item-customizer-modal .bg-pink-500 {
@@ -2206,8 +2213,8 @@ html[data-app-intro] [data-login-logo] {
    no second frost; its cards are the frost cards (--modal-glass-card). */
 .liquid-glass-modal-shell.z-report-glass-shell {
   background: var(--modal-glass) !important;
-  backdrop-filter: blur(40px) saturate(1.15) !important;
-  -webkit-backdrop-filter: blur(40px) saturate(1.15) !important;
+  backdrop-filter: blur(40px) grayscale(1) !important;
+  -webkit-backdrop-filter: blur(40px) grayscale(1) !important;
   border-color: var(--modal-glass-border);
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.35);
 }
@@ -2377,7 +2384,7 @@ button.pos-glass-field:disabled { box-shadow: none !important; }
 }
 
 .liquid-glass-modal-shell .tip-recipient-icon-driver {
-  color: #d97706 !important;
+  color: #facc15 !important;
 }
 
 .dark .liquid-glass-modal-shell .tip-recipient-icon-waiter {
@@ -2449,10 +2456,28 @@ button.pos-glass-field:disabled { box-shadow: none !important; }
   animation: pos-value-in var(--pos-motion-fast) var(--pos-ease);
 }
 
-/* Keyboard focus ring: amber-700 on light surfaces (5:1), yellow-400 on dark. */
+/* Keyboard focus ring: the dark ink on light surfaces, yellow-400 on dark.
+   Attention colours (founder 07/12/2026, no orange and no brown): the mark (icon, dot, line, fill) is the brand
+   yellow in both themes. Its words are the dark ink on light surfaces, where yellow cannot be read, and yellow on dark. */
 :root {
-  --pos-focus-ring: #b45309;
+  --pos-focus-ring: #18181b;
 }
+html.dark {
+  --color-amber-600: #facc15;
+  --color-amber-700: #facc15;
+  --color-amber-800: #facc15;
+  --color-amber-900: #facc15;
+  --color-orange-600: #facc15;
+  --color-orange-700: #facc15;
+  --color-orange-800: #facc15;
+  --color-orange-900: #facc15;
+  --color-yellow-600: #facc15;
+  --color-yellow-700: #facc15;
+  --color-yellow-800: #facc15;
+  --color-yellow-900: #facc15;
+}
+html:not(.dark) :is(.text-amber-200, .text-amber-300, .text-amber-400, .text-amber-500, .text-amber-600, .text-orange-200, .text-orange-300, .text-orange-400, .text-orange-500, .text-orange-600, .text-yellow-600, .text-\(--pos-s-warn\)):not(svg) { color: #18181b; }
+html:not(.dark) :is(.text-amber-200, .text-amber-300, .text-amber-400, .text-amber-500, .text-amber-600, .text-orange-200, .text-orange-300, .text-orange-400, .text-orange-500, .text-orange-600, .text-yellow-600, .text-\(--pos-s-warn\)):not(svg) > svg:not([class*='text-']) { color: #facc15; }
 html.dark {
   --pos-focus-ring: #facc15;
 }
@@ -2483,7 +2508,7 @@ html.dark {
   }
 
   :where(button, [role='button'], [role='tab'], [role='switch'], [role='radio'], [role='checkbox'], [role='menuitem'], [role='option'], a[href], summary):focus-visible {
-    outline: 2px solid var(--pos-focus-ring, #b45309);
+    outline: 2px solid var(--pos-focus-ring, #18181b);
     outline-offset: 2px;
   }
 }
@@ -2523,8 +2548,10 @@ html.dark {
 
 /* Glass layer (founder 30/10): inside a modal, or a portaled glass panel, the kit's surfaces
    are frosted like the shell; controls keep the kit's solid colours. */
-.pos-glass-scrim { background: var(--modal-backdrop); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
-.pos-glass-panel { border-color: var(--modal-glass-border); background: var(--modal-glass); backdrop-filter: blur(40px) saturate(1.15); -webkit-backdrop-filter: blur(40px) saturate(1.15); }
+/* Dark scrims written with utilities blur in grey too, for the same reason as the modal backdrop. */
+.inset-0[class*="bg-black/"][class*="backdrop-blur"] { --tw-backdrop-grayscale: grayscale(100%); }
+.pos-glass-scrim { background: var(--modal-backdrop); backdrop-filter: blur(24px) grayscale(1); -webkit-backdrop-filter: blur(24px) grayscale(1); }
+.pos-glass-panel { border-color: var(--modal-glass-border); background: var(--modal-glass); backdrop-filter: blur(40px) grayscale(1); -webkit-backdrop-filter: blur(40px) grayscale(1); }
 .pos-glass-footer { border-color: var(--modal-glass-line); background: var(--modal-glass-card); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
 :is(.liquid-glass-modal-shell, .pos-glass-panel) :is(.pos-group, .pos-card, .pos-checks, .pos-choice-row:not(.is-selected)) { border-color: var(--modal-glass-card-border); background: var(--modal-glass-card); }
 /* Founder 01/11: the opaque (no blur) shell has nothing to frost, so its kit surfaces stay solid. */
@@ -2537,9 +2564,9 @@ html.dark {
    Wave ΣΤ1 (4e200e17a). Static shadows on two fixed shells: painted once, nothing animates or repaints
    while lists scroll inside. The one coloured glow the solid UI guard allows, and only inside this block. */
 .pos-shell-glow-nav { box-shadow: 0 8px 32px 0 rgba(255, 221, 0, 0.34); border-color: rgba(253, 230, 138, 0.7); }
-.dark .pos-shell-glow-nav { box-shadow: 0 8px 32px 0 rgba(255, 221, 0, 0.6); border-color: rgba(251, 191, 36, 0.25); }
+.dark .pos-shell-glow-nav { box-shadow: 0 8px 32px 0 rgba(255, 221, 0, 0.6); border-color: rgba(250, 204, 21, 0.25); }
 .pos-shell-glow-panel { box-shadow: 0 0 64px rgba(255, 221, 0, 0.34), 0 10px 36px rgba(15, 23, 42, 0.08); border-color: rgba(253, 230, 138, 0.7); }
-.dark .pos-shell-glow-panel { box-shadow: 0 0 80px rgba(255, 221, 0, 0.58), 0 0 120px rgba(255, 238, 88, 0.36); border-color: rgba(251, 191, 36, 0.25); }
+.dark .pos-shell-glow-panel { box-shadow: 0 0 80px rgba(255, 221, 0, 0.58), 0 0 120px rgba(255, 238, 88, 0.36); border-color: rgba(250, 204, 21, 0.25); }
 /* pos-shell-glow:end */
 /* Founder 31/10: a customizable menu product glows in the brand yellow from its edges inward and fades
    out towards the middle, like a neon behind glass. Opaque yellow; the blur of the inset shadow is the fade. */
@@ -2585,10 +2612,11 @@ html.dark {
   --pos-s-yellow: #facc15;
   --pos-s-yellow-fg: #18181b;
   --pos-s-ok: #15803d;
-  --pos-s-warn: #b45309;
+  --pos-s-warn: #facc15;
   --pos-s-bad: #b91c1c;
   --pos-s-ok-bg: #dcfce7;
-  --pos-s-warn-bg: #fef3c7;
+  --pos-s-warn-bg: #fef9c3;
+  --pos-s-warn-ink: #18181b;
   --pos-s-bad-bg: #fee2e2;
   /* The open-section bar: the bright brand yellow in both themes (founder 30/10). */
   --pos-s-bar: #facc15;
@@ -2615,10 +2643,11 @@ html.dark {
   --pos-s-sel-bg: #facc15;
   --pos-s-sel-fg: #18181b;
   --pos-s-ok: #4ade80;
-  --pos-s-warn: #fbbf24;
+  --pos-s-warn: #facc15;
   --pos-s-bad: #f87171;
   --pos-s-ok-bg: #052e16;
-  --pos-s-warn-bg: #451a03;
+  --pos-s-warn-bg: #27272a;
+  --pos-s-warn-ink: #facc15;
   --pos-s-bad-bg: #450a0a;
   --pos-s-bar: #facc15;
   /* Dark: the raised surface is lighter than the card it sits on, with a faint top light and edge; a black shadow
@@ -2693,7 +2722,7 @@ html.dark {
 .pos-badge { display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border: 1px solid var(--pos-s-border); border-radius: 999px; background: var(--pos-s-surface-2); color: var(--pos-s-fg); font-size: 14px; font-weight: 600; }
 .pos-badge--tap { min-height: 44px; padding: 0 14px; }
 .pos-badge--ok { border-color: transparent; background: var(--pos-s-ok-bg); color: var(--pos-s-ok); }
-.pos-badge--warn { border-color: transparent; background: var(--pos-s-warn-bg); color: var(--pos-s-warn); }
+.pos-badge--warn { border-color: transparent; background: var(--pos-s-warn-bg); color: var(--pos-s-warn-ink); }
 .pos-badge--bad { border-color: transparent; background: var(--pos-s-bad-bg); color: var(--pos-s-bad); }
 
 .pos-disclosure { border-top: 1px solid var(--pos-s-border); }
@@ -2935,7 +2964,7 @@ html.dark {
    fields of a form keep the field look. */
 .pos-select { min-height: 44px; padding: 0 12px; border: 1px solid transparent; border-radius: 12px; background: var(--pos-s-raised); box-shadow: var(--pos-s-depth); color: var(--pos-s-fg); font-size: 14px; font-weight: 600; outline: none; }
 .pos-select:is(:active, [data-pressed]):not(:disabled) { background: var(--pos-s-raised-press); box-shadow: var(--pos-s-depth-press); }
-.pos-select:focus-visible { outline: 2px solid var(--pos-focus-ring, #b45309); outline-offset: 2px; }
+.pos-select:focus-visible { outline: 2px solid var(--pos-focus-ring, #18181b); outline-offset: 2px; }
 .pos-select:disabled { opacity: 0.6; box-shadow: var(--pos-s-depth-press); }
 
 /* Kit date / time picker (components/ui/KitDateField.tsx): anchored under its field, flips above near the

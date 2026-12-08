@@ -5,7 +5,7 @@ import { emitCompatEvent } from '../../../lib'
 const mocks = vi.hoisted(() => ({ staff: null as any, shift: null as any, session:null as any, get: vi.fn(), post: vi.fn(), events: new Map<string, any>() }))
 vi.mock('../../contexts/shift-context', () => ({ useShift: () => ({ staff: mocks.staff, activeShift: mocks.shift }) }))
 vi.mock('../../lib/secure-session-cache', () => ({ getSecureSessionSync: () => mocks.session }))
-vi.mock('../../services/terminal-credentials', () => ({ getResolvedTerminalIdentity: async () => ({ organizationId:'org', branchId:'branch', terminalId:'main' }) }))
+vi.mock('../../services/terminal-credentials', () => ({ getCachedTerminalCredentials: () => ({ organizationId:'', branchId:'', terminalId:'' }), getResolvedTerminalIdentity: async () => ({ organizationId:'org', branchId:'branch', terminalId:'main' }) }))
 vi.mock('../../utils/api-helpers', () => ({ posApiGet: mocks.get, posApiFetch: mocks.post, posApiPost:mocks.post }))
 vi.mock('../../../lib', () => ({ onEvent:(e:string,f:any)=>mocks.events.set(e,f),offEvent:(e:string)=>mocks.events.delete(e),emitCompatEvent:vi.fn() }))
 const request = { id:'request', table_session_id:'check', recipient_staff_id:'Ana', actor_staff_id:'Luca', source_terminal_id:'phone-b', kind:'append_items', status:'pending', created_at:'2026-10-10', decided_at:null,

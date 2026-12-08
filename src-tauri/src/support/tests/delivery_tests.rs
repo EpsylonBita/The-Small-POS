@@ -18,6 +18,7 @@ pub(super) fn command() -> Command {
 pub(super) fn admission() -> Admission {
     Admission {
         confirmed: false,
+        app_commands: false,
         session_id: command().session_id,
         active: true,
         online: true,

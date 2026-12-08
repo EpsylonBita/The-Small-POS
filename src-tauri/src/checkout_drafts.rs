@@ -62,6 +62,105 @@ fn read(conn: &Connection, scope: &Scope) -> Result<Value, String> {
     )
 }
 
+fn support_table(conn: &Connection, table: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [table],
+        |row| row.get(0),
+    )
+    .map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE".into())
+}
+
+/// Bounded projection of the durable slot. No draft contents leave with support.
+pub(crate) fn support_slot(
+    conn: &Connection,
+    scope: &crate::support::guards::Scope,
+) -> Result<Value, String> {
+    let mut slot =
+        json!({"generation":0,"state":"empty","checkout_pending":false,"held_edit":false});
+    if !support_table(conn, "checkout_drafts_v1")? {
+        return Ok(slot);
+    }
+    let row: Option<(u64, String, Option<String>, Option<String>, Option<String>)> = conn.query_row(
+        "SELECT generation, CASE WHEN draft_json IS NULL THEN 'empty'
+             WHEN NOT json_valid(draft_json) THEN 'unknown'
+             WHEN json_extract(draft_json,'$.phase') IN ('editing','checkout_pending') THEN 'active'
+             ELSE 'unknown' END,
+             CASE WHEN json_valid(draft_json) THEN json_extract(draft_json,'$.phase') END,
+             CASE WHEN json_valid(draft_json) THEN json_extract(draft_json,'$.context.editOrderId') END,
+             CASE WHEN json_valid(draft_json) THEN COALESCE(json_extract(draft_json,'$.submission.client_event_id'),
+                                                        json_extract(draft_json,'$.checkoutRequestId')) END
+           FROM checkout_drafts_v1 WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3",
+        params![scope.organization_id,scope.branch_id,scope.terminal_id],
+        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+    ).optional().map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE")?;
+    if let Some((generation, state, phase, order, event)) = row {
+        slot["generation"] = json!(generation);
+        slot["state"] = json!(state);
+        slot["checkout_pending"] = json!(phase.as_deref() == Some("checkout_pending"));
+        if order.is_some() && support_table(conn, "edit_settlement_attempts_v1")? {
+            let held: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM edit_settlement_attempts_v1
+                  WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND order_id=?4
+                  AND state IN ('prepared','refused') AND (client_event_id=?5 OR
+                    CASE WHEN json_valid(request_json) THEN json_extract(request_json,'$.action.type') IN ('collect','refund') ELSE 1 END))",
+                params![scope.organization_id,scope.branch_id,scope.terminal_id,order,event], |row| row.get(0),
+            ).map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE")?;
+            slot["held_edit"] = json!(held);
+        }
+        if state == "empty" && support_table(conn, "checkout_draft_parks_v1")? {
+            let parked: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM checkout_draft_parks_v1
+                  WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND generation=?4-1)",
+                params![scope.organization_id,scope.branch_id,scope.terminal_id,generation], |row| row.get(0),
+            ).map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE")?;
+            if parked {
+                slot["state"] = json!("parked");
+            }
+        }
+    }
+    Ok(slot)
+}
+
+fn support_renderer_read(conn: &Connection, input: &Value) -> Result<Value, String> {
+    let scope = crate::support::identity::local(conn)?;
+    let generation = input["supportRefreshGeneration"]
+        .as_u64()
+        .ok_or("CHECKOUT_DRAFT_CHANGED")?;
+    if input["organizationId"] != scope.organization_id
+        || input["branchId"] != scope.branch_id
+        || input["terminalId"] != scope.terminal_id
+    {
+        return Err("CHECKOUT_DRAFT_SCOPE_CHANGED".into());
+    }
+    let slot = support_slot(conn, &scope)?;
+    if slot["generation"] != generation || slot["state"] == "unknown" {
+        return Err("CHECKOUT_DRAFT_CHANGED".into());
+    }
+    let draft = if slot["state"] == "active" {
+        let raw: String = conn
+            .query_row(
+                "SELECT draft_json FROM checkout_drafts_v1
+             WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND generation=?4",
+                params![
+                    scope.organization_id,
+                    scope.branch_id,
+                    scope.terminal_id,
+                    generation
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| "CHECKOUT_DRAFT_CHANGED")?;
+        serde_json::from_str::<Value>(&raw).map_err(|_| "CHECKOUT_DRAFT_INVALID")?
+    } else {
+        Value::Null
+    };
+    Ok(
+        json!({"success":true,"generation":generation,"draft":draft,"supportState":slot["state"],
+        "scope":{"organizationId":scope.organization_id,"branchId":scope.branch_id,"terminalId":scope.terminal_id}}),
+    )
+}
+
 /// Every draft transaction writes (`read` keeps the slot row), so it takes the
 /// write lock first. A DEFERRED one read and then upgraded: SQLite fails that
 /// upgrade at once (`database is locked`) while another of this till's
@@ -331,9 +430,43 @@ fn check_admission(conn: &Connection, input: &Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn checkout_draft_get(arg0: Value, app: tauri::AppHandle) -> Result<Value, String> {
+pub async fn checkout_draft_get(
+    arg0: Value,
+    app: tauri::AppHandle,
+    webview: crate::main_thread::InvokingWebview,
+) -> Result<Value, String> {
+    if arg0.get("supportRefreshAcknowledgement").is_some() {
+        if webview.label() != "main" {
+            return Err("CHECKOUT_DRAFT_CHANGED".into());
+        }
+        return crate::support::app_commands::renderer_ack(&arg0["supportRefreshAcknowledgement"]);
+    }
     run_blocking_command("checkout_draft_get", move || {
         let db = app.state::<db::DbState>();
+        if arg0.get("supportRefreshGeneration").is_some() {
+            let id = arg0["supportRefreshRequestId"]
+                .as_str()
+                .ok_or("CHECKOUT_DRAFT_CHANGED")?;
+            if webview.label() != "main"
+                || !crate::support::app_commands::renderer_read_admitted(
+                    id,
+                    &arg0["supportRefreshGeneration"],
+                )
+            {
+                return Err("CHECKOUT_DRAFT_CHANGED".into());
+            }
+            let conn = Connection::open_with_flags(
+                &db.db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE")?;
+            let read = conn
+                .unchecked_transaction()
+                .map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE")?;
+            let draft = support_renderer_read(&read, &arg0)?;
+            crate::support::app_commands::renderer_did_read(id)?;
+            return Ok(draft);
+        }
         get(&db, &arg0)
     })
     .await
@@ -1334,28 +1467,25 @@ fn park(db: &db::DbState, auth: &crate::auth::AuthState, input: &Value) -> Resul
         }
         park_candidate(&conn, input)?;
     }
-    let approver = crate::auth::authorize_permitted_money_action(
-        crate::auth::MoneyApproval::VoidPayments,
+    let approver = crate::auth::authorize_money_operation(
+        crate::auth::MoneyOperation::SetAsideCheckout,
         db,
         auth,
     )
     .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
-    let session = crate::auth::get_session_json(auth);
-    let approved_by = approver.manager_staff_id.clone().or_else(|| {
-        ["databaseStaffId", "staffId"].iter().find_map(|key| {
-            session
-                .get(*key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string)
-        })
-    });
-    let approval = json!({"approvedBy":approved_by,"via":approver.via});
     let _lease = crate::repairs::acquire_terminal_binding_lease()?;
     let conn = db
         .lock_traced("checkout_draft_park")
         .map_err(|error| error.to_string())?;
+    let session = crate::auth::get_session_json_in_connection(auth, &conn);
+    let actor = crate::order_ownership::resolve_audit_actor(
+        &conn,
+        approver
+            .manager_staff_id
+            .as_deref()
+            .or(session["databaseStaffId"].as_str()),
+    );
+    let approval = json!({"approvedBy":actor.staff_id,"via":approver.via});
     db::with_full_sync(&conn, |conn| park_write(conn, input, &approval))
 }
 
@@ -1407,6 +1537,10 @@ pub(crate) fn recent_parks(conn: &Connection) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod held_close {
+        include!("checkout_drafts_held_close_tests.rs");
+    }
 
     #[test]
     #[serial_test::serial]
@@ -2535,6 +2669,19 @@ mod tests {
         // No approval (no session): nothing is parked.
         let refused = park(&db.state, &auth, &input).unwrap_err();
         assert!(refused.contains("Active session required"), "{refused}");
+        // 9.3: the refusal names the operation and the reason the renderer
+        // shows, in the same JSON text the Tauri command rejects with.
+        let refused: Value = serde_json::from_str(&refused).expect("a structured refusal");
+        assert_eq!(
+            refused["operation"],
+            json!("set_aside_checkout"),
+            "{refused}"
+        );
+        assert_eq!(
+            refused["reasonCode"],
+            json!("session_not_signed_in"),
+            "{refused}"
+        );
         // A saved attempt is refused before any approval is asked.
         db.state.conn.lock().unwrap().execute("INSERT INTO orders(id,client_request_id,status,sync_status,items,total_amount,organization_id,branch_id,owner_terminal_id,created_at,updated_at) VALUES('saved-order','original','pending','synced','[]',10,'org','branch',?1,'now','now')",[input["terminalId"].as_str().unwrap()]).unwrap();
         assert_eq!(
@@ -2584,8 +2731,8 @@ mod tests {
                     "pinHash":bcrypt::hash(pin, 4).unwrap(),"permissions":rights})
             };
             let directory = json!({"version":1,"branch_id":"branch","staff":[
-                entry("staff-cashier", "1357", cashier_rights),
-                entry("staff-manager", "2468", &["pos.refunds.process"]),
+                entry("11111111-1111-4111-8111-111111111111", "1357", cashier_rights),
+                entry("22222222-2222-4222-8222-222222222222", "2468", &["pos.refunds.process"]),
             ]});
             db::set_setting(
                 &conn,
@@ -2598,7 +2745,7 @@ mod tests {
                 "INSERT INTO staff_shifts (id, staff_id, staff_name, branch_id, terminal_id,
                     role_type, check_in_time, opening_cash_amount, opening_cash_amount_cents,
                     status, sync_status, created_at, updated_at, currency)
-                 VALUES ('shift-open', 'staff-cashier', 'Cashier', 'branch', ?1, 'cashier',
+                 VALUES ('shift-open', '11111111-1111-4111-8111-111111111111', 'Cashier', 'branch', ?1, 'cashier',
                          '2026-10-22T08:00:00Z', 0, 0, 'active', 'pending',
                          '2026-10-22T08:00:00Z', '2026-10-22T08:00:00Z', 'EUR')",
                 [input["terminalId"].as_str().unwrap()],
@@ -2653,6 +2800,8 @@ mod tests {
             .expect("a structured approval request");
         assert_eq!(asked["code"], json!("REAUTH_REQUIRED"), "{asked}");
         assert_eq!(asked["approval"], json!("void_payments"), "{asked}");
+        assert_eq!(asked["operation"], json!("set_aside_checkout"), "{asked}");
+        assert_eq!(asked["reasonCode"], json!("approver_required"), "{asked}");
         assert!(park_audit(&db).is_empty());
         // The cashier's own PIN cannot approve it.
         assert!(confirm_park_pin(&db, &auth, "1357", Some("void_payments")).is_err());
@@ -2661,11 +2810,14 @@ mod tests {
         // A right holder's own PIN approves it once and is named.
         let approved = confirm_park_pin(&db, &auth, "2468", Some("void_payments"))
             .expect("the manager approves");
-        assert_eq!(approved["approvedBy"], json!("staff-manager"));
+        assert_eq!(
+            approved["approvedBy"],
+            json!("22222222-2222-4222-8222-222222222222")
+        );
         park(&db.state, &auth, &input).expect("parked");
         assert_eq!(
             park_audit(&db),
-            vec![json!({"approvedBy":"staff-manager","via":"manager_pin"})]
+            vec![json!({"approvedBy":"22222222-2222-4222-8222-222222222222","via":"manager_pin"})]
         );
     }
 
@@ -2678,11 +2830,15 @@ mod tests {
             .expect("a structured PIN request");
         assert_eq!(asked["code"], json!("REAUTH_REQUIRED"), "{asked}");
         assert_eq!(asked.get("approval"), None, "{asked}");
+        assert_eq!(asked["operation"], json!("set_aside_checkout"), "{asked}");
+        assert_eq!(asked["reasonCode"], json!("till_pin_stale"), "{asked}");
         confirm_park_pin(&db, &auth, "4321", None).expect("the session PIN");
         park(&db.state, &auth, &input).expect("parked");
         assert_eq!(
             park_audit(&db),
-            vec![json!({"approvedBy":"staff-cashier","via":"shift_permission"})]
+            vec![
+                json!({"approvedBy":"11111111-1111-4111-8111-111111111111","via":"shift_permission"})
+            ]
         );
     }
 

@@ -27,7 +27,7 @@ import { useCheckoutDraftPersistence } from '../../hooks/useCheckoutDraftPersist
 import { usePrivilegedActionConfirmation } from '../../hooks/usePrivilegedActionConfirmation';
 import { deriveMenuEditChanges, MENU_EDIT_MAX_LINES, RendererEditRefusal, type MenuEditHeaders, type MenuOrderEditData, type MenuEditPreflight } from '../../services/MenuOrderEdit';
 import { DiscardEditConfirmation } from './DiscardEditConfirmation';
-import { isPrivilegedConfirmationCancelled, privilegedActionFeedback } from '../../utils/privileged-actions';
+import { extractPrivilegedActionError, isPrivilegedConfirmationCancelled, privilegedActionFeedback } from '../../utils/privileged-actions';
 import { editRefusalMessageKey } from '../../utils/editRefusalMessage';
 import { LegacyShiftCurrencyConfirmationRequired } from '../../services/CheckoutDraftStore';
 import { useDiscountSettings } from '../../hooks/useDiscountSettings';
@@ -593,7 +593,13 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   const [selectedSubcategory, setSelectedSubcategory] = useState<string>("");
   const [selectedMenuItem, setSelectedMenuItem] = useState<any>(null);
   const [cartItems, setCartItems] = useState<MenuModalCartItem[]>([]);
-  const draftPersistence = useCheckoutDraftPersistence(isOpen);
+  const draftPersistence = useCheckoutDraftPersistence(isOpen, draft => {
+    if (checkoutPhase !== 'editing' || editSubmissionInFlight.current || closingDraft.current) return false;
+    // A different editor's slot cannot be installed through this modal. Its
+    // normal opening flow owns that transition and may write during hydration.
+    return !draft || (Boolean(draft.context.editMode) === editMode &&
+      (!editMode || draft.context.editOrderId === editOrderId));
+  });
   const admittedCheckoutRef = useRef<{ submission: Record<string, any>; confirmed: boolean; fallbackOrderId?: string } | null>(null);
   useEffect(() => { if (!isOpen) admittedCheckoutRef.current = null; }, [isOpen]);
   const salonMode = requestedSalonMode || draftPersistence.restored?.context.salonMode === true;
@@ -780,6 +786,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   // A close during loading waits until the saved draft has been classified.
   const requestClose = useCallback(async () => {
     if (!isOpen || closingDraft.current || editSubmissionInFlight.current || checkoutPhase !== 'editing') return;
+    if (draftRecoveryInFlight.current && draftPersistence.status === 'loading') return;
     if (draftPersistence.isPending() && draftPersistence.error === 'draftSaveFailed') return;
     if (draftPersistence.isPending() || (!editMode && draftPersistence.hasSubmission())) { onClose(); return; }
     if (draftPersistence.status === 'loading' || (draftPersistence.status === 'loaded' && !draftPersistence.error)) {
@@ -2572,6 +2579,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   };
   const draftSnapshotSignature = JSON.stringify(draftSnapshot);
 
+  const appliedSupportRefresh = useRef<string | null>(null);
+  const supportAutosaveBaseline = useRef<{ requestId: string; signature: string } | null>(null);
+  const skipClosedEditRestoreSave = useRef(false);
   useEffect(() => {
     if (!isOpen || draftPersistence.status !== 'invalidated') return;
     toast.error(t('modals.menu.draftTargetCancelled'));
@@ -2581,8 +2591,29 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   useEffect(() => {
     if (draftPersistence.status !== 'loaded') return;
     const saved = draftPersistence.restored;
+    const refreshId = draftPersistence.supportRefresh?.requestId;
+    const supportReload = Boolean(refreshId && refreshId !== appliedSupportRefresh.current);
+    if (supportReload && !saved) {
+      setCartItems([]);
+      setCheckoutPhase('editing');
+      setManualDiscountMode('percentage');
+      setManualDiscountValue(0);
+      setManualDeliveryFee(0);
+      pickupCustomerEditedRef.current = false;
+      setPickupCustomerDraft({ name: '', phone: '', notes: '' });
+      setAppliedCoupon(null);
+      setAppliedLoyaltyRedemption(null);
+      restoredDraftRef.current = null;
+      contextRestoreRequestedRef.current = null;
+      editExpectedVersionRef.current = undefined;
+      editOriginalOrderRef.current = null;
+      supersedesEditEventRef.current = undefined;
+      appliedSupportRefresh.current = refreshId!;
+      draftPersistence.markHydrated();
+      return;
+    }
     const restorationId = saved ? `${saved.draftId}:${saved.checkoutRequestId}` : null;
-    if (saved && saved.context.editMode === true && (!editMode || editOrderId !== saved.context.editOrderId)) {
+    if (!supportReload && !draftPersistence.restoringClosedEdit && saved && saved.context.editMode === true && (!editMode || editOrderId !== saved.context.editOrderId)) {
       if (contextRestoreRequestedRef.current !== restorationId) {
         contextRestoreRequestedRef.current = restorationId;
         setCartItems([]);
@@ -2592,11 +2623,19 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       }
       return;
     }
-    if (saved && restoredDraftRef.current !== restorationId) {
+    if (saved && (supportReload || draftPersistence.restoringClosedEdit || restoredDraftRef.current !== restorationId)) {
       // Restore controlled parent context in a separate commit. Its type/customer
       // effects must finish before applying the retained cart and form state.
-      if (onDraftRestore && contextRestoreRequestedRef.current !== restorationId) {
-        contextRestoreRequestedRef.current = restorationId;
+      const requestedContext = supportReload ? refreshId! :
+        draftPersistence.restoringClosedEdit ? `closed-edit:${restorationId}` : restorationId;
+      const differentEditor = Boolean(saved.context.editMode) !== editMode ||
+        (saved.context.editMode && saved.context.editOrderId !== editOrderId);
+      if (draftPersistence.restoringClosedEdit && differentEditor && !onDraftRestore) {
+        onClose();
+        return;
+      }
+      if (onDraftRestore && contextRestoreRequestedRef.current !== requestedContext) {
+        contextRestoreRequestedRef.current = requestedContext;
         onDraftRestore({ ...saved.context, checkoutRequestId: saved.checkoutRequestId, checkoutPhase: saved.phase });
         setContextRestoreTick(tick => tick + 1);
         return;
@@ -2631,13 +2670,30 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         lastEditOrderIdRef.current = saved.context.editOrderId;
       }
     }
+    if (supportReload) appliedSupportRefresh.current = refreshId!;
+    if (draftPersistence.restoringClosedEdit) skipClosedEditRestoreSave.current = true;
     draftPersistence.markHydrated();
-  }, [draftPersistence.status, draftPersistence.restored, editMode, editOrderId, onDraftRestore, contextRestoreTick, orderType]);
+  }, [draftPersistence.status, draftPersistence.restored, draftPersistence.supportRefresh, draftPersistence.restoringClosedEdit, editMode, editOrderId, onDraftRestore, contextRestoreTick, orderType, onClose]);
 
   useEffect(() => {
-    if (!isOpen || draftPersistence.status !== 'ready' || draftPersistence.isPending() || (editMode && !hasLoadedItemsRef.current)) return;
+    if (isOpen && editMode && draftPersistence.status === 'ready' &&
+      draftPersistence.supportRefresh && !draftPersistence.restored) onClose();
+  }, [isOpen, editMode, draftPersistence.status, draftPersistence.supportRefresh, draftPersistence.restored, onClose]);
+
+  useEffect(() => {
+    if (!isOpen || draftPersistence.status !== 'ready') return;
+    if (skipClosedEditRestoreSave.current) {
+      skipClosedEditRestoreSave.current = false;
+      return;
+    }
+    if (draftPersistence.isPending() || (editMode && !hasLoadedItemsRef.current)) return;
+    const refreshId = draftPersistence.supportRefresh?.requestId;
+    if (refreshId && supportAutosaveBaseline.current?.requestId !== refreshId) {
+      supportAutosaveBaseline.current = { requestId: refreshId, signature: draftSnapshotSignature };
+    }
+    if (refreshId && supportAutosaveBaseline.current?.signature === draftSnapshotSignature) return;
     void draftPersistence.persist(draftSnapshot).catch(draftPersistence.failedSave);
-  }, [isOpen, draftPersistence.status, draftSnapshotSignature]);
+  }, [isOpen, draftPersistence.status, draftPersistence.supportRefresh, draftSnapshotSignature]);
 
   const draftPendingNow = draftPersistence.isPending();
   useEffect(() => {
@@ -2655,6 +2711,20 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       if (draftPersistence.hasUncommittedFreeze() && await returnFailedFreezeToCart()) return;
       let proof = await draftPersistence.inspect();
       let original = draftPersistence.restored?.submission;
+      const editJournal = (proof as { recovery?: { state?: string; request?: MenuOrderEditData['settlementRequest'] } }).recovery;
+      // An approved refund's native journal may have reached disk before the
+      // draft freeze replied. Resume the exact request owned by that journal.
+      const preparedRefund = editJournal?.request;
+      if (!original && editMode && preparedRefund?.action?.type === 'refund' &&
+        preparedRefund.orderId === editOrderId && preparedRefund.client_event_id === draftPersistence.identity()) {
+        original = { ...preparedRefund, action: 'edit_settlement',
+          settlementRequest: preparedRefund, settlementAction: preparedRefund.action };
+      }
+      if (editMode && original?.action === 'edit_settlement' && editJournal?.state === 'reconciled') {
+        // The close committed, but this renderer still has the frozen draft.
+        await finishHeldEdit(async () => ({ success: true, state: 'reconciled' }), true);
+        return;
+      }
       if (['declined', 'not_sent', 'not_charged'].includes(proof.outcome) && original?.paymentData?.method === 'card') {
         // The command rechecks the stored refusal and draft CAS atomically.
         // Rehydration propagates the renewed identity to the parent before Pay.
@@ -2839,7 +2909,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   // replace the refused attempt. The picker then records the money already
   // received once; the banner says not to collect or return it twice.
   const requoteRefusedEdit = async () => {
-    if (!refusedEdit || draftRecoveryBusy) return;
+    if (!refusedEdit || draftRecoveryInFlight.current || draftRecoveryBusy) return;
+    draftRecoveryInFlight.current = true;
     setDraftRecoveryBusy(true);
     try {
       // The renewed draft is rehydrated through the ordinary restore effect
@@ -2850,71 +2921,102 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       toast.success(t('modals.menu.editRequoteReady', { defaultValue: 'Review the cart and save the correction again. Record only the money already received; do not collect or return it twice.' }));
     } catch {
       toast.error(t('modals.menu.draftRecoveryUnavailable', { defaultValue: 'The original checkout could not be verified. Its saved cart remains protected.' }));
-    } finally { setDraftRecoveryBusy(false); }
+    } finally { draftRecoveryInFlight.current = false; setDraftRecoveryBusy(false); }
+  };
+
+  const finishHeldEdit = async (close: () => Promise<{ success?: boolean; state?: string }>, retainCart: boolean) => {
+    let reconciled = false;
+    const result = await draftPersistence.finishHeldEdit(async () => {
+      const reply = await close();
+      if (reply?.success !== true || reply?.state !== 'reconciled') throw new Error('EDIT_RECONCILIATION_NOT_PROVEN');
+      reconciled = true;
+    }, retainCart ? draftSnapshot : null).catch(error => {
+      // A successful reconciliation can outlive a failed draft read. Keep
+      // the storage error visible without offering to close that hold again.
+      if (reconciled) {
+        setRefusedEdit(null);
+        setHeldEditOrderId(null);
+        toast.error(t('modals.menu.draftReadFailed'));
+        return null;
+      }
+      throw error;
+    });
+    if (!result) return;
+    setRefusedEdit(null);
+    setHeldEditOrderId(null);
+    setCardRecovery(null);
+    setParkOffered(false);
+    toast.success(result.retained ? t('modals.menu.editHeldClosedRetry') : t('modals.menu.editClosedWithoutMoney'));
+    if (!result.draft) {
+      onCheckoutParked?.();
+      onClose();
+    }
   };
 
   // A manager closes the refused attempt without recording money. Native
   // re-proves non-application before asking for approval and under its lock.
   const closeRefusedEdit = async (discard = false) => {
-    if (!refusedEdit || draftRecoveryBusy) return;
+    if (!refusedEdit || draftRecoveryInFlight.current || draftRecoveryBusy) return;
+    draftRecoveryInFlight.current = true;
     setDraftRecoveryBusy(true);
     try {
       const target = refusedEdit;
       const action = () => bridge.orders.applyEditSettlement({
         orderId: target.orderId, client_event_id: target.event, items: [], action: { type: 'none' },
-        reconcile: { decision: 'discard_by_cashier', moneyChangedHands: false },
+        reconcile: discard ? { decision: 'discard_by_cashier', moneyChangedHands: false } : {
+          decision: 'close_without_money',
+          reason: String(t('modals.menu.editCloseWithoutMoneyReason', { defaultValue: 'Correction not saved; closed by a manager without recording money' })),
+        },
       } as any);
-      const result: any = discard ? await action() : await runWithPrivilegedConfirmation({
+      await finishHeldEdit(() => discard ? action() : runWithPrivilegedConfirmation({
         scope: 'cash_drawer_control',
-        action: () => bridge.orders.applyEditSettlement({
-          orderId: target.orderId, client_event_id: target.event, items: [], action: { type: 'none' },
-          reconcile: { decision: 'close_without_money', reason: String(t('modals.menu.editCloseWithoutMoneyReason', { defaultValue: 'Correction not saved; closed by a manager without recording money' })) },
-        } as any),
-      });
-      if (result?.success !== true || result?.state !== 'reconciled') throw new Error('EDIT_RECONCILIATION_NOT_PROVEN');
-      setRefusedEdit(null);
-      await draftPersistence.clear(true);
-      toast.success(t('modals.menu.editClosedWithoutMoney', { defaultValue: 'The unsaved correction was closed. No money was recorded; count the drawer to confirm.' }));
-      onClose();
+        action,
+      }), false);
     } catch (error) {
       if (isPrivilegedConfirmationCancelled(error)) return;
       toast.error(privilegedActionFeedback(error, t) ?? (discard ? t(`modals.menu.${editRefusalMessageKey(String(error))}`) : t('modals.menu.editCloseWithoutMoneyFailed', { defaultValue: 'The correction could not be closed. It stays held; nothing was recorded.' })));
-    } finally { setDraftRecoveryBusy(false); setDiscardEditTarget(null); }
+    } finally { draftRecoveryInFlight.current = false; setDraftRecoveryBusy(false); setDiscardEditTarget(null); }
   };
 
   const closeOrderHeldEdit = async (discard = false) => {
-    if (!heldEditOrderId || heldEditOrderId !== editOrderId || draftRecoveryBusy) return;
+    if (!heldEditOrderId || heldEditOrderId !== editOrderId || draftRecoveryInFlight.current || draftRecoveryBusy) return;
+    draftRecoveryInFlight.current = true;
     setDraftRecoveryBusy(true);
+    const signInRequired = new Error(t('tillHealth.history.signInWithPin'));
+    const sessionRefused = (error: unknown) => {
+      const code = extractPrivilegedActionError(error)?.code;
+      return code === 'AUTH_SESSION_EXPIRED' || code === 'AUTH_SESSION_REQUIRED'
+        || /\bSTAFF_SESSION_EXPIRED\b/.test(String(error));
+    };
     try {
-      const action = () => bridge.orders.applyEditSettlement({
-        orderId: heldEditOrderId, items: [], action: { type: 'none' },
-        reconcile: { decision: 'discard_by_cashier', moneyChangedHands: false, scope: 'order' },
-      } as any);
-      const result: any = discard ? await action() : await runWithPrivilegedConfirmation({
+      const action = async () => {
+        try {
+          const result = await bridge.orders.applyEditSettlement({
+            orderId: heldEditOrderId, items: [], action: { type: 'none' },
+            reconcile: discard
+              ? { decision: 'discard_by_cashier', moneyChangedHands: false, scope: 'order' }
+              : { decision: 'close_without_money', scope: 'order',
+                  reason: String(t('modals.menu.editCloseWithoutMoneyReason')) },
+          } as any);
+          if (sessionRefused(result)) throw signInRequired;
+          return result;
+        } catch (error) {
+          throw sessionRefused(error) ? signInRequired : error;
+        }
+      };
+      await finishHeldEdit(() => discard ? action() : runWithPrivilegedConfirmation({
         scope: 'cash_drawer_control',
-        action: () => bridge.orders.applyEditSettlement({
-          orderId: heldEditOrderId, items: [], action: { type: 'none' },
-          reconcile: { decision: 'close_without_money', scope: 'order',
-            reason: String(t('modals.menu.editCloseWithoutMoneyReason')) },
-        } as any),
+        action,
         approvalSubtitle: t('modals.zReport.heldEditApprovalSubtitle'),
-      });
-      if (result?.success !== true || result?.state !== 'reconciled') throw new Error('EDIT_RECONCILIATION_NOT_PROVEN');
-      if (draftPersistence.isPending()) {
-        await draftPersistence.setAsideEdit();
-        supersedesEditEventRef.current = undefined;
-        setRefusedEdit(null);
-        draftPersistence.markHydrated();
-        const context = { ...draftSnapshot.context };
-        delete context.supersedesEditEvent;
-        await draftPersistence.persist({ ...draftSnapshot, context });
-      }
-      setHeldEditOrderId(null);
-      toast.success(t('modals.menu.editHeldClosedRetry'));
+      }), true);
     } catch (error) {
+      if (error === signInRequired || sessionRefused(error)) {
+        toast.error(signInRequired.message);
+        return;
+      }
       if (isPrivilegedConfirmationCancelled(error)) return;
       toast.error(privilegedActionFeedback(error, t) ?? (discard ? t(`modals.menu.${editRefusalMessageKey(String(error))}`) : t('modals.menu.editCloseWithoutMoneyFailed')));
-    } finally { setDraftRecoveryBusy(false); setDiscardEditTarget(null); }
+    } finally { draftRecoveryInFlight.current = false; setDraftRecoveryBusy(false); setDiscardEditTarget(null); }
   };
 
   // Refresh the refused order from the server, then reopen it: its cart was
@@ -2999,22 +3101,29 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           orderData.expected_local_version = preflight.localExpectedVersion;
           if (preflight.requiredAction === 'collect') await draftPersistence.checkAdmission({ orderId: editOrderId });
           let frozenSubmission: string | null = null;
-          await onEditComplete(orderData, {
-            beforeCommit: async (submission) => {
-              if (submission.action !== 'edit_settlement' || submission.orderId !== editOrderId ||
-                submission.client_event_id !== orderData.client_event_id || submission.expected_version !== orderData.expected_version ||
-                submission.expected_local_version !== orderData.expected_local_version) {
-                throw new Error('CHECKOUT_DRAFT_EDIT_CHANGED');
-              }
-              const signature = JSON.stringify(submission);
-              if (frozenSubmission !== null) {
-                if (signature !== frozenSubmission) throw new Error('CHECKOUT_DRAFT_EDIT_CHANGED');
-                return;
-              }
-              await draftPersistence.freeze(draftSnapshot, { ...submission, total: orderData.total });
-              frozenSubmission = signature;
-            },
-          });
+          const beforeCommit = async (submission: Record<string, unknown>) => {
+            if (submission.action !== 'edit_settlement' || submission.orderId !== editOrderId ||
+              submission.client_event_id !== orderData.client_event_id || submission.expected_version !== orderData.expected_version ||
+              submission.expected_local_version !== orderData.expected_local_version) {
+              throw new Error('CHECKOUT_DRAFT_EDIT_CHANGED');
+            }
+            const signature = JSON.stringify(submission);
+            if (frozenSubmission !== null) {
+              if (signature !== frozenSubmission) throw new Error('CHECKOUT_DRAFT_EDIT_CHANGED');
+              return;
+            }
+            const request = submission.settlementRequest as MenuOrderEditData['settlementRequest'];
+            if (request?.action.type === 'refund') {
+              const prepared = await runWithPrivilegedConfirmation({
+                scope: 'cash_drawer_control',
+                action: () => bridge.orders.applyEditSettlement(request, true),
+              });
+              if (prepared?.success !== true) throw new Error('CHECKOUT_DRAFT_EDIT_NOT_APPLIED');
+            }
+            await draftPersistence.freeze(draftSnapshot, { ...submission, total: orderData.total });
+            frozenSubmission = signature;
+          };
+          await onEditComplete(orderData, { beforeCommit });
           if (frozenSubmission === null) throw new Error('CHECKOUT_DRAFT_EDIT_NOT_APPLIED');
         } else {
           await draftPersistence.freeze(draftSnapshot, { action: 'edit', ...orderData });
@@ -3034,7 +3143,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           setLegacyCurrencyPin('');
           return;
         }
-        if (!draftPersistence.isPending() && (error instanceof Error ? error.message : String(error)) === 'EDIT_SETTLEMENT_CANCELLED') return;
+        if (!draftPersistence.isPending() && (isPrivilegedConfirmationCancelled(error) ||
+          (error instanceof Error ? error.message : String(error)) === 'EDIT_SETTLEMENT_CANCELLED')) return;
         console.error('Error saving order edit:', error);
         const code = error instanceof Error ? error.message : String(error);
         if (error instanceof RendererEditRefusal) {

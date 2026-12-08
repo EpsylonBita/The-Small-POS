@@ -31,6 +31,8 @@ import { resolveViewModuleId } from '../utils/module-view-access';
 import { validateDependencies } from '../../../../shared/utils/moduleDependencies';
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { getCachedTerminalCredentials } from '../services/terminal-credentials';
+import { subscribeConnectivityRestored } from '../services/server-reachability';
+import { forgetStore, learnStorePlugins, rememberStoreModules } from '../services/store-acquisitions';
 
 // =============================================
 // TYPES
@@ -105,7 +107,8 @@ interface ModuleCacheData {
 // =============================================
 
 const CACHE_KEY = 'pos-store-modules-v3';
-const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+/** Tried again until the server answers, as on Android; the last delay repeats. */
+const UNANSWERED_RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000];
 
 const MODULE_IDENTITY_SETTING_KEYS = new Set([
   'admin_dashboard_url',
@@ -357,6 +360,10 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   }, [getModuleCacheIdentity]);
   const requestGenerationRef = useRef(0);
   const resyncPendingRef = useRef(false);
+  /** The store whose module list the server itself has answered in this run; none while a read is unanswered. */
+  const checkedScopeRef = useRef<string | null>(null);
+  const unansweredRef = useRef<{ count: number; timer?: ReturnType<typeof setTimeout> }>({ count: 0 });
+  useEffect(() => () => clearTimeout(unansweredRef.current.timer), []);
   /**
    * Reconstruct EnabledModule array from cached module IDs.
    * Looks up each ID in the local fallback metadata helper and drops unknown IDs.
@@ -531,9 +538,14 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       setIsSyncing(true);
     }
 
+    checkedScopeRef.current = null;
+    clearTimeout(unansweredRef.current.timer);
+    let tryAgain = true;
     try {
       // Fetch modules from admin dashboard via typed bridge
       const result: any = await bridge.modules.fetchFromAdmin();
+      // A till that must be connected again, or is another store's, has its own recovery.
+      tryAgain = !result.errorCode && result.identityMatch !== false;
 
       if (requestScope !== moduleScope() || requestGeneration !== requestGenerationRef.current) {
         resyncPendingRef.current = true;
@@ -542,6 +554,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       if (result.identityMatch === false) {
         localStorage.removeItem(`${CACHE_KEY}:${requestScope}`);
         stateScopeRef.current = null;
+        forgetStore();
         setEnabledModules(ensureCoreModulesPresent([]));
         setLockedModules([]);
         setApiModules([]);
@@ -553,6 +566,11 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         if (requestScope !== moduleScope() || requestGeneration !== requestGenerationRef.current) return;
         stateScopeRef.current = requestScope;
         const response = result.modules as POSModulesEnabledResponse;
+        if (!result.fromCache) {
+          checkedScopeRef.current = requestScope;
+          rememberStoreModules(response.modules);
+        }
+        if (response.modules.some((m) => m.module_id === 'plugin_integrations')) void learnStorePlugins();
         const excludedModules = response.modules.filter((m) => isModuleExcludedFromPos(m.module_id));
         if (excludedModules.length > 0) {
           console.debug('[ModuleContext] Excluding POS-hidden modules from API payload:', excludedModules.map((m) => m.module_id));
@@ -643,6 +661,11 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       if (resyncPendingRef.current) {
         resyncPendingRef.current = false;
         setTimeout(() => { void syncModulesFromAdmin({ reportSyncing: false }); }, 0);
+      } else if (checkedScopeRef.current === requestScope) {
+        unansweredRef.current.count = 0;
+      } else if (tryAgain) {
+        const delay = UNANSWERED_RETRY_DELAYS_MS[Math.min(unansweredRef.current.count++, UNANSWERED_RETRY_DELAYS_MS.length - 1)];
+        unansweredRef.current.timer = setTimeout(() => { void syncModulesFromAdmin({ reportSyncing: false }); }, delay);
       }
       if (reportSyncing) {
         setIsSyncing(false);
@@ -673,12 +696,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       const data: ModuleCacheData = JSON.parse(cached);
       const identity = getModuleCacheIdentity();
 
-      // Check if cache is still valid (Requirement 5.1 - 24 hour TTL)
-      if (Date.now() - data.timestamp > CACHE_TTL_MS) {
-        localStorage.removeItem(`${CACHE_KEY}:${moduleScope()}`);
-        return null;
-      }
-
+      // Its age says nothing: the list is read at start and on a change. Only another till's is refused.
       if (!moduleScope() || data.scopeVersion !== 3 || data.organizationId !== identity.organizationId ||
           data.branchId !== identity.branchId || data.terminalId !== identity.terminalId ||
           data.adminDashboardUrl !== identity.adminDashboardUrl) return null;
@@ -1011,6 +1029,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         return;
       }
 
+      // A till's settings do not change its modules, and it saves one with every sync of its orders.
+      if (checkedScopeRef.current === moduleScope()) return;
       console.log('[ModuleContext] Terminal settings updated, syncing modules without navigation reload');
       syncModulesFromAdmin({ reportSyncing: false });
     };
@@ -1020,15 +1040,19 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
     return () => {
       offEvent('terminal-settings-updated', handleSettingsUpdate);
     };
-  }, [refreshModules, syncModulesFromAdmin]);
+  }, [refreshModules, syncModulesFromAdmin, moduleScope]);
 
-  // Listen for module refresh events from AdminDashboardSyncService (Requirement 3.1, 3.2)
-  // This event is emitted after settings sync to coordinate module updates
+  // A start without internet checks what the store has once it is back.
+  useEffect(() => subscribeConnectivityRestored(() => {
+    if (checkedScopeRef.current !== moduleScope()) void syncModulesFromAdmin({ reportSyncing: false });
+  }), [syncModulesFromAdmin, moduleScope]);
+
+  // A live change of the store's modules, or someone pressing Sync now in Settings.
   useEffect(() => {
-    const handleModuleRefresh = (data: { reason: string; timestamp: string }) => {
-      console.log('[ModuleContext] Module refresh requested:', data.reason);
-      // Only sync modules, don't do a full refresh to avoid redundant work
-      syncModulesFromAdmin({ reportSyncing: false });
+    const handleModuleRefresh = () => {
+      // A change during a read may be missing from its answer.
+      if (isSyncingRef.current) resyncPendingRef.current = true;
+      else void syncModulesFromAdmin({ reportSyncing: false });
     };
 
     onEvent('modules:refresh-needed', handleModuleRefresh);

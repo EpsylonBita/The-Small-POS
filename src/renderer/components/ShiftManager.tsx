@@ -74,7 +74,7 @@ export const ShiftManager = forwardRef<ShiftManagerRef, ShiftManagerProps>(({ su
 
       const toastStyle = variance >= 0
         ? { icon: <CheckCircle className="w-4 h-4" />, style: { background: '#10b981', color: 'white' } }
-        : { icon: <AlertTriangle className="w-4 h-4" />, style: { background: '#f59e0b', color: 'white' } };
+        : { icon: <AlertTriangle className="w-4 h-4" />, style: { background: '#facc15', color: '#18181b' } };
 
       toast.success(t('shiftManager.shiftEndedWithVariance', { variance: varianceText }), toastStyle);
     } else {

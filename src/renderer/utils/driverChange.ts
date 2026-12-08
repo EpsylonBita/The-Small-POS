@@ -5,6 +5,7 @@
  * its driver earning and the courier's cash to the driver who carried it,
  * while both shifts are open. Android: `src/utils/driverChange.ts`.
  */
+import { isPlatformFleetOrder } from '../../../../shared/platforms/payment-coverage';
 
 type OrderLike = {
   status?: string | null;
@@ -27,6 +28,19 @@ export function canChangeOrderDriver(order: OrderLike): boolean {
   const type = text(order.orderType ?? order.order_type).toLowerCase();
   if (type !== 'delivery') return false;
   return !CLOSED_STATUSES.has(text(order.status).toLowerCase());
+}
+
+/**
+ * The delivery platform's own rider carries it (`delivery_provider` is
+ * `platform_delivery`): it never goes to a store driver (founder, 06/12/2026).
+ * Same rule as Android's DashboardScreen and the native `order_assign_driver`.
+ */
+export function isPlatformRiderOrder(
+  order: { ghost_metadata?: unknown; ghostMetadata?: unknown } | null | undefined,
+): boolean {
+  if (!order) return false;
+  const ghostMetadata = order.ghost_metadata ?? order.ghostMetadata ?? null;
+  return isPlatformFleetOrder({ ghostMetadata } as Parameters<typeof isPlatformFleetOrder>[0]);
 }
 
 /** The order's current driver, if it has one. */

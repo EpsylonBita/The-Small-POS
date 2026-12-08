@@ -627,7 +627,12 @@ export interface RepairMoneyRequestInput {
   request: RepairMoneyRequest
 }
 
+/** What native knows of the right of the person on shift to work on repairs. */
+export type RepairRightState = 'held' | 'signed_out' | 'module_required' | 'closed' | 'denied' | 'unavailable'
+
 export interface RepairBridge {
+  /** The saved right, or one ask for it. `opened`: somebody opened Repairs. */
+  ensureRight(input: { opened: boolean }): Promise<RepairRightState>
   list(input: RepairListInput): Promise<RepairListSnapshot>
   workspace(input: RepairWorkspaceInput): Promise<RepairWorkspaceSnapshot>
   settings(input: RepairSettingsInput): Promise<RepairSettingsSnapshot>

@@ -1,5 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { refundFinishesCompletedOrder } from '../../services/OrderRefundCancellation';
+import { usePrivilegedActionConfirmation } from '../../hooks/usePrivilegedActionConfirmation';
+import { isPrivilegedConfirmationCancelled } from '../../utils/privileged-actions';
 import React, {
   useState,
   useEffect,
@@ -1372,6 +1374,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
   giftReturnOnly = false,
 }) => {
   const bridge = getBridge();
+  const { runWithPrivilegedConfirmation, confirmationModal } = usePrivilegedActionConfirmation();
   const { t } = useTranslation();
   const reduceMotion = useReducedMotion();
   const revealMotion = {
@@ -1670,7 +1673,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
         staffShiftId: activeShift?.id,
         candidateStaffIds: [staff?.staffId],
       });
-      const result = await bridge.refunds.refundPayment({
+      const request = {
         paymentId,
         amount,
         reason: refundReason.trim(),
@@ -1681,7 +1684,11 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
         // cash unless the cashier chose it). R2: who handed cash back is the
         // till's rule, never sent from here.
         refundMethod,
-        adjustmentContext: "manual",
+        adjustmentContext: "manual" as const,
+      };
+      const result = await runWithPrivilegedConfirmation({
+        scope: 'cash_drawer_control',
+        action: () => bridge.refunds.refundPayment(request),
       });
 
       if (result?.success !== false && !result?.error) {
@@ -1706,6 +1713,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
         );
       }
     } catch (err) {
+      if (isPrivilegedConfirmationCancelled(err)) return;
       toast.error(
         refundVoidErrorMessage(
           err,
@@ -1738,12 +1746,11 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
         staffShiftId: activeShift?.id,
         candidateStaffIds: [staff?.staffId],
       });
-      const result = await bridge.payments.voidPayment(
-        paymentId,
-        voidReason.trim(),
-        attribution.staffId,
-        attribution.staffShiftId,
-      );
+      const reason = voidReason.trim();
+      const result = await runWithPrivilegedConfirmation({
+        scope: 'cash_drawer_control',
+        action: () => bridge.payments.voidPayment(paymentId, reason, attribution.staffId, attribution.staffShiftId),
+      });
 
       if (result?.success !== false && !result?.error) {
         toast.success(
@@ -1766,6 +1773,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
         );
       }
     } catch (err) {
+      if (isPrivilegedConfirmationCancelled(err)) return;
       toast.error(
         refundVoidErrorMessage(
           err,
@@ -1880,7 +1888,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
     </div>
   );
 
-  return (
+  return (<>
     <LiquidGlassModal
       isOpen={isOpen}
       onClose={onClose}
@@ -2401,7 +2409,8 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
         </AnimatePresence>
       </div>
     </LiquidGlassModal>
-  );
+    {confirmationModal}
+  </>);
 };
 
 export default RefundVoidModal;

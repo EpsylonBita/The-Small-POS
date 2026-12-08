@@ -14,7 +14,7 @@ function showFatalError(err: unknown) {
   const container = document.createElement('div');
   container.style.cssText = 'color:#f87171;background:#1e293b;padding:32px;font-family:monospace;white-space:pre-wrap;max-width:800px;margin:40px auto';
   const heading = document.createElement('h2');
-  heading.style.cssText = 'color:#fbbf24;margin-top:0';
+  heading.style.cssText = 'color:#facc15;margin-top:0';
   heading.textContent = 'Fatal Startup Error';
   const body = document.createElement('p');
   body.textContent = msg;

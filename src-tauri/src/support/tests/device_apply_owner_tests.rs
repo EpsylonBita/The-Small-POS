@@ -103,6 +103,9 @@ fn ecr_support_owner_saves_only_nonsecret_settings_and_roundtrips_protocol_and_a
 fn device_writer_denies_financial_fiscal_shift_schema_and_secret_writes() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
+    // The support write cap (250 ms) is production behaviour; a loaded
+    // test host can exceed it, so freeze the deadline clock here.
+    let _clock = crate::support::clock::freeze_deadline_clock();
     // Use the app's WAL/FULL setup; a default rollback-journal fixture spends
     // the support deadline fsyncing schema pages on a loaded Windows host.
     let db = crate::tests::harness::TestDb::open();

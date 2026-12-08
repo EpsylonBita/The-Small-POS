@@ -298,9 +298,7 @@ export function OrderStatusControls({
                 onClick={() => onConvertToPickup?.(order.id)}
                 disabled={disabled || !onConvertToPickup}
                 className={`w-full ${baseButtonClass} ${
-                  theme === 'dark'
-                    ? 'bg-amber-900 active:bg-amber-800 text-amber-100'
-                    : 'bg-amber-500 active:bg-amber-600 text-white'
+                  'bg-yellow-400 active:bg-yellow-500 text-zinc-950'
                 }`}
               >
                 {t('orders.actions.setAsPickup', 'Set as Pickup')}

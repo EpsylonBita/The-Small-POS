@@ -28,6 +28,7 @@ import { posApiGet, posApiPost, posApiPatch, posApiFetch } from '../../../utils/
 import { formatDate, formatTime } from '../../../utils/format';
 import { translateRoleName } from '../../../utils/role-labels';
 import { useTerminalSettings } from '../../../hooks/useTerminalSettings';
+import { storeLacksErgani } from '../../../services/store-acquisitions';
 import { offlineCreateStaffShift, offlineUpdateStaffShift, offlineDeleteStaffShift } from '../../../services/offline-mutations';
 import {
   importStaffScheduleFile,
@@ -132,16 +133,16 @@ interface ImportRunningShift {
 }
 
 // Role indicators within the white/black/grey/yellow palette: status hues
-// (admin = red, manager = amber, supervisor/kitchen = green) are kept; the
+// (admin = red, manager = yellow, supervisor/kitchen = green) are kept; the
 // former blue/cyan/teal roles map to a spread of greys to stay distinguishable.
 const ROLE_COLORS: Record<string, string> = {
   admin: '#DC2626',
-  manager: '#F59E0B',
+  manager: '#FACC15',
   supervisor: '#10B981',
   staff: '#3f3f46',
   stylist: '#71717a',
   colorist: '#a1a1aa',
-  nail_tech: '#d97706',
+  nail_tech: '#eab308',
   receptionist: '#52525b',
   cashier: '#27272a',
   driver: '#a1a1aa',
@@ -382,7 +383,7 @@ export const StaffScheduleView: React.FC = memo(() => {
       setHasErganiPlugin(false);
       setErganiPublishStatus(null);
 
-      if (!branchId) {
+      if (!branchId || storeLacksErgani()) {
         return;
       }
 

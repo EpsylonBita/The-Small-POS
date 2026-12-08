@@ -45,10 +45,27 @@ afterEach(async () => {
 });
 
 describe('Health history in the support section', () => {
+  it('shows the approver and marks an actor inferred from the shift in Greek', async () => {
+    const rows = await show('el', [
+      entry({
+        id: 'approval', actionId: 'manager_approval', issueCode: 'void_payments',
+        actor: { staffId: 's1', staffName: 'Αλεξάνδρα' },
+      }),
+      entry({
+        id: 'legacy', actionId: 'manual_payment_method_correction',
+        actor: { staffId: 'staff-user', staffName: 'Μαρία' }, actorSource: 'shift',
+      }),
+    ]);
+    expect(within(rows[0]).getByText(/Εγκρίθηκε με PIN επιστροφή ή αλλαγή πληρωμής\./)).toBeVisible();
+    expect(within(rows[0]).getByText('Καταγράφηκε')).toBeVisible();
+    expect(within(rows[0]).getByText('Αλεξάνδρα')).toBeVisible();
+    expect(within(rows[1]).getByText('Μαρία (στη βάρδια)')).toBeVisible();
+  });
+
   it('tells an automatic repair in plain Greek, folded, with its codes behind the details', async () => {
     const rows = await show('el', history);
     expect(rows.map(row => row.getAttribute('data-history-state')))
-      .toEqual(['resolved', 'recorded', 'failed', 'recorded', 'unknown']);
+      .toEqual(['resolved', 'recorded', 'failed', 'recorded', 'recorded']);
 
     // Three finished fetches of one day are one row, by the till itself.
     const fetched = within(rows[0]);
@@ -83,10 +100,10 @@ describe('Health history in the support section', () => {
     expect(within(rows[3]).getByText('Αυτόματα')).toBeVisible();
     expect(within(rows[3]).getByText(/Το ταμείο κατέγραψε τα μετρητά στη βάρδια του/)).toBeVisible();
 
-    // An unlisted row with a staff id and no name keeps the careful wording, without its raw id.
+    // The recorded order change is readable even when the actor is unavailable.
     expect(within(rows[4]).getByText('Ο υπάλληλος δεν ταυτοποιήθηκε')).toBeVisible();
-    expect(within(rows[4]).getByText(/Άλλη ενέργεια στο ταμείο/)).toBeVisible();
-    expect(within(rows[4]).getByText('Δεν επιβεβαιώθηκε')).toHaveAttribute('data-health-tone', 'warn');
+    expect(within(rows[4]).getByText(/Αποθηκεύτηκαν οι αλλαγές στα στοιχεία της παραγγελίας/)).toBeVisible();
+    expect(within(rows[4]).getByText('Καταγράφηκε')).toHaveAttribute('data-health-tone', 'ok');
     expect(within(rows[4]).getByText(/order_header_edit/)).not.toBeVisible();
 
     // Outside the closed details no row shows a code, an id or the English evidence.
@@ -112,9 +129,9 @@ describe('Health history in the support section', () => {
     });
   });
 
-  it('keeps the existing label of an operator action and the empty state', async () => {
+  it('shows an unconfirmed sending attempt and the empty state', async () => {
     const rows = await show('en', [entry({ id: 'op', actionId: 'retryParityItem', issueCode: 'parity_item_failed', outcome: 'unknown', success: true })]);
-    expect(within(rows[0]).getByText(new RegExp(i18n.t('recovery.actions.retryParityItem.label')))).toBeVisible();
+    expect(within(rows[0]).getByText(/The result of the new attempt to send the changes could not be confirmed/)).toBeVisible();
     expect(within(rows[0]).getByText(i18n.t('tillHealth.support.unknownActor'))).toBeVisible();
     cleanup();
     await act(async () => { await i18n.changeLanguage('en'); });

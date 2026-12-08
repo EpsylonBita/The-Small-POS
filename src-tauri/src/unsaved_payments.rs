@@ -2034,12 +2034,13 @@ fn write_resolution_audit(
         amount_text(entry.amount_cents),
         entry.method
     );
+    let actor = crate::order_ownership::resolve_audit_actor(conn, resolved_by);
     conn.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id, order_id, order_number,
-             success, message, actor_staff_id, payload_json, created_at
+             success, message, actor_staff_id, actor_staff_name, payload_json, created_at
          ) VALUES (?1, 'payment_not_saved_resolved', ?2, 'unsaved_charged_payment', ?3, ?4, ?5,
-                   1, ?6, ?7, ?8, ?9)",
+                   1, ?6, ?7, ?8, ?9, ?10)",
         params![
             uuid::Uuid::new_v4().to_string(),
             PAYMENTS_NOT_SAVED_REASON_CODE,
@@ -2047,7 +2048,8 @@ fn write_resolution_audit(
             entry.order_id,
             order_number,
             message,
-            resolved_by,
+            actor.staff_id,
+            actor.staff_name,
             json!({
                 "record": summary_json(entry),
                 "resolution": resolution,

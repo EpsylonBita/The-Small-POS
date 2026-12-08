@@ -336,9 +336,10 @@ pub fn report_startup(store: &Connection, app_data: &Path, command: &str) -> Res
     Ok(())
 }
 fn local_context(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, Connection), String> {
-    if !crate::auth::has_permission(
+    if !crate::auth::has_support_permission(
         &app.state::<crate::auth::AuthState>(),
-        Some("pos.support.connect"),
+        &app.state::<crate::db::DbState>(),
+        "pos.support.connect",
     ) {
         return Err("POLICY_REFUSED".into());
     }

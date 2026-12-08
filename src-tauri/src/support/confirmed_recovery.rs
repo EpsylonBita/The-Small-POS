@@ -1130,6 +1130,7 @@ mod tests {
         let admission = Admission {
             session_id: c.session_id.clone(),
             confirmed: true,
+            app_commands: false,
             active: true,
             online: true,
             visible: true,

@@ -128,7 +128,7 @@ export const TableFloorPlanModal: React.FC<TableFloorPlanModalProps> = ({
         ? 'bg-yellow-400 text-black'
         : isDark
           ? 'text-slate-200 active:bg-white/8'
-          : 'text-slate-700 active:bg-[#fffaf1]'
+          : 'text-slate-700 active:bg-[#fffdf1]'
     }`;
 
   return <LiquidGlassModal isOpen={isOpen} onClose={onClose} closeMode="request" size="full" blur={false}

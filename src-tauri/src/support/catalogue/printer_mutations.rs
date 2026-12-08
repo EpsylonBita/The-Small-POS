@@ -20,9 +20,10 @@ pub(super) fn handles(action: &Action) -> bool {
 pub(super) fn authorize(app: &tauri::AppHandle) -> Result<(), String> {
     // The manual queue controls need no permission of their own (R14.10), so
     // support needs only the on-site support permission. No PIN or keyring.
-    if !crate::auth::has_permission(
+    if !crate::auth::has_support_permission(
         &app.state::<crate::auth::AuthState>(),
-        Some("pos.support.connect"),
+        &app.state::<crate::db::DbState>(),
+        "pos.support.connect",
     ) {
         return Err("POLICY_REFUSED".into());
     }

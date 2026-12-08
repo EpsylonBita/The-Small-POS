@@ -34,8 +34,8 @@ export const ZoneValidationAlert: React.FC<ZoneValidationAlertProps> = ({
     text: resolvedTheme === 'dark' ? '#e5e7eb' : '#1f2937',
     textSecondary: resolvedTheme === 'dark' ? '#9ca3af' : '#6b7280',
     border: resolvedTheme === 'dark' ? '#374151' : '#d1d5db',
-    primary: '#ca8a04',
-    warning: '#fbbf24'
+    primary: '#facc15',
+    warning: resolvedTheme === 'dark' ? '#facc15' : '#18181b'
   };
 
   // Determine alert state from validation result
@@ -275,7 +275,7 @@ export const ZoneValidationAlert: React.FC<ZoneValidationAlertProps> = ({
                 onClick={() => setShowOverrideForm(true)}
                 style={{
                   backgroundColor: colors.border,
-                  color: '#ffffff',
+                  color: '#18181b',
                   border: 'none',
                   padding: '10px 16px',
                   borderRadius: '8px',
@@ -392,7 +392,7 @@ export const ZoneValidationAlert: React.FC<ZoneValidationAlertProps> = ({
               style={{
                 flex: 1,
                 backgroundColor: themeColors.primary,
-                color: '#ffffff',
+                color: '#18181b',
                 border: 'none',
                 padding: '10px 16px',
                 borderRadius: '8px',

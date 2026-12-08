@@ -167,6 +167,8 @@
       "tools": "Mjetet e mbështetjes dhe kopjet e arkës"
     },
     "history": {
+      "shiftActor": "{{name}} (në turn)",
+      "signInWithPin": "Hyni përsëri në arkë me PIN-in tuaj.",
       "details": "Të dhëna për mbështetjen",
       "other": "Veprim tjetër në arkë",
       "state": {
@@ -188,6 +190,9 @@
           "recorded_one": "Një porosi nga platforma me para në dorë iu caktua një shpërndarësi të dyqanit. Arka i regjistroi paratë në turnin e tij.",
           "recorded_other": "{{count}} porosi nga platforma me para në dorë iu caktuan shpërndarësve të dyqanit. Arka i regjistroi paratë në turnin e secilit."
         },
+        "managerApproval": { "recorded": "U regjistrua një miratim me PIN." },
+        "paymentApproval": { "recorded": "Një rimbursim ose ndryshim pagese u miratua me PIN." },
+        "orderCancellationApproval": { "recorded": "Anulimi i një porosie u miratua me PIN." },
         "paymentMethod": {
           "recorded": "Mënyra e pagesës së një pagese u ndryshua. Nuk u bë asnjë tarifim i ri."
         }

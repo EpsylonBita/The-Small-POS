@@ -6,14 +6,14 @@ const record = (value: unknown): Record<string, unknown> | null =>
 
 /**
  * Native ModuleSyncService cache contains the server's purchased AND terminal-
- * filtered modules. Its validity check includes age and org/branch/terminal/URL
- * identity. Stale/offline data stays available to pages, but cannot authorize
- * speculative optional warmup. Do not add a second module-network sync here.
+ * filtered modules, read at start and on a change: its age says nothing, only its
+ * org/branch/terminal/URL identity does, and the server checks each warmup request
+ * itself. Do not add a second module-network sync here.
  */
-export async function getOptionalWarmupModules(config: Record<string, unknown> | null, allowStale = false): Promise<ReadonlySet<string>> {
+export async function getOptionalWarmupModules(config: Record<string, unknown> | null): Promise<ReadonlySet<string>> {
   try {
     const cached = record(await getBridge().modules.getCached());
-    if (cached?.success !== true || (!allowStale && (cached.isValid !== true || cached.stale === true)) || cached.identityMatch !== true) return new Set();
+    if (cached?.success !== true || cached.identityMatch !== true) return new Set();
     const envelope = record(cached.modules);
     if (envelope?.success !== true || !Array.isArray(envelope.modules) ||
       typeof envelope.organization_id !== 'string' || !envelope.organization_id ||

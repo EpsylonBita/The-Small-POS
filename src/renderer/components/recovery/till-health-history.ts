@@ -21,14 +21,27 @@ interface HistoryKind {
   automatic: boolean;
   /** A record written with the action it records; see the note above. */
   record: boolean;
+  /** Meaning of success for a native writer that has no typed outcome field. */
+  successfulOutcome?: 'pending' | 'resolved';
   /** States with a plain sentence; any other state falls back to the generic line. */
   states: readonly HistoryState[];
   /** States whose sentence counts orders (`_one` / `_other`), so repeats fold into one row. */
   counted: readonly HistoryState[];
 }
 
+const recordedAction = (key: string, automatic = false): HistoryKind => ({
+  key, automatic, record: true, states: ['recorded'], counted: [],
+});
+
+const recoveryAction = (
+  key: string, automatic = false, successfulOutcome?: HistoryKind['successfulOutcome'],
+): HistoryKind => ({
+  key, automatic, record: false, successfulOutcome,
+  states: ['resolved', 'pending', 'failed', 'unknown'], counted: [],
+});
+
 /** Closed list, by `action_id`. Add a kind only with its sentences in all six locales. */
-export const HISTORY_KINDS = {
+export const HISTORY_KINDS: Readonly<Record<string, HistoryKind>> = {
   // sync.rs: a platform order's print waited for its items; the till fetched them.
   hydrate_food_print_items: {
     key: 'orderItems', automatic: true, record: false,
@@ -44,21 +57,80 @@ export const HISTORY_KINDS = {
     key: 'paymentMethod', automatic: false, record: true,
     states: ['recorded'], counted: [],
   },
-} as const satisfies Record<string, HistoryKind>;
+  manager_approval: {
+    key: 'managerApproval', automatic: false, record: true,
+    states: ['recorded'], counted: [],
+  },
+  'manager_approval:void_payments': {
+    key: 'paymentApproval', automatic: false, record: true,
+    states: ['recorded'], counted: [],
+  },
+  'manager_approval:void_orders': {
+    key: 'orderCancellationApproval', automatic: false, record: true,
+    states: ['recorded'], counted: [],
+  },
+  order_customer_header_edit: recordedAction('orderCustomerDetails'),
+  order_header_edit: recordedAction('orderDetails'),
+  // orders.rs writes this audit after cancellation has reported success.
+  order_cancel_owing: recoveryAction('cancelOwingOrder', false, 'resolved'),
+  order_driver_change: recordedAction('orderDriver'),
+  manual_order_cancel_v1: recordedAction('manualOrderCancellation'),
+  confirm_legacy_shift_currency_v1: recordedAction('shiftCurrency'),
+  z_record_payment: recordedAction('recordMissingPayment'),
+  twint_receipt_returned_outside_pos: recordedAction('twintReturn'),
+  payment_not_saved_resolved: recordedAction('unsavedPaymentReturn'),
+  payment_set_aside: recordedAction('paymentSetAside'),
+  payment_set_aside_resolved: recordedAction('paymentSetAsideReturn'),
+  table_cancel_release_v1: recordedAction('releaseTableCancellation'),
+  satellite_handover_released: recordedAction('releaseCashHandover'),
+  phone_shift_closed_without_handover: recoveryAction('closeWithoutHandover', false, 'resolved'),
+  parity_set_aside: recordedAction('setAside'),
+  parity_set_aside_undo: recordedAction('undoSetAside'),
+  // Support's group transaction verifies the local change. A scheduled send still needs confirmation.
+  'queue.set_aside.v2': recordedAction('setAside'),
+  'queue.return_to_queue.v2': recordedAction('undoSetAside'),
+  'queue.retry_row.v2': {
+    key: 'scheduleSupportRetry', automatic: false, record: false, successfulOutcome: 'pending',
+    states: ['pending'], counted: [],
+  },
+  auto_retry: recoveryAction('defaultAddress', true),
+  gift_closing_retry_v1: {
+    key: 'retryGiftCardClose', automatic: false, record: false, states: ['pending'], counted: [],
+  },
+  print_orphan_attempt_closed: {
+    key: 'closeOldPrintAttempt', automatic: true, record: false, states: ['resolved'], counted: [],
+  },
+  nativeCustomerAddressDefaultRetry: recoveryAction('defaultAddress'),
+  resendOrderCustomerCorrection: recoveryAction('resendCustomerDetails'),
+  keepServerOrderCustomerDetails: recoveryAction('keepCustomerDetails'),
+  restoreLastKnownPrinterBrand: recoveryAction('printerBrand'),
+  syncNow: recoveryAction('sendChanges'),
+  runParitySyncNow: recoveryAction('sendChanges'),
+  retryParityItem: recoveryAction('retrySending'),
+  repairPaymentTotalConflict: recoveryAction('paymentTotal'),
+  repairInvalidDriverOrderUpdate: recoveryAction('driverUpdate'),
+  repairOrderUpdateReplayBlockers: recoveryAction('sendOrderChanges'),
+  repairPlatformSettlementMismatch: recoveryAction('platformTakings'),
+  settlePlatformOrder: recoveryAction('platformTakings'),
+  resolveDuplicateCustomerConflict: recoveryAction('duplicateCustomer'),
+  clearAllLegacyFinancialOrphans: recoveryAction('oldPaymentEntries'),
+  printerReprobe: recoveryAction('checkPrinter'),
+  testPrint: recoveryAction('testPrint'),
+};
 
 /**
  * Other rows the till writes with nobody acting. They keep the label they
  * already have (or the generic line); only their actor reads «Αυτόματα».
  */
 export const AUTOMATIC_ACTION_IDS: readonly string[] = [
-  'auto_retry',
-  'print_orphan_attempt_closed',
   'bind_order_create_base',
 ];
 
 export type HistoryActor =
   | { type: 'staff'; name: string }
+  | { type: 'shift'; name: string }
   | { type: 'automatic' }
+  | { type: 'support' }
   | { type: 'unknown' };
 
 export interface HistoryRow {
@@ -77,13 +149,18 @@ export interface HistoryRow {
 
 function historyKind(actionId: string): HistoryKind | null {
   return Object.prototype.hasOwnProperty.call(HISTORY_KINDS, actionId)
-    ? HISTORY_KINDS[actionId as keyof typeof HISTORY_KINDS]
+    ? HISTORY_KINDS[actionId]
     : null;
 }
 
 export function historyState(entry: RecoveryActionLogEntry): HistoryState {
+  if (entry.actionId === 'manager_approval' && entry.outcome === 'resolved') {
+    return entry.success ? 'recorded' : 'unknown';
+  }
   if (entry.outcome) return entry.outcome;
-  return historyKind(entry.actionId)?.record && entry.success ? 'recorded' : 'unknown';
+  const kind = historyKind(entry.actionId);
+  if (entry.success && kind?.record) return 'recorded';
+  return (entry.success && kind?.successfulOutcome) || 'unknown';
 }
 
 /**
@@ -93,13 +170,15 @@ export function historyState(entry: RecoveryActionLogEntry): HistoryState {
  */
 export function historyActor(entry: RecoveryActionLogEntry): HistoryActor {
   const name = entry.actor?.staffName?.trim();
-  if (name) return { type: 'staff', name };
+  if (name && entry.actorSource !== 'shift') return { type: 'staff', name };
+  const staffId = entry.actor?.staffId;
+  if (staffId?.startsWith('support:') || entry.id.startsWith('support:')) return { type: 'support' };
   // Rows the order notice writes for its own automatic resend.
-  if (entry.actionId.toLowerCase().includes('automatic') || entry.id.startsWith('automatic:')) {
-    return { type: 'automatic' };
-  }
-  const selfWritten = historyKind(entry.actionId)?.automatic || AUTOMATIC_ACTION_IDS.includes(entry.actionId);
-  return selfWritten && !entry.actor?.staffId ? { type: 'automatic' } : { type: 'unknown' };
+  const automaticResend = entry.actionId === 'resendOrderCustomerCorrection'
+    && (entry.id.startsWith('automatic:') || entry.id.startsWith('automatic-order-header:'));
+  const selfWritten = automaticResend || historyKind(entry.actionId)?.automatic || AUTOMATIC_ACTION_IDS.includes(entry.actionId);
+  if (selfWritten && !staffId) return { type: 'automatic' };
+  return name ? { type: 'shift', name } : { type: 'unknown' };
 }
 
 /** The local calendar day of a timestamp; the raw text when it cannot be read. */
@@ -119,13 +198,15 @@ export function buildHistoryRows(entries: readonly RecoveryActionLogEntry[]): Hi
   const rows: HistoryRow[] = [];
   const groups = new Map<string, HistoryRow>();
   for (const entry of entries) {
-    const kind = historyKind(entry.actionId);
+    const kind = entry.actionId === 'manager_approval'
+      ? historyKind(`manager_approval:${entry.approval ?? entry.issueCode}`) ?? HISTORY_KINDS.manager_approval
+      : historyKind(entry.actionId);
     const state = historyState(entry);
     const actor = historyActor(entry);
-    const hasSentence = Boolean(kind && (kind.states as readonly HistoryState[]).includes(state));
+    const hasSentence = kind?.states.includes(state);
     const folds = Boolean(kind && actor.type === 'automatic'
       && (state === 'resolved' || state === 'recorded')
-      && (kind.counted as readonly HistoryState[]).includes(state));
+      && kind.counted.includes(state));
     const groupKey = folds ? `${entry.actionId}|${state}|${localDay(entry.timestamp)}` : null;
     const group = groupKey ? groups.get(groupKey) : undefined;
     if (group) {

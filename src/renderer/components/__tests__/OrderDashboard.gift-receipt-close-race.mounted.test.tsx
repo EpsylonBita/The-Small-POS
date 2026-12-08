@@ -413,8 +413,12 @@ vi.mock('../OrderGrid', () => ({
 vi.mock('../BulkActionsBar', () => ({ default: none }));
 vi.mock('../modals/DriverAssignmentModal', () => ({ default: none }));
 vi.mock('../modals/OrderCancellationModal', () => ({
-  default: ({ isOpen, orderCount }: { isOpen: boolean; orderCount: number }) =>
-    isOpen ? <div data-testid="order-cancellation-modal" data-count={orderCount} /> : null,
+  default: ({ isOpen, orderCount, onConfirmCancel }: { isOpen: boolean; orderCount: number; onConfirmCancel: (reason: string) => void }) =>
+    isOpen ? (
+      <div data-testid="order-cancellation-modal" data-count={orderCount}>
+        <button data-testid="confirm-cancellation" onClick={() => onConfirmCancel('customer left')}>confirm</button>
+      </div>
+    ) : null,
 }));
 vi.mock('../modals/EditOptionsModal', () => ({ default: none }));
 vi.mock('../modals/EditPaymentMethodModal', () => ({ default: none }));
@@ -1036,6 +1040,68 @@ describe('OrderDashboard gift receipt kept across an early Close (mounted host)'
     expect(screen.queryByTestId('split-payment-modal')).toBeNull();
     expect(h.native.recordPayment).not.toHaveBeenCalled();
     expect(h.native.printReceipt).not.toHaveBeenCalled();
+  });
+
+  // Founder 07/12/2026: whoever is on shift without the right to cancel needs a holder's PIN before anything is
+  // saved, also when the order took no money. A delivery platform's order keeps its own cancellation.
+  describe('the right to cancel an unpaid order', () => {
+    const bridge = h.bridge as unknown as { invoke?: ReturnType<typeof vi.fn>; auth?: { confirmPrivilegedAction: ReturnType<typeof vi.fn> } };
+    let refuse = true;
+
+    beforeEach(() => {
+      refuse = true;
+      bridge.invoke = vi.fn(async (command: string) => {
+        if (command === 'auth_manager_approval_available') return { available: true, permission: 'pos.orders.cancel' };
+        if (command === 'order_prepare_manual_cancel' && refuse) {
+          throw JSON.stringify({ code: 'REAUTH_REQUIRED', scope: 'cash_drawer_control', approval: 'void_orders' });
+        }
+        return { success: true };
+      });
+      bridge.auth = { confirmPrivilegedAction: vi.fn(async () => { refuse = false; }) };
+      h.store.updateOrderStatusDetailed.mockReset();
+      h.store.updateOrderStatusDetailed.mockResolvedValue({ success: true });
+    });
+
+    afterEach(() => {
+      delete bridge.invoke;
+      delete bridge.auth;
+      h.store.updateOrderStatusDetailed.mockReset();
+    });
+
+    const confirmCancellation = async () => {
+      render(<OrderDashboard />);
+      await openOutstanding();
+      fireEvent.click(screen.getByTestId('payment-cancel-order'));
+      finishLeavingModals();
+      fireEvent.click(await screen.findByTestId('confirm-cancellation'));
+      await settle();
+    };
+    const rightQuestions = () => bridge.invoke!.mock.calls.filter(([command]) => command === 'order_prepare_manual_cancel');
+
+    it('asks a holder of the right first and cancels nothing until then', async () => {
+      targetOrder('dash-cancel-right');
+      await confirmCancellation();
+      expect(rightQuestions()).toEqual([['order_prepare_manual_cancel', { orderId: 'dash-cancel-right', rightOnly: true }]]);
+      expect(screen.getByText('auth.moneyConfirmation.reason.approverRequired.cancelOrder')).toBeTruthy();
+      expect(h.store.updateOrderStatusDetailed).not.toHaveBeenCalled();
+    });
+
+    it('cancels without any question for whoever holds the right', async () => {
+      targetOrder('dash-cancel-holder');
+      refuse = false;
+      await confirmCancellation();
+      expect(screen.queryByText('auth.moneyConfirmation.reason.approverRequired.cancelOrder')).toBeNull();
+      expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledTimes(1);
+      expect(h.store.updateOrderStatusDetailed.mock.calls[0].slice(0, 2)).toEqual(['dash-cancel-holder', 'cancelled']);
+    });
+
+    it("never asks it for a delivery platform's order", async () => {
+      targetOrder('dash-cancel-platform');
+      Object.assign(h.state.orders[0], { platform: 'efood' });
+      await confirmCancellation();
+      expect(rightQuestions()).toEqual([]);
+      expect(h.store.updateOrderStatusDetailed).toHaveBeenCalledTimes(1);
+    });
   });
 
   // Founder 01/11/2026 («Τίποτα»): a counter order that starts with Split is saved only with its first payment.

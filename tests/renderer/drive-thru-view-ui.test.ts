@@ -44,8 +44,9 @@ test('DriveThruView keeps user-facing labels translation-ready', () => {
   assert.match(source, /t\('driveThru\.activeLanes', 'Active Lanes'\)/);
   assert.match(source, /t\(`driveThru\.stage\.\$\{stage\}`, config\.label\)/);
   assert.match(source, /t\('common\.customer', 'Customer'\)/);
-  assert.match(source, /t\('common\.item', 'item'\)/);
-  assert.match(source, /t\('common\.items', 'items'\)/);
+  // common.item(s) exist in no language: the count uses orders.itemsCount, singular included.
+  assert.match(source, /t\('orders\.itemsCount', \{ count: order\.itemsCount \}\)/);
+  assert.doesNotMatch(source, /t\('common\.items?'/);
   assert.match(source, /t\('driveThru\.ordersServedToday'/);
   assert.match(source, /t\('driveThru\.emptyHint', 'Orders will appear here when customers arrive'\)/);
 });

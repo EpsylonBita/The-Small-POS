@@ -1339,7 +1339,7 @@ const TablesTabContent: React.FC<TablesTabContentProps> = memo(({
 
                   {needsAttention ? (
                     <div className="mt-4">
-                      <span className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-sm font-bold text-white transition-colors group-active:bg-amber-500">
+                      <span className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-yellow-400 px-3 py-2 text-sm font-bold text-zinc-950 transition-colors group-active:bg-yellow-500">
                         <AlertTriangle className="h-4 w-4" />
                         {attentionActionLabel}
                       </span>

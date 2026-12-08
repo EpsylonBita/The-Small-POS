@@ -26,6 +26,7 @@ import {
   validateRepairIntakePolicy,
 } from './policy'
 import { RepairsShell } from './RepairsShell'
+import { openRepairs } from './right'
 import { RepairShiftActorRenewal } from './RepairShiftActorRenewal'
 import { getRepairShiftActorError, subscribeRepairShiftActorSession } from './shift-actor'
 import { createSecureRepairId } from './secure-id'
@@ -174,6 +175,11 @@ export default function RepairsView({
     }
     if (showLoading) setIsLoading(true)
     setError(null)
+    // An event that reloads the list is not somebody opening Repairs.
+    if (showLoading) {
+      await openRepairs(getBridge())
+      if (activeActorRef.current !== actorAtStart) return
+    }
     const store = repairStore.getState()
     const listQuery = store.lastListQuery ?? LIST_QUERY
     const results = await Promise.allSettled([

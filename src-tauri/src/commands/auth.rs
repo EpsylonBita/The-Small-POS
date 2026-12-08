@@ -155,34 +155,64 @@ pub async fn auth_secure_session_clear() -> Result<(), String> {
     clear_persisted_staff_session()
 }
 
+/// The stored sign-in did not outlive the last run of the till: the start-up
+/// check found it invalid. Never a sign-out, which is `auth_logout` and
+/// `auth_secure_session_clear`.
+#[tauri::command]
+pub async fn auth_secure_session_expire() -> Result<(), String> {
+    run_blocking_command("auth_secure_session_expire", || {
+        expire_stored_sign_in(&crate::main_thread::state::<db::DbState>())
+    })
+    .await
+}
+
+/// Reads the shift before the session lock, which is never taken under `conn`.
+pub(crate) fn expire_stored_sign_in(db: &db::DbState) -> Result<(), String> {
+    let on_shift = match db.conn.lock() {
+        Ok(conn) => super::repairs::repair_right_holder_on_shift_in(&conn),
+        Err(_) => None,
+    };
+    storage::session_expire(on_shift.as_deref()).inspect_err(|_| {
+        let _ = crate::repairs::latch_startup_access_pending();
+    })
+}
+
 #[tauri::command]
 pub async fn auth_get_current_session(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, String> {
-    Ok(auth::get_session_json(&auth_state))
+    Ok(auth::get_session_json(&auth_state, &db))
 }
 
 #[tauri::command]
 pub async fn auth_validate_session(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, String> {
-    Ok(auth::validate_session(&auth_state))
+    Ok(auth::validate_session(&auth_state, &db))
 }
 
 #[tauri::command]
 pub async fn auth_has_permission(
     arg0: Option<Value>,
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<bool, String> {
     let permission = parse_permission_payload(arg0);
-    Ok(auth::has_permission(&auth_state, permission.as_deref()))
+    Ok(auth::has_permission(
+        &auth_state,
+        &db,
+        permission.as_deref(),
+    ))
 }
 
 #[tauri::command]
 pub async fn auth_get_session_stats(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, String> {
-    Ok(auth::get_session_stats(&auth_state))
+    Ok(auth::get_session_stats(&auth_state, &db))
 }
 
 #[tauri::command]
@@ -255,7 +285,7 @@ pub async fn auth_setup_pin(arg0: Option<Value>, app: tauri::AppHandle) -> Resul
             (has_pin, reset_flag)
         };
         if has_admin_pin && !pin_reset_required {
-            let session = auth::get_session_json(&auth_state);
+            let session = auth::get_session_json(&auth_state, &db);
             let role_name = session
                 .get("role")
                 .and_then(|r| r.get("name"))
@@ -351,30 +381,38 @@ pub async fn staff_auth_refresh_directory(
 
 #[tauri::command]
 pub async fn staff_auth_get_session(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, String> {
-    Ok(auth::get_session_json(&auth_state))
+    Ok(auth::get_session_json(&auth_state, &db))
 }
 
 #[tauri::command]
 pub async fn staff_auth_get_current(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, String> {
-    Ok(auth::get_current_user(&auth_state))
+    Ok(auth::get_current_user(&auth_state, &db))
 }
 
 #[tauri::command]
 pub async fn staff_auth_has_permission(
     arg0: Option<Value>,
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<bool, String> {
     let permission = parse_permission_payload(arg0);
-    Ok(auth::has_permission(&auth_state, permission.as_deref()))
+    Ok(auth::has_permission(
+        &auth_state,
+        &db,
+        permission.as_deref(),
+    ))
 }
 
 #[tauri::command]
 pub async fn staff_auth_has_any_permission(
     arg0: Option<Value>,
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<bool, String> {
     let permissions = parse_permissions_payload(arg0);
@@ -383,7 +421,7 @@ pub async fn staff_auth_has_any_permission(
     } else {
         Some(permissions.as_slice())
     };
-    Ok(auth::has_any_permission(&auth_state, permissions_ref))
+    Ok(auth::has_any_permission(&auth_state, &db, permissions_ref))
 }
 
 #[tauri::command]
@@ -395,16 +433,18 @@ pub async fn staff_auth_logout(
 
 #[tauri::command]
 pub async fn staff_auth_validate_session(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, String> {
-    Ok(auth::validate_session(&auth_state))
+    Ok(auth::validate_session(&auth_state, &db))
 }
 
 #[tauri::command]
 pub async fn staff_auth_track_activity(
+    db: tauri::State<'_, db::DbState>,
     auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<(), String> {
-    auth::track_activity(&auth_state);
+    auth::track_activity(&auth_state, &db);
     Ok(())
 }
 

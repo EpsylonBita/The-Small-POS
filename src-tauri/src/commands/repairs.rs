@@ -87,6 +87,21 @@ pub(crate) fn prepare_repair_shift_actor_in(
     Ok(Some(session))
 }
 
+/// Whose saved right a restart of the till keeps: the person it is of is still
+/// checked in and on shift here, as publishing them again requires.
+pub(crate) fn repair_right_holder_on_shift_in(conn: &rusqlite::Connection) -> Option<String> {
+    let staff_id = crate::repair_transport::checked_in_repair_right_holder()?;
+    let terminal =
+        crate::terminal_helpers::resolve_canonical_terminal_identity_in_connection(conn)?;
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND status = 'active')",
+        rusqlite::params![staff_id, terminal],
+        |row| row.get::<_, bool>(0),
+    )
+    .is_ok_and(|on_shift| on_shift)
+    .then_some(staff_id)
+}
+
 /// Publishes a prepared shift actor as the repair session (#141).
 pub(crate) fn publish_prepared_repair_shift_actor(
     prepared: Option<serde_json::Value>,
@@ -117,6 +132,35 @@ pub(crate) async fn repairs_publish_shift_actor(
         publish_prepared_repair_shift_actor(prepared)
     })
     .await
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RepairRightInput {
+    /// Somebody opened Repairs, rather than a call made along the way.
+    pub(crate) opened: bool,
+}
+
+/// The right of the person on shift to work on repairs: the saved one, or one
+/// request for it (`repair_right`). Answers with a state, never a refusal, so
+/// that the call it precedes gives its own reason.
+#[tauri::command]
+pub(crate) async fn repairs_ensure_right(input: RepairRightInput) -> Result<&'static str, String> {
+    let right = run_blocking_command("repairs_ensure_right", move || {
+        let db = crate::main_thread::state::<crate::db::DbState>();
+        Ok::<_, String>(tauri::async_runtime::block_on(crate::repair_right::ensure(
+            &db,
+            input.opened,
+        )))
+    })
+    .await?;
+    if right == (crate::repair_right::RepairRight::Held { renew: true }) {
+        tokio::task::spawn_blocking(|| {
+            let db = crate::main_thread::state::<crate::db::DbState>();
+            tauri::async_runtime::block_on(crate::repair_right::renew(&db));
+        });
+    }
+    Ok(right.code())
 }
 
 #[derive(Clone, Deserialize)]

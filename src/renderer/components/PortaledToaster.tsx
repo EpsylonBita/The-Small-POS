@@ -11,7 +11,14 @@ type PortaledToasterProps = React.ComponentProps<typeof Toaster>
  */
 export const PortaledToaster: React.FC<PortaledToasterProps> = (props) => {
   if (typeof document === 'undefined') return null
-  return createPortal(<Toaster {...props} />, document.body)
+  // `data-till-notices` keeps the notices pressable over an open window. The press takes no focus, so the caret
+  // stays in the field being typed in; no notice holds a field of its own.
+  return createPortal(
+    <div data-till-notices onMouseDown={event => event.preventDefault()}>
+      <Toaster {...props} />
+    </div>,
+    document.body,
+  )
 }
 
 export default PortaledToaster

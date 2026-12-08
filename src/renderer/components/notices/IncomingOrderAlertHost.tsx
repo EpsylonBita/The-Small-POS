@@ -406,7 +406,7 @@ export const IncomingOrderAlertHost: React.FC<IncomingOrderAlertHostProps> = ({
   const platformName = platformId ? getPluginName(platformId) : null;
   // The kiosk badge is black (09/11/2026), which would vanish as a bell on the dark glass:
   // the kiosk bell keeps its yellow.
-  const accentColor = platformId === 'kiosk' ? '#CA8A04' : platformId ? getPluginColor(platformId) : '#F59E0B';
+  const accentColor = platformId === 'kiosk' ? '#FACC15' : platformId ? getPluginColor(platformId) : '#FACC15';
   const title = platformName
     ? t('incomingOrderAlert.title', { platform: platformName, defaultValue: 'New {{platform}} order' })
     : t('incomingOrderAlert.titleCustomer', { defaultValue: 'New order to accept' });

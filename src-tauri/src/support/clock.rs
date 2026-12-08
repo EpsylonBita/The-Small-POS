@@ -65,7 +65,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(super) struct FrozenDeadlineClock(Option<Instant>);
+pub(crate) struct FrozenDeadlineClock(Option<Instant>);
 
 #[cfg(test)]
 impl Drop for FrozenDeadlineClock {
@@ -75,6 +75,6 @@ impl Drop for FrozenDeadlineClock {
 }
 
 #[cfg(test)]
-pub(super) fn freeze_deadline_clock() -> FrozenDeadlineClock {
+pub(crate) fn freeze_deadline_clock() -> FrozenDeadlineClock {
     FrozenDeadlineClock(TEST_MONOTONIC_NOW.replace(Some(monotonic_now())))
 }

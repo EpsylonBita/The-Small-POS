@@ -1,4 +1,5 @@
 //! Native support policy and durable state. Business connections never attach support.db.
+pub(crate) mod app_commands;
 pub mod approval_verify;
 pub mod audit_local;
 pub mod authorizer;

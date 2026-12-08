@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { getBridge } from '../../lib';
+import { ensureRepairRight } from '../features/repairs/right';
 import { resolveRepairStaffSessionId } from '../features/repairs/shift-actor';
 import type {
+  RepairBridge,
   RepairMoneyRequest,
   RepairMoneyRequestInput,
 } from '../features/repairs/contracts';
@@ -293,7 +295,7 @@ export interface RepairReportingProjection {
 
 interface RepairMoneySessionBridge {
   staffAuth: { getSession(): Promise<unknown> };
-  repairs: { moneyRequest(input: RepairMoneyRequestInput): Promise<unknown> };
+  repairs: Pick<RepairBridge, 'ensureRight' | 'moneyRequest'>;
 }
 
 type RepairMoneyPostCommand =
@@ -328,6 +330,7 @@ export class RepairMoneyApiService {
     const session = await this.bridge.staffAuth.getSession();
     const sessionId = resolveRepairStaffSessionId(isSecureSession(session) ? session : null);
     if (!sessionId) throw new Error('REPAIR_STAFF_SESSION_REQUIRED');
+    await ensureRepairRight(this.bridge.repairs);
     return sessionId;
   }
 

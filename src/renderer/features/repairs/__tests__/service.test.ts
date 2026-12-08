@@ -158,6 +158,21 @@ describe('RepairService secure native boundary', () => {
     } satisfies RepairEnqueuePrintInput)
   })
 
+  // Founder, 08/12/2026: the right to work on repairs is asked for when somebody works on them.
+  it('asks for the right first, and works on when the ask fails', async () => {
+    const order: string[] = []
+    const list = vi.fn(async () => { order.push('list'); return { items: [] } })
+    const ensureRight = vi.fn(async () => { order.push('right'); return 'held' })
+    const service = new RepairService(bridgeWith({ list, ensureRight }))
+    const query = { status: null, search: null, limit: 20, offset: 0 }
+    await service.list(query)
+    expect(order).toEqual(['right', 'list'])
+    expect(ensureRight).toHaveBeenCalledWith({ opened: false })
+    ensureRight.mockRejectedValue(new Error('native'))
+    await service.list(query)
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
   it.each([null, {}, { sessionId: '' }, { sessionId: 'not-a-uuid' }])(
     'fails closed when secure staff session is invalid: %j',
     async (session) => {

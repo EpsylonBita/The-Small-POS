@@ -17,6 +17,8 @@ export interface AssignmentRead {
   server_time: string;
   received_at_ms: number;
   assignments: DriverAssignment[];
+  /** Read by `readDriverDuty`. */
+  drivers?: Array<{ staff_id?: unknown; state?: unknown } | null> | null;
 }
 
 export interface AcceptanceSnapshot {

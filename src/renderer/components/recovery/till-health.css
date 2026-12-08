@@ -141,7 +141,7 @@
 .till-health-quiet:active { translate: 0 1px; }
 
 .till-health-steps { display: flex; flex-wrap: wrap; gap: 0.25em 1.25em; color: var(--pos-s-muted); }
-.till-health-steps [aria-current] { color: var(--pos-s-warn); font-weight: 700; }
+.till-health-steps [aria-current] { color: var(--pos-s-warn-ink); font-weight: 700; }
 
 .till-health-now ul { margin-top: 0.45rem; }
 .till-health-now li {
@@ -162,12 +162,14 @@
 .till-health-row strong { font-weight: 700; }
 
 .till-health-window [data-health-tone='ok'] { color: var(--pos-s-ok); }
-.till-health-window [data-health-tone='warn'] { color: var(--pos-s-warn); }
+.till-health-window [data-health-tone='warn'] { color: var(--pos-s-warn-ink); }
+.till-health-window [data-health-tone='warn'] svg { color: var(--pos-s-warn); }
 .till-health-window [data-health-tone='bad'] { color: var(--pos-s-bad); }
 .till-health-window [data-health-tone='money'] { color: #be123c; }
 .dark .till-health-window [data-health-tone='money'] { color: #fda4af; }
 .till-health-launcher[data-health-tone='ok'] { color: var(--pos-s-ok); }
-.till-health-launcher[data-health-tone='warn'] { color: var(--pos-s-warn); }
+.till-health-launcher[data-health-tone='warn'] { color: var(--pos-s-warn-ink); }
+.till-health-launcher[data-health-tone='warn'] svg { color: var(--pos-s-warn); }
 .till-health-launcher[data-health-tone='bad'] { color: var(--pos-s-bad); }
 .till-health-launcher:focus-visible { outline: 2px solid var(--pos-s-yellow); }
 button.till-health-launcher:active { background: var(--pos-s-raised-press); translate: 0 1px; }

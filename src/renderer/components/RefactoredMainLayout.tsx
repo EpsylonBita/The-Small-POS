@@ -23,12 +23,11 @@ import { useEndOfDayStatus } from '../hooks/useEndOfDayStatus';
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { clearSecureSession, getSecureSessionSync } from '../lib/secure-session-cache';
 import {
-  clearRepairShiftActor,
-  ensureRepairShiftActor,
   getRepairShiftActorSession,
   isRealStaffId,
   subscribeRepairShiftActorSession,
 } from '../features/repairs/shift-actor';
+import { useRepairShiftActor } from '../features/repairs/useRepairShiftActor';
 import { getOfflinePageBanner } from '../services/offline-page-capabilities';
 import { useEfoodPartner } from '../hooks/useEfoodPartner';
 import { efoodPartnerBridge } from '../services/efoodPartner';
@@ -217,13 +216,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   const shiftStaffId = isShiftActive && isRealStaffId(activeShift?.staff_id) ? activeShift!.staff_id : null;
   // Native alone decides whether the till's own sign-in names a person (then nothing is published): the shift
   // context's `staff` is the person on shift, not the till login.
-  React.useEffect(() => {
-    if (!shiftStaffId) {
-      clearRepairShiftActor();
-      return;
-    }
-    void ensureRepairShiftActor(bridge, shiftStaffId);
-  }, [bridge, shiftStaffId]);
+  useRepairShiftActor(bridge, shiftStaffId);
   const secureRepairSessionId = repairShiftActor?.sessionId ?? getSecureSessionSync()?.sessionId ?? null;
   const repairActorStaffId = repairShiftActor?.staffId ?? staff?.staffId;
   const repairActorKey = isShiftActive

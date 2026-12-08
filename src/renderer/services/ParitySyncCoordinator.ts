@@ -8,6 +8,7 @@ import {
 } from './pos-module-cache-registry';
 import { getOptionalWarmupModules } from './pos-module-warmup-access';
 import { readModuleSnapshot } from './module-snapshots';
+import { storeLacksModule } from './store-acquisitions';
 import { syncPurchaseOrderSnapshot } from './purchase-order-snapshot';
 import type {
   QueueStatus,
@@ -167,9 +168,9 @@ async function warmAdvisoryPageCaches(config: RuntimeConfigLike, enabledModules:
     )
   }
 
-  await Promise.allSettled([
-    bridge.staffSchedule.list(currentWeekRange()),
-  ])
+  if (!storeLacksModule('staff_schedule')) {
+    await Promise.allSettled([bridge.staffSchedule.list(currentWeekRange())])
+  }
 }
 
 function readString(source: RuntimeConfigLike, ...keys: string[]): string {
