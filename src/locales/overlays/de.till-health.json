@@ -114,7 +114,7 @@
       "title": "Die Kasse jetzt",
       "orders": "Bestellungen",
       "internet": "Internet",
-      "sync": "Übermittlung ans Büro",
+      "sync": "Synchronisierung",
       "printer": "Drucker",
       "closeout": "Tagesabschluss (Z)",
       "support": "Support"
@@ -127,7 +127,11 @@
       "connected": "Verbunden",
       "offline": "Ohne Verbindung",
       "unknown": "Unbestätigt",
-      "healthy": "Alles gesendet",
+      "healthy": "Alles synchronisiert",
+      "syncInProgress": "Wird synchronisiert…",
+      "syncFailed_one": "{{count}} Änderung wurde nicht synchronisiert",
+      "syncFailed_other": "{{count}} Änderungen wurden nicht synchronisiert",
+      "syncNotCompleted": "Synchronisierung nicht abgeschlossen",
       "waiting": "Wartet auf Versand",
       "stuck": "Prüfung nötig",
       "failed": "Nicht abgeschlossen",
@@ -195,6 +199,10 @@
         "orderCancellationApproval": { "recorded": "Eine Bestellstornierung wurde per PIN genehmigt." },
         "paymentMethod": {
           "recorded": "Die Zahlungsart einer Zahlung wurde geändert. Es wurde nichts erneut belastet."
+        },
+        "orderFinalState": {
+          "resolved_one": "Eine Bestellung war im System bereits abgeschlossen und bezahlt, aber diese Kasse hielt noch eine ältere Änderung daran. Die Kasse hat die abgeschlossene Bestellung übernommen und die ältere Änderung verworfen.",
+          "resolved_other": "{{count}} Bestellungen waren im System bereits abgeschlossen und bezahlt, aber diese Kasse hielt noch ältere Änderungen daran. Die Kasse hat die abgeschlossenen Bestellungen übernommen und die älteren Änderungen verworfen."
         }
       }
     },

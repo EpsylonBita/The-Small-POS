@@ -183,8 +183,11 @@ export const TablesDashboard: React.FC<TablesDashboardProps> = memo(({
     }
   };
 
-  // Get color classes for tab
-  const getTabColorClasses = (tab: TabConfig, isActive: boolean) => {
+  const yellowTab = {
+    iconClass: 'text-yellow-500',
+    labelClass: 'text-yellow-700 dark:text-yellow-400',
+  };
+  const getTabColorClasses = (tab: TabConfig, isActive: boolean, part: keyof typeof yellowTab) => {
     if (!isActive) {
       return isDark ? 'text-white/70' : 'text-gray-600';
     }
@@ -197,7 +200,7 @@ export const TablesDashboard: React.FC<TablesDashboardProps> = memo(({
       case 'red':
         return 'text-red-500';
       case 'blue':
-        return 'text-yellow-500';
+        return yellowTab[part];
       default:
         return isDark ? 'text-white' : 'text-gray-900';
     }
@@ -242,10 +245,10 @@ export const TablesDashboard: React.FC<TablesDashboardProps> = memo(({
             }`}
           >
             <div className="flex items-center justify-center gap-1.5 sm:gap-2">
-              <span className={`transition-all duration-200 ${getTabColorClasses(tab, activeTab === tab.id)}`}>
+              <span className={`transition-all duration-200 ${getTabColorClasses(tab, activeTab === tab.id, 'iconClass')}`}>
                 {getTabIcon(tab.id)}
               </span>
-              <span className={`text-sm sm:text-lg font-bold transition-all duration-200 ${getTabColorClasses(tab, activeTab === tab.id)}`}>
+              <span className={`text-sm sm:text-lg font-bold transition-all duration-200 ${getTabColorClasses(tab, activeTab === tab.id, 'labelClass')}`}>
                 {tab.label}
               </span>
               
@@ -1065,18 +1068,22 @@ const TablesTabContent: React.FC<TablesTabContentProps> = memo(({
                 <div className={`text-[11px] font-semibold uppercase tracking-wide ${textMuted}`}>
                   {t('tablesDashboard.openDue', { defaultValue: 'Open due' })}
                 </div>
-                <div className="mt-1 text-xl font-bold text-amber-600 dark:text-amber-300">{formatCurrency(stats.due)}</div>
+                <div className={`mt-1 text-xl font-bold ${Math.abs(stats.due) < 0.005 ? textMuted : 'text-amber-600 dark:text-amber-300'}`}>
+                  {formatCurrency(stats.due)}
+                </div>
               </div>
               <div className={`rounded-2xl border px-4 py-3 backdrop-blur-xl ${subtleClass}`}>
                 <div className={`text-[11px] font-semibold uppercase tracking-wide ${textMuted}`}>
                   {t('tablesDashboard.rate', { defaultValue: 'Rate' })}
                 </div>
                 <div className={`mt-1 text-xl font-bold ${
-                  stats.occupancyRate > 80
-                    ? 'text-red-500'
-                    : stats.occupancyRate > 50
-                      ? 'text-amber-500'
-                      : 'text-emerald-500'
+                  stats.occupancyRate === 0
+                    ? textMuted
+                    : stats.occupancyRate > 80
+                      ? 'text-red-500'
+                      : stats.occupancyRate > 50
+                        ? 'text-amber-500'
+                        : 'text-emerald-500'
                 }`}>
                   {stats.occupancyRate}%
                 </div>
@@ -1286,7 +1293,10 @@ const TablesTabContent: React.FC<TablesTabContentProps> = memo(({
                           <div className={`text-[11px] font-bold uppercase tracking-wide ${textMuted}`}>
                             {t('tablesDashboard.due', { defaultValue: 'Due' })}
                           </div>
-                          <div className={`text-2xl font-black ${balance.due > 0 ? 'text-amber-600 dark:text-amber-300' : 'text-emerald-600 dark:text-emerald-300'}`}>
+                          <div className={`text-2xl font-black ${
+                            Math.abs(balance.due) < 0.005 ? textMuted
+                              : balance.due > 0 ? 'text-amber-600 dark:text-amber-300' : 'text-emerald-600 dark:text-emerald-300'
+                          }`}>
                             {formatCurrency(balance.due)}
                           </div>
                         </div>
@@ -1431,11 +1441,15 @@ const TablesTabContent: React.FC<TablesTabContentProps> = memo(({
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       <div>
                         <p className={`text-xs ${textMuted}`}>{t('tablesDashboard.due', { defaultValue: 'Due' })}</p>
-                        <p className="text-lg font-black text-amber-600 dark:text-amber-300">{formatCurrency(balance.due)}</p>
+                        <p className={`text-lg font-black ${Math.abs(balance.due) < 0.005 ? textMuted : 'text-amber-600 dark:text-amber-300'}`}>
+                          {formatCurrency(balance.due)}
+                        </p>
                       </div>
                       <div>
                         <p className={`text-xs ${textMuted}`}>{t('tablesDashboard.paid', { defaultValue: 'Paid' })}</p>
-                        <p className="text-lg font-black text-emerald-600 dark:text-emerald-300">{formatCurrency(balance.paid)}</p>
+                        <p className={`text-lg font-black ${Math.abs(balance.paid) < 0.005 ? textMuted : 'text-emerald-600 dark:text-emerald-300'}`}>
+                          {formatCurrency(balance.paid)}
+                        </p>
                       </div>
                     </div>
                   </div>

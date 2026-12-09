@@ -694,6 +694,14 @@ pub fn initialize(db: SupportDb) -> Result<(), String> {
 pub fn initialized() -> bool {
     RUNTIME.get().is_some()
 }
+/// The installed runtime, for an owner that keeps no app handle (see
+/// `confirmed::current_authority`). It starts nothing.
+pub(crate) fn installed_runtime() -> Result<Arc<Runtime>, String> {
+    RUNTIME
+        .get()
+        .cloned()
+        .ok_or_else(|| "FEATURE_DISABLED".to_string())
+}
 pub fn runtime(_app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {
     super::screenshot::install();
     let runtime = RUNTIME.get().cloned().ok_or("FEATURE_DISABLED")?;

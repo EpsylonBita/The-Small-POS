@@ -137,6 +137,28 @@ describe('Health history: what a row says', () => {
   });
 });
 
+describe('Health history: a stale status the till dropped for the server\'s final paid order', () => {
+  // order_state.rs writes this row with nobody acting and `"outcome":"resolved"`.
+  const adopted = (over: Partial<RecoveryActionLogEntry> = {}) => entry({
+    actionId: 'auto_server_final', issueCode: 'ORDER_STATUS_TRANSITION_REFUSED', outcome: 'resolved', ...over,
+  });
+
+  it('reads as an automatic, resolved row with its own sentence, never the generic line', () => {
+    expect(historyState(adopted())).toBe('resolved');
+    expect(historyActor(adopted())).toEqual({ type: 'automatic' });
+    const [row] = buildHistoryRows([adopted()]);
+    expect(row.sentenceKey).toBe('tillHealth.history.kinds.orderFinalState.resolved');
+  });
+
+  it('folds the same day\'s adoptions into one counted row', () => {
+    const rows = buildHistoryRows([
+      adopted({ id: 'a2', timestamp: '2026-11-27T12:10:00Z' }),
+      adopted({ id: 'a1', timestamp: '2026-11-27T11:00:00Z' }),
+    ]);
+    expect(rows.map(row => [row.id, row.state, row.count])).toEqual([['a2', 'resolved', 2]]);
+  });
+});
+
 describe('Health history: folding repeated automatic rows', () => {
   it('folds finished automatic rows of one kind per day and keeps every other row', () => {
     const rows = buildHistoryRows([

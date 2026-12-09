@@ -114,7 +114,7 @@
       "title": "Arka tani",
       "orders": "Porositë",
       "internet": "Interneti",
-      "sync": "Dërgimi në zyrë",
+      "sync": "Sinkronizimi",
       "printer": "Printeri",
       "closeout": "Mbyllja e ditës (Z)",
       "support": "Mbështetja"
@@ -127,7 +127,11 @@
       "connected": "Lidhur",
       "offline": "Pa lidhje",
       "unknown": "Pa konfirmim",
-      "healthy": "Gjithçka u dërgua",
+      "healthy": "Gjithçka u sinkronizua",
+      "syncInProgress": "Po sinkronizohet…",
+      "syncFailed_one": "{{count}} ndryshim nuk u sinkronizua",
+      "syncFailed_other": "{{count}} ndryshime nuk u sinkronizuan",
+      "syncNotCompleted": "Sinkronizimi nuk përfundoi",
       "waiting": "Në pritje të dërgimit",
       "stuck": "Kërkon kontroll",
       "failed": "Nuk përfundoi",
@@ -195,6 +199,10 @@
         "orderCancellationApproval": { "recorded": "Anulimi i një porosie u miratua me PIN." },
         "paymentMethod": {
           "recorded": "Mënyra e pagesës së një pagese u ndryshua. Nuk u bë asnjë tarifim i ri."
+        },
+        "orderFinalState": {
+          "resolved_one": "Një porosi ishte tashmë e mbyllur dhe e paguar në sistem, por kjo arkë mbante ende një ndryshim më të vjetër. Arka mbajti porosinë e mbyllur dhe hoqi ndryshimin e vjetër.",
+          "resolved_other": "{{count}} porosi ishin tashmë të mbyllura dhe të paguara në sistem, por kjo arkë mbante ende ndryshime më të vjetra. Arka mbajti porositë e mbyllura dhe hoqi ndryshimet e vjetra."
         }
       }
     },

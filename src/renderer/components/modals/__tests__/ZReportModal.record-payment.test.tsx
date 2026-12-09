@@ -301,7 +301,7 @@ describe('ZReportModal Record cash / Record card', { timeout: 20_000 }, () => {
 
     expect(await screen.findByText('Η αναφορά δεν φορτώθηκε. Πατήστε «Ανανέωση αναφοράς».')).toBeInTheDocument();
     expect(screen.getByText('Έλεγχος').closest('button')).toHaveClass('bg-(--pos-s-sel-bg)');
-    expect(screen.getByText('Η πληρωμή της παραγγελίας A-0120 χρειάζεται έλεγχο.')).toBeInTheDocument();
+    expect(screen.getByText('Η πληρωμή της παραγγελίας #A-0120 χρειάζεται έλεγχο.')).toBeInTheDocument();
     expect(screen.getByText('Ενημερώστε τον υπεύθυνο. Αν το πρόβλημα παραμένει, καλέστε την υποστήριξη.')).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(blocker.reasonText);
     expect(document.body).not.toHaveTextContent(blocker.suggestedFix);
@@ -649,7 +649,7 @@ describe('ZReportModal Record cash / Record card', { timeout: 20_000 }, () => {
     expect(
       await screen.findByText(
         i18n.t('modals.zReport.recordAlreadyRecorded', {
-          orderNumber: 'A-0120',
+          orderNumber: '#A-0120',
           method: i18n.t('modals.zReport.cash').toLowerCase(),
         }),
       ),

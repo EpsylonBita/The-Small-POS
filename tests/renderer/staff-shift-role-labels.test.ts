@@ -302,7 +302,7 @@ test('StaffShiftModal uses frosted panels, fields and raised choices without inn
   assert.doesNotMatch(modalSource, /staff-checkout-footer-panel|backdrop-blur|backdrop-filter/);
   assert.doesNotMatch(modalSource, /(?:bg|from|via|to)-(?:white|black|slate|gray|zinc|emerald|green|red|rose|amber)-[\d/]+|bg-(?:white|black)\//);
   // Money/state colours and the unchanged primary actions remain explicit.
-  assert.match(modalSource, /data-expected-in-drawer className="[^"]*text-\(--pos-s-ok\)/);
+  assert.match(modalSource, /data-expected-in-drawer className=\{[^\n]*checkoutAmountClass\(breakdown\.expected, 'text-\(--pos-s-ok\)'\)/);
   assert.match(modalSource, /actual === null \? 'text-\(--pos-s-warn\)'[\s\S]*?: 'text-rose-500 dark:text-rose-300'/);
   assert.match(modalSource, /disabled=\{loading \|\| enteredPin\.length !== 4\}\s*className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary/);
 });

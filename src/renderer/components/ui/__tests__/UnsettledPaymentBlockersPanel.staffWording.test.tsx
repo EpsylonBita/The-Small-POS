@@ -162,12 +162,12 @@ describe('UnsettledPaymentBlockersPanel text for a new reason code', () => {
   it.each([
     [
       'el',
-      'Η πληρωμή της παραγγελίας A-0404 χρειάζεται έλεγχο.',
+      'Η πληρωμή της παραγγελίας #A-0404 χρειάζεται έλεγχο.',
       'Ενημερώστε τον υπεύθυνο. Αν το πρόβλημα παραμένει, καλέστε την υποστήριξη.',
     ],
     [
       'de',
-      'Die Zahlung für Bestellung A-0404 muss geprüft werden.',
+      'Die Zahlung für Bestellung #A-0404 muss geprüft werden.',
       'Informieren Sie die Filialleitung. Wenn das Problem weiterhin besteht, wenden Sie sich an den Support.',
     ],
   ] as const)('shows both localized fallbacks and logs the blocker once in %s', async (lng, reason, fix) => {

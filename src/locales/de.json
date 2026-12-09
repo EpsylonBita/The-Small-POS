@@ -1097,6 +1097,8 @@
     },
     "loadingOrders": "Bestellungen werden geladen...",
     "ordersTotal": "{{count}} Bestellungen insgesamt",
+    "ordersTotal_one": "{{count}} Bestellung insgesamt",
+    "ordersTotal_other": "{{count}} Bestellungen insgesamt",
     "refreshOrders": "Bestellungen aktualisieren",
     "syncingOrders": "Bestellungen werden synchronisiert",
     "showFilters": "Filter anzeigen",
@@ -5448,6 +5450,31 @@
       "ofWhichTips": "davon Trinkgeld"
     },
     "zReport": {
+      "resolveBlockers": "Blocker beheben",
+      "sendFinancialData": "Erneut senden",
+      "nextStep": {
+        "pending_orders": "Schließen Sie die aufgeführten Bestellungen ab oder stornieren Sie sie.",
+        "unpaid_finalized_orders": "Prüfen Sie die Zahlung für die aufgeführte Bestellung.",
+        "card_sales_not_recorded": "Rufen Sie die ursprüngliche Kartenzahlung wieder ab.",
+        "active_shifts": "Beenden Sie die aufgeführten Schichten.",
+        "unreconciled_drawers": "Zählen Sie beim Schließen der aufgeführten Kassenladen das Bargeld.",
+        "transferred_drivers": "Beenden Sie die aufgeführten Fahrerschichten.",
+        "unsynced_financial_rows": "Tippen Sie auf „Erneut senden“, um die Tagesdaten zu senden.",
+        "fiscal_queue_not_empty": "Tippen Sie auf „Fiskalübermittlungen erneut senden“, um die Belege erneut zu senden.",
+        "payments_need_review": "Prüfen Sie die möglicherweise doppelte Zahlung in der Liste.",
+        "payments_not_saved": "Prüfen Sie die Möglichkeiten für die nicht gespeicherte Zahlung.",
+        "edit_settlement_not_saved": "Prüfen Sie die ausstehende Bestellkorrektur.",
+        "paid_orders_without_payment": "Prüfen Sie die fehlende Zahlung in der Liste.",
+        "unconfirmed_gift_closings": "Versuchen Sie erneut, die aufgeführten Kassenladen mit Gutscheinen abzuschließen.",
+        "phone_shifts": "Beenden Sie die aufgeführten Schichten auf den Mobilgeräten.",
+        "phone_shifts_unavailable": "Tippen Sie auf „Erneut versuchen“, um die Schichten auf den Mobilgeräten zu prüfen.",
+        "startCashierShift": "Starten Sie eine Kassenschicht.",
+        "restoreConnection": "Verbinden Sie diese Kasse wieder mit dem Internet.",
+        "refresh": "Aktualisieren Sie den Z-Bericht.",
+        "sending": "Daten werden gesendet…",
+        "syncFinished": "Der Sendevorgang ist beendet. Der Bericht wurde aktualisiert.",
+        "syncRemaining": "Einige Daten des Tages konnten weiterhin nicht gesendet werden. Prüfen Sie die Verbindung und tippen Sie auf „Erneut senden“."
+      },
       "title": "Z-Report - {{date}}",
       "clarity": {
         "totalSales": "Gesamtumsatz",
@@ -5455,7 +5482,8 @@
         "issues": "Probleme",
         "nextStep": "Nächster Schritt",
         "readyHint": "Alles in Ordnung — an die Verwaltung senden.",
-        "reviewHint": "Beheben Sie {{count}} Punkt(e) unten, dann senden.",
+        "reviewHint_one": "Beheben Sie {{count}} Punkt unten und senden Sie dann den Bericht.",
+        "reviewHint_other": "Beheben Sie {{count}} Punkte unten und senden Sie dann den Bericht.",
         "seeIssuesTab": "Tab „Probleme“ ansehen",
         "reviewIssues": "Probleme prüfen",
         "tabMoney": "Geld",
@@ -5471,7 +5499,8 @@
         "checksStepTitle": "Prüfungen",
         "submitStepTitle": "Senden",
         "allChecksPassed": "Alle Prüfungen bestanden",
-        "checksNeedAttention": "{{count}} zu beheben — beginnen Sie mit {{issue}}",
+        "checksNeedAttention_one": "{{count}} zu beheben — beginnen Sie mit {{issue}}",
+        "checksNeedAttention_other": "{{count}} zu beheben — beginnen Sie mit {{issue}}",
         "submitLocked": "Senden wird freigeschaltet, wenn alle Prüfungen bestanden sind.",
         "assistantTitle": "Tag abschließen",
         "locked": "Gesperrt",
@@ -5504,7 +5533,8 @@
       "paymentCoverage": "Erfasste Zahlungen",
       "reconciliationDifference": "Differenz",
       "reconciliationOrdersAffected": "Betroffene Bestellungen",
-      "reconciliationCarriedOver": "{{count}} Bestellung(en) über {{amount}} gehören zu einem Tag, den ein früherer Z-Bericht bereits abgeschlossen hat, und zählen hier nicht mit.",
+      "reconciliationCarriedOver_one": "{{count}} Bestellung über {{amount}} gehört zu einem Tag, den ein früherer Z-Bericht bereits abgeschlossen hat, und zählt hier nicht mit.",
+      "reconciliationCarriedOver_other": "{{count}} Bestellungen über {{amount}} gehören zu einem Tag, den ein früherer Z-Bericht bereits abgeschlossen hat, und zählen hier nicht mit.",
       "reconciliationUnclassifiedSources": "Die Beträge aus unbekannten Bestellquellen sind in den Summen oben enthalten.",
       "reconciliationUnclassifiedSource": "Unbekannte Bestellquelle",
       "reconciliationExplainedByRefunds": "{{amount}} durch Erstattungen erklärt",
@@ -5551,17 +5581,20 @@
       "syncNeedsRetry": "Berichtsladung oder Sync fehlgeschlagen. Aktualisieren und vor dem Abschluss erneut versuchen.",
       "paymentsCaptured": "Zahlungen erfasst",
       "paymentsReady": "Alle Bestellzahlungen sind ausgeglichen.",
-      "paymentsNeedAction": "{{count}} Zahlungsblocker müssen vor dem Senden gelöst werden.",
+      "paymentsNeedAction_one": "{{count}} Zahlungsblocker muss vor dem Senden gelöst werden.",
+      "paymentsNeedAction_other": "{{count}} Zahlungsblocker müssen vor dem Senden gelöst werden.",
       "cashDrawerReady": "Kassenladensummen sind ausgeglichen.",
       "cashDrawerNeedsReview": "Kassendifferenz von {{variance}}. Vor dem Abschluss abstimmen.",
       "cashDrawerCheckoutNeeded": "Der Kassierer muss seine Schicht abschließen und die Kasse abstimmen, bevor der Tag geschlossen wird.",
       "cashDrawerCheckoutAndVariance": "Kassiererschicht abschließen und die Differenz von {{variance}} prüfen, bevor abgeschlossen wird.",
       "expensesReady": "Keine ausstehenden Ausgaben zur Prüfung.",
-      "expensesNeedReview": "{{count}} Ausgabenposten müssen noch geprüft werden.",
+      "expensesNeedReview_one": "{{count}} Ausgabenposten muss noch geprüft werden.",
+      "expensesNeedReview_other": "{{count}} Ausgabenposten müssen noch geprüft werden.",
       "staffReady": "Personalschichten sind für diesen Bericht verfügbar.",
       "staffNeedsMainTerminal": "Nur das Haupt-POS kann diesen Z-Report ausführen.",
       "allStaffCheckoutTitle": "Alle Mitarbeiter abmelden",
-      "allStaffCheckoutSubtitle": "Damit der Z-Report abgeschlossen werden kann, müssen alle Benutzer vorher abgemeldet sein.",
+      "allStaffCheckoutSubtitle_one": "{{count}} Schicht ist noch offen. Schließen Sie sie vor dem Z-Bericht ab.",
+      "allStaffCheckoutSubtitle_other": "{{count}} Schichten sind noch offen. Schließen Sie sie vor dem Z-Bericht ab.",
       "drawerVariance": "Kassenabweichung",
       "closeoutSummary": "Abschlussübersicht",
       "operatingSignals": "Betriebssignale",
@@ -5777,18 +5810,23 @@
           "snapshotStale": "Dieser Z-Bericht wurde gespeichert, bevor ein Geschenkkarten-Abschluss bestätigt war, und kann nicht wiederverwendet werden. Kontaktieren Sie den Support; der gespeicherte Bericht wurde nicht geändert."
         }
       },
-      "fiscalCloseBlocked": "Der Tag kann noch nicht abgeschlossen werden: {{count}} Fiskalübermittlung(en) vom {{date}} wurden noch nicht gesendet. Sie können weiter verkaufen; halten Sie das Terminal online und senden Sie sie aus diesem Bericht erneut.",
-      "fiscalCloseBlockedNoDate": "Der Tag kann noch nicht abgeschlossen werden: {{count}} Fiskalübermittlung(en) wurden noch nicht gesendet. Sie können weiter verkaufen; halten Sie das Terminal online und senden Sie sie aus diesem Bericht erneut.",
+      "fiscalCloseBlocked_one": "Der Tag kann noch nicht abgeschlossen werden: {{count}} Fiskalübermittlung vom {{date}} wurde noch nicht gesendet. Sie können weiter verkaufen; halten Sie das Terminal online und senden Sie sie aus diesem Bericht erneut.",
+      "fiscalCloseBlocked_other": "Der Tag kann noch nicht abgeschlossen werden: {{count}} Fiskalübermittlungen vom {{date}} wurden noch nicht gesendet. Sie können weiter verkaufen; halten Sie das Terminal online und senden Sie sie aus diesem Bericht erneut.",
+      "fiscalCloseBlockedNoDate_one": "Der Tag kann noch nicht abgeschlossen werden: {{count}} Fiskalübermittlung wurde noch nicht gesendet. Sie können weiter verkaufen; halten Sie das Terminal online und senden Sie sie aus diesem Bericht erneut.",
+      "fiscalCloseBlockedNoDate_other": "Der Tag kann noch nicht abgeschlossen werden: {{count}} Fiskalübermittlungen wurden noch nicht gesendet. Sie können weiter verkaufen; halten Sie das Terminal online und senden Sie sie aus diesem Bericht erneut.",
       "fiscalCloseCheckFailed": "Der Tag kann noch nicht abgeschlossen werden: Die Fiskalübermittlungen vom {{date}} konnten nicht geprüft werden. Sie können weiter verkaufen; versuchen Sie es gleich erneut, und wenn es weiter fehlschlägt, exportieren Sie die Diagnose für den Support.",
       "fiscalCloseCheckFailedNoDate": "Der Tag kann noch nicht abgeschlossen werden: Die Fiskalübermittlungen konnten nicht geprüft werden. Sie können weiter verkaufen; versuchen Sie es gleich erneut, und wenn es weiter fehlschlägt, exportieren Sie die Diagnose für den Support.",
       "fiscalQueue": {
         "label": "Fiskalübermittlungen",
-        "pending": "{{count}} Fiskalübermittlung(en) vom {{date}} haben den Fiskaldienst noch nicht erreicht. Sie können weiter verkaufen; der Tag wird abgeschlossen, sobald sie gesendet sind.",
-        "pendingNoDate": "{{count}} Fiskalübermittlung(en) haben den Fiskaldienst noch nicht erreicht. Sie können weiter verkaufen; der Tag wird abgeschlossen, sobald sie gesendet sind.",
+        "pending_one": "{{count}} Fiskalübermittlung vom {{date}} hat den Fiskaldienst noch nicht erreicht. Sie können weiter verkaufen; der Tag wird abgeschlossen, sobald sie gesendet ist.",
+        "pending_other": "{{count}} Fiskalübermittlungen vom {{date}} haben den Fiskaldienst noch nicht erreicht. Sie können weiter verkaufen; der Tag wird abgeschlossen, sobald sie gesendet sind.",
+        "pendingNoDate_one": "{{count}} Fiskalübermittlung hat den Fiskaldienst noch nicht erreicht. Sie können weiter verkaufen; der Tag wird abgeschlossen, sobald sie gesendet ist.",
+        "pendingNoDate_other": "{{count}} Fiskalübermittlungen haben den Fiskaldienst noch nicht erreicht. Sie können weiter verkaufen; der Tag wird abgeschlossen, sobald sie gesendet sind.",
         "retryAction": "Erneut senden",
         "retryRequested": "Die Fiskalübermittlungen werden erneut gesendet. Die Liste wird aktualisiert, sobald sie angenommen wurden.",
         "retryFailed": "Die Fiskalübermittlungen konnten nicht erneut gesendet werden: {{error}}",
-        "listTitle": "Ausstehende Fiskalübermittlungen ({{count}})",
+        "listTitle_one": "Ausstehende Fiskalübermittlung ({{count}})",
+        "listTitle_other": "Ausstehende Fiskalübermittlungen ({{count}})",
         "attempts": "Versuche {{attempts}}/{{max}}"
       },
       "setAsideConfirmTitle": "Geld zurückgegeben?",
@@ -6041,14 +6079,14 @@
       "phoneInvalidCharacters": "Verwenden Sie in der Telefonnummer nur Ziffern und Leerzeichen, ein + nur am Anfang.",
       "phoneTooWide": "Die Telefonnummer ist zum Speichern zu lang (höchstens {{max}} Zeichen). Entfernen Sie überflüssige Leerzeichen oder Klammern.",
       "phoneKeptAsSaved": "Die gespeicherte Nummer bleibt unverändert, Sie können die übrigen Änderungen also trotzdem speichern.",
-      "phoneRejected": "Das Büro hat diese Telefonnummer nicht angenommen. Prüfen Sie sie und versuchen Sie es erneut.",
+      "phoneRejected": "Das System hat diese Telefonnummer nicht angenommen. Prüfen Sie sie und versuchen Sie es erneut.",
       "customerExists": "Ein Kunde mit dieser Telefonnummer oder E-Mail existiert bereits. Schließen Sie das Formular, suchen Sie den Kunden und wählen Sie ihn aus.",
-      "addressLocationRejected": "Das Büro konnte den Standort dieser Adresse nicht verwenden. Wählen Sie die Adresse erneut aus den Vorschlägen.",
-      "customerNotFound": "Diesen Kunden gibt es im Büro nicht mehr. Schließen Sie das Formular und suchen Sie erneut.",
-      "saveRejected": "Das Büro hat die Änderung nicht angenommen (Code {{code}}). Prüfen Sie die Angaben und versuchen Sie es erneut.",
-      "addressNotFound": "Diese gespeicherte Adresse gibt es im Büro nicht mehr. Schließen Sie das Formular und wählen Sie den Kunden erneut aus.",
-      "customerSyncInProgress": "Dieser Kunde wird gerade an das Büro gesendet. Warten Sie einen Moment und speichern Sie erneut.",
-      "customerNotSynced": "Dieser Kunde steht noch nicht in der Kundenliste des Büros und kann hier nicht geändert werden. Schließen Sie das Formular und legen Sie ihn als neuen Kunden an.",
+      "addressLocationRejected": "Das System konnte den Standort dieser Adresse nicht verwenden. Wählen Sie die Adresse erneut aus den Vorschlägen.",
+      "customerNotFound": "Diesen Kunden gibt es im System nicht mehr. Schließen Sie das Formular und suchen Sie erneut.",
+      "saveRejected": "Das System hat die Änderung nicht angenommen (Code {{code}}). Prüfen Sie die Angaben und versuchen Sie es erneut.",
+      "addressNotFound": "Diese gespeicherte Adresse gibt es im System nicht mehr. Schließen Sie das Formular und wählen Sie den Kunden erneut aus.",
+      "customerSyncInProgress": "Dieser Kunde wird gerade synchronisiert. Warten Sie einen Moment und speichern Sie erneut.",
+      "customerNotSynced": "Dieser Kunde steht noch nicht in der Kundenliste des Systems und kann hier nicht geändert werden. Schließen Sie das Formular und legen Sie ihn als neuen Kunden an.",
       "saveRefusedLocally": "Diese Kasse konnte die Änderung nicht speichern (Code {{code}}). Versuchen Sie es erneut; wenn es wieder passiert, wenden Sie sich an den Support.",
       "minimize": "Minimieren",
       "floorTooLong": "Die Etage darf höchstens {{max}} Zeichen lang sein.",
@@ -7375,7 +7413,7 @@
         "poDecline": "Nein, das ist etwas anderes",
         "poorTitle": "Dieser Scan ist schwer zu lesen",
         "poorDescription": "Sie können ihn nochmal scannen oder einfach eintippen, was darauf steht.",
-        "queued": "Hier gespeichert. Sobald Sie wieder online sind, geht sie ins Büro.",
+        "queued": "Hier gespeichert. Sobald Sie wieder online sind, wird sie synchronisiert.",
         "saved": "Rechnung gespeichert.",
         "amountInvalid": "Geben Sie den Rechnungsbetrag mit Cent ein, z. B. 1234,50 oder 1.234,50. Es wurde nichts gespeichert.",
         "amountHasPayments": "Für diese Rechnung sind bereits Zahlungen erfasst, daher kann der Betrag nicht mehr geändert werden. Es wurde nichts gespeichert – setzen Sie den Betrag zurück, um Ihre anderen Änderungen zu speichern."
@@ -7402,7 +7440,7 @@
         "COMMIT_IN_PROGRESS": "Diese wird bereits gespeichert. Einen Moment bitte.",
         "CAPTURE_ALREADY_COMMITTED": "Diese Rechnung ist bereits gespeichert. Es ist nichts weiter zu tun.",
         "render_failed": "Wir konnten diese Datei nicht öffnen. Scannen Sie die Rechnung nochmal, oder tragen Sie sie von Hand ein.",
-        "commit_rejected": "Das Büro hat diese Rechnung nicht angenommen. Ihre Änderungen sind noch da — prüfen Sie sie und versuchen Sie es nochmal."
+        "commit_rejected": "Das System hat diese Rechnung nicht angenommen. Ihre Änderungen sind noch da — prüfen Sie sie und versuchen Sie es nochmal."
       },
       "device": {
         "device_offline": "Der Scanner ist aus oder nicht angeschlossen. Schalten Sie ihn ein und versuchen Sie es nochmal.",
@@ -7619,7 +7657,7 @@
     "import": {
       "negativeStockWarning": "Der Bestand ist nach diesem Eintrag negativ. Prüfen Sie den Lagerbestand.",
       "appliedStockQuantity": "Gebuchte Menge: {{quantity}}",
-      "staffSessionRequired": "Verbinden Sie sich mit dem Büro und melden Sie sich erneut zur Schicht an. Ihre Eingaben bleiben erhalten.",
+      "staffSessionRequired": "Verbinden Sie sich mit dem System und melden Sie sich erneut zur Schicht an. Ihre Eingaben bleiben erhalten.",
       "tillSpreadsheetUnavailable": "Tabellenimport ist an dieser Kasse noch nicht verfügbar. Ihre Zeilen bleiben erhalten.",
       "documentRetained": "Dokument zur Verarbeitung gespeichert. Den Fortschritt finden Sie unter gescannten Rechnungen.",
       "documentRetainedUnsupported": "Das Word-Original bleibt auf dieser Kasse gespeichert. Word-Upload ist noch nicht verfügbar. Exportieren und wählen Sie eine PDF.",
@@ -9402,12 +9440,12 @@
       "pendingProvider": "Warten auf die Aktivierung dieser Filiale durch efood. Zugangsdaten und Geheimnisse werden im Admin Dashboard verwaltet.",
       "targetTerminal": "Zielterminal",
       "lastError": "Letzter Fehler",
-      "openAdmin": "Admin Dashboard öffnen",
+      "openAdmin": "Betriebseinstellungen öffnen",
       "adminUrlMissing": "Die Admin-Dashboard-URL ist auf diesem Terminal nicht konfiguriert.",
       "adminLinkCopied": "Admin-Dashboard-Link kopiert.",
       "adminOpenFailed": "Das Admin Dashboard konnte nicht geöffnet werden.",
-      "sandbox": "Testumgebung",
-      "production": "Produktivumgebung"
+      "sandbox": "Testbestellungen",
+      "production": "Kundenbestellungen"
     },
     "callerId": {
       "setupInAdmin": "Anruferkennung im Admin Dashboard einrichten",
@@ -9518,8 +9556,8 @@
     },
     "savedCopy": {
       "title": "Gespeicherte Kopie – nicht aktuell",
-      "bodyAt": "Das Büro war nicht erreichbar. Das ist die zuletzt auf dieser Kasse gespeicherte Plugin-Liste (Stand: {{time}}). Die Status können sich geändert haben und werden erst angezeigt, wenn die Liste aktualisiert ist.",
-      "body": "Das Büro war nicht erreichbar. Das ist die zuletzt auf dieser Kasse gespeicherte Plugin-Liste. Die Status können sich geändert haben und werden erst angezeigt, wenn die Liste aktualisiert ist."
+      "bodyAt": "Das System war nicht erreichbar. Das ist die zuletzt auf dieser Kasse gespeicherte Plugin-Liste (Stand: {{time}}). Die Status können sich geändert haben und werden erst angezeigt, wenn die Liste aktualisiert ist.",
+      "body": "Das System war nicht erreichbar. Das ist die zuletzt auf dieser Kasse gespeicherte Plugin-Liste. Die Status können sich geändert haben und werden erst angezeigt, wenn die Liste aktualisiert ist."
     },
     "mydata": {
       "title": "MyData-Konfiguration",
@@ -9877,10 +9915,10 @@
       },
       "resolveDuplicateCustomerConflict": {
         "label": "Mit vorhandener Kundin oder vorhandenem Kunden verknüpfen",
-        "description": "Das Büro führt diese Telefonnummer bereits. Übernehmen Sie den dortigen Kundensatz hier, damit die blockierte Änderung die Warteschlange verlassen kann.",
+        "description": "Das System führt diese Telefonnummer bereits. Übernehmen Sie den dortigen Kundensatz hier, damit die blockierte Änderung die Warteschlange verlassen kann.",
         "confirmTitle": "Diese Kasse mit dem vorhandenen Kundensatz verknüpfen?",
-        "confirmMessage": "Das Büro hat diesen Kundensatz abgelehnt, weil die Telefonnummer bereits zu einem dort geführten Satz gehört. Dieser Satz wird gelesen, die Bestellungen und wartenden Änderungen dieser Kasse zeigen danach darauf, und die Änderung, die nie angenommen werden kann, wird entfernt. An das Büro wird nichts gesendet.",
-        "confirmCheckbox": "Ich bestätige, dass es sich um dieselbe Person handelt, die das Büro bereits führt."
+        "confirmMessage": "Das System hat diesen Kundensatz abgelehnt, weil die Telefonnummer bereits zu einem dort geführten Satz gehört. Dieser Satz wird gelesen, die Bestellungen und wartenden Änderungen dieser Kasse zeigen danach darauf, und die Änderung, die nie angenommen werden kann, wird entfernt. Es wird nichts synchronisiert.",
+        "confirmCheckbox": "Ich bestätige, dass es sich um dieselbe Person handelt, die das System bereits führt."
       },
       "settlePlatformOrder": {
         "label": "Plattformabrechnung erfassen",
@@ -9893,7 +9931,7 @@
         "label": "Korrigieren: Die Plattform hält dieses Geld",
         "description": "Entfernt die Kassenzeile und erfasst die Abrechnung, die die Plattform schuldet, in einem Schritt. Nur der erste Teil lässt den Tag aus dem umgekehrten Grund blockiert.",
         "confirmTitle": "Diese Bestellung auf Plattformgeld korrigieren?",
-        "confirmMessage": "Die Kundin oder der Kunde hat die Plattform bezahlt, nicht diese Kasse: die eigenen Lieferangaben der Bestellung nennen Vorauszahlung online oder Kassierung durch den Fahrer der Plattform. Dies storniert die dagegen erfasste Bar- oder Kartenzeile — mit Begründung, damit das Büro die Korrektur sieht — und erfasst stattdessen die Abrechnung. Die Kassenzählung ändert sich nicht, denn dieses Geld war nie in der Kasse.",
+        "confirmMessage": "Die Kundin oder der Kunde hat die Plattform bezahlt, nicht diese Kasse: die eigenen Lieferangaben der Bestellung nennen Vorauszahlung online oder Kassierung durch den Fahrer der Plattform. Dies storniert die dagegen erfasste Bar- oder Kartenzeile — mit Begründung, damit die Korrektur im System sichtbar ist — und erfasst stattdessen die Abrechnung. Die Kassenzählung ändert sich nicht, denn dieses Geld war nie in der Kasse.",
         "confirmCheckbox": "Ich bestätige, dass an dieser Kasse für diese Bestellung weder Bargeld noch Karte angenommen wurde."
       },
       "syncNow": {
@@ -10039,9 +10077,9 @@
         "verification": "Das Problem bleibt sichtbar, bis ein neuer Check die Annahme der Adresse bestätigt. Bei erneutem Fehler die Supportdetails öffnen."
       },
       "duplicateCustomerConflictResolve": {
-        "label": "Kundensatz des Büros übernehmen",
-        "explanation": "Ein an dieser Kasse angelegter Kunde ist ein Duplikat eines Kunden, den das Büro bereits hat. Das Büro führt die beiden nicht von selbst zusammen — es verlangt, dass der vorhandene Datensatz ausdrücklich ausgewählt wird — deshalb kann ein erneuter Versuch derselben Änderung nie gelingen.",
-        "verification": "Der Hinweis verschwindet, sobald die Warteschlange leer ist und der Kundensatz mit den Daten des Büros öffnet. Führt das Büro keinen Satz zu dieser Nummer, bleibt die Änderung zur Prüfung stehen."
+        "label": "Kundensatz des Systems übernehmen",
+        "explanation": "Ein an dieser Kasse angelegter Kunde ist ein Duplikat eines Kunden, den das System bereits hat. Das System führt die beiden nicht von selbst zusammen — es verlangt, dass der vorhandene Datensatz ausdrücklich ausgewählt wird — deshalb kann ein erneuter Versuch derselben Änderung nie gelingen.",
+        "verification": "Der Hinweis verschwindet, sobald die Warteschlange leer ist und der Kundensatz mit den Daten des Systems öffnet. Führt das System keinen Satz zu dieser Nummer, bleibt die Änderung zur Prüfung stehen."
       },
       "platformSettlementSettle": {
         "label": "Aus den Angaben der Plattform abrechnen",
@@ -10072,7 +10110,7 @@
       },
       "parityProcessorStalled": {
         "title": "Änderungen warten auf Übertragung",
-        "summary": "Die letzte Synchronisierung kam nicht voran. Einige gespeicherte Änderungen sind noch nicht im Büro angekommen.",
+        "summary": "Die letzte Synchronisierung kam nicht voran. Einige gespeicherte Änderungen wurden noch nicht synchronisiert.",
         "guidance": "Verbindung prüfen und einmal synchronisieren. Bleibt das Problem bestehen, Supportdetails öffnen."
       },
       "paymentTotalConflict": {
@@ -10112,7 +10150,7 @@
       },
       "parityModuleConflict": {
         "title": "Einige Änderungen sind blockiert",
-        "summary": "{{count}} Änderung(en) in {{moduleLabel}} wurden vom Büro abgelehnt und können so nicht gesendet werden.",
+        "summary": "{{count}} Änderung(en) in {{moduleLabel}} wurden vom System abgelehnt und können so nicht gesendet werden.",
         "guidance": "Öffnen Sie die Supportdetails, um den Grund zu sehen. Ein erneuter Versuch allein löst eine abgelehnte Änderung nicht, solange die Ursache besteht."
       },
       "parityModulePending": {
@@ -10186,18 +10224,18 @@
         "guidance": "Bitten Sie einen Manager, diese Bestellung zu öffnen, mit dem Beleg zu vergleichen und vor dem Z einmal zu korrigieren. Kassieren oder erstatten Sie für diese Korrektur kein Geld erneut."
       },
       "duplicateCustomerConflict": {
-        "title": "Diesen Kundensatz führt das Büro bereits",
-        "summary": "Ein an dieser Kasse gespeicherter Kundensatz hat dieselbe Telefonnummer wie einer, den das Büro bereits führt; die Änderung lässt sich deshalb nicht senden. Sie verhindert den Tagesabschluss nicht, aber das Büro kennt diesen Kunden erst, wenn Sie ihn verknüpfen.",
-        "guidance": "Handelt es sich um dieselbe Person, verknüpfen Sie diese Kasse mit dem vorhandenen Satz. Ein erneuter Versuch hilft nicht: Das Büro antwortet jedes Mal mit derselben Ablehnung."
+        "title": "Diesen Kundensatz führt das System bereits",
+        "summary": "Ein an dieser Kasse gespeicherter Kundensatz hat dieselbe Telefonnummer wie einer, den das System bereits führt; die Änderung lässt sich deshalb nicht senden. Sie verhindert den Tagesabschluss nicht, aber das System kennt diesen Kunden erst, wenn Sie ihn verknüpfen.",
+        "guidance": "Handelt es sich um dieselbe Person, verknüpfen Sie diese Kasse mit dem vorhandenen Satz. Ein erneuter Versuch hilft nicht: Das System antwortet jedes Mal mit derselben Ablehnung."
       },
       "customerPhoneRejected": {
-        "title": "Das Büro hat die Telefonnummer eines Kunden abgelehnt",
+        "title": "Das System hat die Telefonnummer eines Kunden abgelehnt",
         "summary_one": "Eine an dieser Kasse gespeicherte Kundenänderung wurde wegen der Telefonnummer abgelehnt. Sie verhindert den Tagesabschluss nicht, und Bestellungen behalten Name und Telefonnummer des Kunden.",
         "summary_other": "{{count}} an dieser Kasse gespeicherte Kundenänderungen wurden wegen der Telefonnummer abgelehnt. Sie verhindern den Tagesabschluss nicht, und Bestellungen behalten Name und Telefonnummer des Kunden.",
         "guidance": "Versuchen Sie die Änderung noch einmal. Wird sie erneut abgelehnt, können Sie den Tag trotzdem abschließen: Korrigieren Sie die Telefonnummer bei der nächsten Bestellung des Kunden und bitten Sie den Support, diese Änderung zu entfernen."
       },
       "customerDirectoryNotSynced": {
-        "title": "Eine Kundenänderung wurde im Büro nicht gespeichert",
+        "title": "Eine Kundenänderung wurde im System nicht gespeichert",
         "summary_one": "Eine an dieser Kasse gespeicherte Kundenänderung konnte nicht gesendet werden. Sie verhindert den Tagesabschluss nicht, und Bestellungen behalten Name und Telefonnummer des Kunden.",
         "summary_other": "{{count}} an dieser Kasse gespeicherte Kundenänderungen konnten nicht gesendet werden. Sie verhindern den Tagesabschluss nicht, und Bestellungen behalten Name und Telefonnummer des Kunden.",
         "guidance": "Versuchen Sie die Änderung noch einmal. Schlägt sie erneut fehl, öffnen Sie die Supportdetails; den Tag können Sie trotzdem abschließen."
@@ -11119,6 +11157,47 @@
     "tryAgain": "Erneut versuchen",
     "notSolved": "Das Problem wurde nicht gelöst. Informieren Sie die verantwortliche Person.",
     "noRemedy": "Dieses Problem lässt sich hier nicht lösen. Informieren Sie die verantwortliche Person."
+  },
+  "aiReceptionist": {
+    "title": "KI-Telefonassistent",
+    "headerCount": "KI-Telefonassistent ({{count}})",
+    "unknownCaller": "Ohne Namen",
+    "noNumber": "Keine Rückrufnummer",
+    "noReason": "Kein Anrufgrund vermerkt",
+    "urgent": "Dringend",
+    "handled": "Erledigt",
+    "findCustomer": "Kunden suchen",
+    "openOrder": "Bestellung öffnen",
+    "openingOrder": "Bestellung wird geöffnet…",
+    "markHandled": "Als erledigt markieren",
+    "handling": "Wird als erledigt markiert…",
+    "retryHandle": "Erneut als erledigt markieren",
+    "unavailableOrder": "Diese Bestellung ist auf dieser Kasse nicht vorhanden.",
+    "unavailableMessage": "Diese Nachricht ist nicht mehr verfügbar.",
+    "handleError": "Die Nachricht konnte nicht als erledigt markiert werden.",
+    "signIn": "Melden Sie sich an dieser Kasse mit Ihrer Mitarbeiter-PIN an und versuchen Sie es erneut.",
+    "offline": "Verbinden Sie die Kasse mit dem Internet, um diese Nachricht als erledigt zu markieren.",
+    "stale": "Gespeicherte Nachrichten. Sie sind möglicherweise nicht mehr aktuell.",
+    "loadError": "Die Telefonnachrichten konnten nicht geladen werden.",
+    "loading": "Telefonnachrichten werden geladen…",
+    "empty": "Keine Telefonnachrichten.",
+    "retry": "Erneut versuchen",
+    "notice_one": "Neue Telefonnachricht",
+    "notice_other": "{{count}} neue Telefonnachrichten",
+    "kind": {
+      "complaint": "Beschwerde",
+      "late_order": "Verspätete Bestellung",
+      "order_change": "Bestelländerung",
+      "order_cancel": "Bestellstornierung"
+    },
+    "language": {
+      "el": "Griechisch",
+      "en": "Englisch",
+      "de": "Deutsch",
+      "fr": "Französisch",
+      "it": "Italienisch",
+      "sq": "Albanisch"
+    }
   },
   "tillHealth": {
     "history": {

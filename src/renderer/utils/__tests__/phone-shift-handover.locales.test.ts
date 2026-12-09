@@ -31,6 +31,9 @@ function flatten(value: unknown, prefix = '', out: Record<string, string> = {}):
 
 const placeholders = (text: string) => (text.match(/{{\s*\w+\s*}}/g) ?? []).map((p) => p.replace(/\s/g, '')).sort();
 
+// ZReportModal passes count for this key. Both plural forms must resolve.
+const countKeys = ['modals.zReport.phoneShifts.openDescription'];
+
 const USED_KEYS = [
   'phoneShifts.title',
   'phoneShifts.unavailable',
@@ -40,7 +43,7 @@ const USED_KEYS = [
   'phoneShifts.phoneRemoved',
   ...UNIT_SHIFT_HANDOVER_STATES.map((state) => `phoneShifts.handover.${state}`),
   'modals.zReport.phoneShifts.checking',
-  'modals.zReport.phoneShifts.openDescription',
+  ...countKeys.flatMap((key) => [`${key}_one`, `${key}_other`]),
   'modals.zReport.phoneShifts.noneOpen',
   'modals.zReport.phoneShifts.closeAction',
   'modals.zReport.phoneShifts.pendingReturnsTitle',

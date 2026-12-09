@@ -123,6 +123,15 @@ impl ActivePrintGuard {
         job_id: &str,
         printer_profile_id: Option<String>,
     ) -> Result<Self, String> {
+        Self::register_with_cancel(db, job_id, printer_profile_id, None)
+    }
+
+    fn register_with_cancel(
+        db: &DbState,
+        job_id: &str,
+        printer_profile_id: Option<String>,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, String> {
         let owner_id = active_print_owner_id(db)?;
         let job_id = job_id.to_string();
         let key = (owner_id.clone(), job_id.clone());
@@ -143,7 +152,7 @@ impl ActivePrintGuard {
                 (Arc::clone(&entry.cancel), false)
             }
             std::collections::hash_map::Entry::Vacant(vacant) => {
-                let cancel = Arc::new(AtomicBool::new(false));
+                let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
                 let printer_profile_registrations = printer_profile_id
                     .into_iter()
                     .map(|profile_id| (profile_id, 1))
@@ -576,8 +585,11 @@ pub fn is_print_action_enabled(db: &DbState, key: &str) -> bool {
         Ok(c) => c,
         Err(_) => return true, // fail open — don't suppress print if lock poisoned
     };
-    let raw = crate::db::get_setting(&conn, "receipt_actions", key);
-    drop(conn);
+    is_print_action_enabled_in_connection(&conn, key)
+}
+
+fn is_print_action_enabled_in_connection(conn: &rusqlite::Connection, key: &str) -> bool {
+    let raw = crate::db::get_setting(conn, "receipt_actions", key);
     match raw.as_deref() {
         None => matches!(
             key,
@@ -772,7 +784,10 @@ pub fn enqueue_print_job_with_payload(
         .query_row(
             "SELECT id FROM print_jobs
              WHERE entity_type = ?1 AND entity_id = ?2
-               AND status IN ('pending', 'printing')",
+               AND status IN ('pending', 'printing')
+               AND NOT (CASE WHEN json_valid(entity_payload_json) THEN
+                    COALESCE(json_extract(entity_payload_json,'$.support_reprint_id')=id,0)
+                    ELSE 0 END)",
             params![entity_type, entity_id],
             |row| row.get(0),
         )
@@ -792,20 +807,16 @@ pub fn enqueue_print_job_with_payload(
     let payload_string =
         entity_payload_json.and_then(|payload| serde_json::to_string(payload).ok());
 
-    conn.execute(
-        "INSERT INTO print_jobs (id, entity_type, entity_id, entity_payload_json, printer_profile_id,
-                                 status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6)",
-        params![
-            job_id,
-            entity_type,
-            entity_id,
-            payload_string,
-            printer_profile_id,
-            now
-        ],
-    )
-    .map_err(|e| format!("enqueue print job: {e}"))?;
+    insert_print_job(
+        &conn,
+        &job_id,
+        entity_type,
+        entity_id,
+        payload_string.as_deref(),
+        printer_profile_id,
+        &now,
+        None,
+    )?;
     drop(conn);
 
     notify_print_queue_changed(invalidator);
@@ -817,6 +828,129 @@ pub fn enqueue_print_job_with_payload(
         "jobId": job_id,
         "message": "Print job enqueued",
     }))
+}
+
+// One insertion owner for staff and support. A caller-supplied ID is only
+// used by the support transaction, where it is the command's durable key.
+fn insert_print_job(
+    conn: &rusqlite::Connection,
+    job_id: &str,
+    entity_type: &str,
+    entity_id: &str,
+    payload: Option<&str>,
+    profile: Option<&str>,
+    at: &str,
+    max_retries: Option<i64>,
+) -> Result<(), String> {
+    let sql = if max_retries.is_some() {
+        "INSERT INTO print_jobs (id, entity_type, entity_id, entity_payload_json, printer_profile_id,
+                                 status, created_at, updated_at, max_retries)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6, ?7)"
+    } else {
+        "INSERT INTO print_jobs (id, entity_type, entity_id, entity_payload_json, printer_profile_id,
+                                 status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6)"
+    };
+    if let Some(limit) = max_retries {
+        conn.execute(
+            sql,
+            params![job_id, entity_type, entity_id, payload, profile, at, limit],
+        )
+    } else {
+        conn.execute(
+            sql,
+            params![job_id, entity_type, entity_id, payload, profile, at],
+        )
+    }
+    .map_err(|error| format!("enqueue print job: {error}"))?;
+    Ok(())
+}
+
+pub(crate) fn support_receipt_profile(
+    conn: &rusqlite::Connection,
+    order: &str,
+) -> Result<String, String> {
+    let sandbox: bool = conn
+        .query_row(
+            "SELECT COALESCE(integration_environment='sandbox',0) OR COALESCE(is_test,0)=1
+           FROM orders WHERE id=?1",
+            [order],
+            |r| r.get(0),
+        )
+        .map_err(|_| "Receipt source unavailable")?;
+    if sandbox || !is_print_action_enabled_in_connection(conn, "payment_receipt") {
+        return Err("Receipt printing disabled for this order".into());
+    }
+    file_safe_entity_id(order)?;
+    printers::support_receipt_profile(conn)
+}
+
+pub(crate) fn enqueue_support_order_receipt(
+    conn: &rusqlite::Connection,
+    order: &str,
+    profile: &str,
+    job: &str,
+    at: &str,
+) -> Result<(), String> {
+    let payload = serde_json::json!({"support_reprint_id":job}).to_string();
+    insert_print_job(
+        conn,
+        job,
+        "order_receipt",
+        order,
+        Some(&payload),
+        Some(profile),
+        at,
+        Some(1),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn test_order_receipt_without_card_reference(
+    db: &DbState,
+    order: &str,
+) -> Result<OrderReceiptDoc, String> {
+    build_order_receipt_doc_for_print(db, order, true)
+}
+
+#[cfg(test)]
+pub(crate) fn test_drawer_enabled_for_job(job: &str, payload: Option<&str>) -> bool {
+    let profile = serde_json::json!({"openCashDrawer":true,"drawerMode":"escpos_tcp",
+        "drawerHost":"drawer.local"});
+    FrozenDrawerConfig::for_job(&profile, "test-profile", is_support_reprint(job, payload)).enabled
+}
+
+fn is_support_reprint(job: &str, payload: Option<&str>) -> bool {
+    payload
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .is_some_and(|value| value["support_reprint_id"] == job)
+}
+
+pub(crate) fn observe_support_receipt(
+    conn: &rusqlite::Connection,
+    order: &str,
+    job: &str,
+) -> Option<&'static str> {
+    let (status, attempt): (String, Option<String>) = conn
+        .query_row(
+            "SELECT j.status, (SELECT a.state FROM print_job_attempts a WHERE a.print_job_id=j.id
+             ORDER BY a.attempt_number DESC LIMIT 1)
+           FROM print_jobs j WHERE j.id=?1 AND j.entity_type='order_receipt' AND j.entity_id=?2
+             AND CASE WHEN json_valid(j.entity_payload_json)
+                 THEN json_extract(j.entity_payload_json,'$.support_reprint_id') END=j.id",
+            params![job, order],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    Some(match (status.as_str(), attempt.as_deref()) {
+        ("dispatched", Some("sent" | "spool_completed")) => "done",
+        ("pending", None)
+        | ("printing", Some("created" | "submitting"))
+        | ("dispatched" | "printing", Some("windows_queued" | "windows_printing" | "paused")) => {
+            "pending"
+        }
+        _ => "unknown",
+    })
 }
 
 /// Fully rendered printer-wizard sample ready to enter the managed print
@@ -4312,6 +4446,41 @@ pub fn resolve_layout_config(
 ) -> Result<LayoutConfig, String> {
     // Before the lock: the brand probe may wait on the printer's web page.
     let detected_brand = resolve_printer_brand(db, profile)?;
+    resolve_layout_with_brand(db, profile, entity_type, detected_brand, false)
+}
+
+// Support uses existing local brand evidence, avoiding printer probes and
+// configuration writes as a consequence of remote receipt rendering.
+fn resolve_support_receipt_layout(db: &DbState, profile: &Value) -> Result<LayoutConfig, String> {
+    let known = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        printers::network_printer_probe_host(profile)
+            .and_then(|host| {
+                setting_text(
+                    &conn,
+                    "local",
+                    &format!("{PRINTER_BRAND_SETTING_PREFIX}{host}"),
+                )
+            })
+            .and_then(|label| printers::PrinterBrand::from_label(&label))
+    };
+    let brand = known.unwrap_or_else(|| {
+        profile
+            .get("printerName")
+            .and_then(Value::as_str)
+            .map(printers::detect_printer_brand)
+            .unwrap_or(printers::PrinterBrand::Unknown)
+    });
+    resolve_layout_with_brand(db, profile, "order_receipt", brand, true)
+}
+
+fn resolve_layout_with_brand(
+    db: &DbState,
+    profile: &Value,
+    entity_type: &str,
+    detected_brand: printers::PrinterBrand,
+    support_copy: bool,
+) -> Result<LayoutConfig, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let receipt_like_entity = is_receipt_like_entity_type(entity_type);
     let paper_mm = profile
@@ -4385,8 +4554,23 @@ pub fn resolve_layout_config(
         .or_else(|| setting_text(&conn, "restaurant", "website"));
     let show_qr_code = setting_bool(&conn, "receipt", "show_qr_code");
     let mut show_logo = setting_bool(&conn, "receipt", "show_logo");
-    let logo_url = setting_text(&conn, "receipt", "logo_source")
-        .or_else(|| setting_text(&conn, "organization", "logo_url"));
+    let logo_url = if support_copy {
+        // Local embedded artwork is safe to render during a support copy.
+        // Leave remote URLs and arbitrary filesystem paths out of the job.
+        conn.query_row(
+            "SELECT setting_value FROM local_settings
+              WHERE (setting_category='receipt' AND setting_key='logo_source'
+                 OR setting_category='organization' AND setting_key='logo_url')
+                AND LOWER(TRIM(setting_value)) LIKE 'data:image/%'
+              ORDER BY setting_category='receipt' DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    } else {
+        setting_text(&conn, "receipt", "logo_source")
+            .or_else(|| setting_text(&conn, "organization", "logo_url"))
+    };
     let copy_label = setting_text(&conn, "receipt", "copy_label").or_else(|| {
         if entity_type == "kitchen_ticket" {
             None
@@ -4726,7 +4910,9 @@ pub fn resolve_layout_config(
         body_font_weight,
         store_time_zone: crate::store_time::resolve_store_time_zone(&conn),
     };
-    retain_support_layout(db, profile, entity_type, &layout);
+    if !support_copy {
+        retain_support_layout(db, profile, entity_type, &layout);
+    }
     Ok(layout)
 }
 
@@ -5511,6 +5697,15 @@ fn printed_receipt_vat(
 }
 
 pub fn build_order_receipt_doc(db: &DbState, order_id: &str) -> Result<OrderReceiptDoc, String> {
+    build_order_receipt_doc_for_print(db, order_id, false)
+}
+
+fn build_order_receipt_doc_for_print(
+    db: &DbState,
+    order_id: &str,
+    support_copy: bool,
+) -> Result<OrderReceiptDoc, String> {
+    let include_card_reference = !support_copy;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     // W6: `orders.payment_method` was dropped in v55. Derive the method
     // from completed `order_payments` rows via the canonical helper. For
@@ -5534,14 +5729,14 @@ pub fn build_order_receipt_doc(db: &DbState, order_id: &str) -> Result<OrderRece
                     COALESCE(driver_id, ''), COALESCE(driver_name, ''), COALESCE(staff_id, ''),
                     COALESCE(delivery_notes, ''), COALESCE(special_instructions, ''),
                     COALESCE(payment_status, ''),
-                    COALESCE(payment_transaction_id, ''),
+                    CASE WHEN ?2 THEN COALESCE(payment_transaction_id, '') ELSE '' END,
                     COALESCE(ghost_metadata, ''),
                     COALESCE(plugin, ''),
                     COALESCE(is_test, 0),
                     COALESCE(external_plugin_order_id, ''),
                     COALESCE(CAST(estimated_time AS TEXT), '')
              FROM orders WHERE id = ?1",
-            params![order_id],
+            params![order_id,include_card_reference],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -5666,7 +5861,23 @@ pub fn build_order_receipt_doc(db: &DbState, order_id: &str) -> Result<OrderRece
         .map(|cents| crate::money::Cents::new(cents).to_f64_dp2())
         .unwrap_or(tax_amount);
     let is_folio_settlement = crate::hotel_folio::is_local(&conn, order_id)?;
-    let printed_vat = printed_receipt_vat(&conn, order_branch_id.as_deref(), computed_vat_amount);
+    let printed_vat = if support_copy {
+        use crate::fiscal::receipt_vat;
+        let vat_settings = crate::fiscal::greece_vat::branch_vat_settings(&conn);
+        (vat_settings.vat_registered != Some(false))
+            .then(|| {
+                receipt_vat::resolve_printed_vat_cents(
+                    false,
+                    receipt_vat::print_vat_on_receipt_switch(&conn),
+                    receipt_vat::owner_vat_rate_percent(&conn),
+                    Some(computed_vat_amount),
+                )
+                .map(|cents| crate::money::Cents::new(cents).to_f64_dp2())
+            })
+            .flatten()
+    } else {
+        printed_receipt_vat(&conn, order_branch_id.as_deref(), computed_vat_amount)
+    };
 
     let menu_lookup = build_menu_category_lookup(&conn);
 
@@ -5951,7 +6162,7 @@ pub fn build_order_receipt_doc(db: &DbState, order_id: &str) -> Result<OrderRece
 
     let mut payments_stmt = conn
         .prepare(
-            "SELECT COALESCE(method, ''), COALESCE(amount, 0), cash_received, change_given, COALESCE(transaction_ref, '')
+            "SELECT COALESCE(method, ''), COALESCE(amount, 0), cash_received, change_given, CASE WHEN ?2 THEN COALESCE(transaction_ref, '') ELSE '' END
              FROM order_payments
              WHERE order_id = ?1 AND status = 'completed'
              ORDER BY created_at ASC",
@@ -5960,7 +6171,7 @@ pub fn build_order_receipt_doc(db: &DbState, order_id: &str) -> Result<OrderRece
 
     type PaymentRow = (String, f64, Option<f64>, Option<f64>, String);
     let payment_rows: Vec<PaymentRow> = payments_stmt
-        .query_map(params![order_id], |row| {
+        .query_map(params![order_id, include_card_reference], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
@@ -9511,6 +9722,14 @@ impl FrozenDrawerConfig {
         }
     }
 
+    fn for_job(profile: &Value, profile_id: &str, support_reprint: bool) -> Self {
+        let mut config = Self::from_profile(profile, profile_id);
+        if support_reprint {
+            config.enabled = false;
+        }
+        config
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.profile_id.trim().is_empty() {
             return Err("Frozen drawer configuration has no profile id".into());
@@ -9836,6 +10055,7 @@ struct FrozenManagedAttempt {
     output_path: String,
     drawer: FrozenDrawerConfig,
     warning_codes: Vec<String>,
+    support: Option<crate::support::app_commands::PrintDispatchGuard>,
 }
 
 fn persist_managed_post_success_warnings(
@@ -9923,6 +10143,7 @@ fn frozen_enum_name(value: impl serde::Serialize) -> String {
         .expect("receipt layout enums serialize as strings")
 }
 
+#[cfg(test)]
 fn render_managed_payload(
     db: &DbState,
     entity_type: &str,
@@ -9937,7 +10158,25 @@ fn render_managed_payload(
     ),
     String,
 > {
-    let mut layout = resolve_layout_config(db, profile, entity_type)?;
+    let layout = resolve_layout_config(db, profile, entity_type)?;
+    render_managed_payload_with_layout(db, entity_type, profile, document, layout)
+}
+
+fn render_managed_payload_with_layout(
+    db: &DbState,
+    entity_type: &str,
+    profile: &Value,
+    document: &ReceiptDocument,
+    mut layout: LayoutConfig,
+) -> Result<
+    (
+        Vec<u8>,
+        LayoutConfig,
+        Vec<receipt_renderer::RenderWarning>,
+        bool,
+    ),
+    String,
+> {
     match document {
         ReceiptDocument::OrderReceipt(receipt) => {
             if receipt.currency.is_none() {
@@ -10245,6 +10484,16 @@ fn prepare_frozen_attempt_with_hooks(
     profile_resolved_hook: &dyn Fn(&str),
     provisional_artifact_hook: &dyn Fn(&Path),
 ) -> Result<Option<FrozenManagedAttempt>, ManagedPreparationFailure> {
+    let support_reprint =
+        entity_type == "order_receipt" && is_support_reprint(job_id, payload_json);
+    let support = if support_reprint {
+        let Some(guard) = crate::support::app_commands::admit_print_dispatch(db, job_id) else {
+            return Ok(None);
+        };
+        Some(guard)
+    } else {
+        None
+    };
     if Uuid::parse_str(job_id)
         .ok()
         .filter(|parsed| parsed.hyphenated().to_string() == job_id)
@@ -10282,8 +10531,13 @@ fn prepare_frozen_attempt_with_hooks(
                 let _profile_association_guard = profile_association_coordination()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                ActivePrintGuard::register(db, job_id, Some(envelope.effective_profile_id.clone()))
-                    .map_err(|error| format!("Register active managed print attempt: {error}"))?
+                ActivePrintGuard::register_with_cancel(
+                    db,
+                    job_id,
+                    Some(envelope.effective_profile_id.clone()),
+                    support.as_ref().map(|guard| guard.cancel_token()),
+                )
+                .map_err(|error| format!("Register active managed print attempt: {error}"))?
             };
             profile_resolved_hook(&envelope.effective_profile_id);
             if !active.is_primary() {
@@ -10315,9 +10569,19 @@ fn prepare_frozen_attempt_with_hooks(
             // retain their actionable "not found" error even on an unconfigured POS.
             // The gift-close binding is the one this document was built from,
             // never proof re-read afterwards and attached to its bytes.
-            let (document, gift_close_binding) =
-                build_document_and_gift_binding_for_job(db, entity_type, entity_id, payload_json)?;
-            if defer_incomplete_food_print(db, job_id, entity_type, entity_id, &document)? {
+            let (document, gift_close_binding) = if support_reprint {
+                (
+                    ReceiptDocument::OrderReceipt(build_order_receipt_doc_for_print(
+                        db, entity_id, true,
+                    )?),
+                    None,
+                )
+            } else {
+                build_document_and_gift_binding_for_job(db, entity_type, entity_id, payload_json)?
+            };
+            if !support_reprint
+                && defer_incomplete_food_print(db, job_id, entity_type, entity_id, &document)?
+            {
                 return Ok(None);
             }
             #[cfg(test)]
@@ -10347,16 +10611,26 @@ fn prepare_frozen_attempt_with_hooks(
                 .ok_or("Resolved printer profile has no stable id")?
                 .to_owned();
             before_profile_association_hook(&profile_id);
-            let active = ActivePrintGuard::register(db, job_id, Some(profile_id.clone()))
-                .map_err(|error| format!("Register active managed print attempt: {error}"))?;
+            let active = ActivePrintGuard::register_with_cancel(
+                db,
+                job_id,
+                Some(profile_id.clone()),
+                support.as_ref().map(|guard| guard.cancel_token()),
+            )
+            .map_err(|error| format!("Register active managed print attempt: {error}"))?;
             drop(profile_association_guard);
             profile_resolved_hook(&profile_id);
             if !active.is_primary() {
                 return Ok(None);
             }
             let target = printers::resolve_printer_target(&profile)?;
+            let layout = if support_reprint {
+                resolve_support_receipt_layout(db, &profile)?
+            } else {
+                resolve_layout_config(db, &profile, entity_type)?
+            };
             let (bytes, layout, warnings, logo_included) =
-                render_managed_payload(db, entity_type, &profile, &document)?;
+                render_managed_payload_with_layout(db, entity_type, &profile, &document, layout)?;
             // A first print checks its captured binding against the proof held
             // now before freezing or transport, exactly as a stored replay does.
             if matches!(entity_type, "shift_checkout" | "z_report") {
@@ -10369,7 +10643,7 @@ fn prepare_frozen_attempt_with_hooks(
                 )?;
             }
             let warning_codes = warnings.into_iter().map(|warning| warning.code).collect();
-            let drawer = FrozenDrawerConfig::from_profile(&profile, &profile_id);
+            let drawer = FrozenDrawerConfig::for_job(&profile, &profile_id, support_reprint);
             let envelope = FrozenRenderEnvelope {
                 version: MANAGED_ENVELOPE_VERSION,
                 renderer_layout_revision: receipt_renderer::layout_revision().to_owned(),
@@ -10439,7 +10713,10 @@ fn prepare_frozen_attempt_with_hooks(
         };
 
     let profile_id = envelope.effective_profile_id.clone();
-    let drawer = envelope.drawer.clone();
+    let mut drawer = envelope.drawer.clone();
+    if support_reprint {
+        drawer.enabled = false;
+    }
     let warning_codes = envelope.warning_codes.clone();
     let envelope_json = serde_json::to_string(&envelope)
         .map_err(|error| format!("Serialize frozen print envelope: {error}"))?;
@@ -10479,6 +10756,17 @@ fn prepare_frozen_attempt_with_hooks(
     }
     let identity = {
         let conn = lock_conn_recovering(db);
+        if support
+            .as_ref()
+            .is_some_and(|guard| guard.recheck(&conn, job_id).is_none())
+        {
+            lease.release_unstarted();
+            rollback_provisional_artifact(
+                &mut provisional_artifact,
+                "Clean pre-empted support receipt",
+            )?;
+            return Ok(None);
+        }
         match crate::print_dispatch::prepare_managed_attempt(
             &conn,
             PrepareManagedAttempt {
@@ -10491,7 +10779,12 @@ fn prepare_frozen_attempt_with_hooks(
                 now: Utc::now(),
             },
         ) {
-            Ok(identity) => identity,
+            Ok(identity) => {
+                if let Some(guard) = support.as_ref() {
+                    guard.consume(job_id);
+                }
+                identity
+            }
             Err(crate::print_dispatch::DispatchError::QueuePaused) => {
                 lease.release_unstarted();
                 rollback_provisional_artifact(
@@ -10546,6 +10839,7 @@ fn prepare_frozen_attempt_with_hooks(
         output_path,
         drawer,
         warning_codes,
+        support,
     }))
 }
 
@@ -10720,7 +11014,15 @@ fn execute_raw_attempt(
         attempt.lease.release_unstarted();
         return Ok(());
     }
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire)
+        || attempt.support.as_ref().is_some_and(|guard| {
+            db.conn.try_lock().map_or(true, |conn| {
+                guard
+                    .recheck(&conn, &attempt.identity.local_job_id)
+                    .is_none()
+            })
+        })
+    {
         if cancel_managed_submission_before_io(
             &lock_conn_recovering(db),
             attempt.identity.attempt_id,
@@ -10817,7 +11119,15 @@ fn execute_windows_attempt(
         attempt.lease.release_unstarted();
         return Ok(());
     }
-    if cancel.load(Ordering::Acquire) {
+    if cancel.load(Ordering::Acquire)
+        || attempt.support.as_ref().is_some_and(|guard| {
+            db.conn.try_lock().map_or(true, |conn| {
+                guard
+                    .recheck(&conn, &attempt.identity.local_job_id)
+                    .is_none()
+            })
+        })
+    {
         if cancel_managed_submission_before_io(
             &lock_conn_recovering(db),
             attempt.identity.attempt_id,

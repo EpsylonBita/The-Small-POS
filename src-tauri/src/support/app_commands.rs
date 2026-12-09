@@ -4,7 +4,7 @@ use super::{
     session::Runtime, snapshot,
 };
 use crate::edit_settlement_recovery as edits;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -12,8 +12,22 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 
-const APP_COMMANDS_ADVERTISED: bool = false; // Consent 1.2 is unpublished.
+// Shipped on. The capability still reaches the server only for a session that
+// pins consent 1.2, which a store can accept only after the founder publishes
+// that text in the super-admin console (see `advertise_for_session`).
+const APP_COMMANDS_ADVERTISED: bool = true;
 pub(super) const CAPABILITY: &str = "support.app-commands.v1";
+#[path = "app_command_money.rs"]
+mod money;
+#[path = "app_command_orders.rs"]
+mod orders;
+pub(crate) use money::SupportPaymentApproval;
+
+pub(crate) use orders::{
+    admit_dispatch as admit_print_dispatch, DispatchGuard as PrintDispatchGuard,
+};
+
+const DENIED: &str = "APP_COMMAND_DENIED";
 const NOT_PROVEN: &str = "APP_COMMAND_NOT_APPLIED_UNPROVEN";
 const NOT_APPROVED: &str = "APP_COMMAND_TASK_NOT_APPROVED";
 const EFFECT: &str = "APP_COMMAND_EFFECT_MISMATCH";
@@ -24,14 +38,39 @@ const REFRESH: &str = "support-checkout-refresh";
 
 #[cfg(test)]
 thread_local! {
-    static ADVERTISE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test-only override of the shipped flag, for the calling thread only.
+    static ADVERTISE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 pub(super) fn advertised() -> bool {
     #[cfg(test)]
-    if ADVERTISE.get() {
-        return true;
+    if let Some(forced) = ADVERTISE.get() {
+        return forced;
     }
     APP_COMMANDS_ADVERTISED
+}
+
+/// Whether the session ack names `support.app-commands.v1`: the till ships the
+/// capability, the session already advertises founder-confirmed commands, and
+/// the session is pinned to the app-command consent (1.2).
+pub(super) fn advertise_for_session(
+    store: &Connection,
+    session_id: &str,
+    capabilities: &[String],
+) -> Result<bool, String> {
+    if !advertised()
+        || !capabilities
+            .iter()
+            .any(|cap| cap == super::confirmed::CAPABILITY)
+    {
+        return Ok(false);
+    }
+    store
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM support_confirmed_sessions WHERE session_id=? AND consent_version=?)",
+            params![session_id, consent_version()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|_| "INTERNAL_ERROR".into())
 }
 
 fn manifest() -> &'static Value {
@@ -45,6 +84,11 @@ pub(super) fn consent_version() -> &'static str {
         .as_str()
         .expect("embedded app consent")
 }
+pub(super) fn action_id() -> &'static str {
+    manifest()["action_id"]
+        .as_str()
+        .expect("embedded app action")
+}
 pub(super) fn handles(c: &contracts::Command) -> bool {
     c.kind == confirmed::KIND
         && c.payload["step"] == "action"
@@ -54,6 +98,13 @@ fn input(c: &contracts::Command) -> &Value {
     &c.payload["action"]["inputs"]
 }
 fn denial_reason(c: &contracts::Command) -> Option<&'static str> {
+    if input(c)["operation"] == "order.cancel"
+        && input(c)["money_legs"]
+            .as_array()
+            .is_some_and(|legs| !legs.is_empty())
+    {
+        return Some("paid_order");
+    }
     let name = input(c)["args"]["command"].as_str()?;
     let inventory = &manifest()["inventory"]["windows"];
     if inventory["platform"] != "windows" {
@@ -100,21 +151,41 @@ pub(super) fn validate(c: &contracts::Command, _now: Option<i64>) -> Result<(), 
     }
     if !matches!(
         operation,
-        "held_edit.inspect" | "held_edit.close" | "checkout.inspect" | "checkout.refresh"
+        "held_edit.inspect"
+            | "held_edit.close"
+            | "checkout.inspect"
+            | "checkout.refresh"
+            | "order.cancel"
+            | "receipt.reprint"
+            | "order.refund"
+            | "payment.change_method"
     ) {
         return Err(UNSUPPORTED);
     }
     let expected_class = match operation {
         "held_edit.close" => "privileged_recovery",
         "checkout.refresh" => "ui",
+        "order.cancel" | "order.refund" | "payment.change_method" => "money",
+        "receipt.reprint" => "write",
         _ => "read",
     };
     if descriptor["effect_class"] != expected_class
         || (step["mode"] == "preview" && descriptor["preview"] != true)
-        || step.get("money_legs").is_some()
         || step.get("fiscal").is_some()
     {
         return Err(EFFECT);
+    }
+    match (operation, step["mode"].as_str(), step.get("money_legs")) {
+        ("order.cancel", Some("run"), Some(Value::Array(legs))) => {
+            if !legs.is_empty() {
+                return Err(DENIED);
+            }
+        }
+        ("order.refund" | "payment.change_method", Some("run"), Some(Value::Array(legs)))
+            if legs.len() == 1 => {}
+        ("order.cancel" | "order.refund" | "payment.change_method", Some("run"), _)
+        | (_, _, Some(_)) => return Err(EFFECT),
+        _ => {}
     }
     if operation == "held_edit.close" {
         if args["decision"] != "close_without_money" {
@@ -124,14 +195,16 @@ pub(super) fn validate(c: &contracts::Command, _now: Option<i64>) -> Result<(), 
             return Err("INVALID_INPUT");
         }
     }
-    let needs_approval = operation == "held_edit.close";
+    let needs_approval = matches!(
+        operation,
+        "held_edit.close" | "order.cancel" | "order.refund" | "payment.change_method"
+    );
     if descriptor["needs_support_approval"] != needs_approval {
         return Err(UNSUPPORTED);
     }
     // Founder-conversation commands carry no approver artifact: the server
     // admits a run only for the founder-approved plan step, after a fresh
-    // preview. A recovery run is bound here to this till's first preview of
-    // the same task step (`preview_matches`).
+    // preview when the operation requires one.
     if c.approval.is_some() {
         return Err("INVALID_INPUT");
     }
@@ -155,11 +228,18 @@ pub(super) fn result_for_error(c: &contracts::Command, code: &str, now: i64) -> 
     {
         return None;
     }
+    let explicit_denial = code.strip_prefix("APP_COMMAND_DENIED: ");
     let code = match code {
         "PREEMPTED_BY_CRITICAL_OPERATION"
         | "deferred_critical_operation"
         | "NOTICE_DATABASE_BUSY" => BUSY,
         "PAYLOAD_DRIFT" => EFFECT,
+        "APP_COMMAND_DENIED: live_plugin"
+        | "APP_COMMAND_DENIED: z"
+        | "APP_COMMAND_DENIED: fiscal_document"
+        | "APP_COMMAND_DENIED: paid_order"
+        | "APP_COMMAND_DENIED: approver_session"
+        | "APP_COMMAND_DENIED: payment_plugin" => DENIED,
         code => code,
     };
     if !delivery::valid_schema(schema("AppCommandErrorCodeSchema"), &json!(code), 0) {
@@ -167,8 +247,8 @@ pub(super) fn result_for_error(c: &contracts::Command, code: &str, now: i64) -> 
     }
     let mut value = outcome(c, "refused", empty_effect(), now);
     value["refusal_code"] = json!(code);
-    if code == "APP_COMMAND_DENIED" {
-        value["denied_reason"] = json!(denial_reason(c)?);
+    if code == DENIED {
+        value["denied_reason"] = json!(explicit_denial.or_else(|| denial_reason(c))?);
     }
     Some(value)
 }
@@ -398,46 +478,202 @@ impl Proof {
     }
 }
 
+trait MutationProof: Sized {
+    fn read(
+        conn: &Connection,
+        scope: &guards::Scope,
+        c: &contracts::Command,
+    ) -> Result<Self, String>;
+    fn digest(&self) -> String;
+    fn effect(&self) -> Value;
+    fn targets(&self, c: &contracts::Command) -> Value;
+    fn verification(&self, scope: &guards::Scope, now: i64) -> Value;
+    fn mutate(
+        &self,
+        conn: &Connection,
+        scope: &guards::Scope,
+        c: &contracts::Command,
+        at: i64,
+        writer: &critical_op::SupportPermit,
+    ) -> Result<(), String>;
+}
+
+impl MutationProof for Proof {
+    fn read(
+        conn: &Connection,
+        scope: &guards::Scope,
+        c: &contracts::Command,
+    ) -> Result<Self, String> {
+        Self::read(conn, scope, &input(c)["args"], rows_cap(c))
+    }
+
+    fn digest(&self) -> String {
+        self.digest()
+    }
+    fn effect(&self) -> Value {
+        self.effect()
+    }
+
+    fn targets(&self, _: &contracts::Command) -> Value {
+        json!({"order_id":self.selected[0].order,
+            "event_ids":self.selected.iter().map(|attempt| &attempt.event).collect::<Vec<_>>()})
+    }
+
+    fn verification(&self, scope: &guards::Scope, now: i64) -> Value {
+        json!({"application":"not_applied","audit_ref":self.digest(),
+            "held_edits":self.selected.iter().map(|row| row.observation(scope, now)).collect::<Vec<_>>()})
+    }
+
+    fn mutate(
+        &self,
+        conn: &Connection,
+        scope: &guards::Scope,
+        c: &contracts::Command,
+        _: i64,
+        writer: &critical_op::SupportPermit,
+    ) -> Result<(), String> {
+        edits::begin_reconciliations(conn)?;
+        let approval = json!({"approvedBy":support_actor(c),"via":"support_founder_confirmed"});
+        for row in &self.selected {
+            if writer.is_cancelled() {
+                return Err(BUSY.into());
+            }
+            edits::reconcile_support_attempt(
+                conn,
+                scope,
+                &row.order,
+                &row.event,
+                &row.state,
+                &approval,
+                c.payload["reason"].as_str().ok_or("INVALID_INPUT")?,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn shows_mutation_notice(c: &contracts::Command) -> bool {
+    handles(c)
+        && input(c)["mode"] == "run"
+        && matches!(
+            input(c)["operation"].as_str(),
+            Some(
+                "held_edit.close"
+                    | "order.cancel"
+                    | "receipt.reprint"
+                    | "order.refund"
+                    | "payment.change_method"
+            )
+        )
+}
+
+fn rows_cap(c: &contracts::Command) -> u64 {
+    c.payload["rows_cap"]
+        .as_u64()
+        .unwrap_or(0)
+        .min(contracts::cap("confirmed", "maxRows"))
+}
+
+fn support_actor(c: &contracts::Command) -> String {
+    format!("support:{}:{}", c.session_id, c.command_id)
+}
+
+fn proof_error(c: &contracts::Command) -> &'static str {
+    if input(c)["operation"] == "held_edit.close" {
+        NOT_PROVEN
+    } else {
+        EFFECT
+    }
+}
+
+fn canonical_set(value: &Value, key: &str) -> Option<Value> {
+    let mut rows = value.as_array()?.clone();
+    if rows.iter().any(|row| row[key].as_str().is_none()) {
+        return None;
+    }
+    rows.sort_unstable_by(|a, b| a[key].as_str().cmp(&b[key].as_str()));
+    if rows.windows(2).any(|pair| pair[0][key] == pair[1][key]) {
+        return None;
+    }
+    Some(Value::Array(rows))
+}
+
+fn effect_hash(effect: &Value) -> Result<String, String> {
+    let mut canonical = effect.clone();
+    canonical["money_legs"] = canonical_set(&effect["money_legs"], "leg_id").ok_or(EFFECT)?;
+    canonical["writes"] = canonical_set(&effect["writes"], "table").ok_or(EFFECT)?;
+    Ok(confirmed_hash::hash(&canonical))
+}
+
 fn preview_matches(
     store: &Connection,
     c: &contracts::Command,
-    proof: &Proof,
+    proof: &impl MutationProof,
 ) -> Result<(), String> {
     let step = input(c);
-    let preview: Option<(String, String)> = store
-        .query_row(
-            "SELECT json_extract(result_json,'$.data.verification.audit_ref'),
-                json_extract(result_json,'$.data.effect')
+    let held_close = step["operation"] == "held_edit.close";
+    let mut candidates = store
+        .prepare(
+            "SELECT json_extract(result_json,'$.data.verification'),
+                json_extract(result_json,'$.data.effect'),
+                json_extract(envelope_json,'$.payload.action.inputs.args')
          FROM support_accepted_commands WHERE session_id=?1 AND kind=?2 AND sequence<?3
+           AND finished_at IS NOT NULL AND outcome='succeeded'
            AND json_extract(result_json,'$.data.status')='previewed'
-           AND json_extract(envelope_json,'$.payload.action.inputs.operation')='held_edit.close'
+           AND json_extract(envelope_json,'$.payload.action.inputs.mode')='preview'
+           AND json_extract(envelope_json,'$.payload.action.inputs.operation')=?7
            AND json_extract(envelope_json,'$.payload.action.inputs.task_id')=?4
            AND json_extract(envelope_json,'$.payload.action.inputs.plan_revision')=?5
            AND json_extract(envelope_json,'$.payload.action.inputs.step_index')=?6
-           AND json_extract(envelope_json,'$.payload.action.inputs.args')=?7
-         ORDER BY sequence ASC LIMIT 1",
-            params![
-                c.session_id,
-                c.kind,
-                c.sequence,
-                step["task_id"].as_str(),
-                step["plan_revision"].as_u64(),
-                step["step_index"].as_u64(),
-                step["args"].to_string()
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+         ORDER BY sequence DESC",
         )
-        .optional()
         .map_err(guards::error)?;
-    // The first preview of this plan revision is frozen: a re-preview cannot
-    // replace the blocker set the founder approved; a changed set needs a
-    // revised plan.
-    let (digest, effect) = preview.ok_or(NOT_APPROVED)?;
-    if digest != proof.digest() {
-        return Err(NOT_PROVEN.into());
+    let mut rows = candidates
+        .query(params![
+            c.session_id,
+            c.kind,
+            c.sequence,
+            step["task_id"].as_str(),
+            step["plan_revision"].as_u64(),
+            step["step_index"].as_u64(),
+            step["operation"].as_str(),
+        ])
+        .map_err(guards::error)?;
+    let mut preview = None;
+    while let Some(row) = rows.next().map_err(guards::error)? {
+        let args: String = row.get(2).map_err(guards::error)?;
+        if serde_json::from_str::<Value>(&args).map_err(|_| EFFECT)? == step["args"] {
+            let evidence: Option<String> = row.get(0).map_err(guards::error)?;
+            let effect: String = row.get(1).map_err(guards::error)?;
+            preview = Some((evidence.unwrap_or_default(), effect));
+            break;
+        }
+    }
+    let current = proof.effect();
+    let empty_legs = json!([]);
+    if canonical_set(step.get("money_legs").unwrap_or(&empty_legs), "leg_id").ok_or(EFFECT)?
+        != canonical_set(&current["money_legs"], "leg_id").ok_or(EFFECT)?
+        || step["fiscal"] != current["fiscal"]
+    {
+        return Err(EFFECT.into());
+    }
+    let Some((evidence, effect)) = preview else {
+        return if step["operation"] == "receipt.reprint" {
+            Ok(())
+        } else {
+            Err(NOT_APPROVED.into())
+        };
+    };
+    let evidence: Value = serde_json::from_str(&evidence).map_err(|_| proof_error(c))?;
+    if evidence["audit_ref"] != proof.digest()
+        || (held_close && evidence["application"] != "not_applied")
+    {
+        return Err(proof_error(c).into());
     }
     let effect: Value = serde_json::from_str(&effect).map_err(|_| EFFECT)?;
-    if effect != proof.effect() {
+    if effect_hash(&effect)? != effect_hash(&current)?
+        || (step["operation"] == "order.cancel" && evidence["payment_state"] != "unpaid")
+    {
         return Err(EFFECT.into());
     }
     Ok(())
@@ -446,19 +682,23 @@ fn preview_matches(
 fn intent(
     store: &Connection,
     c: &contracts::Command,
-    proof: &Proof,
+    proof: &impl MutationProof,
     snap: &snapshot::Snapshot,
     scope: &guards::Scope,
     now: i64,
 ) -> Result<(), String> {
     let step = input(c);
-    let approval_id = c.command_id.to_ascii_lowercase();
-    let details = json!({"explanation":c.payload["explanation"],"snapshot_id":snap.id,
-        "approval_id":approval_id,"actor":"support",
+    let approval_id = support_actor(c);
+    let mut details = json!({"explanation":c.payload["explanation"],"snapshot_id":snap.id,
+        "approval_id":approval_id,"actor":"support","operation":step["operation"],
+        "payload_sha256":c.payload_sha256,
         "task_id":step["task_id"],"plan_revision":step["plan_revision"],"step_index":step["step_index"],
-        "proof_sha256":proof.digest(),"effect":proof.effect(),"order_id":proof.selected[0].order,
-        "event_ids":proof.selected.iter().map(|attempt| &attempt.event).collect::<Vec<_>>(),
+        "proof_sha256":proof.digest(),"effect":proof.effect(),
         "scope":{"organization_id":scope.organization_id,"branch_id":scope.branch_id,"terminal_id":scope.terminal_id}});
+    details
+        .as_object_mut()
+        .expect("intent object")
+        .extend(proof.targets(c).as_object().expect("target object").clone());
     let tx = super::db::transaction(store).map_err(guards::error)?;
     let inserted = tx.execute(
         "INSERT INTO support_confirmed_events(session_id,command_id,event,details_json,created_at)
@@ -525,50 +765,115 @@ fn read_intent(store: &Connection, c: &contracts::Command) -> Option<(Value, i64
     Some((serde_json::from_str(&raw).ok()?, clock::parse(&at).ok()?))
 }
 
+fn verified(conn: &Connection, c: &contracts::Command, details: &Value, at: i64) -> Option<Value> {
+    match input(c)["operation"].as_str()? {
+        "held_edit.close" => verified_close(conn, c, details, at).or_else(|| {
+            let scope: guards::Scope = serde_json::from_value(details["scope"].clone()).ok()?;
+            if identity::local(conn).ok()? != scope {
+                return None;
+            }
+            let current = Proof::read(conn, &scope, &input(c)["args"], rows_cap(c)).ok()?;
+            if details["proof_sha256"] != current.digest() {
+                return None;
+            }
+            let mut result = result_for_error(c, NOT_PROVEN, at)?;
+            result["snapshot_ref"] = details["snapshot_id"].clone();
+            Some(result)
+        }),
+        "order.cancel" | "receipt.reprint" => orders::observe(conn, c, details, at),
+        "order.refund" | "payment.change_method" => money::observe(conn, c, details, at),
+        _ => None,
+    }
+}
+
 pub(super) fn recover(store: &Connection, live: &Path, c: &contracts::Command) -> Option<Value> {
-    if !handles(c) || input(c)["operation"] != "held_edit.close" || input(c)["mode"] != "run" {
+    if !shows_mutation_notice(c) {
         return None;
     }
     let (intent, at) = read_intent(store, c)?;
+    // Held-edit intents written by earlier releases have no operation or payload field.
+    if input(c)["operation"] != "held_edit.close"
+        && (intent["operation"] != input(c)["operation"]
+            || intent["payload_sha256"] != c.payload_sha256)
+    {
+        return None;
+    }
     let conn =
         Connection::open_with_flags(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    verified_close(&conn, c, &intent, at)
+    conn.execute_batch("BEGIN").ok()?;
+    verified(&conn, c, &intent, at)
+}
+
+pub(super) fn named_order_operation(c: &contracts::Command) -> bool {
+    handles(c)
+        && matches!(
+            input(c)["operation"].as_str(),
+            Some(
+                "order.cancel"
+                    | "receipt.reprint"
+                    | "order.correct"
+                    | "order.refund"
+                    | "payment.change_method"
+            )
+        )
+}
+
+pub(super) fn is_receipt_replay(c: &contracts::Command, result: &Value) -> bool {
+    handles(c)
+        && input(c)["operation"] == "receipt.reprint"
+        && input(c)["mode"] == "run"
+        && matches!(
+            result["data"]["status"].as_str(),
+            Some("pending" | "unknown")
+        )
 }
 
 pub(super) fn unknown(c: &contracts::Command, now: i64) -> Value {
     outcome(c, "unknown", empty_effect(), now)
 }
 
-fn apply(
+fn apply<P: MutationProof>(
     store: &Connection,
     live: &Path,
     c: &contracts::Command,
     scope: &guards::Scope,
-    proof: Proof,
+    proof: P,
     writer: &critical_op::SupportPermit,
     snap: &snapshot::Snapshot,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     let _binding = crate::repairs::acquire_terminal_binding_lease().map_err(|_| EFFECT)?;
     let conn = crate::order_notice_recovery::observer_connection(live, true)?;
-    let effects = super::confirmed_actions::Effects::install(&conn);
+    let writes = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let changes = writes.clone();
+    conn.update_hook(Some(
+        move |_: rusqlite::hooks::Action, db: &str, table: &str, _: i64| {
+            *changes
+                .lock()
+                .expect("support write count")
+                .entry((db.to_owned(), table.to_owned()))
+                .or_insert(0_u64) += 1;
+        },
+    ));
     let (intent, at) = read_intent(store, c).ok_or("INTERNAL_ERROR")?;
-    crate::db::with_full_sync(&conn, |conn| {
+    let write_result = crate::db::with_full_sync(&conn, |conn| {
         check()?;
         let tx = writer.begin_write_nowait(conn)?;
-        if identity::local(&tx)? != *scope {
+        if identity::local(&tx)? != *scope || intent["snapshot_id"] != snap.id {
             return Err(EFFECT.into());
         }
-        let current = Proof::read(
-            &tx,
-            scope,
-            &input(c)["args"],
-            c.payload["rows_cap"].as_u64().unwrap_or(0),
-        )?;
-        if current != proof || intent["proof_sha256"] != current.digest() {
-            return Err(NOT_PROVEN.into());
+        if input(c)["operation"] == "order.refund" {
+            require_fiscal_inactive(&scope.branch_id)?;
+            if money::refund_replay(&tx, scope, c, at)?.is_some() {
+                return Err("OUTCOME_UNKNOWN".into());
+            }
         }
-        if intent["snapshot_id"] != snap.id {
+        let current = P::read(&tx, scope, c)?;
+        if current.digest() != proof.digest() || intent["proof_sha256"] != current.digest() {
+            return Err(proof_error(c).into());
+        }
+        let effect = current.effect();
+        if effect_hash(&effect)? != effect_hash(&intent["effect"])? {
             return Err(EFFECT.into());
         }
         #[cfg(test)]
@@ -577,33 +882,70 @@ fn apply(
         if writer.is_cancelled() {
             return Err(BUSY.into());
         }
-        edits::begin_reconciliations(&tx)?;
-        let approval = json!({"approvedBy":format!("support:{}:{}",c.session_id,c.command_id),
-            "via":"support_founder_confirmed"});
-        let reason = c.payload["reason"].as_str().ok_or("INVALID_INPUT")?;
-        for row in &current.selected {
-            if writer.is_cancelled() {
-                return Err(BUSY.into());
-            }
-            edits::reconcile_support_attempt(
-                &tx, scope, &row.order, &row.event, &row.state, &approval, reason,
-            )?;
+        if fiscal_operation(c) {
+            require_fiscal_inactive(&scope.branch_id)?;
         }
-        if super::confirmed_actions::changes(&tx, &effects, (2 * current.selected.len()) as u64)?
-            != 2 * current.selected.len()
-            || verified_close(&tx, c, &intent, at).is_none()
+        let before = tx.total_changes();
+        current.mutate(&tx, scope, c, at, writer)?;
+        let (expected, count) = expected_writes(&effect)?;
+        let actual = writes.lock().map_err(|_| "INTERNAL_ERROR")?;
+        if actual
+            .keys()
+            .any(|(_, table)| table == "cash_drawer_sessions")
+            && input(c)["operation"] == "order.cancel"
+        {
+            return Err("APP_COMMAND_DENIED: paid_order".into());
+        }
+        if *actual != expected
+            || tx.total_changes().saturating_sub(before) != count
+            || count > rows_cap(c)
+            || !verified(&tx, c, &intent, at)
+                .is_some_and(|result| matches!(result["status"].as_str(), Some("done" | "pending")))
         {
             return Err(EFFECT.into());
         }
+        drop(actual);
         check()?;
         if writer.is_cancelled() {
             return Err(BUSY.into());
         }
+        if fiscal_operation(c) {
+            require_fiscal_inactive(&scope.branch_id)?;
+        }
         tx.commit().map_err(|_| "OUTCOME_UNKNOWN".into())
-    })?;
-    // Reopen the live journal after committing. Recovery uses that same audit
-    // if the process stops between the commit and writing the delivery result.
+    });
+    if writer.is_cancelled() {
+        match &write_result {
+            Err(code) if code != "OUTCOME_UNKNOWN" => return Err(BUSY.into()),
+            Err(_)
+                if recover(store, live, c).is_some_and(|result| result["status"] == "refused") =>
+            {
+                return Err(BUSY.into());
+            }
+            _ => {}
+        }
+    }
+    write_result?;
     recover(store, live, c).ok_or_else(|| "OUTCOME_UNKNOWN".into())
+}
+
+fn expected_writes(
+    effect: &Value,
+) -> Result<(std::collections::BTreeMap<(String, String), u64>, u64), String> {
+    let mut tables = std::collections::BTreeMap::new();
+    let mut count = 0;
+    for row in effect["writes"].as_array().ok_or(EFFECT)? {
+        let rows = row["count"].as_u64().ok_or(EFFECT)?;
+        tables.insert(
+            (
+                "main".to_owned(),
+                row["table"].as_str().ok_or(EFFECT)?.to_owned(),
+            ),
+            rows,
+        );
+        count += rows;
+    }
+    Ok((tables, count))
 }
 
 /// Who owns the slot, never cart contents. The durable slot also says whether
@@ -732,13 +1074,84 @@ fn refresh_result(c: &contracts::Command, slot: &Value, ack: Option<Value>, now:
     data
 }
 
+fn fiscal_operation(c: &contracts::Command) -> bool {
+    handles(c)
+        && matches!(
+            input(c)["operation"].as_str(),
+            Some("order.cancel" | "order.refund" | "payment.change_method")
+        )
+}
+
+fn require_fiscal_inactive(branch: &str) -> Result<(), String> {
+    if crate::fiscal::active_cache::try_fresh_verdict(branch)
+        == crate::fiscal::active_cache::CacheVerdict::Inactive
+    {
+        Ok(())
+    } else {
+        Err(orders::FISCAL.into())
+    }
+}
+
+async fn check_fiscal_refresh(
+    branch: &str,
+    refresh: impl std::future::Future<Output = bool>,
+) -> Result<(), String> {
+    use crate::fiscal::active_cache::{verdict, CacheVerdict::Inactive};
+    if verdict(branch) == Inactive {
+        return Ok(());
+    }
+    let confirmed_inactive = refresh.await;
+    let observed = verdict(branch);
+    if confirmed_inactive && observed == Inactive {
+        Ok(())
+    } else {
+        Err(orders::FISCAL.into())
+    }
+}
+
+pub(super) async fn preflight_fiscal(
+    app: &tauri::AppHandle,
+    rt: &Runtime,
+    c: &contracts::Command,
+) -> Result<Option<(guards::Scope, critical_op::ProcessCancelGuard)>, String> {
+    if !fiscal_operation(c) {
+        return Ok(None);
+    }
+    validate(c, None)?;
+    let gate = critical_op::global();
+    let handoff = gate.register_process_cancel(|| {})?;
+    if gate.active() {
+        return Err(BUSY.into());
+    }
+    confirmed::current(app, rt, c)?;
+    let scope = {
+        let live = &app.state::<crate::db::DbState>().db_path;
+        let conn = Connection::open_with_flags(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(guards::error)?;
+        identity::observed_session(&conn, live, &c.session_id)?
+    };
+    // This future is polled only when the scoped cache has no fresh inactive answer.
+    let branch = scope.branch_id.as_str();
+    let refresh = check_fiscal_refresh(
+        branch,
+        crate::fiscal::status::refresh_confirms_inactive_for_branch(branch),
+    )
+    .await;
+    if handoff.is_cancelled() || gate.active() {
+        return Err(BUSY.into());
+    }
+    refresh?;
+    Ok(Some((scope, handoff)))
+}
+
 pub(super) fn run(
     app: &tauri::AppHandle,
     rt: &Runtime,
     store: &Connection,
     c: &contracts::Command,
+    fiscal: Option<(guards::Scope, critical_op::ProcessCancelGuard)>,
 ) -> Result<Value, String> {
-    let result = execute(app, rt, store, c);
+    let result = execute(app, rt, store, c, fiscal);
     let now = chrono::Utc::now().timestamp_millis();
     result.or_else(|error| {
         if error == "OUTCOME_UNKNOWN" {
@@ -756,6 +1169,7 @@ fn execute(
     rt: &Runtime,
     store: &Connection,
     c: &contracts::Command,
+    fiscal: Option<(guards::Scope, critical_op::ProcessCancelGuard)>,
 ) -> Result<Value, String> {
     let gate = critical_op::global();
     let handoff = gate
@@ -776,7 +1190,12 @@ fn execute(
     let deadline =
         Instant::now() + Duration::from_millis(expires.saturating_sub(now).max(0) as u64);
     let check = || -> Result<(), String> {
-        if handoff.is_cancelled() || gate.active() {
+        if handoff.is_cancelled()
+            || gate.active()
+            || fiscal
+                .as_ref()
+                .is_some_and(|(_, guard)| guard.is_cancelled())
+        {
             return Err(BUSY.into());
         }
         if Instant::now() >= deadline {
@@ -798,7 +1217,19 @@ fn execute(
     };
     let conn =
         super::replica::read_connection(&live, &reader, Instant::now() + Duration::from_secs(2))?;
+    if shows_mutation_notice(c)
+        || matches!(
+            input(c)["operation"].as_str(),
+            Some("order.cancel" | "receipt.reprint" | "order.refund" | "payment.change_method")
+        )
+    {
+        // Keep the scope, header, ledgers and closure evidence in one read snapshot.
+        conn.execute_batch("BEGIN").map_err(guards::error)?;
+    }
     let scope = identity::observed_session(&conn, &live, &c.session_id)?;
+    if fiscal_operation(c) && fiscal.as_ref().is_none_or(|(checked, _)| checked != &scope) {
+        return Err(orders::FISCAL.into());
+    }
     if [&scope.organization_id, &scope.branch_id, &scope.terminal_id]
         .iter()
         .any(|id| uuid::Uuid::parse_str(id).is_err())
@@ -827,44 +1258,22 @@ fn execute(
             data["verification"] = json!({"held_edits":held.iter().map(|row|row.observation(&scope,now)).collect::<Vec<_>>()});
             Ok(data)
         }
-        Some("held_edit.close") => {
-            let proof = Proof::read(
-                &conn,
-                &scope,
-                args,
-                c.payload["rows_cap"].as_u64().unwrap_or(0),
-            )?;
-            if preview {
-                check_read()?;
-                let mut data = outcome(c, status, proof.effect(), now);
-                data["verification"] = json!({"application":"not_applied","audit_ref":proof.digest(),
-                    "held_edits":proof.selected.iter().map(|row|row.observation(&scope,now)).collect::<Vec<_>>()});
-                return Ok(data);
+        Some("held_edit.close" | "order.cancel" | "receipt.reprint") => {
+            if step["operation"] == "held_edit.close" {
+                execute_mutation::<Proof>(
+                    app, rt, store, &live, c, &scope, conn, reader, read_watch, now, deadline,
+                    &check,
+                )
+            } else {
+                execute_mutation::<orders::OrderProof>(
+                    app, rt, store, &live, c, &scope, conn, reader, read_watch, now, deadline,
+                    &check,
+                )
             }
-            preview_matches(store, c, &proof)?;
-            drop(conn);
-            let snap = snapshot::take(store, &live, &c.session_id, None, "pre_command", &reader)
-                .map_err(|error| check_read().err().unwrap_or(error))?;
-            check_read()?;
-            super::confirmed_payment_receipt::wait_for_notice(c, &check_read)?;
-            intent(store, c, &proof, &snap, &scope, now)?;
-            check_read()?;
-            drop(read_watch);
-            drop(reader);
-            let writer = gate.try_begin_support(true, None).map_err(str::to_string)?;
-            confirmed::current(app, rt, c)?;
-            let _watch = confirmed::watch_authority(app, c, writer.cancelled.clone())?;
-            let check_write = || {
-                check()?;
-                if writer.is_cancelled()
-                    || !rt.banner_ready.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    return Err(BUSY.into());
-                }
-                Ok(())
-            };
-            apply(store, &live, c, &scope, proof, &writer, &snap, &check_write)
         }
+        Some("order.refund" | "payment.change_method") => execute_mutation::<money::MoneyProof>(
+            app, rt, store, &live, c, &scope, conn, reader, read_watch, now, deadline, &check,
+        ),
         Some("checkout.inspect" | "checkout.refresh") => {
             let slot = crate::checkout_drafts::support_slot(&conn, &scope)?;
             if args["generation"]
@@ -905,6 +1314,71 @@ fn execute(
         }
         _ => Err(UNSUPPORTED.into()),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_mutation<P: MutationProof>(
+    app: &tauri::AppHandle,
+    rt: &Runtime,
+    store: &Connection,
+    live: &Path,
+    c: &contracts::Command,
+    scope: &guards::Scope,
+    conn: Connection,
+    reader: critical_op::SupportPermit,
+    read_watch: confirmed::AuthorityWatch,
+    now: i64,
+    deadline: Instant,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    let check_read = || {
+        check()?;
+        if reader.is_cancelled() {
+            return Err(BUSY.into());
+        }
+        Ok(())
+    };
+    if input(c)["operation"] == "order.refund" {
+        require_fiscal_inactive(&scope.branch_id)?;
+        if let Some(replay) = money::refund_replay(&conn, scope, c, now)? {
+            check_read()?;
+            return Ok(replay);
+        }
+    }
+    let proof = P::read(&conn, scope, c)?;
+    check_read()?;
+    if input(c)["mode"] == "preview" {
+        let mut data = outcome(c, "previewed", proof.effect(), now);
+        data["verification"] = proof.verification(scope, now);
+        return Ok(data);
+    }
+    preview_matches(store, c, &proof)?;
+    drop(conn);
+    let snap = snapshot::take(store, live, &c.session_id, None, "pre_command", &reader)
+        .map_err(|error| check_read().err().unwrap_or(error))?;
+    check_read()?;
+    super::confirmed_payment_receipt::wait_for_notice(c, &check_read)?;
+    intent(store, c, &proof, &snap, scope, now)?;
+    check_read()?;
+    drop(read_watch);
+    drop(reader);
+    let writer = critical_op::global()
+        .try_begin_support(true, None)
+        .map_err(str::to_string)?;
+    confirmed::current(app, rt, c)?;
+    let _watch = confirmed::watch_authority(app, c, writer.cancelled.clone())?;
+    let check_write = || {
+        check()?;
+        if writer.is_cancelled() || !rt.banner_ready.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(BUSY.into());
+        }
+        Ok(())
+    };
+    let result = apply(store, live, c, scope, proof, &writer, &snap, &check_write)?;
+    if input(c)["operation"] == "receipt.reprint" && result["status"] == "pending" {
+        orders::schedule_dispatch(app, c, scope, deadline, &check_write);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

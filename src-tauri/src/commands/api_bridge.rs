@@ -529,6 +529,9 @@ fn is_repair_admin_route(path: &str) -> bool {
 }
 
 fn validate_generic_admin_fetch(_method: &str, path: &str) -> Result<(), &'static str> {
+    if is_ai_receptionist_route(path) {
+        return Err("AI_RECEPTIONIST_SCOPED_REQUEST_REQUIRED");
+    }
     if is_repair_admin_route(path) {
         Err("REPAIR_TYPED_TRANSPORT_REQUIRED")
     } else {
@@ -604,6 +607,7 @@ fn is_cacheable_admin_get(method: &str, path: &str) -> bool {
         // never substitute another actor's snapshot or retain authorization.
         && route != "/api/pos/waiter-service-requests"
         && !route.starts_with("/api/pos/waiter-service-requests/")
+        && !is_ai_receptionist_route(path)
         && !is_caller_id_admin_route(path)
         && !is_customer_admin_route(path)
         && !is_repair_admin_route(path)
@@ -620,13 +624,17 @@ fn waiter_service_staff_session<'a>(
     path: &str,
     options: &'a serde_json::Value,
 ) -> Result<Option<&'a str>, &'static str> {
-    // Preserve the generic bridge's header isolation everywhere else. Only
-    // this fixed live endpoint accepts a PIN-issued, server-verified UUID.
-    if !matches!(method, "GET" | "POST")
-        || canonical_admin_route(path) != "/api/pos/waiter-service-requests"
-    {
+    let waiter_service = matches!(method, "GET" | "POST")
+        && canonical_admin_route(path) == "/api/pos/waiter-service-requests";
+    let ai_receptionist = method == "POST" && ai_receptionist_handled_route(path);
+    if !waiter_service && !ai_receptionist {
         return Ok(None);
     }
+    let invalid = if ai_receptionist {
+        "AI_RECEPTIONIST_STAFF_SESSION_REQUIRED"
+    } else {
+        "SERVICE_STAFF_SESSION_INVALID"
+    };
     let Some(headers) = options.get("headers").and_then(|value| value.as_object()) else {
         return Ok(None);
     };
@@ -637,14 +645,155 @@ fn waiter_service_staff_session<'a>(
         return Ok(None);
     };
     if values.next().is_some() {
-        return Err("SERVICE_STAFF_SESSION_INVALID");
+        return Err(invalid);
     }
-    let session = value.as_str().ok_or("SERVICE_STAFF_SESSION_INVALID")?;
-    let parsed = uuid::Uuid::parse_str(session).map_err(|_| "SERVICE_STAFF_SESSION_INVALID")?;
+    let session = value.as_str().ok_or(invalid)?;
+    let parsed = uuid::Uuid::parse_str(session).map_err(|_| invalid)?;
     if parsed.to_string() != session.to_ascii_lowercase() {
-        return Err("SERVICE_STAFF_SESSION_INVALID");
+        return Err(invalid);
     }
     Ok(Some(session))
+}
+
+fn is_ai_receptionist_route(path: &str) -> bool {
+    canonical_admin_route(path).starts_with("/api/pos/ai-receptionist/")
+}
+
+fn ai_receptionist_handled_route(path: &str) -> bool {
+    path.strip_prefix("/api/pos/ai-receptionist/messages/")
+        .and_then(|path| path.strip_suffix("/handled"))
+        .is_some_and(|id| {
+            uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id.to_ascii_lowercase())
+        })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AiReceptionistRequest {
+    token: String,
+    path: String,
+    method: String,
+    headers: Option<Value>,
+    staff_id: Option<String>,
+}
+
+fn receptionist_hosted_session(
+    db: &db::DbState,
+    scope: &crate::support::guards::Scope,
+    staff_id: &str,
+) -> Option<String> {
+    let staff_id = uuid::Uuid::parse_str(staff_id).ok()?.to_string();
+    let now = chrono::Utc::now();
+    let session = crate::hosted_staff_sessions::usable(&staff_id, now)?;
+    if session.staff_id != staff_id
+        || session.terminal_id != scope.terminal_id
+        || session.checked_in_at > now
+    {
+        return None;
+    }
+    let conn = db.conn.lock().ok()?;
+    let active = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM staff_shifts
+             WHERE staff_id = ?1 AND terminal_id = ?2 AND branch_id = ?3 AND status = 'active')",
+            rusqlite::params![staff_id, scope.terminal_id, scope.branch_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .ok()?;
+    active.then_some(session.session_id)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_receptionist_request(arg0: AiReceptionistRequest) -> Result<Value, String> {
+    use crate::ai_receptionist::{active_scope, INBOX_PATH};
+    use crate::main_thread::state;
+
+    let unavailable = "AI_RECEPTIONIST_UNAVAILABLE";
+    let handled = arg0.method == "POST" && ai_receptionist_handled_route(&arg0.path);
+    if !handled && !(arg0.method == "GET" && arg0.path == INBOX_PATH) {
+        return Err(unavailable.into());
+    }
+    let headers = serde_json::json!({"headers": arg0.headers});
+    let provided_session = match waiter_service_staff_session(&arg0.method, &arg0.path, &headers) {
+        Ok(session) => session,
+        Err(code) => return Ok(serde_json::json!({"success":false,"code":code})),
+    };
+    let token = arg0.token;
+    // Workers borrow managed state through the main-thread bridge; they never own an app handle.
+    let read_scope = move |token: String| {
+        run_blocking_command("ai_receptionist_request_scope", move || {
+            let db = state::<db::DbState>();
+            let sync = state::<std::sync::Arc<crate::sync::SyncState>>();
+            active_scope(&db, &sync, Some(&token))
+        })
+    };
+    let scope = read_scope(token.clone()).await?;
+    let hosted_session = if let Some(staff_id) = arg0.staff_id.filter(|_| handled) {
+        let scope = scope.clone();
+        run_blocking_command("ai_receptionist_request_session", move || {
+            Ok::<_, String>(receptionist_hosted_session(
+                &state::<db::DbState>(),
+                &scope,
+                &staff_id,
+            ))
+        })
+        .await?
+    } else {
+        None
+    };
+    let session = hosted_session.as_deref().or(provided_session);
+    if handled && session.is_none() {
+        return Ok(
+            serde_json::json!({"success":false,"code":"AI_RECEPTIONIST_STAFF_SESSION_REQUIRED"}),
+        );
+    }
+    let db = state::<db::DbState>();
+    let (url, key) = crate::resolve_admin_endpoint(Some(&db))
+        .await
+        .map_err(|_| unavailable)?;
+    // The endpoint resolver owns the key. Also prove its current managed
+    // identity agrees with the observation before sending the fixed request.
+    for (setting, expected) in [
+        ("terminal_id", &scope.terminal_id),
+        ("organization_id", &scope.organization_id),
+        ("branch_id", &scope.branch_id),
+    ] {
+        if !crate::storage::get_credential_strict(setting)
+            .is_ok_and(|value| value.is_some_and(|value| value.as_str() == expected.as_str()))
+        {
+            return Err(unavailable.into());
+        }
+    }
+    if read_scope(token.clone()).await? != scope {
+        return Err(unavailable.into());
+    }
+    let result = api::fetch_ai_receptionist(
+        &url,
+        &key,
+        &arg0.path,
+        &arg0.method,
+        &scope.terminal_id,
+        session,
+    )
+    .await;
+    if read_scope(token).await? != scope {
+        return Err(unavailable.into());
+    }
+    // Error bodies can contain arbitrary text. Return only the closed codes
+    // the inbox handles. This dispatch has no queue, cache or auth-reset path.
+    match result {
+        Ok(data) => Ok(serde_json::json!({"success":true,"source":"remote","data":data})),
+        Err(error) => {
+            let code = match error.code() {
+                Some("AI_RECEPTIONIST_STAFF_SESSION_REQUIRED") => {
+                    "AI_RECEPTIONIST_STAFF_SESSION_REQUIRED"
+                }
+                Some("AI_RECEPTIONIST_MESSAGE_NOT_FOUND") => "AI_RECEPTIONIST_MESSAGE_NOT_FOUND",
+                _ => unavailable,
+            };
+            Ok(serde_json::json!({"success":false,"code":code}))
+        }
+    }
 }
 
 async fn admin_fetch_with_request_headers(
@@ -1689,6 +1838,105 @@ mod dto_tests {
             "GET",
             "/api/pos/waiter-service-requests?limit=30"
         ));
+    }
+
+    #[test]
+    fn ai_receptionist_staff_header_is_bodyless_post_route_uuid_only() {
+        let path = format!("/api/pos/ai-receptionist/messages/{OLD_TERMINAL}/handled");
+        let opts = serde_json::json!({"headers":{"X-Staff-Session-Id":OLD_ORG}});
+        assert_eq!(
+            waiter_service_staff_session("POST", &path, &opts),
+            Ok(Some(OLD_ORG))
+        );
+        for method in ["GET", "PATCH", "PUT", "DELETE"] {
+            assert_eq!(waiter_service_staff_session(method, &path, &opts), Ok(None));
+        }
+        for invalid in [
+            format!("{path}/"),
+            format!("{path}?next=1"),
+            format!("{path}#fragment"),
+            "/api/pos/ai-receptionist/messages/not-a-uuid/handled".into(),
+            "/api/pos/ai-receptionist/inbox".into(),
+        ] {
+            assert_eq!(
+                waiter_service_staff_session("POST", &invalid, &opts),
+                Ok(None)
+            );
+            assert!(!is_cacheable_admin_get("GET", &invalid));
+            assert!(validate_generic_admin_fetch("POST", &invalid).is_err());
+        }
+        for headers in [
+            serde_json::json!({"x-staff-session-id":true}),
+            serde_json::json!({"x-staff-session-id":"not-a-uuid"}),
+            serde_json::json!({"X-Staff-Session-Id":OLD_ORG,"x-staff-session-id":NEW_ORG}),
+        ] {
+            assert_eq!(
+                waiter_service_staff_session(
+                    "POST",
+                    &path,
+                    &serde_json::json!({"headers": headers})
+                ),
+                Err("AI_RECEPTIONIST_STAFF_SESSION_REQUIRED")
+            );
+        }
+        assert!(
+            serde_json::from_value::<AiReceptionistRequest>(serde_json::json!({
+                "token": OLD_ORG, "path": path, "method": "POST", "body": {}
+            }))
+            .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ai_receptionist_hosted_session_is_branch_scoped_and_sent_bodyless() {
+        let server = crate::tests::fake_http::MockServer::new(r#"{"success":true}"#);
+        let _keyring = seed_command_identity(&server.url);
+        let db = crate::tests::harness::TestDb::open();
+        let scope = crate::support::guards::Scope {
+            organization_id: OLD_ORG.into(),
+            branch_id: OLD_BRANCH.into(),
+            terminal_id: OLD_TERMINAL.into(),
+        };
+        let staff = "55555555-5555-4555-8555-555555555555";
+        let session = "66666666-6666-4666-8666-666666666666";
+        let now = chrono::Utc::now();
+        let reply = crate::hosted_staff_sessions::check_in_reply(
+            staff,
+            session,
+            OLD_TERMINAL,
+            "cashier",
+            &[],
+            now + chrono::Duration::hours(1),
+        );
+        crate::hosted_staff_sessions::record_check_in(&reply, staff, now);
+        assert!(receptionist_hosted_session(&db.state, &scope, staff).is_none());
+        db.state.conn.lock().unwrap().execute(
+            "INSERT INTO staff_shifts(id,staff_id,terminal_id,branch_id,role_type,check_in_time,created_at,updated_at)
+             VALUES('phone-message-shift',?1,?2,?3,'cashier','now','now','now')",
+            rusqlite::params![staff, OLD_TERMINAL, OLD_BRANCH],
+        ).unwrap();
+        let scoped = receptionist_hosted_session(&db.state, &scope, staff).unwrap();
+        assert_eq!(scoped, session);
+        let other_branch = crate::support::guards::Scope {
+            branch_id: NEW_BRANCH.into(),
+            ..scope
+        };
+        assert!(receptionist_hosted_session(&db.state, &other_branch, staff).is_none());
+        api::fetch_ai_receptionist(
+            &server.url,
+            "test-key",
+            &format!("/api/pos/ai-receptionist/messages/{OLD_ORG}/handled"),
+            "POST",
+            OLD_TERMINAL,
+            Some(&scoped),
+        )
+        .await
+        .unwrap();
+        let recorded = server.recorded();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].header("x-staff-session-id"), Some(session));
+        assert_eq!(recorded[0].header("x-terminal-id"), Some(OLD_TERMINAL));
+        assert!(recorded[0].body.is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]

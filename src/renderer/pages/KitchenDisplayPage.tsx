@@ -115,8 +115,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
 
   const getOrderTypeTextColor = (type: string): string => {
     const colors: Record<string, string> = {
-      'dine-in': 'text-yellow-500',
-      'dine_in': 'text-yellow-500',
+      'dine-in': 'text-yellow-700 dark:text-yellow-400',
+      'dine_in': 'text-yellow-700 dark:text-yellow-400',
       'pickup': 'text-amber-500',
       'takeaway': 'text-green-500',
       'delivery': 'text-emerald-500',
@@ -139,7 +139,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
     const diff = Date.now() - new Date(createdAt).getTime();
     const mins = Math.floor(diff / 60000);
     if (mins > 20) return 'text-red-500';
-    if (mins > 10) return 'text-yellow-500';
+    if (mins > 10) return 'text-yellow-700 dark:text-yellow-400';
     return 'text-green-500';
   };
 
@@ -192,7 +192,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
               {formatOrderType(order.order_type)}
             </span>
             {isLiveDraft && (
-              <span className="text-xs font-medium text-amber-400">
+              <span className="text-xs font-medium text-yellow-700 dark:text-yellow-400">
                 {t('kitchen.liveDraft.subtitle', 'Live cart in progress')}
               </span>
             )}

@@ -1181,6 +1181,13 @@ pub fn detect_printer_brand_for_profile(profile: &Value) -> PrinterBrand {
 }
 
 pub fn resolve_printer_target(profile: &Value) -> Result<ResolvedPrinterTarget, String> {
+    resolve_printer_target_from_profile(profile, true)
+}
+
+fn resolve_printer_target_from_profile(
+    profile: &Value,
+    enumerate_windows_queues: bool,
+) -> Result<ResolvedPrinterTarget, String> {
     let connection_json = profile_connection_json_value(profile);
     let connection = connection_json.as_ref().and_then(Value::as_object);
     let capability_snapshot = read_capability_snapshot(profile);
@@ -1231,9 +1238,10 @@ pub fn resolve_printer_target(profile: &Value) -> Result<ResolvedPrinterTarget, 
             });
 
             if let Some(printer_name) = windows_printer_name.as_deref() {
-                if list_system_printers()
-                    .iter()
-                    .any(|name| name == printer_name)
+                if !enumerate_windows_queues
+                    || list_system_printers()
+                        .iter()
+                        .any(|name| name == printer_name)
                 {
                     return Ok(ResolvedPrinterTarget::WindowsQueue {
                         printer_name: printer_name.to_string(),
@@ -3084,6 +3092,58 @@ pub fn resolve_printer_profile_for_role(
     }
 
     resolve_any_enabled_profile(db)
+}
+
+/// Print-owner selection for support's read-only preflight. The staff default
+/// resolver repairs preferences as a side effect, which a preview cannot do.
+pub(crate) fn support_receipt_profile(conn: &rusqlite::Connection) -> Result<String, String> {
+    use rusqlite::OptionalExtension;
+    let id = conn
+        .query_row(
+            "SELECT id FROM printer_profiles WHERE role='receipt' AND enabled=1
+           ORDER BY is_default DESC,updated_at DESC,created_at ASC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| "Receipt profile unavailable")?;
+    let default = || {
+        get_default_profile_id_from_setting(conn)
+            .filter(|id| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM printer_profiles WHERE id=?1)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false)
+            })
+            .or_else(|| get_default_profile_id_from_column(conn))
+    };
+    let id = id
+        .or_else(default)
+        .filter(|id| {
+            conn.query_row(
+                "SELECT enabled=1 FROM printer_profiles WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+        })
+        .or_else(|| {
+            conn.query_row(
+                "SELECT id FROM printer_profiles WHERE enabled=1
+           ORDER BY is_default DESC,updated_at DESC,created_at ASC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+        })
+        .ok_or("No receipt printer configured")?;
+    let profile = support_get_printer_profile(conn, &id)?;
+    // The print worker resolves hardware outside the support transaction.
+    // A preview checks the saved target without asking the OS to enumerate printers.
+    resolve_printer_target_from_profile(&profile, false)?;
+    Ok(id)
 }
 
 // ===========================================================================

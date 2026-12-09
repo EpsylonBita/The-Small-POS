@@ -816,16 +816,7 @@ async fn fetch_session(
         {
             capabilities.push(super::confirmed_payment_receipt::CAPABILITY.into());
         }
-        let app_commands_pinned = super::app_commands::advertised() && core.executor.db.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM support_confirmed_sessions WHERE session_id=? AND consent_version=?)",
-            rusqlite::params![id, super::app_commands::consent_version()],
-            |row| row.get::<_, bool>(0),
-        ).map_err(|_| "INTERNAL_ERROR")?;
-        if app_commands_pinned
-            && capabilities
-                .iter()
-                .any(|cap| cap == super::confirmed::CAPABILITY)
-        {
+        if super::app_commands::advertise_for_session(&core.executor.db.conn, &id, &capabilities)? {
             capabilities.push(super::app_commands::CAPABILITY.into());
         }
         let mut body = ack(&id, baseline, capabilities);

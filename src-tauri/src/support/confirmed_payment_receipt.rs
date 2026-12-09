@@ -372,23 +372,23 @@ fn prepare(
     })
 }
 
-fn closed_or_fiscal(conn: &Connection, order: &Value, receipt: &Prepared) -> Result<(), String> {
-    let order_id = order["id"].as_str().ok_or(CONFLICT)?;
-    let date = order["created_at"].as_str().ok_or(CONFLICT)?;
-    let branch = order["branch_id"].as_str().ok_or(CONFLICT)?;
+// Both restoration and unpaid cancellation must respect a locally frozen day,
+// even before the report has been acknowledged by the server.
+pub(super) fn order_day_closed(
+    conn: &Connection,
+    branch: &str,
+    date: &str,
+    paid_at: &str,
+) -> Result<bool, String> {
     let protected: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM z_reports WHERE branch_id=?1 AND
            COALESCE(julianday(COALESCE(window_cutoff,
                 CASE WHEN json_valid(report_json) THEN COALESCE(json_extract(report_json,'$.period.end'),
                     json_extract(report_json,'$.periodEnd'),json_extract(report_json,'$.period_end')) END,
-                generated_at)) >= MIN(julianday(?2),julianday(?3)),1))
-         OR EXISTS(SELECT 1 FROM parity_sync_queue WHERE table_name='fiscal_submission' AND record_id IN (?4,?5,?6))
-         OR EXISTS(SELECT 1 FROM gift_card_fiscal_operations WHERE local_order_id=?4)
-         OR EXISTS(SELECT 1 FROM ecr_transactions WHERE order_id=?4 AND
-                   (transaction_type='fiscal_receipt' OR fiscal_receipt_number IS NOT NULL))",
-        params![branch, date, receipt.created_at, order_id, order["supabase_id"].as_str(), receipt.identity.id], |r| r.get(0),
+                generated_at)) >= MIN(julianday(?2),julianday(?3)),1))",
+        params![branch, date, paid_at], |r| r.get(0),
     ).map_err(guards::error)?;
-    if protected
+    Ok(protected
         || [
             crate::business_day::last_z_anchor_utc(conn),
             crate::business_day::issued_z_cutoff(conn, branch),
@@ -398,14 +398,23 @@ fn closed_or_fiscal(conn: &Connection, order: &Value, receipt: &Prepared) -> Res
         .any(|anchor| {
             clock::parse(&anchor)
                 .ok()
-                .zip(
-                    clock::parse(date)
-                        .ok()
-                        .zip(clock::parse(&receipt.created_at).ok()),
-                )
+                .zip(clock::parse(date).ok().zip(clock::parse(paid_at).ok()))
                 .is_none_or(|(end, (order_at, paid_at))| end >= order_at.min(paid_at))
-        })
-    {
+        }))
+}
+
+fn closed_or_fiscal(conn: &Connection, order: &Value, receipt: &Prepared) -> Result<(), String> {
+    let order_id = order["id"].as_str().ok_or(CONFLICT)?;
+    let date = order["created_at"].as_str().ok_or(CONFLICT)?;
+    let branch = order["branch_id"].as_str().ok_or(CONFLICT)?;
+    let fiscal: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM parity_sync_queue WHERE table_name='fiscal_submission' AND record_id IN (?1,?2,?3))
+         OR EXISTS(SELECT 1 FROM gift_card_fiscal_operations WHERE local_order_id=?1)
+         OR EXISTS(SELECT 1 FROM ecr_transactions WHERE order_id=?1 AND
+                   (transaction_type='fiscal_receipt' OR fiscal_receipt_number IS NOT NULL))",
+        params![order_id, order["supabase_id"].as_str(), receipt.identity.id], |r| r.get(0),
+    ).map_err(guards::error)?;
+    if fiscal || order_day_closed(conn, branch, date, &receipt.created_at)? {
         return conflict();
     }
     Ok(())
@@ -575,6 +584,7 @@ pub(super) fn notice_served(banner: &Value) {
         rows.iter().any(|row| {
             row["command_id"] == id
                 && (row["label"]["key"] == "restorePaymentReceiptMirror"
+                    || row["app_command_mutation"] == true
                     || row["app_command_close"] == true)
                 && row["state"] == "started"
         })

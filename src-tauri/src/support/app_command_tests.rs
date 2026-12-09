@@ -71,15 +71,52 @@ fn server_clock(offset: i64) -> clock::ServerClock {
 fn admission_requires_the_advertised_session_capability() {
     let c = command("checkout.inspect", "run", json!({}), 1);
     let clock = server_clock(0);
-    assert!(!advertised());
+    ADVERTISE.set(Some(false));
+    let off = delivery::recheck(&c, &admission(advertised()), &clock, Instant::now());
+    ADVERTISE.set(Some(true));
+    let on = delivery::recheck(&c, &admission(advertised()), &clock, Instant::now());
+    ADVERTISE.set(None);
+    assert_eq!(off, Err("FEATURE_DISABLED"));
+    assert_eq!(on, Ok(()));
+    // A session that never advertised the capability stays refused.
     assert_eq!(
-        delivery::recheck(&c, &admission(advertised()), &clock, Instant::now()),
+        delivery::recheck(&c, &admission(false), &clock, Instant::now()),
         Err("FEATURE_DISABLED")
     );
-    ADVERTISE.set(true);
-    let result = delivery::recheck(&c, &admission(advertised()), &clock, Instant::now());
-    ADVERTISE.set(false);
-    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn the_shipped_till_names_app_commands_only_for_a_consent_1_2_session() {
+    let _keys = fake_keyring::install_empty();
+    let fixture = Fixture::new();
+    let store = &fixture.executor.db.conn;
+    // No override: this is the flag the release ships.
+    assert!(advertised());
+    let confirmed = vec![super::super::confirmed::CAPABILITY.to_string()];
+    for (version, caps, named) in [
+        ("1.1", confirmed.clone(), false),
+        ("1.2", confirmed.clone(), true),
+        ("1.2", Vec::new(), false),
+    ] {
+        store
+            .execute("DELETE FROM support_confirmed_sessions", [])
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO support_confirmed_sessions VALUES(?1,?2,'founder_conversation')",
+                params![SESSION, version],
+            )
+            .unwrap();
+        assert_eq!(
+            advertise_for_session(store, SESSION, &caps),
+            Ok(named),
+            "{version}"
+        );
+    }
+    store
+        .execute("DELETE FROM support_confirmed_sessions", [])
+        .unwrap();
+    assert_eq!(advertise_for_session(store, SESSION, &confirmed), Ok(false));
 }
 
 #[test]
@@ -102,11 +139,6 @@ fn denies_inventory_entries_and_unclassified_native_operations() {
         ("ui.reload", json!({})),
         ("app.restart", json!({})),
         ("checkout.park", json!({"generation":10})),
-        ("order.cancel", json!({"order_id":"ORD-00008"})),
-        (
-            "payment.change_method",
-            json!({"order_id":"ORD-00008","payment_ref":"payment-1","tender_to":"card"}),
-        ),
         (
             "held_edit.close",
             json!({"order_id":"ORD-00008","decision":"discard"}),
@@ -274,6 +306,61 @@ impl Fixture {
 }
 
 #[test]
+fn app_commands_have_their_own_limits_apart_from_other_confirmed_commands() {
+    let _keys = fake_keyring::install_empty();
+    let fixture = Fixture::new();
+    let store = &fixture.executor.db.conn;
+    let sequence = std::cell::Cell::new(0);
+    let accept = |kind: &str, offset: i64| -> Result<(), &'static str> {
+        sequence.set(sequence.get() + 1);
+        let args = json!({"order_id":"ORD-00008","decision":"close_without_money"});
+        let mut c = command("held_edit.close", kind, args, sequence.get());
+        if kind == "plain" {
+            c.payload["action"] = json!({"action_id":"queue.retry_row.v2","version":2,"inputs":{}});
+        }
+        let at = fixture.now + offset;
+        confirmed::rate(store, &c, at)?;
+        store
+            .execute(
+                "INSERT INTO support_accepted_commands(command_id,session_id,sequence,kind,
+                    payload_sha256,idempotency_key,accepted_at,envelope_json)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    c.command_id,
+                    c.session_id,
+                    c.sequence,
+                    c.kind,
+                    c.payload_sha256,
+                    c.idempotency_key,
+                    clock::iso(at),
+                    serde_json::to_string(&c).unwrap()
+                ],
+            )
+            .unwrap();
+        Ok(())
+    };
+    let limited = Err("RATE_LIMITED");
+    // Neither kind waits for the other's pause.
+    for kind in ["plain", "preview", "run", "preview"] {
+        assert_eq!(accept(kind, 0), Ok(()), "{kind}");
+    }
+    assert_eq!(accept("run", 1_999), limited);
+    for run in 1..40 {
+        assert_eq!(accept("run", run * 2_000), Ok(()), "run {run}");
+    }
+    assert_eq!(accept("run", 200_000), limited);
+    for preview in 2..120 {
+        assert_eq!(accept("preview", 200_000), Ok(()), "preview {preview}");
+    }
+    assert_eq!(accept("preview", 200_000), limited);
+    assert_eq!(accept("plain", 4_999), limited);
+    for plain in 1..10 {
+        assert_eq!(accept("plain", plain * 5_000), Ok(()), "plain {plain}");
+    }
+    assert_eq!(accept("plain", 300_000), limited);
+}
+
+#[test]
 fn held_edit_inspect_exposes_proof_and_amount_without_personal_data() {
     let _keys = fake_keyring::install_empty();
     let fixture = Fixture::new();
@@ -331,7 +418,7 @@ fn preview_is_read_only_and_rejects_changed_proof_on_run() {
 }
 
 #[test]
-fn a_run_refuses_any_approver_artifact_and_needs_this_tills_first_preview() {
+fn a_run_refuses_any_approver_artifact_and_needs_a_matching_preview() {
     let _keys = fake_keyring::install_empty();
     let mut fixture = Fixture::new();
     let (mut run, proof) = fixture.prepare_run();
@@ -362,7 +449,6 @@ fn typed_actions_accept_consent_1_1_or_1_2_and_app_commands_need_1_2() {
     let app = command("checkout.inspect", "run", json!({}), 1);
     let mut typed = command("checkout.inspect", "run", json!({}), 2);
     typed.payload["action"] = json!({"action_id":"queue.retry_row.v2","version":2,"inputs":{}});
-    assert!(!advertised());
     for (version, typed_ok, app_ok) in [
         ("1.1", true, false),
         ("1.2", true, true),
@@ -391,7 +477,7 @@ fn typed_actions_accept_consent_1_1_or_1_2_and_app_commands_need_1_2() {
 }
 
 #[test]
-fn a_re_preview_cannot_replace_the_first_previewed_blocker_set() {
+fn a_run_uses_the_latest_matching_preview() {
     let _keys = fake_keyring::install_empty();
     let mut fixture = Fixture::new();
     let args = json!({"order_id":"ORD-00008","decision":"close_without_money"});
@@ -405,9 +491,9 @@ fn a_re_preview_cannot_replace_the_first_previewed_blocker_set() {
     fixture.finish_preview(&args, 2, 60_000, &changed);
     let run = command("held_edit.close", "run", args, 3);
     fixture.start(&run, 120_000);
-    // The run is bound to the first preview: the changed set needs a revised plan.
+    preview_matches(&fixture.executor.db.conn, &run, &changed).unwrap();
     assert_eq!(
-        preview_matches(&fixture.executor.db.conn, &run, &changed),
+        preview_matches(&fixture.executor.db.conn, &run, &first),
         Err(NOT_PROVEN.into())
     );
 }
@@ -587,3 +673,6 @@ fn a_renderer_acknowledgement_reports_only_what_it_carries() {
         json!({"generation":8,"state":"empty"})
     );
 }
+
+#[path = "app_command_order_tests.rs"]
+mod order_tests;

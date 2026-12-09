@@ -5457,7 +5457,7 @@ fn refresh_driver_earning_for_payment_method_edit(
 /// (`duplicate_review`): its tender is a decision for the Z review, never a
 /// method edit, and the "no local payment row" snapshot fallback must not
 /// write a method for it (fix review 30/09/2026).
-fn order_has_adjustment_or_finalized_payment(
+pub(crate) fn order_has_adjustment_or_finalized_payment(
     conn: &Connection,
     order_id: &str,
 ) -> Result<bool, String> {
@@ -5489,7 +5489,7 @@ fn order_has_driver_earning(conn: &Connection, order_id: &str) -> Result<bool, S
     .map_err(|e| format!("check courier earning before payment snapshot fallback: {e}"))
 }
 
-fn ensure_driver_earning_sync_is_not_processing(
+pub(crate) fn ensure_driver_earning_sync_is_not_processing(
     conn: &Connection,
     order_id: &str,
 ) -> Result<(), String> {
@@ -5525,7 +5525,7 @@ pub fn update_payment_method(
     update_payment_method_for_payment(db, order_id_raw, None, next_method)
 }
 
-fn ensure_manual_payment_method_edit(
+pub(crate) fn ensure_manual_payment_method_edit(
     conn: &Connection,
     order: &str,
     payment: &str,
@@ -5583,8 +5583,22 @@ pub fn update_payment_method_for_payment(
     )
 }
 
-pub(crate) fn update_payment_method_for_payment_with_actor(
-    db: &DbState,
+pub(crate) enum PaymentMethodContext<'a> {
+    Staff(&'a DbState),
+    Support(
+        &'a Connection,
+        &'a crate::support::app_commands::SupportPaymentApproval<'a>,
+    ),
+}
+
+impl<'a> From<&'a DbState> for PaymentMethodContext<'a> {
+    fn from(db: &'a DbState) -> Self {
+        Self::Staff(db)
+    }
+}
+
+pub(crate) fn update_payment_method_for_payment_with_actor<'a>(
+    context: impl Into<PaymentMethodContext<'a>>,
     order_id_raw: &str,
     target_payment_id: Option<&str>,
     next_method: &str,
@@ -5596,9 +5610,27 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
         _ => return Err("Payment method edits only support cash or card".into()),
     };
 
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let order_id = resolve_order_id(&conn, order_id_raw).ok_or("Order not found")?;
-    if ecommerce_holds_payment(&conn, &order_id)? {
+    let staff_conn;
+    let (conn, order_id, support) = match context.into() {
+        PaymentMethodContext::Staff(db) => {
+            staff_conn = db.conn.lock().map_err(|e| e.to_string())?;
+            let order = resolve_order_id(&staff_conn, order_id_raw).ok_or("Order not found")?;
+            (&*staff_conn, order, None)
+        }
+        PaymentMethodContext::Support(conn, approval) => {
+            approval.require_target(
+                conn,
+                "payment.change_method",
+                order_id_raw,
+                target_payment_id.ok_or("PAYMENT_METHOD_EDIT_TARGET_NOT_FOUND")?,
+            )?;
+            if approval.args()["tender_to"] != next_method {
+                return Err("PAYMENT_METHOD_EDIT_APPROVAL_MISMATCH".into());
+            }
+            (conn, order_id_raw.to_owned(), Some(approval))
+        }
+    };
+    if ecommerce_holds_payment(conn, &order_id)? {
         return Err(
             "ECOMMERCE_EXTERNAL_PAYMENT_REQUIRED: Online-store payment evidence is immutable"
                 .into(),
@@ -5620,7 +5652,7 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
     }
     let normalized_payment_status = current_payment_status.trim().to_ascii_lowercase();
 
-    ensure_driver_earning_sync_is_not_processing(&conn, &order_id)?;
+    ensure_driver_earning_sync_is_not_processing(conn, &order_id)?;
 
     type CompletedPaymentRow = (String, String, i64);
     let completed_payments = {
@@ -5672,7 +5704,7 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
         return Err(GIFT_CARD_PAYMENT_IMMUTABLE.into());
     }
 
-    if order_has_adjustment_or_finalized_payment(&conn, &order_id)? {
+    if order_has_adjustment_or_finalized_payment(conn, &order_id)? {
         return Err("PAYMENT_METHOD_EDIT_ADJUSTED_ORDER_NOT_EDITABLE".into());
     }
 
@@ -5686,7 +5718,7 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
                     .into(),
             );
         }
-        if order_has_driver_earning(&conn, &order_id)? {
+        if order_has_driver_earning(conn, &order_id)? {
             return Err("DRIVER_REQUIRES_LOCAL_PAYMENT".into());
         }
 
@@ -5696,7 +5728,7 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
         // carrier of the edit intent. The local derived value stays at
         // `None` (→ "pending") until a remote payment row lands.
         let now = Utc::now().to_rfc3339();
-        let tx = crate::db::immediate_transaction(&conn)
+        let tx = crate::db::immediate_transaction(conn)
             .map_err(|e| format!("begin payment snapshot fallback transaction: {e}"))?;
         tx.execute(
             "UPDATE orders
@@ -5743,8 +5775,11 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
             completed_payments[0].clone()
         };
 
-    ensure_manual_payment_method_edit(&conn, &order_id, &payment_id)?;
+    ensure_manual_payment_method_edit(conn, &order_id, &payment_id)?;
     if current_method == next_method {
+        if support.is_some() {
+            return Err("PAYMENT_METHOD_EDIT_APPROVAL_MISMATCH".into());
+        }
         let has_earning: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM driver_earnings WHERE order_id=?1)",
@@ -5752,7 +5787,7 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
-        if !has_earning && !payment_sync_queue_needs_retry(&conn, &payment_id)? {
+        if !has_earning && !payment_sync_queue_needs_retry(conn, &payment_id)? {
             let payment_status: String = conn
                 .query_row(
                     "SELECT COALESCE(payment_status,'pending') FROM orders WHERE id=?1",
@@ -5765,7 +5800,7 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
             );
         }
         let now = Utc::now().to_rfc3339();
-        let tx = crate::db::immediate_transaction(&conn)
+        let tx = crate::db::immediate_transaction(conn)
             .map_err(|e| format!("begin same-method payment edit transaction: {e}"))?;
         refresh_driver_earning_for_payment_method_edit(&tx, &order_id, &now)?;
         let retried_sync = if payment_sync_queue_needs_retry(&tx, &payment_id)? {
@@ -5797,9 +5832,16 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
     }
 
     let now = Utc::now().to_rfc3339();
-    let tx = crate::db::immediate_transaction(&conn)
-        .map_err(|e| format!("begin payment method update transaction: {e}"))?;
-    tx.execute(
+    let staff_transaction = if support.is_none() {
+        Some(
+            crate::db::immediate_transaction(conn)
+                .map_err(|e| format!("begin payment method update transaction: {e}"))?,
+        )
+    } else {
+        None
+    };
+    let conn = staff_transaction.as_deref().unwrap_or(conn);
+    conn.execute(
         "UPDATE order_payments
          SET method = ?1,
              payment_origin = CASE WHEN TRIM(COALESCE(payment_origin,''))='' THEN 'manual' ELSE payment_origin END,
@@ -5820,16 +5862,27 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
         params![next_method, now, payment_id],
     )
     .map_err(|e| format!("update local payment method: {e}"))?;
-    let evidence:Value=tx.query_row("SELECT json_object('paymentId',id,'orderId',order_id,'idempotencyKey',idempotency_key,'amountCents',COALESCE(amount_cents,CAST(ROUND(amount*100) AS INTEGER)),'currency',currency,'fromMethod',?2,'toMethod',?3,'charged',json('false')) FROM order_payments WHERE id=?1",params![payment_id,current_method,next_method],|r| { let raw:String=r.get(0)?;Ok(serde_json::from_str(&raw).unwrap_or(Value::Null)) }).map_err(|e|e.to_string())?;
-    let actor = order_ownership::resolve_audit_actor(&tx, actor);
-    tx.execute(
+    let mut evidence:Value=conn.query_row("SELECT json_object('paymentId',id,'orderId',order_id,'idempotencyKey',idempotency_key,'amountCents',COALESCE(amount_cents,CAST(ROUND(amount*100) AS INTEGER)),'currency',currency,'fromMethod',?2,'toMethod',?3,'charged',json('false')) FROM order_payments WHERE id=?1",params![payment_id,current_method,next_method],|r| { let raw:String=r.get(0)?;Ok(serde_json::from_str(&raw).unwrap_or(Value::Null)) }).map_err(|e|e.to_string())?;
+    let (audit_id, actor) = if let Some(approval) = support {
+        evidence["support"] = approval.audit_payload();
+        (
+            approval.command_id().to_owned(),
+            order_ownership::AuditActor::default(),
+        )
+    } else {
+        (
+            Uuid::new_v4().to_string(),
+            order_ownership::resolve_audit_actor(conn, actor),
+        )
+    };
+    conn.execute(
         "INSERT INTO recovery_action_log (
             id, action_id, issue_code, entity_type, entity_id, order_id, success,
             payload_json, created_at, actor_staff_id, actor_staff_name
          ) VALUES (?1, 'manual_payment_method_correction', 'MANUAL_PAYMENT_METHOD_CORRECTION',
             'payment', ?2, ?3, 1, ?4, ?5, ?6, ?7)",
         params![
-            Uuid::new_v4().to_string(),
+            audit_id,
             payment_id,
             order_id,
             evidence.to_string(),
@@ -5839,18 +5892,20 @@ pub(crate) fn update_payment_method_for_payment_with_actor(
         ],
     )
     .map_err(|e| format!("Write manual tender correction audit: {e}"))?;
-    recompute_order_payment_state(&tx, &order_id, &now, &payment_id)?;
-    refresh_driver_earning_for_payment_method_edit(&tx, &order_id, &now)?;
-    refresh_payment_sync_queue_entry(&tx, &payment_id)?;
-    let payment_status: String = tx
+    recompute_order_payment_state(conn, &order_id, &now, &payment_id)?;
+    refresh_driver_earning_for_payment_method_edit(conn, &order_id, &now)?;
+    refresh_payment_sync_queue_entry(conn, &payment_id)?;
+    let payment_status: String = conn
         .query_row(
             "SELECT COALESCE(payment_status, 'pending') FROM orders WHERE id = ?1",
             params![order_id],
             |row| row.get(0),
         )
         .map_err(|e| format!("reload payment status after method edit: {e}"))?;
-    tx.commit()
-        .map_err(|e| format!("commit payment method update: {e}"))?;
+    if let Some(tx) = staff_transaction {
+        tx.commit()
+            .map_err(|e| format!("commit payment method update: {e}"))?;
+    }
 
     info!(
         order_id = %order_id,

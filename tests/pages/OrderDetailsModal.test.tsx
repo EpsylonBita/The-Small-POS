@@ -171,7 +171,7 @@ test('OrderDetailsModal keeps item totals and history labels visually clean', ()
   assert.match(source, /min-w-8 shrink-0 pt-0\.5 text-sm font-bold text-orange-600 dark:text-orange-200/);
   assert.doesNotMatch(source, /rounded-2xl border border-orange-300\/60 bg-orange-50/);
   assert.doesNotMatch(source, /@\s*\{formatCurrency\(item\.unit_price \|\| item\.price \|\| 0\)\}/);
-  assert.match(source, /text-yellow-500 dark:text-yellow-300/);
+  assert.match(source, /tracking-tight \$\{Math\.abs\(total\) < 0\.005 \? 'liquid-glass-modal-text-muted' : 'text-yellow-700 dark:text-yellow-400'\}/);
   assert.match(source, /text-xs font-semibold text-emerald-600 dark:text-emerald-300/);
   assert.doesNotMatch(source, /rounded-full border border-emerald-300\/70 bg-emerald-50 px-3 py-1/);
 });

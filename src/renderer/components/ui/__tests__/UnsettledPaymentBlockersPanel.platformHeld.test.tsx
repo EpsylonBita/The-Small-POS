@@ -59,7 +59,7 @@ describe('UnsettledPaymentBlockersPanel and platform-held money', () => {
         onResolveBlocker={onResolveBlocker}
       />,
     )
-    expect(screen.getByText('A-0404')).toBeTruthy()
+    expect(screen.getByText('#A-0404')).toBeTruthy()
     expect(recordButtons()).toEqual([])
     expect(onResolveBlocker).not.toHaveBeenCalled()
   })

@@ -31,6 +31,7 @@ static MENU_WARMUP_LAST_ATTEMPT_MS: AtomicU64 = AtomicU64::new(0);
 
 const MENU_WARMUP_THROTTLE_MS: u64 = 15_000;
 
+mod ai_receptionist;
 mod api;
 mod auth;
 mod box_slip;
@@ -1588,6 +1589,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             support::session::support_consent_accept,
             support::session::support_consent_decline,
             support::session::support_cancel_code,
+            ai_receptionist::ai_receptionist_state,
+            commands::api_bridge::ai_receptionist_request,
             support::session::support_banner_state,
             support::session::support_end,
             support::session::support_end_open,

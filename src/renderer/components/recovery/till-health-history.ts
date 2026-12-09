@@ -57,6 +57,12 @@ export const HISTORY_KINDS: Readonly<Record<string, HistoryKind>> = {
     key: 'paymentMethod', automatic: false, record: true,
     states: ['recorded'], counted: [],
   },
+  // order_state.rs: the server refused a stale status of an order it already
+  // holds completed and paid; the till adopted that final state by itself.
+  auto_server_final: {
+    key: 'orderFinalState', automatic: true, record: false,
+    states: ['resolved'], counted: ['resolved'],
+  },
   manager_approval: {
     key: 'managerApproval', automatic: false, record: true,
     states: ['recorded'], counted: [],

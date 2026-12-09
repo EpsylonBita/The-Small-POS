@@ -40,8 +40,12 @@ describe('local-only Caller ID wiring', () => {
 
   it('the dashboard passes no Realtime client to the Caller ID hook', () => {
     const app = read('src', 'renderer', 'App.tsx')
-    const hookCall = app.slice(app.indexOf('useCallerIdNotifications({'))
-    const callBody = hookCall.slice(0, hookCall.indexOf('})'))
+    // The hook runs in <CallerIdNotifications> beneath ModuleProvider and gets
+    // exactly the props AppContent gives that element.
+    const component = app.slice(app.indexOf('function CallerIdNotifications('))
+    expect(component.slice(0, component.indexOf('\n}\n'))).toContain('useCallerIdNotifications(props)')
+    const element = app.slice(app.indexOf('<CallerIdNotifications'))
+    const callBody = element.slice(0, element.indexOf('/>'))
 
     expect(callBody).toContain('onOpenCustomerSearch')
     expect(callBody).not.toMatch(/realtimeClient|realtimeReady/)

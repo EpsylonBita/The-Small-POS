@@ -124,7 +124,7 @@ test('KitchenDisplayPage keeps terminal-scoped local tickets and exposes desktop
   assert.match(source, /bg-\(--pos-s-sel-bg\) text-\(--pos-s-sel-fg\) border-\(--pos-s-sel-bg\)/);
   assert.match(source, /const getOrderTypeTextColor = \(type: string\): string =>/);
   assert.match(source, /<span className=\{`text-xs font-medium \$\{getOrderTypeTextColor\(order\.order_type\)\}`\}>/);
-  assert.match(source, /<span className="text-xs font-medium text-amber-400">/);
+  assert.match(source, /<span className="text-xs font-medium text-yellow-700 dark:text-yellow-400">\s*\{t\('kitchen\.liveDraft\.subtitle'/);
   assert.doesNotMatch(source, /getOrderTypeBadgeColor/);
   assert.doesNotMatch(source, /px-2 py-1 rounded-full text-xs font-medium \$\{getOrderType/);
   assert.match(source, /<AlertTriangle className="w-5 h-5 text-yellow-500" \/>/);

@@ -114,7 +114,7 @@
       "title": "The till now",
       "orders": "Orders",
       "internet": "Internet",
-      "sync": "Sending to the office",
+      "sync": "Sync",
       "printer": "Printer",
       "closeout": "Day close (Z)",
       "support": "Support"
@@ -127,7 +127,11 @@
       "connected": "Connected",
       "offline": "Offline",
       "unknown": "Unconfirmed",
-      "healthy": "All sent",
+      "healthy": "All synced",
+      "syncInProgress": "Syncing…",
+      "syncFailed_one": "{{count}} change not synced",
+      "syncFailed_other": "{{count}} changes not synced",
+      "syncNotCompleted": "Sync did not complete",
       "waiting": "Waiting to be sent",
       "stuck": "Needs attention",
       "failed": "Did not complete",
@@ -195,6 +199,10 @@
         "orderCancellationApproval": { "recorded": "An order cancellation was approved with a PIN." },
         "paymentMethod": {
           "recorded": "The payment method of a payment was changed. Nothing was charged again."
+        },
+        "orderFinalState": {
+          "resolved_one": "An order was already completed and paid in the system, but this till still held an older change to it. The till kept the completed order and dropped the older change.",
+          "resolved_other": "{{count}} orders were already completed and paid in the system, but this till still held older changes to them. The till kept the completed orders and dropped the older changes."
         }
       }
     },

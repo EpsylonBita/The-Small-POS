@@ -215,7 +215,8 @@ describe('ZReportModal fiscal close-day guard', () => {
     expect(screen.getByText('order-81165128')).toBeTruthy();
     expect(screen.getByText(/Προσπάθειες 3\/10/)).toBeTruthy();
     expect(screen.getByText(/Invalid FiscalReceiptInput/)).toBeTruthy();
-    expect((commitButton(i18n) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: i18n.t('modals.zReport.commitZReport') })).toBeNull();
+    expect(screen.getByRole('button', { name: i18n.t('modals.zReport.resolveBlockers') })).toBeEnabled();
   });
 
   it('never shows a fiscal blocker for a branch the server reports as fiscally inactive', async () => {
@@ -233,14 +234,13 @@ describe('ZReportModal fiscal close-day guard', () => {
     mock.generateZReport.mockResolvedValue(reportWith(blockingQueue));
     const i18n = await renderModal('en');
 
-    const retry = await screen.findByRole('button', {
-      name: i18n.t('modals.zReport.fiscalQueue.retryAction'),
-    });
+    const retry = await screen.findByRole('button', { name: i18n.t('modals.zReport.resolveBlockers') });
     const readsBefore = mock.generateZReport.mock.calls.length;
     await act(async () => {
       fireEvent.click(retry);
     });
 
+    expect(mock.submitZReport).not.toHaveBeenCalled();
     expect(mock.retryModule).toHaveBeenCalledWith('fiscal');
     expect(mock.processQueue).toHaveBeenCalled();
     await waitFor(() =>
@@ -271,7 +271,7 @@ describe('ZReportModal fiscal close-day guard', () => {
       expect(message.textContent).not.toMatch(/\{\{\w+\}\}/);
       if (lng !== 'en') {
         expect(message.textContent).not.toContain(
-          (en as any).modals.zReport.fiscalCloseBlocked.split('{{')[0],
+          (en as any).modals.zReport.fiscalCloseBlocked_other.split('{{')[0],
         );
       }
       // The report is re-read so the queued rows show up under the message.

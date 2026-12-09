@@ -135,7 +135,7 @@ describe('AddNewAddressModal', () => {
     ['NOT_FOUND', 404, en.modals.addCustomer.customerNotFound],
     ['CUSTOMER_NOT_SYNCED', null, en.modals.addCustomer.customerNotSynced],
     ['CUSTOMER_SYNC_IN_PROGRESS', null, en.modals.addCustomer.customerSyncInProgress],
-    ['HTTP_422', 422, 'The office did not accept the change (code HTTP_422). Check the details and try again.'],
+    ['HTTP_422', 422, 'The system did not accept the change (code HTTP_422). Check the details and try again.'],
   ])('a %s refusal is named, never shown raw, and nothing is added', async (code, status, text) => {
     mock.addAddress.mockResolvedValue(refusal(code, status));
     const { onAddressAdded, onClose, submit } = await renderModal();
@@ -215,7 +215,7 @@ describe('EditAddressModal', () => {
     ['VERSION_MISMATCH', 409, true, en.modals.addCustomer.conflictError],
     ['INVALID_COORDINATES', 400, false, en.modals.addCustomer.addressLocationRejected],
     ['CUSTOMER_NOT_SYNCED', null, false, en.modals.addCustomer.customerNotSynced],
-    ['HTTP_400', 400, false, 'The office did not accept the change (code HTTP_400). Check the details and try again.'],
+    ['HTTP_400', 400, false, 'The system did not accept the change (code HTTP_400). Check the details and try again.'],
   ])('a %s refusal is named, never shown raw, and nothing is updated', async (code, status, conflict, text) => {
     mock.updateAddress.mockResolvedValue(refusal(code, status, conflict));
     const { onAddressUpdated, onClose, submit } = await renderModal();

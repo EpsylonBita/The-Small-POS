@@ -261,13 +261,15 @@ test('App wires updater state into the frame on login and main POS routes', () =
   assert.match(source, /if \(!user\) \{\s*setShowConnectionSettings\(false\);/);
   // Founder 31/10: the heart sits in the right utility rail (health stays reachable in cashier recovery).
   assert.match(source, /<UtilityRail onHealthState=\{setTillHealthState\} \/>/);
-  const unauthenticatedBranch = source.slice(
-    source.indexOf('// Show login when no user'),
-    source.indexOf('// Show main POS interface if logged in'),
-  );
-  assert.ok(unauthenticatedBranch, 'unauthenticated branch should be present');
-  assert.doesNotMatch(unauthenticatedBranch, /ConnectionSettingsModal/);
-  assert.doesNotMatch(unauthenticatedBranch, /showConnectionSettings/);
+  const loginLayer = source.match(/const loginLayer = (!user \|\| loginExit !== null \? \([\s\S]*?\) : null);/)?.[1];
+  assert.ok(loginLayer, 'the login layer should be present while signed out or animating');
+  assert.match(loginLayer, /<FullscreenAwareLayout update=\{frameUpdate\} windowState=\{windowState\}>/);
+  assert.doesNotMatch(loginLayer, /ConnectionSettingsModal/);
+  assert.doesNotMatch(loginLayer, /showConnectionSettings/);
+  const mainLayer = source.match(/<ModuleProvider>\s*\{callerIdNotifications\}\s*\{user \? \(\s*<ErrorBoundary key="main-layer">([\s\S]*?)<\/ErrorBoundary>\s*\) : null\}\s*\{loginLayer\}\s*<\/ModuleProvider>/)?.[1];
+  assert.ok(mainLayer, 'the main frame should render only when signed in, alongside the login layer');
+  assert.match(mainLayer, /<FullscreenAwareLayout update=\{frameUpdate\} windowState=\{windowState\}>/);
+  assert.match(mainLayer, /<ConnectionSettingsModal/);
   assert.match(source, /<CashierRecovery>\{updateDialog\}<\/CashierRecovery>\s*<\/FullscreenAwareLayout>/);
 });
 

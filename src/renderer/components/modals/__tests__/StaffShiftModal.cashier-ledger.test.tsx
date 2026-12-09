@@ -303,7 +303,7 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
 
     const reason = 'Η παραγγελία A-0120 έκλεισε χωρίς να γραφτεί η πληρωμή της.';
     const fix = 'Αν ο πελάτης έχει ήδη πληρώσει και βλέπετε το κουμπί, πατήστε το για να καταγράψετε την πληρωμή.';
-    expect(await screen.findByText(`A-0120: ${reason} ${fix}`)).toBeInTheDocument();
+    expect(await screen.findByText(`#A-0120: ${reason} ${fix}`)).toBeInTheDocument();
     expect(screen.getByText(reason)).toBeInTheDocument();
     expect(screen.getByText(fix)).toBeInTheDocument();
     for (const value of [refusal.error, refusal.message, recordableBlocker.reasonText, recordableBlocker.suggestedFix]) {

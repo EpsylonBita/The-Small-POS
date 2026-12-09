@@ -137,6 +137,7 @@ const EVENT_MAP: Record<string, string> = {
 
   // --- ECR events ---
   'ecr_device_admission_updated': 'ecr:device-admission-updated',
+  'ai_receptionist_updated': 'ai-receptionist-updated',
   'ecr_event_device_connected': 'ecr:event:device-connected',
   'ecr_event_device_disconnected': 'ecr:event:device-disconnected',
   'ecr_event_device_status_changed': 'ecr:event:device-status-changed',

@@ -106,14 +106,15 @@ test('Round 322: the decision panel shows ONE verdict + subtitle; the day picker
   assert.doesNotMatch(dayDetails, /\btitle=/);
 });
 
-test('Round 322/355/356: the single next action is a plain Commit Z report button -- green when submittable, grey for hard blockers', () => {
+test('Round 322/355/356: the single action commits in yellow and resolves actionable blockers on a neutral surface', () => {
   const action = slice(source, 'data-z-report-primary-action', 'data-z-report-day-details');
 
-  // The commit action is wired once, and the button itself carries the native hard-blocker gate.
-  const submits = action.match(/onClick=\{handleSubmitReport\}/g) ?? [];
-  assert.equal(submits.length, 1, 'submit must be wired exactly once');
-  assert.match(action, /onClick=\{handleSubmitReport\}[\s\S]*?bg-\(--pos-s-yellow\)/);
-  assert.match(action, /disabled=\{!canCommitZReport\}/);
+  // The button delegates to a handler that resolves blockers before native submit.
+  const submits = action.match(/onClick=\{handlePrimaryAction\}/g) ?? [];
+  assert.equal(submits.length, 1, 'the primary action must be wired exactly once');
+  assert.match(source, /if \(canResolveZReport\) \{\s*resolveFirstBlocker\(\);\s*return;\s*\}\s*if \(canCommitZReport\) void handleSubmitReport\(\);/);
+  assert.match(action, /onClick=\{handlePrimaryAction\}[\s\S]*?bg-\(--pos-s-yellow\)/);
+  assert.match(action, /disabled=\{!canCommitZReport && !canResolveZReport\}/);
   assert.match(
     source,
     /const closeoutHasHardSubmitBlocker =[\s\S]*?!Boolean\(zReport\)[\s\S]*?lockedTerminal[\s\S]*?loading[\s\S]*?Boolean\(error\)[\s\S]*?hasActiveStaffShifts[\s\S]*?blockingPaymentIssues\.length > 0;/,
@@ -151,7 +152,7 @@ test('Round 320/356: lockedTerminal is derived from canExecuteZReport and is par
   assert.match(source, /const lockedTerminal = !canExecuteZReport;/);
   assert.match(source, /const closeoutHasHardSubmitBlocker =[\s\S]*?lockedTerminal/);
   assert.match(source, /const canCommitZReport =[\s\S]*?!closeoutHasHardSubmitBlocker/);
-  assert.match(source, /disabled=\{!canCommitZReport\}/);
+  assert.match(source, /disabled=\{!canCommitZReport && !canResolveZReport\}/);
 });
 
 test('Round 322/355: locked and blocked explanations live in the subtitle, not issue chips or fix buttons', () => {
@@ -170,7 +171,7 @@ test('Round 322/355: locked and blocked explanations live in the subtitle, not i
 });
 
 test('Round 320: handleSubmitReport is wired exactly once in the whole modal (the ready-only path)', () => {
-  const submits = source.match(/onClick=\{handleSubmitReport\}/g) ?? [];
+  const submits = source.match(/onClick=\{handlePrimaryAction\}/g) ?? [];
   assert.equal(submits.length, 1, 'handleSubmitReport must be wired exactly once across the entire modal');
 });
 
@@ -295,7 +296,7 @@ test('Round 320: the details area carries the four tabs + the quiet (secondary) 
   // The Review tab drills into ONLY the non-ready checks (clean day stays short) + the full blocker panel.
   // Founder 31/10: a row that only repeats the verdict card above (same sentence, nothing more to show or
   // press) is not shown a second time.
-  assert.match(details, /closeoutChecklistItems\.filter\(\(item\) => item\.state !== 'ready'\s*&& !\(item\.description === closeoutSubtitle && !item\.details\?\.length/);
+  assert.match(details, /closeoutChecklistItems\.filter\(\(item\) => item\.state !== 'ready'\s*&& !\(item !== firstBlocker && item\.description === closeoutSubtitle && !item\.details\?\.length/);
   assert.match(details, /closeoutStateLabel\(item\.state\)/, 'each non-ready Review row must show a short localized status word');
   assert.match(details, /<UnsettledPaymentBlockersPanel/);
   assert.match(details, /clarity\.readyHint/, 'a clean day shows a short all-clear in the Review tab');
@@ -372,7 +373,7 @@ test('Round 323: cash drawer copy splits checkout-needed (zero variance) from a 
 
   // Warning visibility is preserved: an unreconciled drawer still counts toward the issue total.
   assert.match(source, /closeoutIssueCount =[\s\S]*?closeoutUnreconciledDrawers/);
-  const canCommit = slice(source, 'const canCommitZReport =', '  // Short, localized status word');
+  const canCommit = slice(source, 'const canCommitZReport =', 'const canResolveZReport =');
   assert.doesNotMatch(canCommit, /cashDrawerNeedsAttention|closeoutReady|closeoutIssueCount|closeoutUnreconciledDrawers|closeoutHasVariance/);
 
   // The Review row still prefers the issue-specific actionLabel.
@@ -407,10 +408,10 @@ test('Round 354: active staff disables Z-report commit with an all-staff checkou
   assert.match(source, /hasActiveStaffShifts/);
   assert.match(source, /t\('modals\.zReport\.allStaffCheckoutTitle'\)/);
   assert.match(source, /t\('modals\.zReport\.allStaffCheckoutSubtitle', \{ count: activeShiftCount \}\)/);
-  assert.match(source, /const submitButtonLabel = t\('modals\.zReport\.commitZReport'\);/);
+  assert.match(source, /const submitButtonLabel = canResolveZReport\s*\? t\('modals\.zReport\.resolveBlockers'\)\s*: t\('modals\.zReport\.commitZReport'\);/);
 
   const action = slice(source, 'data-z-report-primary-action', 'data-z-report-day-details');
-  assert.match(action, /disabled=\{!canCommitZReport\}/);
+  assert.match(action, /disabled=\{!canCommitZReport && !canResolveZReport\}/);
   assert.match(action, /cursor-not-allowed border-slate-900\/\[0\.14\] bg-slate-900\/5 text-slate-500 opacity-70 dark:border-white\/\[0\.14\] dark:bg-white\/8 dark:text-white\/55/);
   assert.doesNotMatch(action, /<ListChecks/);
 

@@ -365,6 +365,13 @@ const ALL_INTEGRATIONS: Integration[] = [
     category: 'communications',
   },
   {
+    id: 'ai_receptionist',
+    name: 'AI Receptionist',
+    description: 'Phone messages taken by the AI Receptionist',
+    icon: <Phone className="w-6 h-6" />,
+    category: 'communications',
+  },
+  {
     id: 'mydata',
     name: 'MyData',
     description: 'Greek AADE e-invoicing compliance',
@@ -540,6 +547,7 @@ const normalizeProviderId = (value: string) =>
 const ADMIN_DASHBOARD_SETUP_PLUGIN_IDS = new Set([
   'caller_id',
   'customer_messaging',
+  'ai_receptionist',
   'efood',
   'box',
   'wolt',
@@ -699,20 +707,22 @@ const mapPurchasedIntegration = (remote: RemoteIntegrationPayload, branchId: str
     name: remote.name || fallback?.name || id.replace(/_/g, ' '),
     description: remote.description || fallback?.description || '',
     icon: fallback?.icon || <Plug className="w-6 h-6" />,
-    category: paymentSetup ? 'payment' : normalizeIntegrationCategory(remote.category, fallback?.category || 'other'),
+    category: paymentSetup ? 'payment' : id === 'ai_receptionist' ? 'communications'
+      : normalizeIntegrationCategory(remote.category, fallback?.category || 'other'),
     requiredModule: fallback?.requiredModule,
     requiresPartnerCredentials,
     status: isCallerId
       ? 'unknown'
       : requiresPartnerCredentials ? 'pending' : mapRemoteStatus(remote),
     environment: environment === 'test' || environment === 'production' ? environment : undefined,
-    lastSyncedAt: !isCallerId && typeof remote.last_sync_at === 'string' ? remote.last_sync_at : undefined,
+    lastSyncedAt: !isCallerId && id !== 'ai_receptionist' && typeof remote.last_sync_at === 'string'
+      ? remote.last_sync_at : undefined,
     settings: remote.settings || undefined,
     onboardingStatus: remote.onboarding_status || undefined,
     sandboxStatus: remote.sandbox_status || undefined,
     productionStatus: remote.production_status || undefined,
     diagnostics: remote.diagnostics || undefined,
-    lastError: isCallerId ? null : remote.last_error || null,
+    lastError: isCallerId ? null : id === 'ai_receptionist' ? null : remote.last_error || null,
     readOnlyAdminSetup,
     paymentSetup,
     ...(isCallerId ? { callerIdHints: readCallerIdServerHints(remote) } : {}),
@@ -1381,11 +1391,11 @@ const IntegrationCard = memo<IntegrationCardProps>(({
         {/* Info */}
         <div className="flex-1 min-w-0">
           <h3 className={`font-semibold text-sm ${isDark ? 'text-white' : 'text-gray-900'}`}>
-            {integration.name}
+            {integration.id === 'ai_receptionist' ? t('aiReceptionist.title') : integration.name}
           </h3>
-          <p className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
+          {integration.id !== 'ai_receptionist' && <p className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
             {t(paymentSetup ? `integrations.paymentSetup.${integration.id}Description` : `integrations.plugins.${integration.id}.description`, integration.description)}
-          </p>
+          </p>}
 
           {/* Status Badge */}
           <div className="flex items-center gap-2 mt-3">

@@ -114,7 +114,7 @@
       "title": "La cassa adesso",
       "orders": "Ordini",
       "internet": "Internet",
-      "sync": "Invio all’ufficio",
+      "sync": "Sincronizzazione",
       "printer": "Stampante",
       "closeout": "Chiusura giornaliera (Z)",
       "support": "Assistenza"
@@ -127,7 +127,11 @@
       "connected": "Connessa",
       "offline": "Senza connessione",
       "unknown": "Non confermato",
-      "healthy": "Tutto inviato",
+      "healthy": "Tutto sincronizzato",
+      "syncInProgress": "Sincronizzazione in corso…",
+      "syncFailed_one": "{{count}} modifica non sincronizzata",
+      "syncFailed_other": "{{count}} modifiche non sincronizzate",
+      "syncNotCompleted": "La sincronizzazione non è stata completata",
       "waiting": "In attesa di invio",
       "stuck": "Da controllare",
       "failed": "Operazione non riuscita",
@@ -195,6 +199,10 @@
         "orderCancellationApproval": { "recorded": "L’annullamento di un ordine è stato approvato con il PIN." },
         "paymentMethod": {
           "recorded": "Il metodo di pagamento di un pagamento è stato modificato. Non è stato addebitato nulla di nuovo."
+        },
+        "orderFinalState": {
+          "resolved_one": "Un ordine era già completato e pagato nel sistema, ma questa cassa teneva ancora una modifica più vecchia. La cassa ha mantenuto l’ordine completato e ha scartato la modifica più vecchia.",
+          "resolved_other": "{{count}} ordini erano già completati e pagati nel sistema, ma questa cassa teneva ancora modifiche più vecchie. La cassa ha mantenuto gli ordini completati e ha scartato le modifiche più vecchie."
         }
       }
     },

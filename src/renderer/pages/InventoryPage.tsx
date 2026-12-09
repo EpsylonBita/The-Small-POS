@@ -474,7 +474,7 @@ const InventoryPage: React.FC = () => {
             <XCircle className={`w-5 h-5 shrink-0 ${isDark ? 'text-red-300' : 'text-red-500'}`} />
             <div>
               <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>{t('inventory.critical', 'Critical')}</p>
-              <p className={`text-xl font-bold ${isDark ? 'text-red-300' : 'text-red-500'}`}>{stats.critical}</p>
+              <p className={`text-xl font-bold ${stats.critical === 0 ? 'text-(--pos-s-muted)' : 'text-red-500 dark:text-red-300'}`}>{stats.critical}</p>
             </div>
           </div>
         </motion.div>
@@ -483,7 +483,7 @@ const InventoryPage: React.FC = () => {
             <AlertTriangle className={`w-5 h-5 shrink-0 ${isDark ? 'text-amber-300' : 'text-yellow-500'}`} />
             <div>
               <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>{t('inventory.lowStock', 'Low Stock')}</p>
-              <p className={`text-xl font-bold ${isDark ? 'text-amber-300' : 'text-yellow-500'}`}>{stats.low}</p>
+              <p className={`text-xl font-bold ${stats.low === 0 ? 'text-(--pos-s-muted)' : 'text-yellow-700 dark:text-yellow-400'}`}>{stats.low}</p>
             </div>
           </div>
         </motion.div>
@@ -492,7 +492,7 @@ const InventoryPage: React.FC = () => {
             <CheckCircle className={`w-5 h-5 shrink-0 ${isDark ? 'text-emerald-300' : 'text-green-500'}`} />
             <div>
               <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>{t('inventory.inStock', 'In Stock')}</p>
-              <p className={`text-xl font-bold ${isDark ? 'text-emerald-300' : 'text-green-700'}`}>{stats.good}</p>
+              <p className={`text-xl font-bold ${stats.good === 0 ? 'text-(--pos-s-muted)' : 'text-green-700 dark:text-emerald-300'}`}>{stats.good}</p>
             </div>
           </div>
         </motion.div>
@@ -597,7 +597,11 @@ const InventoryPage: React.FC = () => {
                     <td className="px-4 py-3 font-medium">{name}</td>
                     <td className={`px-4 py-3 ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>{item.category_name || '-'}</td>
                     <td className="px-4 py-3 text-right">
-                      <span className={status === 'critical' ? (isDark ? 'text-zinc-200 font-bold' : 'text-red-500 font-bold') : status === 'low' ? (isDark ? 'text-zinc-300' : 'text-yellow-500') : ''}>
+                      <span className={
+                        item.stock_quantity === 0 ? 'text-(--pos-s-muted)'
+                          : status === 'critical' ? 'font-bold text-red-500 dark:text-zinc-200'
+                          : status === 'low' ? 'text-yellow-700 dark:text-zinc-300' : ''
+                      }>
                         {item.stock_quantity} {item.unit_of_measurement}
                       </span>
                     </td>

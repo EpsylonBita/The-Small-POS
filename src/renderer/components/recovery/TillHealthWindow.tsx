@@ -27,6 +27,8 @@ export interface TillHealthWindowProps {
   availability: HealthAvailability;
   cards: TillHealthCard[];
   services: SimpleServiceStatus;
+  syncInProgress?: boolean;
+  unsyncedChangeCount?: number;
   isShiftActive: boolean;
   online: boolean;
   lastChecked: string | null;
@@ -264,13 +266,21 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
               {serviceKeys.map(key => {
                 const value = initialRead || unavailable ? 'unknown' : key === 'support' && props.supportUnavailable
                   ? 'unavailable' : props.services[key];
+                const syncing = key === 'sync' && !stale && value !== 'unknown' && props.syncInProgress;
                 const tone = stale || initialRead ? 'neutral' : key === 'closeout' ? closeoutServiceTone(props.services.closeout)
-                  : value === 'unavailable' ? 'bad' : healthServiceTone(value);
+                  : value === 'unavailable' ? 'bad' : healthServiceTone(syncing ? 'waiting' : value);
                 const day = key === 'closeout' && value === 'open' && props.dayStart;
+                const count = props.unsyncedChangeCount ?? 0;
+                let statusText = t(day ? 'tillHealth.status.openSince' : `tillHealth.status.${value}`, { time: day ? timeAt(day, locale) : '' });
+                if (syncing) {
+                  statusText = t('tillHealth.status.syncInProgress');
+                } else if (key === 'sync' && value === 'failed') {
+                  statusText = count > 0 ? t('tillHealth.status.syncFailed', { count }) : t('tillHealth.status.syncNotCompleted');
+                }
                 return <li key={key} data-testid={`health-service-${key}`}>
                   <div className="till-health-row">
                     <span>{t(`tillHealth.services.${key}`)}</span>
-                    <strong data-health-tone={tone}>{t(day ? 'tillHealth.status.openSince' : `tillHealth.status.${value}`, { time: day ? timeAt(day, locale) : '' })}</strong>
+                    <strong data-health-tone={tone}>{statusText}</strong>
                   </div>
                   {key === 'closeout' && value === 'open' && <p>{t('tillHealth.closeoutHint')}</p>}
                 </li>;

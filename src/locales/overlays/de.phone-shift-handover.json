@@ -17,7 +17,8 @@
     "zReport": {
       "phoneShifts": {
         "checking": "Handy-Schichten werden geprüft…",
-        "openDescription": "Noch offene Handy-Schichten: {{count}}. Der Tag kann erst abgeschlossen werden, wenn jede geschlossen ist.",
+        "openDescription_one": "{{count}} Schicht auf einem Mobilgerät ist noch offen. Schließen Sie sie vor dem Tagesabschluss ab.",
+        "openDescription_other": "{{count}} Schichten auf Mobilgeräten sind noch offen. Schließen Sie sie vor dem Tagesabschluss ab.",
         "noneOpen": "Keine Handy-Schicht ist offen.",
         "closeAction": "Auf dem Handy schließen oder unter Personal an dieser Kasse",
         "pendingReturnsTitle": "Bargeld von Handys zu übernehmen",

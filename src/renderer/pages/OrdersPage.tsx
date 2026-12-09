@@ -25,7 +25,7 @@ import type { ModuleId } from '../../shared/types/modules';
 import { RECOVERY_ORDER_PAYMENT_TARGET_KEY, OPEN_RECOVERY_ORDER_PAYMENT_EVENT } from '../services/OrderPaymentRoute';
 import { toast } from 'react-hot-toast';
 import OrderDetailsModal from '../components/modals/OrderDetailsModal';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatDateTime } from '../utils/format';
 import { formatCompactOrderNumberForDisplay } from '../utils/orderNumberUtils';
 import { mergeHybridOrders, toIdentitySet } from '../utils/hybridOrderMerge';
 import { resolveTableServiceCustomerNumber } from '../utils/tableOrderFlow';
@@ -966,7 +966,7 @@ const OrdersPage: React.FC = () => {
                           {formatMoney(order.total_amount)}
                         </div>
                         <div className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>
-                          {new Date(order.created_at).toLocaleString()}
+                          {formatDateTime(order.created_at)}
                         </div>
                       </div>
                     </div>

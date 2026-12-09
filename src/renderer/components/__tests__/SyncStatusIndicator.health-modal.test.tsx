@@ -566,9 +566,12 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
     rejectAncillaryCall()
     renderHealthModal()
 
+    // The stale title also shows while the first read is running; the
+    // unavailable detail appears only once that read has failed.
     expect(
-      await screen.findByText(i18n.t('tillHealth.states.stale.title')),
+      await screen.findByText(i18n.t('tillHealth.states.unavailable.detail')),
     ).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('tillHealth.states.stale.title'))).toBeInTheDocument()
     expect(
       screen.queryByText(i18n.t('tillHealth.states.ok.title')),
     ).not.toBeInTheDocument()
@@ -664,7 +667,8 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
     await openAdvanced()
     await screen.findByText(i18n.t('sync.healthModal.failure.nextRetryValue', {value: ''}).trim(), { exact: false })
 
-    const expectedGreekDateTime = normalized(new Date(retryAt).toLocaleString('el-GR'))
+    // Greek shows a 24-hour clock (audit 25/11/2026), never «π.μ./μ.μ.».
+    const expectedGreekDateTime = normalized(new Date(retryAt).toLocaleString('el-GR', { hour12: false }))
     const renderedText = normalized(document.body.textContent)
     expect(renderedText).not.toContain('DEFAULT-LOCALE-DATE')
     expect(renderedText).toContain(expectedGreekDateTime)

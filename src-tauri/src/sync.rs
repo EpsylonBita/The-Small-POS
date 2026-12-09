@@ -394,6 +394,8 @@ pub struct SyncState {
     pub is_running: Arc<AtomicBool>,
     pub last_sync: Arc<std::sync::Mutex<Option<String>>>,
     remote_auth_pause: Arc<std::sync::Mutex<VersionedRemoteAuthState>>,
+    pub(crate) ai_receptionist: std::sync::Mutex<Option<crate::ai_receptionist::Observation>>,
+    ai_receptionist_heartbeat: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -719,7 +721,20 @@ impl SyncState {
             is_running: Arc::new(AtomicBool::new(false)),
             last_sync: Arc::new(std::sync::Mutex::new(None)),
             remote_auth_pause: Arc::new(std::sync::Mutex::new(VersionedRemoteAuthState::default())),
+            ai_receptionist: std::sync::Mutex::new(None),
+            ai_receptionist_heartbeat: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub(crate) fn receptionist_auth_revision(&self) -> Result<Option<u64>, String> {
+        let state = self
+            .remote_auth_pause
+            .try_lock()
+            .map_err(|_| "AI_RECEPTIONIST_UNAVAILABLE")?;
+        Ok(
+            (!state.pause.remote_auth_paused && state.revision != u64::MAX)
+                .then_some(state.revision),
+        )
     }
 
     pub fn remote_auth_snapshot(&self) -> RemoteAuthPauseState {
@@ -4538,7 +4553,38 @@ where
         return Ok(false);
     };
 
+    let receptionist_heartbeat = sync_state
+        .ai_receptionist_heartbeat
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let receptionist_scope = db.conn.try_lock().ok().and_then(|conn| {
+        let scope = crate::support::identity::local(&conn).ok()?;
+        (payload["terminal_id"].as_str() == Some(scope.terminal_id.as_str())
+            && payload["branch_id"].as_str() == Some(scope.branch_id.as_str()))
+        .then_some(scope)
+    });
     let response = sender(payload).await?;
+    if let (Some(scope), Some(revision)) = (receptionist_scope, auth_revision) {
+        if let Some(signal) = crate::ai_receptionist::signal(&response, &scope) {
+            if let Ok(conn) = db.conn.try_lock() {
+                if crate::support::identity::local(&conn).ok().as_ref() == Some(&scope)
+                    && sync_state.receptionist_auth_revision() == Ok(Some(revision))
+                    && sync_state.ai_receptionist_heartbeat.load(Ordering::Acquire)
+                        == receptionist_heartbeat
+                {
+                    if let Ok(mut retained) = sync_state.ai_receptionist.try_lock() {
+                        crate::ai_receptionist::observe(
+                            &conn,
+                            &mut retained,
+                            scope,
+                            revision,
+                            signal,
+                        );
+                    }
+                }
+            }
+        }
+    }
     let availability = if response["success"] == true {
         validated_support_availability(&response["support"]).unwrap_or(Value::Null)
     } else {
@@ -4582,17 +4628,28 @@ pub async fn send_terminal_heartbeat_now(
         Err(_) => return Ok(false),
     };
 
-    send_terminal_heartbeat_with_sender(db, sync_state, network_is_online, |payload| async {
-        api::fetch_from_admin(
-            &admin_url,
-            api_key.as_str(),
-            "/api/pos/terminal-heartbeat",
-            "POST",
-            Some(payload),
-        )
-        .await
-    })
-    .await
+    let sent =
+        send_terminal_heartbeat_with_sender(db, sync_state, network_is_online, |payload| async {
+            api::fetch_from_admin(
+                &admin_url,
+                api_key.as_str(),
+                "/api/pos/terminal-heartbeat",
+                "POST",
+                Some(payload),
+            )
+            .await
+        })
+        .await?;
+    // The renderer reads the retained mark and owns all inbox I/O.
+    if sent
+        && sync_state
+            .ai_receptionist
+            .try_lock()
+            .is_ok_and(|mark| mark.is_some())
+    {
+        let _ = crate::main_thread::emit("ai_receptionist_updated", ());
+    }
+    Ok(sent)
 }
 
 pub fn start_terminal_heartbeat_loop(

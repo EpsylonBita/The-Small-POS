@@ -277,7 +277,7 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
     ).toEqual([
       'OrdersWorking',
       'InternetConnected',
-      'Sending to the officeAll sent',
+      'SyncAll synced',
       'PrinterReady',
       'SupportNot needed',
       'Day close (Z)Checked at day close',
@@ -542,7 +542,7 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
     renderHealthModal()
 
     expect(await screen.findByText(i18n.t('tillHealth.states.support.title'))).toBeInTheDocument()
-    expect(serviceTile('sync')).toHaveTextContent('Did not complete')
+    expect(serviceTile('sync')).toHaveTextContent('1 change not synced')
     const card = screen.getByTestId('till-health-card')
     expect(card).toHaveTextContent(i18n.t('tillHealth.action.noSafeAction'))
     fireEvent.click(within(card).getByRole('button', { name: i18n.t('tillHealth.action.supportDetails') }))
@@ -575,9 +575,11 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
     bridge.diagnostics.getSystemHealth.mockRejectedValueOnce(new Error('diagnostic transport unavailable'))
     renderHealthModal()
 
-    expect(await screen.findByText(i18n.t('tillHealth.states.stale.title'))).toBeInTheDocument()
-    // The headline leaves «checking now» once the failed first read settles, a render after the title.
+    // The stale title already shows during the first read (with the «checking
+    // now» detail and a disabled button), so wait for the detail only the
+    // failed read shows; waiting on the title raced the read under CI load.
     expect(await screen.findByText(i18n.t('tillHealth.states.unavailable.detail'))).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('tillHealth.states.stale.title'))).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('tillHealth.action.recheck') }))
 
     expect(await screen.findByText(i18n.t('tillHealth.states.ok.title'))).toBeInTheDocument()

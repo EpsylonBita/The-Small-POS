@@ -349,7 +349,7 @@ describe('office rejections are shown on the form, never saved', () => {
     fillValidForm(phoneInput);
     submit(container);
     await waitFor(() => expect(container.textContent).toContain(
-      'The office did not accept the change (code HTTP_422). Check the details and try again.',
+      'The system did not accept the change (code HTTP_422). Check the details and try again.',
     ));
   });
 
@@ -483,7 +483,7 @@ describe('refusals from this register, and refused address writes', () => {
     fireEvent.change(screen.getByDisplayValue('Synthetic Customer'), { target: { value: 'Synthetic Renamed' } });
     submit(container);
     await waitFor(() => expect(container.textContent).toContain(text));
-    expect(container.textContent).not.toContain('The office did not accept');
+    expect(container.textContent).not.toContain('The system did not accept');
     expect(container.textContent).not.toContain(code);
     expect(onCustomerAdded).not.toHaveBeenCalled();
   });
@@ -497,7 +497,7 @@ describe('refusals from this register, and refused address writes', () => {
     await waitFor(() => expect(container.textContent).toContain(
       'This register could not save the change (code LOCAL_CACHE_UNAVAILABLE).',
     ));
-    expect(container.textContent).not.toContain('The office did not accept');
+    expect(container.textContent).not.toContain('The system did not accept');
   });
 
   it('an edited address the office refuses for its location lands on the address field', async () => {

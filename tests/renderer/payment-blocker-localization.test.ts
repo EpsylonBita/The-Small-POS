@@ -4,12 +4,14 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
+  extractPaymentIntegrityPayload,
   formatCashierCloseRefusal,
   formatZReportLoadFailure,
   getLocalizedPaymentBlockerFix,
   getLocalizedPaymentBlockerReason,
   getLocalizedPaymentMethod,
   getLocalizedPaymentStatus,
+  getPaymentBlockerOrderNumber,
 } from '../../src/lib/payment-integrity';
 import type { UnsettledPaymentBlocker } from '../../src/lib/ipc-contracts';
 
@@ -241,9 +243,9 @@ test('safe blocker summaries replace an internal order ID while keeping an exter
   assert.doesNotMatch(format([blocker]), /internal-new-order-id/);
   assert.match(format([blocker, liveBlocker()]), /^2 παραγγελίες χρειάζονται έλεγχο πληρωμής\./);
   assert.doesNotMatch(format([blocker, liveBlocker()]), /internal-new-order-id/);
-  assert.match(format([liveBlocker({ orderNumber: 'SHOP-0040' })]), /^SHOP-0040:/);
+  assert.match(format([liveBlocker({ orderNumber: 'SHOP-0040' })]), /^#SHOP-0040:/);
   assert.match(format([liveBlocker({ orderNumber: 'SHOP-0040' }), blocker]),
-    /^2 παραγγελίες χρειάζονται έλεγχο πληρωμής\. Πρώτη για έλεγχο είναι η παραγγελία SHOP-0040\./);
+    /^2 παραγγελίες χρειάζονται έλεγχο πληρωμής\. Πρώτη για έλεγχο είναι η παραγγελία #SHOP-0040\./);
   assert.equal(getLocalizedPaymentBlockerReason(liveBlocker({ orderId, orderNumber: orderId }), t, money, ''), '');
 });
 
@@ -322,4 +324,26 @@ test('the Review summary names platform payment problems and has a generic label
     const t: (key: string) => string = translatorFor(lng);
     assert.deepEqual(keys.map(key => t(key)), labels[lng], lng);
   }
+});
+
+
+test('native blocker metadata preserves the internal reference and provides the cashier-facing number', () => {
+  const orderNumber = 'POS-20261126-09876';
+  const payload = extractPaymentIntegrityPayload({
+    errorCode: 'UNSETTLED_PAYMENT_BLOCKER',
+    blockers: [{
+      ...liveBlocker({ orderNumber }),
+      display_order_number: '00001',
+      table_number: 'B01',
+      currency: 'CHF',
+    }],
+  });
+  const blocker = payload?.blockers?.[0];
+  assert.ok(blocker);
+  assert.equal(blocker.orderNumber, orderNumber);
+  assert.equal(blocker.tableNumber, 'B01');
+  assert.equal(blocker.currency, 'CHF');
+  assert.equal(getPaymentBlockerOrderNumber(blocker), '#00001');
+  assert.equal(getPaymentBlockerOrderNumber({ ...blocker, boxOrderLabel: '#BOX-17' }), '#BOX-17');
+  assert.equal(getPaymentBlockerOrderNumber({ ...blocker, platformShortCode: '4545' }), '#4545');
 });

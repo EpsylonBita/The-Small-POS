@@ -1481,6 +1481,14 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   }, [bridge.orders, focusedIssues, showDetailPanel, i18n?.resolvedLanguage, i18n?.language]);
 
   const services = simpleHealthSummary.serviceStatuses;
+  // Queue totals and the sampled diagnostics can include the same changes.
+  const unsyncedChangeCount = Math.max(
+    parityFailedCount + parityConflictCount,
+    recoveryParityItems.filter(item => item.status === 'failed' || item.status === 'conflict').length,
+    systemHealth?.financialQueueStatus?.totalFailed ?? 0,
+    systemHealth?.financialQueueStatus?.failedPaymentItems ?? 0,
+    syncStatus.failedPaymentItems,
+  );
   const online = services.internet !== 'offline';
   const availableToAsk = canAskSupport && online && !remoteSupportUnavailable;
   const parkedOnly = parityQueueStatus.total > 0 && parityQueueStatus.conflicts === parityQueueStatus.total;
@@ -1579,6 +1587,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       className="flex min-h-touch min-w-touch items-center justify-center rounded-xl active:bg-(--pos-s-surface-2)"
       aria-label={t('tillHealth.capacity')}><AlertTriangle className="h-4 w-4" aria-hidden="true" /></button>}
     {showDetailPanel && <TillHealthWindow id={healthDialogId} state={state} availability={healthAvailability} cards={cards} services={services}
+      syncInProgress={syncStatus.syncInProgress} unsyncedChangeCount={unsyncedChangeCount}
       isShiftActive={isShiftActive} online={online} lastChecked={lastHealthCheckedAt} dayStart={endOfDayStatus.dayStartAt ?? null}
       busy={systemLoading || actions.busy || Boolean(primaryActionBusy)} canAskSupport={availableToAsk}
       supportCanConnect={supportProtocolAvailable && online && !remoteSupportUnavailable}

@@ -17,7 +17,8 @@
     "zReport": {
       "phoneShifts": {
         "checking": "Checking the phone shifts…",
-        "openDescription": "{{count}} phone shift(s) still open. The day cannot close until each one is closed.",
+        "openDescription_one": "{{count}} phone shift is still open. Close it before closing the day.",
+        "openDescription_other": "{{count}} phone shifts are still open. Close them before closing the day.",
         "noneOpen": "No phone shift is open.",
         "closeAction": "Close it on the phone, or from Staff on this register",
         "pendingReturnsTitle": "Phone cash to receive",

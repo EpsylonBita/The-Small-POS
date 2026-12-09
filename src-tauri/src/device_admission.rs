@@ -93,6 +93,16 @@ fn same_scope(admission: &Admission, scope: &OpeningScope) -> bool {
         && admission.terminal_id == scope.terminal_id
 }
 
+/// Read the durable native answer for a caller's already-established scope.
+pub(crate) fn last_known_for_scope(
+    conn: &Connection,
+    device_type: &str,
+    scope: &OpeningScope,
+) -> Option<Admission> {
+    let stored = read_stored(conn, device_type)?;
+    same_scope(&stored, scope).then_some(stored)
+}
+
 /// The last known answer for `device_type`, only when it was read for this
 /// till's current terminal scope.
 pub(crate) fn last_known(conn: &Connection, device_type: &str) -> Option<Admission> {

@@ -1,9 +1,9 @@
 import twintLogo from '../../../../../shared/payments/assets/twint-logo.png';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotionProps } from 'framer-motion';
 import { translateRoleName } from '../../utils/role-labels';
-import { CashierRecovery } from '../../contexts/cashier-gate-context';
+import { CashierRecovery, useCashierOperationsLocked } from '../../contexts/cashier-gate-context';
 import { useShift } from '../../contexts/shift-context';
 import { useFeatures } from '../../hooks/useFeatures';
 import type {
@@ -63,7 +63,7 @@ import {
 import { useWorkCardStatus } from '../../hooks/useWorkCardStatus';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { heldEditClosingKey, UnsettledPaymentBlockersPanel } from '../ui/UnsettledPaymentBlockersPanel';
+import { canRecordPaymentBlocker, heldEditClosingKey, UnsettledPaymentBlockersPanel } from '../ui/UnsettledPaymentBlockersPanel';
 import { setAsideResolvingKey } from '../../utils/paymentSetAside';
 import { unsavedResolvingKey, unsavedSavingKey } from '../../utils/unsavedPayments';
 import {
@@ -104,6 +104,9 @@ import type {
 } from '../../../lib/ipc-contracts';
 import {
   extractPaymentIntegrityPayload,
+  extractSyncCloseoutPayload,
+  getLocalizedPaymentBlockerFix,
+  getPaymentBlockerOrderNumber,
   formatOperatorFacingError,
   formatRecordPaymentFailure,
   formatSetAsidePaymentMessage,
@@ -114,6 +117,10 @@ import {
 import { isPrivilegedConfirmationCancelled, isPrivilegedShiftRequired, privilegedActionFeedback } from '../../utils/privileged-actions';
 import { formatFiscalCloseBlockedError } from '../../../lib/fiscal-closeout';
 import { KitDateField } from '../ui/KitDateField';
+import { PHONE_SHIFT_STAFF_OPEN_EVENT } from '../../hooks/usePhoneShiftNotices';
+import { formatGridOrderNumber } from '../../utils/gridOrderNumber';
+
+const BlockedOrderDetails = lazy(() => import('./OrderDetailsModal'));
 
 // Keep stale messages and controls out of the DOM while their empty glass panel collapses.
 // This preserves the original removal timing, including blockers that have just been resolved.
@@ -276,6 +283,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const bridge = getBridge();
   const workCard = useWorkCardStatus(isOpen);
   const { clearShift, staff, activeShift } = useShift();
+  const cashierOperationsLocked = useCashierOperationsLocked();
   const { runWithPrivilegedConfirmation, confirmationModal } = usePrivilegedActionConfirmation();
   const { t } = useTranslation();
   const { isFeatureEnabled, isMainTerminal, isMobileWaiter, loading: featuresLoading, parentTerminalId } = useFeatures();
@@ -311,6 +319,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [syncBlocker, setSyncBlocker] = useState<string | null>(null);
+  const [sendingFinancialData, setSendingFinancialData] = useState(false);
+  const [blockedOrderId, setBlockedOrderId] = useState<string | null>(null);
+  const [resolveFeedback, setResolveFeedback] = useState<{ row: string; message: string } | null>(null);
+  const reviewScrollRef = useRef<HTMLDivElement>(null);
+  const financialSendScopeRef = useRef<number | null>(null);
   const [submitResult, setSubmitResult] = useState<string | null>(null);
   const [printing, setPrinting] = useState(false);
   const [paymentBlockers, setPaymentBlockers] = useState<
@@ -364,8 +378,24 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     setPrinting(false);
     setSubmitting(false);
     setResolvingBlockerKey(null);
+    setSyncBlocker(null);
+    financialSendScopeRef.current = null;
+    setSendingFinancialData(false);
+    setBlockedOrderId(null);
+    setResolveFeedback(null);
     return () => { statusScopeRef.current += 1; };
   }, [branchId, isOpen, selectedDate]);
+
+  useLayoutEffect(() => {
+    if (!resolveFeedback || activeTab !== 'review') return;
+    const row = Array.from(reviewScrollRef.current?.querySelectorAll<HTMLElement>(
+      '[data-z-blocker-row], [data-z-payment-blocker]',
+    ) ?? []).find((element) => (
+      element.dataset.zBlockerRow === resolveFeedback.row || element.dataset.zPaymentBlocker === resolveFeedback.row
+    ));
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeTab, resolveFeedback]);
 
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'delivery' | 'dine-in' | 'pickup' | 'service'>('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'all' | 'cash' | 'card' | 'twint' | 'platform'>('all');
@@ -516,6 +546,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
           const paymentIntegrityPayload = extractPaymentIntegrityPayload(result);
           if (!silent) {
             setPaymentBlockers(paymentIntegrityPayload?.blockers || []);
+            if (extractSyncCloseoutPayload(result)) setSyncBlocker(formatOperatorFacingError(result, t('modals.zReport.syncNeedsRetry'), t));
             setError(loadFailureText(result));
           } else {
             console.warn('[ZReportModal] Silent live refresh failed:', result);
@@ -544,6 +575,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
           return;
         }
 
+        if (extractSyncCloseoutPayload(e)) setSyncBlocker(formatOperatorFacingError(e, t('modals.zReport.syncNeedsRetry'), t));
         setError(loadFailureText(e));
       } finally {
         if (!active || silent) return;
@@ -647,7 +679,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
           setError(null);
           setSubmitResult(
             t('modals.zReport.recordAlreadyRecorded', {
-              orderNumber: blocker.orderNumber,
+              orderNumber: getPaymentBlockerOrderNumber(blocker),
               method: methodLabel,
               defaultValue:
                 'This {{method}} payment for {{orderNumber}} was already recorded. Nothing was added.',
@@ -659,7 +691,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
           setError(null);
           setSubmitResult(
             t('modals.zReport.resolveBlockerSuccess', {
-              orderNumber: blocker.orderNumber,
+              orderNumber: getPaymentBlockerOrderNumber(blocker),
               method: methodLabel,
             }),
           );
@@ -1016,7 +1048,6 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   }, [activeShift?.staff_id, closeTwintReturn, runWithPrivilegedConfirmation, staff, t, twintReturn, twintReturnPin, twintReturnReference]);
 
   const title = useMemo(() => t('modals.zReport.title', { date: selectedDate }), [selectedDate, t]);
-  const submitButtonLabel = t('modals.zReport.commitZReport');
   const resolvedBusinessDate = zReport?.date || selectedDate;
   const resolvedPeriod = useMemo(() => resolveZReportPeriod(zReport), [zReport]);
   useEffect(() => {
@@ -1408,7 +1439,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     setReportReloadVersion((current) => current + 1);
   }, [describeOpenPhoneShift, phoneShiftsKey, t, workCard.data?.enabled]);
 
-  const handleSubmitReport = useCallback(async () => {
+  const rememberSyncBlocker = (failure: unknown) => {
+    if (!extractSyncCloseoutPayload(failure)) return;
+    setSyncBlocker(formatOperatorFacingError(failure, t('modals.zReport.syncNeedsRetry'), t));
+  };
+
+  const handleSubmitReport = async () => {
     // Unconfirmed gift card proof keeps the day open; native refuses it too, so never bypass that.
     if (giftCloseBlocksFinal) return;
     const statusScope = statusScopeRef.current;
@@ -1440,6 +1476,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
 
       if (res?.success === false) {
         if (!isInitiatingScope) return;
+        rememberSyncBlocker(res);
         const paymentIntegrityPayload = extractPaymentIntegrityPayload(res);
         setPaymentBlockers(paymentIntegrityPayload?.blockers || []);
         const giftCloseError = classifyGiftCloseFinalizationError(res);
@@ -1501,6 +1538,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     } catch (e: unknown) {
       console.error('[ZReportModal] Submit error caught:', e);
       if (statusScopeRef.current !== statusScope) return;
+      rememberSyncBlocker(e);
       const fiscalCloseMessage = formatFiscalCloseBlockedError(e, t, formatFiscalBusinessDay);
       if (fiscalCloseMessage) {
         setSubmitResult(fiscalCloseMessage);
@@ -1528,7 +1566,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     } finally {
       if (statusScopeRef.current === statusScope) setSubmitting(false);
     }
-  }, [applyUnitShiftsRefusal, branchId, bridge, clearShift, giftCloseBlocksFinal, isPendingLocalSubmit, selectedDate, t]);
+  };
 
   // "Send the fiscal receipts again": reset the queued fiscal rows' backoff
   // and run the queue now, then re-read the report. Scheduling a retry is not
@@ -1631,6 +1669,15 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     [effectivePaymentBlockers],
   );
 
+  const paymentBlockerByOrderId = new Map(effectivePaymentBlockers.map((blocker) => [blocker.orderId, blocker]));
+  const reportOrderNumber = (order: ZReportDayOrder) => {
+    const blocker = paymentBlockerByOrderId.get(order.id);
+    return (blocker ? getPaymentBlockerOrderNumber(blocker) : '') || formatGridOrderNumber({
+      ...order,
+      orderNumber: order.orderNumber === order.id ? undefined : order.orderNumber,
+    });
+  };
+
   const closeoutDrawerVariance = summaryCashDrawer.totalVariance ?? 0;
   const closeoutUnreconciledDrawers = summaryCashDrawer.unreconciledCount ?? 0;
   const closeoutPendingExpenses = summaryExpenses.pendingCount ?? 0;
@@ -1697,6 +1744,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const phoneShiftsBlockCloseout = phoneShiftsUnavailable || openPhoneShifts.length > 0;
   const closeoutIssueCount =
     blockingPaymentIssues.length +
+    (syncBlocker ? 1 : 0) +
     (fiscalQueueBlocking ? 1 : 0) +
     (phoneShiftsBlockCloseout ? 1 : 0) +
     (pendingPhoneReturns.length > 0 ? 1 : 0) +
@@ -1719,9 +1767,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     phoneShiftsChecking ||
     phoneShiftsBlockCloseout ||
     hasActiveStaffShifts ||
+    (cashDrawerBlocksCloseout && closeoutUnreconciledDrawers > 0) ||
+    Boolean(syncBlocker) ||
     blockingPaymentIssues.length > 0;
   const closeoutNeedsCashierCheckout =
     !loading &&
+    !syncBlocker &&
     !closeoutReady &&
     cashDrawerBlocksCloseout &&
     !closeoutHasVariance &&
@@ -1737,6 +1788,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     !error;
   const closeoutNeedsStaffCheckout =
     !loading &&
+    !syncBlocker &&
     !closeoutReady &&
     hasActiveStaffShifts &&
     blockingPaymentIssues.length === 0 &&
@@ -1788,8 +1840,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
           })
           : error
             ? t('modals.zReport.syncNeedsRetry')
-            : t('modals.zReport.syncReady'),
-      state: loading ? 'pending' : serverReachable === false || error ? 'error' : 'ready',
+            : syncBlocker ?? t('modals.zReport.syncReady'),
+      state: loading ? 'pending' : serverReachable === false || error || syncBlocker ? 'error' : 'ready',
     },
     {
       key: 'payments',
@@ -1853,7 +1905,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
             : openPhoneShifts.length > 0
               ? t('modals.zReport.phoneShifts.openDescription', {
                 count: openPhoneShifts.length,
-                defaultValue: '{{count}} phone shift(s) still open. The day cannot close until each one is closed.',
+                defaultValue: openPhoneShifts.length === 1
+                  ? '{{count}} phone shift is still open. Close it before closing the day.'
+                  : '{{count}} phone shifts are still open. Close them before closing the day.',
               })
               : t('modals.zReport.phoneShifts.noneOpen', { defaultValue: 'No phone shift is open.' }),
         state: (phoneShiftsChecking
@@ -1938,9 +1992,19 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     },
   ];
 
-  // Round 304: the close-day hero names the ONE thing to fix first -- the first non-ready checklist
-  // item, in checklist priority order (sync -> payments -> cash drawer -> expenses -> staff).
-  const primaryIssue = closeoutChecklistItems.find((item) => item.state !== 'ready') ?? null;
+  // Prioritize rows that actually hold the close. Other checklist warnings still inform the cashier.
+  const firstBlocker = closeoutChecklistItems.find(({ key }) => {
+    switch (key) {
+      case 'sync': return Boolean(syncBlocker);
+      case 'payments': return blockingPaymentIssues.length > 0;
+      case 'fiscal': return fiscalQueueBlocking;
+      case 'phone-shifts': return phoneShiftsBlockCloseout;
+      case 'cash-drawer': return cashDrawerBlocksCloseout && closeoutUnreconciledDrawers > 0;
+      case 'staff': return hasActiveStaffShifts;
+      default: return false;
+    }
+  });
+  const primaryIssue = firstBlocker ?? closeoutChecklistItems.find((item) => item.state !== 'ready') ?? null;
   const closeoutSubtitle = lockedTerminal
     ? (showMainTerminalWarning
       ? t('terminal.messages.zReportMainOnly', 'Z-Report can only be executed from Main POS terminal')
@@ -1958,6 +2022,150 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     !closeoutHasHardSubmitBlocker &&
     !submitting &&
     !Boolean(resolvingBlockerKey);
+  const canResolveZReport = Boolean(firstBlocker) && !loading && !lockedTerminal
+    && !giftCloseBlocksFinal && !submitting && !resolvingBlockerKey;
+  const submitButtonLabel = canResolveZReport
+    ? t('modals.zReport.resolveBlockers')
+    : t('modals.zReport.commitZReport');
+
+  const showResolveFeedback = (row: string, message: string) => {
+    setActiveTab('review');
+    setResolveFeedback({ row, message });
+  };
+  const sendFinancialData = async () => {
+    if (serverReachable === false) {
+      showResolveFeedback('sync', t('modals.zReport.nextStep.restoreConnection'));
+      return;
+    }
+    showResolveFeedback('sync', t('modals.zReport.nextStep.sending'));
+    const scope = statusScopeRef.current;
+    if (financialSendScopeRef.current === scope) return;
+    financialSendScopeRef.current = scope;
+    setSendingFinancialData(true);
+    try {
+      const result = await getSyncQueueBridge().processQueue();
+      if (statusScopeRef.current !== scope) return;
+      if (result.success && result.failed === 0 && result.conflicts === 0) {
+        setSyncBlocker(null);
+        setSubmitResult(null);
+        showResolveFeedback('sync', t('modals.zReport.nextStep.syncFinished'));
+        setReportReloadVersion((version) => version + 1);
+      } else {
+        showResolveFeedback('sync', t('modals.zReport.nextStep.syncRemaining'));
+      }
+    } catch {
+      if (statusScopeRef.current === scope) {
+        showResolveFeedback('sync', t('modals.zReport.nextStep.syncRemaining'));
+      }
+    } finally {
+      if (statusScopeRef.current === scope && financialSendScopeRef.current === scope) {
+        financialSendScopeRef.current = null;
+        setSendingFinancialData(false);
+      }
+    }
+  };
+
+  const openStaffShifts = () => {
+    onClose();
+    window.dispatchEvent(new Event(PHONE_SHIFT_STAFF_OPEN_EVENT));
+  };
+
+  const checklistActions: Record<string, { onClick: () => void; disabled: boolean; label: string } | undefined> = {
+    sync: syncBlocker ? {
+      onClick: () => { void sendFinancialData(); },
+      disabled: sendingFinancialData || serverReachable === false,
+      label: t('modals.zReport.sendFinancialData'),
+    } : undefined,
+    fiscal: {
+      onClick: () => { void handleRetryFiscalQueue(); },
+      disabled: retryingFiscalQueue,
+      label: t('modals.zReport.fiscalQueue.retryAction'),
+    },
+    'phone-shifts': phoneShiftsUnavailable ? {
+      onClick: retryPhoneShifts,
+      disabled: phoneShiftsReading,
+      label: t('phoneShifts.retry', { defaultValue: 'Retry' }),
+    } : { onClick: openStaffShifts, disabled: false, label: t('modals.zReport.phoneShifts.closeAction', { defaultValue: 'Close it on the phone, or from Staff on this register' }) },
+    'cash-drawer': {
+      onClick: openStaffShifts,
+      disabled: false,
+      label: closeoutHasVariance
+        ? t('modals.zReport.clarity.cashDrawerReconcileAction')
+        : t('modals.zReport.clarity.cashDrawerCheckoutAction'),
+    },
+    staff: { onClick: openStaffShifts, disabled: false, label: t('modals.zReport.allStaffCheckoutTitle') },
+  };
+
+  const resolveFirstBlocker = () => {
+    if (!firstBlocker) return;
+    const { key, description } = firstBlocker;
+    const action = checklistActions[key];
+    if (action && !action.disabled) {
+      setActiveTab('review');
+      setResolveFeedback(null);
+      action.onClick();
+      return;
+    }
+    if (key === 'sync') {
+      showResolveFeedback(key, t(serverReachable === false
+        ? 'modals.zReport.nextStep.restoreConnection' : 'modals.zReport.nextStep.sending'));
+      return;
+    }
+    if (key === 'fiscal' || key === 'phone-shifts') {
+      showResolveFeedback(key, t(`modals.zReport.nextStep.${key === 'fiscal' ? 'fiscal_queue_not_empty' : 'phone_shifts_unavailable'}`));
+      return;
+    }
+    const blocker = blockingPaymentIssues[0];
+    if (!blocker) {
+      showResolveFeedback(key, description);
+      return;
+    }
+    const row = paymentBlockerKey(blocker);
+    const reason = blocker.reasonCode;
+    const orderStatus = blocker.orderStatus?.toLowerCase();
+    // A paid order whose local payment row is missing (`missing_local_payment_row`)
+    // is never a card record here: the till keeps no method for an order without
+    // payment rows (orders.payment_method was dropped in v55), so it takes the
+    // next-step path below.
+    const cardSale = reason === 'missing_card_payment' || reason === 'partial_card_payment';
+    const unpaidOrder = ['no_persisted_payment', 'partial_cash_payment', 'partial_card_payment',
+      'missing_cash_payment', 'missing_card_payment', 'split_payment_incomplete'].includes(reason);
+    if ((cardSale || unpaidOrder) && canRecordPaymentBlocker(blocker)
+      && !['cancelled', 'canceled', 'refunded'].includes(orderStatus ?? '')) {
+      if (cashierOperationsLocked && !activeShift) {
+        openStaffShifts();
+        return;
+      }
+      if (cardSale && activeShift) {
+        handleResolveBlocker(blocker, 'card');
+        return;
+      }
+      if (!cashierOperationsLocked && !cardSale && typeof bridge.orders?.getById === 'function') {
+        showResolveFeedback(row, t('common.loading'));
+        setBlockedOrderId(blocker.orderId);
+        return;
+      }
+      showResolveFeedback(row, t('modals.zReport.nextStep.startCashierShift'));
+      return;
+    }
+    const nextStepKeys: Record<string, string> = {
+      payments_need_review: 'payments_need_review',
+      payments_not_saved: 'payments_not_saved',
+      edit_settlement_not_saved: 'edit_settlement_not_saved',
+      missing_local_payment_row: 'paid_orders_without_payment',
+    };
+    const nextStepKey = nextStepKeys[reason];
+    showResolveFeedback(row, nextStepKey ? t(`modals.zReport.nextStep.${nextStepKey}`)
+      : getLocalizedPaymentBlockerFix(blocker, t, formatMoney, '') || t('modals.zReport.nextStep.refresh'));
+  };
+
+  const handlePrimaryAction = () => {
+    if (canResolveZReport) {
+      resolveFirstBlocker();
+      return;
+    }
+    if (canCommitZReport) void handleSubmitReport();
+  };
   // Short, localized status word for each Check-tab row (icon + label + status).
   const closeoutStateLabel = (state: CloseoutChecklistState): string => {
     if (state === 'ready') return t('modals.zReport.clarity.statusReady', { defaultValue: 'Ready' });
@@ -2024,11 +2232,17 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const otherCollected = otherTenderCollected;
   // Founder 01/11 («βάλε τα χρώματα στους αριθμούς που εκφράζουν την κατάσταση, όπως κάναμε με το checkout και
   // τα έξοδα»): money in green, money out red, staff payouts yellow; the opening and the expectation stay neutral.
+  // Founder 26/11: a zero amount states nothing and reads grey on both tills; a zero that is itself a state
+  // may keep its colour. One helper for numbers and for formatted money ("CHF 0.00", "0 · CHF 0.00").
+  const zeroMoneyTone = 'text-gray-600 dark:text-gray-300';
+  const amountTone = (value: number | string | null | undefined, tone = strongTextClass, zeroKeepsColor = false) => {
+    const digits = typeof value === 'string' ? value.replace(/\D/g, '') : null;
+    const isZero = digits === null ? typeof value === 'number' && Math.round(Math.abs(value) * 100) === 0 : /^0+$/.test(digits);
+    return isZero && !zeroKeepsColor ? zeroMoneyTone : tone;
+  };
   const moneyInTone = 'text-emerald-600 dark:text-emerald-300';
   const moneyOutTone = 'text-rose-600 dark:text-rose-300';
-  const payoutTone = 'text-yellow-700 dark:text-yellow-300';
-  const zeroMoneyTone = 'text-gray-600 dark:text-gray-300';
-  const amountTone = (amount: number, tone: string) => Math.round(Math.abs(amount) * 100) === 0 ? zeroMoneyTone : tone;
+  const payoutTone = 'text-yellow-700 dark:text-yellow-400';
   // Cash + Card + Platforms (+ Other tender) = the headline, by construction.
   const revenueSplitTiles = [
     { key: 'cash', label: t('modals.zReport.cashInTill'), value: formatMoney(cashCollected), amount: cashCollected, Glyph: CashHandIcon },
@@ -2141,7 +2355,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     if (state === 'pending') {
       return <RefreshCw className={`h-4 w-4 ${softTextClass}`} />;
     }
-    return <AlertTriangle className="h-4 w-4 text-amber-500" />;
+    return <AlertTriangle className="h-4 w-4 text-yellow-700 dark:text-yellow-400" />;
   };
 
   // Every dialog the Z window opens (the set-aside, unsaved and TWINT-return confirms, Record
@@ -2230,13 +2444,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         {/* === Round 320: ONE calm "Close day assistant" panel -- it answers the single question a cashier
             has ("Can I close the day now?") instead of three competing step cards. It holds, top to bottom:
             the compact business-day control + a quiet window/terminal detail line; a large ready/blocked/
-            locked verdict with a single issue-count badge; and exactly ONE primary action. The action is a
-            3-way mutually-exclusive switch:
-              - locked (this terminal cannot close)  -> a calm Locked chip + a plain reason line (no submit),
-              - submittable                          -> the green submit, using the native hard-blocker gate,
-              - needs review                         -> amber verdict + the same submit action when no hard blocker exists.
-            Money / staff / order ledgers live behind the secondary detail tabs below. Handlers +
-            aria-labels unchanged. === */}
+            locked verdict with an issue count and one primary action. Money, staff and order ledgers
+            live behind the secondary detail tabs. === */}
         <div data-z-report-close-assistant className="flex shrink-0 flex-col gap-2.5">
           <div
             data-z-report-decision-panel
@@ -2252,7 +2461,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                 ) : closeoutReady ? (
                   <CheckCircle className="mt-1 h-8 w-8 shrink-0 text-emerald-700 dark:text-emerald-400" />
                 ) : (
-                  <AlertTriangle className="mt-1 h-8 w-8 shrink-0 text-amber-500" />
+                  <AlertTriangle className="mt-1 h-8 w-8 shrink-0 text-yellow-700 dark:text-yellow-400" />
                 )}
                 <div className="min-w-0">
                   <div className={`wrap-break-word text-xl font-bold leading-tight ${strongTextClass}`}>{closeoutStatusLabel}</div>
@@ -2262,23 +2471,29 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                 </div>
               </div>
 
-              {/* The single Commit Z report action: grey when blocked, green when ready. */}
+              {/* Resolve known blockers here, or commit when the closeout can proceed. */}
               <div data-z-report-primary-action className="shrink-0">
                 <button
                   type="button"
-                  onClick={handleSubmitReport}
+                  onClick={handlePrimaryAction}
                   className={`inline-flex min-h-[48px] w-full items-center justify-center rounded-2xl border px-6 text-base font-bold transition sm:w-auto ${
                     canCommitZReport
                       ? 'border-(--pos-s-border) bg-(--pos-s-yellow) text-black shadow-lg active:scale-[0.99] active:bg-yellow-500'
-                      : 'cursor-not-allowed border-slate-900/[0.14] bg-slate-900/5 text-slate-500 opacity-70 dark:border-white/[0.14] dark:bg-white/8 dark:text-white/55'
+                      : canResolveZReport
+                        ? 'pos-glass-field cursor-pointer shadow-sm active:scale-[0.99]'
+                        : 'cursor-not-allowed border-slate-900/[0.14] bg-slate-900/5 text-slate-500 opacity-70 dark:border-white/[0.14] dark:bg-white/8 dark:text-white/55'
                   }`}
-                  disabled={!canCommitZReport}
+                  disabled={!canCommitZReport && !canResolveZReport}
                   aria-busy={submitting}
                 >
                   {submitButtonLabel}
                 </button>
               </div>
             </div>
+
+            {resolveFeedback && (
+              <p role="status" className={`mt-3 text-sm font-semibold ${strongTextClass}`}>{resolveFeedback.message}</p>
+            )}
 
             {/* Technical detail tucked behind a small summary: change the working day, and see From/Until +
                 terminal in plain words. Closed by default so the first view stays calm. */}
@@ -2390,7 +2605,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
               )}</AnimatePresence>
             </div>
 
-            <div data-z-report-center-scroll className="min-h-0 flex-1 overflow-y-auto p-4 pb-6 scroll-pb-6 scrollbar-hide">
+            <div ref={reviewScrollRef} data-z-report-center-scroll className="min-h-0 flex-1 overflow-y-auto p-4 pb-6 scroll-pb-6 scrollbar-hide">
               {activeTab === 'money' && (
                 <ZReportReveal as="div" key="z-reveal-6" {...revealMotion} data-z-report-modern-summary className="space-y-3">
                   {/* Round 316: the two money facts that used to sit on the first screen (Total sales +
@@ -2492,7 +2707,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                             ].map((row) => (
                               <div key={row.key} className="min-w-0">
                                 <div className={`truncate text-[11px] font-bold ${softTextClass}`}>{row.label}</div>
-                                <div className={`mt-0.5 truncate text-sm font-bold ${strongTextClass}`}>{formatGiftMoney(row.cents, original.currency)}</div>
+                                <div className={`mt-0.5 truncate text-sm font-bold ${amountTone(row.cents)}`}>{formatGiftMoney(row.cents, original.currency)}</div>
                               </div>
                             ))}
                           </div>
@@ -2579,7 +2794,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                 <div className="truncate text-sm font-bold">{expense.description}</div>
                                 <div className={`mt-1 text-xs font-semibold ${softTextClass}`}>{expense.staffName || expense.expenseType || '-'}</div>
                               </div>
-                              <div className={`text-right text-sm font-bold ${strongTextClass}`}>{formatMoney(expense.amount)}</div>
+                              <div className={`text-right text-sm font-bold ${amountTone(expense.amount)}`}>{formatMoney(expense.amount)}</div>
                             </div>
                           )) : (
                             <div className="pos-glass-form-card p-6! text-center text-sm font-semibold liquid-glass-modal-text-muted">{t('modals.zReport.noExpenseDetails')}</div>
@@ -2663,7 +2878,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                     {statRows.map((row) => (
                                       <div key={row.key} className="min-w-0 pos-glass-form-card px-3! py-2!">
                                         <div className={`wrap-break-word text-xs font-bold leading-4 ${softTextClass}`}>{row.label}</div>
-                                        <div className={`mt-1 wrap-break-word text-base font-bold ${row.tone}`}>{row.value}</div>
+                                        <div className={`mt-1 wrap-break-word text-base font-bold ${amountTone(row.value, row.tone, row.key === 'variance')}`}>{row.value}</div>
                                       </div>
                                     ))}
                                   </div>
@@ -2713,7 +2928,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                   { key: 'sales', label: t('modals.zReport.sales'), value: money(row.salesTotal), tone: strongTextClass },
                                   { key: 'cash', label: t('modals.zReport.cash'), value: money(row.cashSales), tone: strongTextClass },
                                   { key: 'card', label: t('modals.zReport.card'), value: money(row.cardSales), tone: strongTextClass },
-                                  { key: 'counted', label: t('modals.zReport.phoneShifts.countedCash', { defaultValue: 'Counted cash' }), value: money(row.countedCash), tone: row.countedCash === null ? 'text-amber-600 dark:text-amber-300' : mutedTextClass },
+                                  { key: 'counted', label: t('modals.zReport.phoneShifts.countedCash', { defaultValue: 'Counted cash' }), value: money(row.countedCash), tone: row.countedCash === null ? 'text-yellow-700 dark:text-yellow-400' : mutedTextClass },
                                   // The till's count against what it should hold: "+" over, "-" short.
                                   {
                                     key: 'variance',
@@ -2725,7 +2940,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                         : `${row.cashVariance > 0 ? '+' : '-'}${formatCurrency(Math.abs(row.cashVariance), rowCurrency)}`,
                                     tone: row.cashVariance !== null && Math.abs(row.cashVariance) >= 0.005
                                       ? 'text-rose-500'
-                                      : row.cashVariance === null ? 'text-amber-600 dark:text-amber-300' : zeroMoneyTone,
+                                      : row.cashVariance === null ? 'text-yellow-700 dark:text-yellow-400' : zeroMoneyTone,
                                   },
                                 ];
                                 return (
@@ -2753,7 +2968,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                       {statRows.map((stat) => (
                                         <div key={stat.key} className="min-w-0 pos-glass-form-card px-3! py-2!">
                                           <div className={`wrap-break-word text-xs font-bold leading-4 ${softTextClass}`}>{stat.label}</div>
-                                          <div className={`mt-1 wrap-break-word text-base font-bold ${stat.tone}`}>{stat.value}</div>
+                                          <div className={`mt-1 wrap-break-word text-base font-bold ${amountTone(stat.value, stat.tone, stat.key === 'variance')}`}>{stat.value}</div>
                                         </div>
                                       ))}
                                     </div>
@@ -2848,7 +3063,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                         {filteredOrderDetails.length > 0 ? filteredOrderDetails.map((order, index) => (
                           <div key={order.id || index} className={`grid gap-3 rounded-2xl border p-3! md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)_auto] ${dashboardTileClass}`}>
                             <div className="min-w-0">
-                              <div className={`truncate text-sm font-bold ${strongTextClass}`}>{order.orderNumber || '—'}</div>
+                              <div className={`truncate text-sm font-bold ${strongTextClass}`}>{[reportOrderNumber(order), order.tableNumber || paymentBlockerByOrderId.get(order.id)?.tableNumber].filter(Boolean).join(' · ')}</div>
                               <div className={`mt-1 text-xs font-semibold ${softTextClass}`}>
                                 {formatTime(order.createdAt)} · {[
                                   order.staffName,
@@ -2859,7 +3074,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               </div>
                             </div>
                             <div className={`text-xs font-semibold ${softTextClass}`}>{localizeZReportOrderType(order.orderType, t)} · {localizeZReportPaymentLabel(order.paymentMethod, t)}</div>
-                            <div className={`text-right text-sm font-bold tabular-nums ${strongTextClass}`}>{formatMoney(order.amount)}</div>
+                            <div className={`text-right text-sm font-bold tabular-nums ${amountTone(order.amount)}`}>{formatCurrency(order.amount, order.currency ?? reportCurrency)}</div>
                           </div>
                         )) : (
                           <div className="pos-glass-form-card p-6! text-center text-sm font-semibold liquid-glass-modal-text-muted">{t('modals.zReport.noOrdersMatchFilter')}</div>
@@ -2921,7 +3136,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                 return (
                                   <div key={row.key} className={`flex items-baseline justify-between gap-3 py-2 ${result ? 'text-base' : 'text-sm'}`}>
                                     <dt className={`min-w-0 wrap-break-word font-semibold ${result ? strongTextClass : softTextClass}`}>{row.label}</dt>
-                                    <dd className={`shrink-0 font-bold tabular-nums ${row.tone}`}>{row.value}</dd>
+                                    <dd className={`shrink-0 font-bold tabular-nums ${amountTone(row.value, row.tone, row.key === 'variance')}`}>{row.value}</dd>
                                   </div>
                                 );
                               })}
@@ -2935,9 +3150,14 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                           keep the full payment-blocker resolve panel for real blockers, and show a brief
                           all-clear when the day is ready -- no green-tick walls. */}
                       <AnimatePresence initial={false}>{closeoutChecklistItems.filter((item) => item.state !== 'ready'
-                        && !(item.description === closeoutSubtitle && !item.details?.length
-                          && item.key !== 'phone-shifts' && item.key !== 'fiscal' && item.key !== 'driver-checkout')).map((item) => (
-                        <ZReportReveal as="div" {...revealMotion} key={item.key} className={`flex items-start gap-3 rounded-2xl border p-3! ${dashboardInsetClass}`}>
+                        && !(item !== firstBlocker && item.description === closeoutSubtitle && !item.details?.length
+                          && item.key !== 'phone-shifts' && item.key !== 'fiscal' && item.key !== 'driver-checkout')).map((item) => {
+                        const action = checklistActions[item.key];
+                        const busy = (item.key === 'fiscal' && retryingFiscalQueue)
+                          || (item.key === 'phone-shifts' && phoneShiftsReading)
+                          || (item.key === 'sync' && sendingFinancialData);
+                        return (
+                        <ZReportReveal as="div" {...revealMotion} key={item.key} data-z-blocker-row={item.key} tabIndex={-1} className={`flex items-start gap-3 rounded-2xl border p-3! ${dashboardInsetClass}`}>
                           <div className="shrink-0">{renderChecklistIcon(item.state)}</div>
                           <div className="min-w-0 flex-1">
                             <div className={`wrap-break-word text-sm font-bold ${strongTextClass}`}>{item.label}</div>
@@ -2952,29 +3172,18 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               </ZReportReveal>
                             )}</AnimatePresence>
                           </div>
-                          {item.key === 'phone-shifts' && phoneShiftsUnavailable ? (
+                          {action ? (
                             <button
                               type="button"
-                              data-z-report-phone-shifts-retry
-                              onClick={retryPhoneShifts}
-                              disabled={phoneShiftsReading}
-                              aria-busy={phoneShiftsReading}
-                              className={`inline-flex min-h-touch shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${glassControlClass} ${phoneShiftsReading ? 'cursor-not-allowed opacity-60' : ''}`}
+                              data-z-report-phone-shifts-retry={item.key === 'phone-shifts' && phoneShiftsUnavailable ? '' : undefined}
+                              data-z-report-fiscal-retry={item.key === 'fiscal' ? '' : undefined}
+                              onClick={action.onClick}
+                              disabled={action.disabled}
+                              aria-busy={busy}
+                              className={`inline-flex min-h-touch shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${glassControlClass} ${action.disabled ? 'cursor-not-allowed opacity-60' : ''}`}
                             >
-                              <RefreshCw className={`h-4 w-4 ${phoneShiftsReading ? 'animate-spin' : ''}`} />
-                              {t('phoneShifts.retry', { defaultValue: 'Retry' })}
-                            </button>
-                          ) : item.key === 'fiscal' ? (
-                            <button
-                              type="button"
-                              data-z-report-fiscal-retry
-                              onClick={handleRetryFiscalQueue}
-                              disabled={retryingFiscalQueue}
-                              aria-busy={retryingFiscalQueue}
-                              className={`inline-flex min-h-touch shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${glassControlClass} ${retryingFiscalQueue ? 'cursor-not-allowed opacity-60' : ''}`}
-                            >
-                              <RefreshCw className={`h-4 w-4 ${retryingFiscalQueue ? 'animate-spin' : ''}`} />
-                              {item.actionLabel}
+                              {busy && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                              {action.label}
                             </button>
                           ) : (
                             <span
@@ -2987,7 +3196,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                             </span>
                           )}
                         </ZReportReveal>
-                      ))}</AnimatePresence>
+                        );
+                      })}</AnimatePresence>
 
                       {/* The queued fiscal receipts behind the fiscal blocker:
                           order and receipt number, attempts, last error. What
@@ -3054,7 +3264,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               <div className={`truncate text-[11px] font-bold ${softTextClass}`}>
                                 {t('modals.zReport.orderTurnover', { defaultValue: 'Order turnover' })}
                               </div>
-                              <div className={`mt-1 truncate text-sm font-bold ${moneyInTone}`}>
+                              <div className={`mt-1 truncate text-sm font-bold ${amountTone(integrity.orderTurnover ?? 0, moneyInTone)}`}>
                                 {formatMoney(integrity.orderTurnover ?? 0)}
                               </div>
                             </div>
@@ -3062,7 +3272,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               <div className={`truncate text-[11px] font-bold ${softTextClass}`}>
                                 {t('modals.zReport.paymentCoverage')}
                               </div>
-                              <div className={`mt-1 truncate text-sm font-bold ${moneyInTone}`}>
+                              <div className={`mt-1 truncate text-sm font-bold ${amountTone(integrity.paymentCoverage ?? 0, moneyInTone)}`}>
                                 {formatMoney(integrity.paymentCoverage ?? 0)}
                               </div>
                             </div>
@@ -3073,9 +3283,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               {/* Colour on what is UNEXPLAINED, not on raw
                                   arithmetic: a normal refund leaves a real
                                   difference and must not read as a gap. */}
-                              <div className={`mt-1 truncate text-sm font-bold ${Math.abs(integrity.unexplainedDifference ?? integrity.difference ?? 0) >= 0.01
+                              <div className={`mt-1 truncate text-sm font-bold ${amountTone(integrity.difference ?? 0, Math.abs(integrity.unexplainedDifference ?? integrity.difference ?? 0) >= 0.01
                                 ? 'text-rose-500'
-                                : moneyInTone}`}>
+                                : moneyInTone)}`}>
                                 {formatMoney(integrity.difference ?? 0)}
                               </div>
                               <AnimatePresence initial={false}>{(integrity.refundedOrders?.orders ?? 0) > 0 && (
@@ -3110,7 +3320,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               <div className={`truncate text-[11px] font-bold ${softTextClass}`}>
                                 {t('modals.zReport.reconciliationOrdersAffected', { defaultValue: 'Orders affected' })}
                               </div>
-                              <div className={`mt-1 truncate text-sm font-bold ${(integrity.blockingFindings ?? 0) > 0 ? moneyOutTone : moneyInTone}`}>
+                              <div className={`mt-1 truncate text-sm font-bold ${amountTone(integrity.blockingFindings ?? 0, moneyOutTone)}`}>
                                 {integrity.blockingFindings ?? 0}
                               </div>
                             </div>
@@ -3164,7 +3374,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                           <h3 className="font-semibold">{t('modals.zReport.discardedCorrections')}</h3>
                           {zReport?.discardedCorrections?.map((entry, index) => (
                             <div key={index} className="mt-2 flex flex-wrap gap-2 text-sm">
-                              <span>{entry.orderNumber || '—'}</span>
+                              <span>{entry.orderNumber ? formatGridOrderNumber({ orderNumber: entry.orderNumber }) : '—'}</span>
                               <span>{entry.action === 'none' ? '—' : t(`modals.menu.${entry.action === 'refund' ? 'editDiscardRefund' : 'editDiscardCollect'}`)}</span>
                               <span>{entry.method ? localizeZReportPaymentLabel(entry.method, t) : '—'}</span>
                               <span>{formatMoney(entry.amountCents / 100)}</span>
@@ -3178,6 +3388,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                       <AnimatePresence initial={false}>{effectivePaymentBlockers.length > 0 && (
                         <ZReportReveal as="div" key="payment-blockers" {...revealMotion}><UnsettledPaymentBlockersPanel
                           blockers={effectivePaymentBlockers}
+                          currency={reportCurrency}
                           title={t('modals.zReport.paymentIntegrityTitle', {
                             defaultValue: 'Orders to settle before the Z',
                           })}
@@ -3236,7 +3447,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       message={t('modals.zReport.setAsideConfirmMessage', {
         amount: formatMoney(setAsideConfirmation?.reviewPayment?.amount ?? 0),
         method: getLocalizedPaymentMethod(setAsideConfirmation?.reviewPayment?.method ?? '', t),
-        order: setAsideConfirmation?.orderNumber ?? '',
+        order: setAsideConfirmation ? getPaymentBlockerOrderNumber(setAsideConfirmation) : '',
         defaultValue:
           'Confirm that {{amount}} ({{method}}) for order {{order}} was given back to the customer. It stays out of the totals.',
       })}
@@ -3259,7 +3470,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         })
         : t('modals.zReport.unsavedConfirmMessage', {
           amount: formatMoney(unsavedConfirmation?.unsavedPayment?.amount ?? 0),
-          order: unsavedConfirmation?.orderNumber ?? '',
+          order: unsavedConfirmation ? getPaymentBlockerOrderNumber(unsavedConfirmation) : '',
           defaultValue:
             'Confirm that the {{amount}} charged for order {{order}} was given back to the customer. The payment will not be saved, and the order stays as it is.',
         })}
@@ -3325,6 +3536,15 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       shownReport={zReport}
       intent={exportDialogIntent}
     />
+    )}
+    {isOpen && blockedOrderId && (
+      <Suspense fallback={<p className="sr-only" role="status">{t('common.loading')}</p>}>
+        <BlockedOrderDetails isOpen orderId={blockedOrderId} onClose={() => {
+          setBlockedOrderId(null);
+          setResolveFeedback(null);
+          setReportReloadVersion((version) => version + 1);
+        }} />
+      </Suspense>
     )}
     {recordBlocker.confirmDialog}
     <DiscardEditConfirmation isOpen={discardHeldEdit !== null} onClose={() => setDiscardHeldEdit(null)}

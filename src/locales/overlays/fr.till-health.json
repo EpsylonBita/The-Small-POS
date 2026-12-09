@@ -114,7 +114,7 @@
       "title": "La caisse maintenant",
       "orders": "Commandes",
       "internet": "Internet",
-      "sync": "Envoi au bureau",
+      "sync": "Synchronisation",
       "printer": "Imprimante",
       "closeout": "Clôture de journée (Z)",
       "support": "Assistance"
@@ -127,7 +127,11 @@
       "connected": "Connecté",
       "offline": "Hors ligne",
       "unknown": "Non confirmé",
-      "healthy": "Tout a été envoyé",
+      "healthy": "Tout est synchronisé",
+      "syncInProgress": "Synchronisation en cours…",
+      "syncFailed_one": "{{count}} modification non synchronisée",
+      "syncFailed_other": "{{count}} modifications non synchronisées",
+      "syncNotCompleted": "La synchronisation n’a pas abouti",
       "waiting": "En attente d’envoi",
       "stuck": "À vérifier",
       "failed": "Échec",
@@ -195,6 +199,10 @@
         "orderCancellationApproval": { "recorded": "Une annulation de commande a été approuvée par code PIN." },
         "paymentMethod": {
           "recorded": "Le mode de paiement d’un paiement a été modifié. Rien n’a été débité de nouveau."
+        },
+        "orderFinalState": {
+          "resolved_one": "Une commande était déjà terminée et payée dans le système, mais cette caisse gardait encore une modification plus ancienne. La caisse a conservé la commande terminée et abandonné l’ancienne modification.",
+          "resolved_other": "{{count}} commandes étaient déjà terminées et payées dans le système, mais cette caisse gardait encore des modifications plus anciennes. La caisse a conservé les commandes terminées et abandonné les anciennes modifications."
         }
       }
     },

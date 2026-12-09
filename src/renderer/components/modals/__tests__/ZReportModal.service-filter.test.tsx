@@ -91,17 +91,18 @@ describe('ZReportModal «Υπηρεσίες» order-type chip', () => {
   it('offers «Υπηρεσίες» on a day with service sales and shows only those under it', async () => {
     await openOrdersTab(withOrders([
       { ...baseOrder, id: 'o-pickup', orderNumber: 'ORD-PICKUP-1', orderType: 'pickup' },
-      { ...baseOrder, id: 'o-service', orderNumber: 'ORD-SERVICE-1', orderType: 'service' },
+      { ...baseOrder, id: 'o-service', orderNumber: 'ORD-SERVICE-2', orderType: 'service' },
     ]));
     const chip = await screen.findByRole('button', { name: 'modals.zReport.orderTypes.services' });
-    expect(screen.getByText('ORD-PICKUP-1')).toBeInTheDocument();
+    // Each row names its order by the order-card number (formatGridOrderNumber): «#01» and «#02».
+    expect(screen.getByText('#01')).toBeInTheDocument();
     fireEvent.click(chip);
-    expect(screen.getByText('ORD-SERVICE-1')).toBeInTheDocument();
-    expect(screen.queryByText('ORD-PICKUP-1')).toBeNull();
+    expect(screen.getByText('#02')).toBeInTheDocument();
+    expect(screen.queryByText('#01')).toBeNull();
     // «Παραλαβή» does not count a sale of services.
     fireEvent.click(screen.getByRole('button', { name: 'modals.zReport.filters.pickup' }));
-    expect(screen.getByText('ORD-PICKUP-1')).toBeInTheDocument();
-    expect(screen.queryByText('ORD-SERVICE-1')).toBeNull();
+    expect(screen.getByText('#01')).toBeInTheDocument();
+    expect(screen.queryByText('#02')).toBeNull();
   });
 
   it('keeps the chips of a day without service sales unchanged', async () => {

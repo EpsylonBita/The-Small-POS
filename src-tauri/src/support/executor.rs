@@ -33,8 +33,12 @@ impl Executor {
             .now(&a.session_id)
             .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
         let tx = super::db::transaction(&self.db.conn).map_err(db_error)?;
-        let existing:Option<(String,Option<String>)>=tx.query_row("SELECT command_id,result_json FROM support_accepted_commands WHERE command_id=?1 OR idempotency_key=?2",params![c.command_id,c.idempotency_key],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_error)?;
-        if let Some((id, result)) = existing {
+        let existing: Option<(String, Option<String>, String, String)> = tx.query_row(
+            "SELECT command_id,result_json,payload_sha256,session_id FROM support_accepted_commands
+             WHERE command_id=?1 OR idempotency_key=?2",
+            params![c.command_id,c.idempotency_key], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).optional().map_err(db_error)?;
+        if let Some((id, result, payload_hash, session)) = existing {
             if id != c.command_id {
                 refuse(&tx, c, "INVALID_INPUT", now)?;
             } else {
@@ -43,9 +47,24 @@ impl Executor {
                     &entry(c, "refused", Some("INVALID_INPUT"), Some("failed"), now),
                 )
                 .map_err(db_error)?;
-                if let Some(encoded) = result {
-                    let result: Value =
+                let same_command = session == c.session_id && payload_hash == c.payload_sha256;
+                if let Some(encoded) = result
+                    .filter(|_| same_command || !super::app_commands::named_order_operation(c))
+                {
+                    let mut result: Value =
                         serde_json::from_str(&encoded).map_err(|_| "INTERNAL_ERROR")?;
+                    if same_command
+                        && super::app_commands::is_receipt_replay(c, &result)
+                        && !super::critical_op::global().active()
+                    {
+                        // Refresh a deferred print from the already-owned job.
+                        // Replay never re-admits the command or wakes printing.
+                        let live = self.db.path.with_file_name("pos.db");
+                        let data = super::app_commands::recover(&tx, &live, c)
+                            .unwrap_or_else(|| super::app_commands::unknown(c, now));
+                        result = make_result(&tx, c, Some(data), None, now)?;
+                        update_receipt_result(&tx, c, &result)?;
+                    }
                     store_result(&tx, c, &result, now)?;
                 }
             }
@@ -416,6 +435,11 @@ impl Executor {
             .into_iter()
             .map(|s| {
                 let mut result: Value = serde_json::from_str(&s).map_err(|_| "INTERNAL_ERROR")?;
+                if result["data"]["operation"] == "receipt.reprint"
+                    && result["data"]["status"] == "pending"
+                {
+                    result = self.observe_pending_receipt(result, now)?;
+                }
                 if result["data"]["mime_type"] == "image/jpeg" {
                     let id = result["command_id"].as_str().ok_or("INTERNAL_ERROR")?;
                     let pending = self.pixels.lock().map_err(|_| "INTERNAL_ERROR")?.remove(id);
@@ -444,6 +468,48 @@ impl Executor {
                 Ok(result)
             })
             .collect()
+    }
+    // The server treats the first completed/failed envelope as final.
+    // During printing it accepts a bodyless pending envelope. Keep the local
+    // typed receipt and outbox entry until there is a final observation.
+    fn observe_pending_receipt(&self, mut result: Value, now: i64) -> Result<Value, String> {
+        let id = result["command_id"].as_str().ok_or("INTERNAL_ERROR")?;
+        let tx = super::db::transaction(&self.db.conn).map_err(db_error)?;
+        let encoded: String = tx
+            .query_row(
+                "SELECT envelope_json FROM support_accepted_commands WHERE command_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        let command: Command = serde_json::from_str(&encoded).map_err(|_| "INTERNAL_ERROR")?;
+        let live = self.db.path.with_file_name("pos.db");
+        let mut data = if super::critical_op::global().active() {
+            result["data"].clone()
+        } else {
+            super::app_commands::recover(&tx, &live, &command)
+                .unwrap_or_else(|| super::app_commands::unknown(&command, now))
+        };
+        if data["status"] == "pending" && clock::parse(&command.expires_at).is_ok_and(|at| at > now)
+        {
+            result["status"] = json!("pending");
+            result["outcome"] = json!("pending");
+            if let Some(fields) = result.as_object_mut() {
+                fields.remove("data");
+                fields.remove("result_sha256");
+            }
+            result["result_sha256"] = json!(contracts::payload_hash(&result));
+            return Ok(result);
+        }
+
+        if data["status"] == "pending" {
+            data["status"] = json!("unknown");
+        }
+        let final_result = make_result(&tx, &command, Some(data), None, now)?;
+        update_receipt_result(&tx, &command, &final_result)?;
+        store_result(&tx, &command, &final_result, now)?;
+        tx.commit().map_err(db_error)?;
+        Ok(final_result)
     }
     pub fn delivered(&self, id: &str, hash: &str) -> Result<(), String> {
         self.db.conn.execute("DELETE FROM support_result_outbox WHERE command_id=?1 AND json_extract(result_json,'$.result_sha256')=?2",params![id,hash]).map_err(db_error)?;
@@ -554,6 +620,23 @@ fn result_cap(c: &Command) -> u64 {
         "resultBytes",
     )
 }
+fn update_receipt_result(conn: &Connection, c: &Command, result: &Value) -> Result<(), String> {
+    conn.execute(
+        "UPDATE support_accepted_commands SET result_json=?1,result_bytes=?2,outcome=?3
+           WHERE command_id=?4 AND payload_sha256=?5 AND session_id=?6",
+        params![
+            storage_result(result).to_string(),
+            result.to_string().len(),
+            result["outcome"].as_str(),
+            c.command_id,
+            c.payload_sha256,
+            c.session_id
+        ],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
 fn storage_result(result: &Value) -> Value {
     let mut safe = result.clone();
     if safe["data"]["mime_type"] == "image/jpeg" {
@@ -610,6 +693,8 @@ fn make_result(
         if code == "OUTCOME_UNKNOWN"
             && super::app_commands::handles(c)
             && c.payload["action"]["inputs"]["operation"].is_string()
+            && (!super::app_commands::named_order_operation(c)
+                || c.payload["action"]["inputs"]["mode"] == "run")
         {
             return Some(super::app_commands::unknown(c, now));
         }
@@ -631,7 +716,30 @@ fn make_result(
     let code = owner_code.map(|(outer, _)| outer).or(code);
     let detail = code.and_then(|code| super::evidence::split_error(code).1);
     let code = code.map(|code| super::evidence::split_error(code).0);
-    let mut result = json!({"command_id":c.command_id,"session_id":c.session_id,"status":if code.is_some(){"failed"}else{"completed"},"outcome":if code==Some("OUTCOME_UNKNOWN"){"outcome_unknown"}else if code.is_some(){"failed"}else{"succeeded"},"timings":timings});
+    // Named app owners return a typed application result even for a denial
+    // or an unknown outcome. The server validates typed data on completed
+    // envelopes. Pre-existing app commands retain their delivery shape.
+    let typed_result = super::app_commands::named_order_operation(c) && data.is_some();
+    let status = if code.is_some() && !typed_result {
+        "failed"
+    } else {
+        "completed"
+    };
+    let outcome = if code == Some("OUTCOME_UNKNOWN") {
+        "outcome_unknown"
+    } else if code.is_some() {
+        "failed"
+    } else if typed_result
+        && data
+            .as_ref()
+            .is_some_and(|body| body["status"] == "pending")
+    {
+        "pending"
+    } else {
+        "succeeded"
+    };
+    let mut result = json!({"command_id":c.command_id,"session_id":c.session_id,
+        "status":status,"outcome":outcome,"timings":timings});
     if let Some(detail) = detail {
         result["failure_detail_code"] = json!(detail);
     }

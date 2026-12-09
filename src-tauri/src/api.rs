@@ -894,6 +894,7 @@ pub async fn fetch_from_admin_detailed_with_staff_session(
         body,
         staff_session_id,
         timeout,
+        None,
     )
     .await
     .map(|(body, _)| body)
@@ -914,6 +915,7 @@ pub(crate) async fn fetch_from_admin_detailed_with_retry_after(
         body,
         None,
         DEFAULT_TIMEOUT,
+        None,
     )
     .await
 }
@@ -945,6 +947,7 @@ async fn fetch_from_admin_with_retry_after(
     body: Option<Value>,
     staff_session_id: Option<&str>,
     timeout: Duration,
+    paired_terminal_id: Option<&str>,
 ) -> Result<(Value, Option<i64>), AdminFetchError> {
     let base = resolve_admin_base(admin_url)?;
     let resolved_api_key =
@@ -961,7 +964,10 @@ async fn fetch_from_admin_with_retry_after(
     let client = client_for_admin_path(path)?;
 
     // Include terminal_id header â€” required by verifyPosAuth on the admin side.
-    let terminal_id = resolve_terminal_id(api_key)?;
+    let terminal_id = match paired_terminal_id {
+        Some(terminal_id) => terminal_id.to_string(),
+        None => resolve_terminal_id(api_key)?,
+    };
 
     let mut req = pos_request(client, http_method, &full_url)
         .timeout(timeout)
@@ -1005,6 +1011,30 @@ async fn fetch_from_admin_with_retry_after(
     read_success_json(resp)
         .await
         .map(|body| (body, retry_after))
+}
+
+/// The receptionist bridge has already captured and checked the paired
+/// terminal. Keep that header fixed for this bodyless request across a rebind.
+pub(crate) async fn fetch_ai_receptionist(
+    admin_url: &str,
+    api_key: &str,
+    path: &str,
+    method: &str,
+    terminal_id: &str,
+    staff_session_id: Option<&str>,
+) -> Result<Value, AdminFetchError> {
+    fetch_from_admin_with_retry_after(
+        admin_url,
+        api_key,
+        path,
+        method,
+        None,
+        staff_session_id,
+        DEFAULT_TIMEOUT,
+        Some(terminal_id),
+    )
+    .await
+    .map(|(body, _)| body)
 }
 
 /// Status and parsed body of one staff-session JSON POST at any HTTP status.

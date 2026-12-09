@@ -1994,7 +1994,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                               </span>
                                               <span>{formatCurrency(entry.itemAmount)}</span>
                                               {entry.paymentOrigin === 'terminal' && (
-                                                <span className="text-amber-300">
+                                                <span className="text-yellow-700 dark:text-yellow-400">
                                                   {t('splitPayment.terminalApproved', { defaultValue: 'Terminal' })}
                                                 </span>
                                               )}
@@ -2033,7 +2033,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                           <span className="text-emerald-500">+</span> {c.name}{c.isLittle ? ` (${littleLabel})` : ''}
                                         </span>
                                         {c.price > 0 && (
-                                          <span className="font-medium text-emerald-600 dark:text-emerald-300">+{formatCurrency(c.price)}</span>
+                                          <span className={`font-medium ${Math.abs(c.price) < 0.005 ? 'liquid-glass-modal-text-muted' : 'text-emerald-600 dark:text-emerald-300'}`}>+{formatCurrency(c.price)}</span>
                                         )}
                                       </div>
                                     ))}
@@ -2099,7 +2099,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                       <span className="text-emerald-500">+</span> {modifier.name}
                                     </span>
                                     {modifier.price > 0 ? (
-                                      <span className="font-medium text-emerald-600 dark:text-emerald-300">
+                                      <span className={`font-medium ${Math.abs(modifier.price) < 0.005 ? 'liquid-glass-modal-text-muted' : 'text-emerald-600 dark:text-emerald-300'}`}>
                                         +{formatCurrency(modifier.price)}
                                       </span>
                                     ) : null}
@@ -2157,14 +2157,14 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                           {t('modals.orderDetails.discount') || 'Discount'}
                           {discountPercentage > 0 && ` (${discountPercentage}%)`}
                         </span>
-                        <span>-{formatCurrency(discountAmount)}</span>
+                        <span className={Math.abs(discountAmount) < 0.005 ? 'liquid-glass-modal-text-muted' : undefined}>-{formatCurrency(discountAmount)}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-end border-t border-dashed border-zinc-300 pt-3 dark:border-white/10">
                       <span className="text-lg font-bold liquid-glass-modal-text">
                         {t('modals.orderDetails.total') || 'Total'}
                       </span>
-                      <span className="text-3xl font-bold tracking-tight text-yellow-500 dark:text-yellow-300">
+                      <span className={`text-3xl font-bold tracking-tight ${Math.abs(total) < 0.005 ? 'liquid-glass-modal-text-muted' : 'text-yellow-700 dark:text-yellow-400'}`}>
                         {incompleteWolt ? '—' : formatCurrency(total)}
                       </span>
                     </div>

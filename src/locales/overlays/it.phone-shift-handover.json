@@ -17,7 +17,8 @@
     "zReport": {
       "phoneShifts": {
         "checking": "Controllo dei turni sui telefoni…",
-        "openDescription": "Turni sui telefoni ancora aperti: {{count}}. La giornata non si può chiudere finché ognuno non è chiuso.",
+        "openDescription_one": "{{count}} turno su telefono è ancora aperto. Chiudilo prima di chiudere la giornata.",
+        "openDescription_other": "{{count}} turni su telefono sono ancora aperti. Chiudili prima di chiudere la giornata.",
         "noneOpen": "Nessun turno sui telefoni è aperto.",
         "closeAction": "Chiudilo sul telefono, oppure da Personale su questa cassa",
         "pendingReturnsTitle": "Contanti dei telefoni da ricevere",

@@ -532,7 +532,7 @@ export function GiftCardTender({
         </p>
       )}
       {uncertain && (
-        <p role="alert" className="text-xs text-amber-400">
+        <p role="alert" className="text-xs text-yellow-700 dark:text-yellow-400">
           {t(
             'giftCardCheckout.uncertain',
             'The gift card result is not confirmed. Do not collect again; check again first.',

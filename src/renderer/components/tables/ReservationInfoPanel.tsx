@@ -303,7 +303,7 @@ export const ReservationInfoPanel: React.FC<ReservationInfoPanelProps> = memo(({
           </div>
           <div className={`font-medium mt-1 capitalize ${
             reservation.status === 'confirmed' ? 'text-green-500' :
-            reservation.status === 'pending' ? 'text-yellow-500' :
+            reservation.status === 'pending' ? 'text-yellow-700 dark:text-yellow-400' :
             reservation.status === 'seated' ? 'text-green-500' :
             isDark ? 'text-white' : 'text-gray-900'
           }`}>

@@ -58,6 +58,8 @@ interface ModuleContextType {
   enabledModules: EnabledModule[];
   /** Modules requiring upgrade */
   lockedModules: EnabledModule[];
+  /** Whether a validated local snapshot or sync result is available for the current till scope. */
+  modulesKnownForScope: boolean;
   /** Whether module resolution is in progress */
   isLoading: boolean;
   /** Error message if resolution failed */
@@ -107,8 +109,51 @@ interface ModuleCacheData {
 // =============================================
 
 const CACHE_KEY = 'pos-store-modules-v3';
+const CACHE_SCOPE_VERSION = 3;
 /** Tried again until the server answers, as on Android; the last delay repeats. */
 const UNANSWERED_RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000];
+
+interface ModuleSnapshot {
+  enabledModules: EnabledModule[];
+  lockedModules: EnabledModule[];
+  apiModules: POSModuleInfo[];
+  businessType: BusinessType | null;
+  organizationId: string;
+}
+
+interface ScopedModuleSnapshot {
+  scope: string;
+  snapshot: ModuleSnapshot | null;
+}
+
+interface ModuleSyncResult {
+  success: boolean;
+  modules?: POSModulesEnabledResponse | null;
+  error?: string;
+  errorCode?: string;
+  identityMatch?: boolean;
+  fromCache?: boolean;
+  stale?: boolean;
+}
+
+function getModuleCacheIdentity() {
+  const { organizationId, branchId, terminalId } = getCachedTerminalCredentials();
+  return {
+    organizationId,
+    branchId,
+    terminalId: (terminalId || '').trim(),
+    adminDashboardUrl: typeof window !== 'undefined'
+      ? (localStorage.getItem('admin_dashboard_url') || '').trim()
+      : '',
+  };
+}
+
+function moduleScope(identity = getModuleCacheIdentity()): string | null {
+  const { organizationId, branchId, terminalId, adminDashboardUrl } = identity;
+  return organizationId && branchId && terminalId && adminDashboardUrl
+    ? JSON.stringify([CACHE_SCOPE_VERSION, organizationId, branchId, terminalId, adminDashboardUrl])
+    : null;
+}
 
 const MODULE_IDENTITY_SETTING_KEYS = new Set([
   'admin_dashboard_url',
@@ -220,6 +265,10 @@ function ensureCoreModulesPresent(modules: EnabledModule[]): EnabledModule[] {
   return result;
 }
 
+const CORE_MODULES = ensureCoreModulesPresent([]);
+const NO_LOCKED_MODULES: EnabledModule[] = [];
+const NO_API_MODULES: POSModuleInfo[] = [];
+
 // =============================================
 // CONTEXT
 // =============================================
@@ -292,121 +341,72 @@ export const hasRequiredModuleDependencies = (
   return validateDependencies(moduleId, enabledIds, { includeRecommended: false }).valid;
 };
 
+// Known valid business types for runtime validation
+// Must match BusinessType from shared/types/organization.ts
+const VALID_BUSINESS_TYPES: BusinessType[] = [
+  // Food service
+  'fast_food',
+  'restaurant',
+  'cafe',
+  'bar',
+  'bar_cafe',
+  'bakery',
+  'catering',
+  'ghost_kitchen',
+  // Hospitality
+  'hotel',
+  'hotel_restaurant',
+  // Service (appointments)
+  'salon',
+  'spa',
+  'barbershop',
+  'beauty_salon',
+  'wellness',
+  'fitness',
+  'clinic',
+  'dental',
+  'medical_clinic',
+  'veterinary',
+  'physiotherapy',
+  // Retail
+  'retail',
+  'shop',
+  'boutique',
+  'convenience',
+  'grocery',
+  // Business models
+  'food_truck',
+  'chain',
+  'franchise',
+];
+
+/**
+ * Validate that a value is a known business type
+ */
+const isValidBusinessType = (value: unknown): value is BusinessType => {
+  return typeof value === 'string' && VALID_BUSINESS_TYPES.includes(value as BusinessType);
+};
+
 export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   const bridge = getBridge();
-  const [businessType, setBusinessType] = useState<BusinessType | null>(null);
-  const [organizationId, setOrganizationId] = useState<string | null>(null);
-  const [storedEnabledModules, setEnabledModules] = useState<EnabledModule[]>([]);
-  const [storedLockedModules, setLockedModules] = useState<EnabledModule[]>([]);
+  const [terminalBusinessType, setBusinessType] = useState<BusinessType | null>(null);
+  const [terminalOrganizationId, setOrganizationId] = useState<string | null>(null);
+  const [publishedModules, publishModules] = useState<ScopedModuleSnapshot | null>(null);
+  const [, setScopeRevision] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [storedApiModules, setApiModules] = useState<POSModuleInfo[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   
   // Ref to track sync in progress (doesn't cause re-renders)
-  const isSyncingRef = useRef(false);
-  const hasInitializedModulesRef = useRef(false);
-  // Ref to store previous apiModules for comparison without causing re-renders.
-  // (Used by the "removed modules" detector — compares previous API response
-  // ids against the new ones — and is updated each cycle in
-  // `syncModulesFromAdmin`.)
-  const stateScopeRef = useRef<string | null>(null);
-  const currentIdentity = getCachedTerminalCredentials();
-  const renderScope = currentIdentity.organizationId && currentIdentity.branchId && currentIdentity.terminalId && localStorage.getItem('admin_dashboard_url')
-    ? JSON.stringify([3, currentIdentity.organizationId, currentIdentity.branchId, currentIdentity.terminalId, (localStorage.getItem('admin_dashboard_url') || '').trim()]) : null;
-  const stateIsCurrent = !!renderScope && stateScopeRef.current === renderScope;
-  const enabledModules = stateIsCurrent ? storedEnabledModules : ensureCoreModulesPresent([]);
-  const lockedModules = stateIsCurrent ? storedLockedModules : [];
-  const apiModules = stateIsCurrent ? storedApiModules : [];
-  const prevApiModulesRef = useRef<POSModuleInfo[]>([]);
-
-  // Refs that mirror the current state variables for `syncModulesFromAdmin`'s
-  // diff-before-setState short-circuit. The sync callback's deps deliberately
-  // omit these arrays (to avoid re-creating the function on every render),
-  // which means a direct closure read would be stale. Mirroring to refs via a
-  // dedicated useEffect keeps the diffs always pointing at the latest value.
-  const enabledModulesStateRef = useRef<EnabledModule[]>(enabledModules);
-  const lockedModulesStateRef = useRef<EnabledModule[]>(lockedModules);
-  const apiModulesStateRef = useRef<POSModuleInfo[]>(apiModules);
-  useEffect(() => {
-    enabledModulesStateRef.current = enabledModules;
-  }, [enabledModules]);
-  useEffect(() => {
-    lockedModulesStateRef.current = lockedModules;
-  }, [lockedModules]);
-  useEffect(() => {
-    apiModulesStateRef.current = apiModules;
-  }, [apiModules]);
-
-  const getModuleCacheIdentity = useCallback(() => {
-    const creds = getCachedTerminalCredentials();
-    const adminDashboardUrl =
-      typeof window !== 'undefined'
-        ? (localStorage.getItem('admin_dashboard_url') || '').trim()
-        : '';
-
-    return {
-      organizationId: creds.organizationId,
-      branchId: creds.branchId,
-      terminalId: (creds.terminalId || '').trim(),
-      adminDashboardUrl,
-    };
-  }, []);
-
-  const moduleScope = useCallback(() => {
-    const identity = getModuleCacheIdentity();
-    return identity.organizationId && identity.branchId && identity.terminalId && identity.adminDashboardUrl
-      ? JSON.stringify([3, identity.organizationId, identity.branchId, identity.terminalId, identity.adminDashboardUrl]) : null;
-  }, [getModuleCacheIdentity]);
+  const inFlightSyncRef = useRef<{ scope: string; generation: number } | null>(null);
+  const observedScopeRef = useRef<string | null | undefined>(undefined);
   const requestGenerationRef = useRef(0);
   const resyncPendingRef = useRef(false);
   /** The store whose module list the server itself has answered in this run; none while a read is unanswered. */
   const checkedScopeRef = useRef<string | null>(null);
   const unansweredRef = useRef<{ count: number; timer?: ReturnType<typeof setTimeout> }>({ count: 0 });
   useEffect(() => () => clearTimeout(unansweredRef.current.timer), []);
-  /**
-   * Reconstruct EnabledModule array from cached module IDs.
-   * Looks up each ID in the local fallback metadata helper and drops unknown IDs.
-   */
-  const reconstructModulesFromIds = useCallback(
-    (
-      moduleIds: ModuleId[],
-      lockedPlans: Record<string, string>
-    ): { enabled: EnabledModule[]; locked: EnabledModule[] } => {
-      const enabled: EnabledModule[] = [];
-      const locked: EnabledModule[] = [];
-
-      for (const id of moduleIds) {
-        if (isModuleExcludedFromPos(id)) {
-          continue;
-        }
-        const metadata = getFallbackModuleMetadata(id);
-        if (metadata) {
-          const requiredPlan = lockedPlans[id];
-          if (requiredPlan) {
-            locked.push({
-              module: metadata,
-              isEnabled: false,
-              isLocked: true,
-              requiredPlan,
-            });
-          } else {
-            enabled.push({
-              module: metadata,
-              isEnabled: true,
-              isLocked: false,
-            });
-          }
-        } else {
-          console.warn('[ModuleContext] Unknown module ID in cache, dropping:', id);
-        }
-      }
-
-      return { enabled, locked };
-    },
-    []
-  );
-
+  const renderScope = moduleScope();
   /**
    * Save modules to localStorage cache.
    * Stores only module IDs to decouple from EnabledModule type evolution.
@@ -416,6 +416,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
    */
   const saveToCache = useCallback(
     (
+      scope: string,
+      identity: ReturnType<typeof getModuleCacheIdentity>,
       modules: EnabledModule[],
       locked: EnabledModule[],
       bType: BusinessType,
@@ -442,20 +444,20 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
           lockedModulePlans,
           businessType: bType,
           organizationId: orgId,
-          scopeVersion: 3,
-          branchId: getModuleCacheIdentity().branchId,
-          terminalId: getModuleCacheIdentity().terminalId,
-          adminDashboardUrl: getModuleCacheIdentity().adminDashboardUrl,
+          scopeVersion: CACHE_SCOPE_VERSION,
+          branchId: identity.branchId,
+          terminalId: identity.terminalId,
+          adminDashboardUrl: identity.adminDashboardUrl,
           timestamp: Date.now(),
           apiModules: apiMods,
           apiTimestamp: apiTs,
         };
-        localStorage.setItem(`${CACHE_KEY}:${moduleScope()}`, JSON.stringify(cacheData));
+        localStorage.setItem(`${CACHE_KEY}:${scope}`, JSON.stringify(cacheData));
       } catch (err) {
         console.warn('[ModuleContext] Failed to save cache:', err);
       }
     },
-    [getModuleCacheIdentity, moduleScope]
+    []
   );
 
   /**
@@ -515,552 +517,313 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
     []
   );
 
-  /**
-   * Sync modules from admin dashboard API via IPC.
-   * Handles module removal on deactivation by comparing previous and current state.
-   * 
-   * Requirements: 1.1, 1.2, 2.1, 3.4
-   */
+  /** Read a complete local snapshot for this exact scope during render. */
+  const loadFromCache = useCallback((scope: string): ModuleSnapshot | null => {
+    try {
+      const cached = localStorage.getItem(`${CACHE_KEY}:${scope}`);
+      if (!cached) return null;
+
+      const data: ModuleCacheData = JSON.parse(cached);
+      const identity = getModuleCacheIdentity();
+      if (data.scopeVersion !== CACHE_SCOPE_VERSION || data.organizationId !== identity.organizationId ||
+          data.branchId !== identity.branchId || data.terminalId !== identity.terminalId ||
+          data.adminDashboardUrl !== identity.adminDashboardUrl) return null;
+
+      const businessType = normalizeBusinessTypeAlias(data.businessType);
+      if (data.apiModules) {
+        return {
+          enabledModules: ensureCoreModulesPresent(transformApiModules(data.apiModules)),
+          lockedModules: NO_LOCKED_MODULES,
+          apiModules: data.apiModules,
+          businessType,
+          organizationId: data.organizationId,
+        };
+      }
+
+      const lockedPlans = data.lockedModulePlans || {};
+      const enabledModules: EnabledModule[] = [];
+      for (const id of data.enabledModuleIds) {
+        if (lockedPlans[id] || isModuleExcludedFromPos(id)) continue;
+        const metadata = getFallbackModuleMetadata(id);
+        if (metadata) {
+          enabledModules.push({ module: metadata, isEnabled: true, isLocked: false });
+        } else {
+          console.warn('[ModuleContext] Unknown module ID in cache, dropping:', id);
+        }
+      }
+      const lockedModules: EnabledModule[] = [];
+      for (const id of data.lockedModuleIds) {
+        const metadata = getFallbackModuleMetadata(id);
+        if (metadata) {
+          lockedModules.push({
+            module: metadata,
+            isEnabled: false,
+            isLocked: true,
+            requiredPlan: lockedPlans[id],
+          });
+        }
+      }
+
+      return {
+        enabledModules: ensureCoreModulesPresent(enabledModules),
+        lockedModules,
+        apiModules: NO_API_MODULES,
+        businessType,
+        organizationId: data.organizationId,
+      };
+    } catch {
+      return null;
+    }
+  }, [transformApiModules]);
+
+  // Identity may first be available in the render that opens the till after PIN
+  // login. Restore its snapshot here so that the first consumer sees it.
+  const cachedSnapshot = useMemo(
+    () => renderScope ? loadFromCache(renderScope) : null,
+    [loadFromCache, renderScope],
+  );
+  const snapshot = publishedModules && publishedModules.scope === renderScope
+    ? publishedModules.snapshot
+    : cachedSnapshot;
+  const modulesKnownForScope = snapshot !== null;
+  const enabledModules = snapshot?.enabledModules ?? CORE_MODULES;
+  const lockedModules = snapshot?.lockedModules ?? NO_LOCKED_MODULES;
+  const apiModules = snapshot?.apiModules ?? NO_API_MODULES;
+  const businessType = snapshot?.businessType ?? terminalBusinessType;
+  const organizationId = snapshot?.organizationId ?? terminalOrganizationId;
+
+  /** Sync the current scope and keep its local snapshot available during the request. */
   const syncModulesFromAdmin = useCallback(async (options: SyncModulesOptions = {}): Promise<void> => {
-    const requestScope = moduleScope();
+    const identity = getModuleCacheIdentity();
+    const requestScope = moduleScope(identity);
     if (!requestScope) return;
+
     const requestGeneration = requestGenerationRef.current;
     const reportSyncing = options.reportSyncing !== false;
-    // Prevent concurrent syncs - if already syncing, skip (use ref to avoid re-renders)
-    if (isSyncingRef.current) {
-      if (stateScopeRef.current !== requestScope) resyncPendingRef.current = true;
-      console.log('[ModuleContext] Sync already in progress, skipping');
+    const inFlight = inFlightSyncRef.current;
+    if (inFlight) {
+      if (inFlight.scope !== requestScope || inFlight.generation !== requestGeneration) {
+        resyncPendingRef.current = true;
+      }
       return;
     }
 
-    isSyncingRef.current = true;
-    if (reportSyncing) {
-      setIsSyncing(true);
-    }
+    inFlightSyncRef.current = { scope: requestScope, generation: requestGeneration };
+    if (reportSyncing) setIsSyncing(true);
+    const requestIsCurrent = () =>
+      requestScope === moduleScope() && requestGeneration === requestGenerationRef.current;
 
     checkedScopeRef.current = null;
     clearTimeout(unansweredRef.current.timer);
     let tryAgain = true;
     try {
-      // Fetch modules from admin dashboard via typed bridge
-      const result: any = await bridge.modules.fetchFromAdmin();
+      const result = await bridge.modules.fetchFromAdmin() as ModuleSyncResult;
       // A till that must be connected again, or is another store's, has its own recovery.
       tryAgain = !result.errorCode && result.identityMatch !== false;
-
-      if (requestScope !== moduleScope() || requestGeneration !== requestGenerationRef.current) {
+      if (!requestIsCurrent()) {
         resyncPendingRef.current = true;
         return;
       }
       if (result.identityMatch === false) {
         localStorage.removeItem(`${CACHE_KEY}:${requestScope}`);
-        stateScopeRef.current = null;
         forgetStore();
-        setEnabledModules(ensureCoreModulesPresent([]));
-        setLockedModules([]);
-        setApiModules([]);
+        publishModules({ scope: requestScope, snapshot: null });
         return;
       }
-      if (result.success && result.modules) {
-        const scopeChanged = stateScopeRef.current !== requestScope;
-        const cacheBusinessType = normalizeBusinessTypeAlias(await bridge.terminalConfig.getBusinessType()) || businessType;
-        if (requestScope !== moduleScope() || requestGeneration !== requestGenerationRef.current) return;
-        stateScopeRef.current = requestScope;
-        const response = result.modules as POSModulesEnabledResponse;
-        if (!result.fromCache) {
-          checkedScopeRef.current = requestScope;
-          rememberStoreModules(response.modules);
-        }
-        if (response.modules.some((m) => m.module_id === 'plugin_integrations')) void learnStorePlugins();
-        const excludedModules = response.modules.filter((m) => isModuleExcludedFromPos(m.module_id));
-        if (excludedModules.length > 0) {
-          console.debug('[ModuleContext] Excluding POS-hidden modules from API payload:', excludedModules.map((m) => m.module_id));
-        }
-        
-        // Get previous module IDs for comparison using ref (Requirement 3.4)
-        const previousModuleIds = new Set(prevApiModulesRef.current.map(m => m.module_id));
-        const currentModuleIds = new Set(response.modules.map(m => m.module_id));
-        
-        // Detect removed modules (Requirement 3.4)
-        const removedModuleIds = getRemovedModuleIds(previousModuleIds, currentModuleIds);
-        if (removedModuleIds.length > 0) {
-          console.log('[ModuleContext] Modules removed/deactivated:', removedModuleIds);
-        }
-        
-        // Update ref for next comparison
-        prevApiModulesRef.current = response.modules;
-
-        // Store raw API modules — but only if the id-set actually changed.
-        // Skipping the setter on identical payloads avoids cascading
-        // re-renders / re-mounts in components that key off this array.
-        // We diff against `apiModulesStateRef.current` (mirrored from
-        // state) rather than `apiModules` directly, since the closure of
-        // this useCallback would otherwise hold a stale value.
-        if (!areApiModuleListsEquivalent(apiModulesStateRef.current, response.modules)) {
-          setApiModules(response.modules);
-        }
-
-        // Transform to EnabledModule format with POS filtering
-        const transformed = ensureCoreModulesPresent(transformApiModules(response.modules));
-
-        // Update enabled modules with API data only when the (id, enabled)
-        // signature changed. This automatically removes modules not in the
-        // latest API response (Requirement 3.4) without flickering on
-        // no-op refreshes.
-        if (scopeChanged || !areEnabledModuleListsEquivalent(enabledModulesStateRef.current, transformed)) {
-          setEnabledModules(transformed);
-        }
-
-        // Clear locked modules when using API data (API already filters).
-        // Only call the setter if the list is actually non-empty — avoids
-        // triggering a re-render with a fresh empty-array reference every
-        // sync cycle.
-        if (lockedModulesStateRef.current.length > 0) {
-          setLockedModules([]);
-        }
-
-        // Save to cache for future cache-first loading (Requirement 5.2)
-        if (isValidBusinessType(cacheBusinessType) && response.organization_id) {
-          saveToCache(
-            transformed,
-            [],
-            cacheBusinessType,
-            response.organization_id,
-            response.modules,
-            response.timestamp
-          );
-        }
-
-        console.log('[ModuleContext] Synced modules from admin:', {
-          total: response.modules.length,
-          posEnabled: transformed.length,
-          removed: removedModuleIds.length,
-          fromCache: result.fromCache,
-          stale: result.stale,
-          identityMatch: result.identityMatch,
-        });
-        if (result.fromCache && result.stale) {
-          setError('Module data is stale');
-        } else if (result.fromCache && result.identityMatch === false) {
-          setError('Module state unavailable');
-        } else {
-          setError(null);
-        }
-      } else {
+      if (!result.success || !result.modules) {
         console.warn('[ModuleContext] Failed to sync from admin:', result.error);
-        if (enabledModules.length === 0) {
-          setError('Module state unavailable');
-        }
+        return;
       }
+
+      const resolvedBusinessType = normalizeBusinessTypeAlias(await bridge.terminalConfig.getBusinessType()) ||
+        (requestScope === renderScope ? businessType : null);
+      if (!requestIsCurrent()) {
+        resyncPendingRef.current = true;
+        return;
+      }
+
+      const cacheBusinessType = isValidBusinessType(resolvedBusinessType) ? resolvedBusinessType : null;
+      const response = result.modules;
+      if (!result.fromCache) {
+        checkedScopeRef.current = requestScope;
+        rememberStoreModules(response.modules);
+      }
+      if (response.modules.some((m) => m.module_id === 'plugin_integrations')) void learnStorePlugins();
+      const transformed = ensureCoreModulesPresent(transformApiModules(response.modules));
+      const previousApiModules = requestScope === renderScope ? apiModules : NO_API_MODULES;
+      const removedModuleIds = getRemovedModuleIds(
+        new Set(previousApiModules.map(m => m.module_id)),
+        new Set(response.modules.map(m => m.module_id)),
+      );
+      if (removedModuleIds.length > 0) {
+        console.log('[ModuleContext] Modules removed/deactivated:', removedModuleIds);
+      }
+
+      const nextSnapshot: ModuleSnapshot = {
+        enabledModules: transformed,
+        lockedModules: NO_LOCKED_MODULES,
+        apiModules: response.modules,
+        businessType: cacheBusinessType,
+        organizationId: response.organization_id || identity.organizationId,
+      };
+      publishModules(previous => {
+        const current = previous?.scope === requestScope
+          ? previous.snapshot
+          : requestScope === renderScope ? cachedSnapshot : null;
+        if (!current) return { scope: requestScope, snapshot: nextSnapshot };
+
+        const next = {
+          ...nextSnapshot,
+          enabledModules: areEnabledModuleListsEquivalent(current.enabledModules, transformed)
+            ? current.enabledModules : transformed,
+          apiModules: areApiModuleListsEquivalent(current.apiModules, response.modules)
+            ? current.apiModules : response.modules,
+        };
+        if (previous?.scope === requestScope &&
+            current.enabledModules === next.enabledModules &&
+            current.lockedModules.length === 0 &&
+            current.apiModules === next.apiModules &&
+            current.businessType === next.businessType &&
+            current.organizationId === next.organizationId) return previous;
+
+        return { scope: requestScope, snapshot: next };
+      });
+
+      if (cacheBusinessType && response.organization_id) {
+        saveToCache(requestScope, identity, transformed, [], cacheBusinessType,
+          response.organization_id, response.modules, response.timestamp);
+      }
+
+      setError(result.fromCache && result.stale ? 'Module data is stale' : null);
     } catch (err) {
       console.error('[ModuleContext] Error syncing from admin:', err);
-      if (enabledModules.length === 0) {
-        setError('Module state unavailable');
-      }
     } finally {
-      isSyncingRef.current = false;
+      inFlightSyncRef.current = null;
+      if (reportSyncing) setIsSyncing(false);
       if (resyncPendingRef.current) {
         resyncPendingRef.current = false;
-        setTimeout(() => { void syncModulesFromAdmin({ reportSyncing: false }); }, 0);
+        void syncModulesFromAdmin({ reportSyncing: false });
       } else if (checkedScopeRef.current === requestScope) {
         unansweredRef.current.count = 0;
       } else if (tryAgain) {
         const delay = UNANSWERED_RETRY_DELAYS_MS[Math.min(unansweredRef.current.count++, UNANSWERED_RETRY_DELAYS_MS.length - 1)];
         unansweredRef.current.timer = setTimeout(() => { void syncModulesFromAdmin({ reportSyncing: false }); }, delay);
       }
-      if (reportSyncing) {
-        setIsSyncing(false);
-      }
     }
-    // Note: Using refs for apiModules comparison and sync guard to prevent infinite loops
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge.modules, transformApiModules, businessType, organizationId, saveToCache, moduleScope]);
+  }, [apiModules, bridge.modules, bridge.terminalConfig, businessType, cachedSnapshot, renderScope, saveToCache, transformApiModules]);
 
-  /**
-   * Load cached modules from localStorage.
-   * Reconstructs EnabledModule objects from stored IDs using fallback metadata.
-   * Also loads apiModules if available in cache.
-   * 
-   * Requirements: 5.1, 5.2
-   */
-  const loadFromCache = useCallback((): {
-    enabledModules: EnabledModule[];
-    lockedModules: EnabledModule[];
-    businessType: BusinessType;
-    organizationId: string;
-    apiModules?: POSModuleInfo[];
-  } | null => {
-    try {
-      const cached = localStorage.getItem(`${CACHE_KEY}:${moduleScope()}`);
-      if (!cached) return null;
-
-      const data: ModuleCacheData = JSON.parse(cached);
-      const identity = getModuleCacheIdentity();
-
-      // Its age says nothing: the list is read at start and on a change. Only another till's is refused.
-      if (!moduleScope() || data.scopeVersion !== 3 || data.organizationId !== identity.organizationId ||
-          data.branchId !== identity.branchId || data.terminalId !== identity.terminalId ||
-          data.adminDashboardUrl !== identity.adminDashboardUrl) return null;
-      stateScopeRef.current = moduleScope();
-
-      // If we have API modules in cache, use them directly
-      if (data.apiModules) {
-        const transformed = transformApiModules(data.apiModules);
-        return {
-          enabledModules: ensureCoreModulesPresent(transformed),
-          lockedModules: [],
-          businessType: normalizeBusinessTypeAlias(data.businessType),
-          organizationId: data.organizationId,
-          apiModules: data.apiModules,
-        };
-      }
-
-      // Fallback: Reconstruct EnabledModule arrays from IDs
-      const allIds = [...data.enabledModuleIds, ...data.lockedModuleIds];
-      const { enabled, locked } = reconstructModulesFromIds(
-        allIds as ModuleId[],
-        data.lockedModulePlans || {}
-      );
-
-      // Filter enabled vs locked based on original arrays
-      const enabledSet = new Set(data.enabledModuleIds);
-
-      const enabledModules = enabled.filter((m) => enabledSet.has(m.module.id));
-      const lockedModules: EnabledModule[] = [];
-
-      // Rebuild locked modules with their required plans
-      for (const id of data.lockedModuleIds) {
-        const metadata = getFallbackModuleMetadata(id as ModuleId);
-        if (metadata) {
-          lockedModules.push({
-            module: metadata,
-            isEnabled: false,
-            isLocked: true,
-            requiredPlan: data.lockedModulePlans[id],
-          });
-        }
-      }
-
-      return {
-        enabledModules,
-        lockedModules,
-        businessType: normalizeBusinessTypeAlias(data.businessType),
-        organizationId: data.organizationId,
-      };
-    } catch {
-      return null;
-    }
-  }, [getModuleCacheIdentity, moduleScope, reconstructModulesFromIds, transformApiModules]);
-
-  // Known valid business types for runtime validation
-  // Must match BusinessType from shared/types/organization.ts
-  const VALID_BUSINESS_TYPES: BusinessType[] = [
-    // Food service
-    'fast_food',
-    'restaurant',
-    'cafe',
-    'bar',
-    'bar_cafe',
-    'bakery',
-    'catering',
-    'ghost_kitchen',
-    // Hospitality
-    'hotel',
-    'hotel_restaurant',
-    // Service (appointments)
-    'salon',
-    'spa',
-    'barbershop',
-    'beauty_salon',
-    'wellness',
-    'fitness',
-    'clinic',
-    'dental',
-    'medical_clinic',
-    'veterinary',
-    'physiotherapy',
-    // Retail
-    'retail',
-    'shop',
-    'boutique',
-    'convenience',
-    'grocery',
-    // Business models
-    'food_truck',
-    'chain',
-    'franchise',
-  ];
-
-  /**
-   * Validate that a value is a known business type
-   */
-  const isValidBusinessType = (value: unknown): value is BusinessType => {
-    return typeof value === 'string' && VALID_BUSINESS_TYPES.includes(value as BusinessType);
-  };
-
-  /**
-   * Resolve modules from main process
-   */
+  /** Resolve local terminal configuration independently of the module snapshot. */
   const resolveModules = useCallback(async (options: ResolveModulesOptions = {}) => {
     const requestScope = moduleScope();
     const showLoading = options.showLoading !== false;
-    if (showLoading) {
-      setIsLoading(true);
-    }
-    setError(null);
+    if (showLoading) setIsLoading(true);
 
     try {
-      // Fetch org configuration via typed bridge
       const orgId = await bridge.terminalConfig.getOrganizationId();
       const bType = normalizeBusinessTypeAlias(await bridge.terminalConfig.getBusinessType());
       if (requestScope !== moduleScope()) return;
 
-      // Handle missing organization ID
+      if (orgId) setOrganizationId(orgId);
+      if (isValidBusinessType(bType)) setBusinessType(bType);
       if (!orgId) {
-        console.log('[ModuleContext] Organization ID not available, using cached modules');
-        
-        const cached = loadFromCache();
-        if (cached) {
-          setBusinessType(cached.businessType);
-          setOrganizationId(cached.organizationId);
-          setEnabledModules(cached.enabledModules);
-          setLockedModules(cached.lockedModules);
-          console.log('[ModuleContext] Loaded cached modules (missing org ID)');
-        }
-        
         setError('Organization ID not available');
-        if (showLoading) {
-          setIsLoading(false);
-        }
-        return;
-      }
-
-      // Handle missing business type (org exists but no business type)
-      if (!bType) {
-        console.warn('[ModuleContext] Business type not available for organization:', orgId);
-        
-        const cached = loadFromCache();
-        if (cached) {
-          setBusinessType(cached.businessType);
-          setOrganizationId(cached.organizationId);
-          setEnabledModules(cached.enabledModules);
-          setLockedModules(cached.lockedModules);
-          console.log('[ModuleContext] Using cached modules (missing business type)');
-        }
-        
-        setOrganizationId(orgId);
+      } else if (!bType) {
         setError('Business type not available');
-        if (showLoading) {
-          setIsLoading(false);
-        }
-        return;
-      }
-
-      // Validate business type before using it
-      if (!isValidBusinessType(bType)) {
-        console.error('[ModuleContext] Invalid business type received:', bType);
-        
-        const cached = loadFromCache();
-        if (cached) {
-          setBusinessType(cached.businessType);
-          setOrganizationId(cached.organizationId);
-          setEnabledModules(cached.enabledModules);
-          setLockedModules(cached.lockedModules);
-        }
-        
-        setOrganizationId(orgId);
+      } else if (!isValidBusinessType(bType)) {
         setError(`Invalid business type: ${bType}`);
-        if (showLoading) {
-          setIsLoading(false);
-        }
-        return;
-      }
-
-      setOrganizationId(orgId);
-      setBusinessType(bType);
-
-      const cached = loadFromCache();
-      if (cached) {
-        setBusinessType(cached.businessType);
-        setOrganizationId(cached.organizationId);
-        setEnabledModules(cached.enabledModules);
-        setLockedModules(cached.lockedModules);
-        if (cached.apiModules) {
-          setApiModules(cached.apiModules);
-        }
-        setError(null);
-        return;
-      }
-
-      setEnabledModules(ensureCoreModulesPresent([]));
-      setLockedModules([]);
-      setApiModules([]);
-      setError('Module state unavailable');
-    } catch (err) {
-      console.error('[ModuleContext] Failed to resolve modules:', err);
-
-      // Fall back to cached data on error
-      const cached = loadFromCache();
-      if (cached) {
-        setBusinessType(cached.businessType);
-        setOrganizationId(cached.organizationId);
-        setEnabledModules(cached.enabledModules);
-        setLockedModules(cached.lockedModules);
-        console.log('[ModuleContext] Using cached modules due to error');
       } else {
-        setEnabledModules(ensureCoreModulesPresent([]));
-        setLockedModules([]);
-        setError('Module state unavailable');
+        setError(modulesKnownForScope ? null : 'Module state unavailable');
       }
+    } catch (err) {
+      if (requestScope !== moduleScope()) return;
+      console.error('[ModuleContext] Failed to resolve modules:', err);
+      setError(modulesKnownForScope ? null : 'Module state unavailable');
     } finally {
-      if (showLoading) {
-        setIsLoading(false);
-      }
+      if (showLoading) setIsLoading(false);
     }
-  }, [bridge.terminalConfig, loadFromCache, saveToCache, moduleScope]);
+  }, [bridge.terminalConfig, modulesKnownForScope]);
 
-  /**
-   * Force refresh modules
-   */
-  const refreshModules = useCallback(async () => {
-    // Clear cache before refreshing
-    localStorage.removeItem(`${CACHE_KEY}:${moduleScope()}`);
-    await resolveModules();
-  }, [resolveModules, moduleScope]);
+  const refreshModules = useCallback(() => resolveModules(), [resolveModules]);
 
-  /**
-   * Check if a specific module is enabled
-   */
   const isModuleEnabled = useCallback(
-    (moduleId: ModuleId): boolean => {
-      return (
-        (isCoreModule(moduleId) || stateScopeRef.current === moduleScope()) &&
-        enabledModules.some((m) => m.module.id === moduleId) &&
-        hasRequiredModuleDependencies(enabledModules, moduleId)
-      );
-    },
-    [enabledModules, moduleScope]
+    (moduleId: ModuleId): boolean =>
+      (isCoreModule(moduleId) || (modulesKnownForScope && renderScope === moduleScope())) &&
+      enabledModules.some((m) => m.module.id === moduleId) &&
+      hasRequiredModuleDependencies(enabledModules, moduleId),
+    [enabledModules, modulesKnownForScope, renderScope],
   );
 
-  /**
-   * Initialize on mount with cache-first loading strategy.
-   * 
-   * Cache-First Loading Flow (Requirements 5.2, 5.3):
-   * 1. Immediately load cached modules for instant UI (synchronous)
-   * 2. Set isLoading to false if cache is valid (UI is ready)
-   * 3. Trigger background API fetch without blocking UI
-   * 4. Update state when API response arrives (reactive update)
-   * 
-   * This ensures the UI is responsive immediately while fresh data
-   * is fetched in the background.
-   */
+  // Keep the existing background startup fetch, including when startup began
+  // without identity and the scope first becomes available at PIN login.
   useEffect(() => {
-    if (hasInitializedModulesRef.current) {
-      return;
-    }
-    hasInitializedModulesRef.current = true;
+    if (observedScopeRef.current === renderScope) return;
+    observedScopeRef.current = renderScope;
 
-    let isMounted = true;
-    
-    // Step 1: Load cached modules immediately for instant UI (Requirement 5.2)
-    const cached = loadFromCache();
-    const hasCachedData = cached !== null;
-    
-    if (hasCachedData) {
-      setBusinessType(cached.businessType);
-      setOrganizationId(cached.organizationId);
-      setEnabledModules(cached.enabledModules);
-      setLockedModules(cached.lockedModules);
-      if (cached.apiModules) {
-        setApiModules(cached.apiModules);
-      }
-      // Step 2: If we have valid cache, UI is ready - set loading to false
+    if (modulesKnownForScope) {
       setIsLoading(false);
-      console.log('[ModuleContext] Cache-first: Loaded cached modules immediately');
+      void resolveModules({ showLoading: false });
+      void syncModulesFromAdmin({ reportSyncing: false });
+    } else {
+      const generation = requestGenerationRef.current;
+      void resolveModules().then(() => {
+        if (renderScope && renderScope === moduleScope() && generation === requestGenerationRef.current) {
+          void syncModulesFromAdmin();
+        }
+      });
     }
+  }, [modulesKnownForScope, renderScope, resolveModules, syncModulesFromAdmin]);
 
-    // Step 3: Trigger background API fetch without blocking UI (Requirement 5.3)
-    const fetchInBackground = async () => {
-      try {
-        // If no cache, we need to wait for resolution (show loading state)
-        if (!hasCachedData) {
-          await resolveModules();
-        } else {
-          // With cache, resolve in background without putting navigation back
-          // into its loading skeleton on every routine sync.
-          resolveModules({ showLoading: false }).catch((err) => {
-            console.warn('[ModuleContext] Background resolve failed:', err);
-          });
-        }
-        
-        // Step 4: Sync from admin in background - updates state reactively
-        if (isMounted) {
-          syncModulesFromAdmin({ reportSyncing: !hasCachedData }).catch((err) => {
-            console.warn('[ModuleContext] Background admin sync failed:', err);
-          });
-        }
-      } catch (err) {
-        console.error('[ModuleContext] Background fetch error:', err);
-      }
-    };
-
-    fetchInBackground();
-
-    return () => {
-      isMounted = false;
-    };
-    // Note: syncModulesFromAdmin excluded from deps - only want to run once on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadFromCache, resolveModules]);
-
-  // Listen for terminal settings updates (Requirement 3.3)
   useEffect(() => {
+    const rereadScope = () => setScopeRevision(revision => revision + 1);
     const handleSettingsUpdate = (payload: unknown) => {
       if (shouldResolveModulesForTerminalSettingsEvent(payload)) {
         requestGenerationRef.current++;
-        stateScopeRef.current = null;
-        prevApiModulesRef.current = [];
-        setEnabledModules(ensureCoreModulesPresent([]));
-        setLockedModules([]);
-        setApiModules([]);
-        resyncPendingRef.current = isSyncingRef.current;
-        console.log('[ModuleContext] Terminal identity settings updated, refreshing modules');
-        refreshModules();
-        syncModulesFromAdmin();
+        if (observedScopeRef.current !== moduleScope()) {
+          rereadScope();
+        } else {
+          void resolveModules({ showLoading: false });
+          void syncModulesFromAdmin({ reportSyncing: false });
+        }
         return;
       }
 
       // A till's settings do not change its modules, and it saves one with every sync of its orders.
       if (checkedScopeRef.current === moduleScope()) return;
+      if (observedScopeRef.current !== moduleScope()) {
+        rereadScope();
+        return;
+      }
       console.log('[ModuleContext] Terminal settings updated, syncing modules without navigation reload');
-      syncModulesFromAdmin({ reportSyncing: false });
+      void syncModulesFromAdmin({ reportSyncing: false });
+    };
+    // A live change of the store's modules, or someone pressing Sync now in Settings.
+    const handleModuleRefresh = () => {
+      if (observedScopeRef.current !== moduleScope()) {
+        rereadScope();
+      } else if (inFlightSyncRef.current) {
+        // A change during a read may be missing from its answer.
+        resyncPendingRef.current = true;
+      } else {
+        void syncModulesFromAdmin({ reportSyncing: false });
+      }
     };
 
     onEvent('terminal-settings-updated', handleSettingsUpdate);
-
+    onEvent('modules:refresh-needed', handleModuleRefresh);
+    onEvent('terminal-credentials-updated', rereadScope);
+    onEvent('terminal-config-updated', rereadScope);
     return () => {
       offEvent('terminal-settings-updated', handleSettingsUpdate);
+      offEvent('modules:refresh-needed', handleModuleRefresh);
+      offEvent('terminal-credentials-updated', rereadScope);
+      offEvent('terminal-config-updated', rereadScope);
     };
-  }, [refreshModules, syncModulesFromAdmin, moduleScope]);
+  }, [resolveModules, syncModulesFromAdmin]);
 
   // A start without internet checks what the store has once it is back.
   useEffect(() => subscribeConnectivityRestored(() => {
     if (checkedScopeRef.current !== moduleScope()) void syncModulesFromAdmin({ reportSyncing: false });
-  }), [syncModulesFromAdmin, moduleScope]);
-
-  // A live change of the store's modules, or someone pressing Sync now in Settings.
-  useEffect(() => {
-    const handleModuleRefresh = () => {
-      // A change during a read may be missing from its answer.
-      if (isSyncingRef.current) resyncPendingRef.current = true;
-      else void syncModulesFromAdmin({ reportSyncing: false });
-    };
-
-    onEvent('modules:refresh-needed', handleModuleRefresh);
-
-    return () => {
-      offEvent('modules:refresh-needed', handleModuleRefresh);
-    };
-  }, [syncModulesFromAdmin]);
+  }), [syncModulesFromAdmin]);
 
   /**
    * Precomputed navigation-ready modules.
@@ -1140,7 +903,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
     organizationId,
     enabledModules,
     lockedModules,
-    isLoading,
+    modulesKnownForScope,
+    isLoading: isLoading && !modulesKnownForScope,
     error,
     refreshModules,
     isModuleEnabled,

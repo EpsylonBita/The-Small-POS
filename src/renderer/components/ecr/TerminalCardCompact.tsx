@@ -94,7 +94,8 @@ const getStatusInfo = (state?: DeviceState) => {
       return {
         label: 'Connecting',
         icon: Loader2,
-        color: 'text-yellow-400',
+        iconColor: 'text-yellow-400',
+        color: 'text-yellow-700 dark:text-yellow-400',
         bg: 'bg-yellow-50 dark:bg-yellow-950',
         spin: true,
       }
@@ -109,7 +110,8 @@ const getStatusInfo = (state?: DeviceState) => {
       return {
         label: 'Busy',
         icon: Loader2,
-        color: 'text-amber-400',
+        iconColor: 'text-amber-400',
+        color: 'text-yellow-700 dark:text-yellow-400',
         bg: 'bg-amber-50 dark:bg-amber-950',
         spin: true,
       }
@@ -150,7 +152,7 @@ export const TerminalCardCompact: React.FC<Props> = memo(
           {/* Left: Icon + Info */}
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${statusInfo.bg}`}>
-              <CreditCard size={18} className={statusInfo.color} />
+              <CreditCard size={18} className={statusInfo.iconColor ?? statusInfo.color} />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
@@ -183,7 +185,7 @@ export const TerminalCardCompact: React.FC<Props> = memo(
                 <span className="text-xs liquid-glass-modal-text-muted">•</span>
                 <StatusIcon
                   size={12}
-                  className={`${statusInfo.color} ${statusInfo.spin ? 'animate-spin' : ''}`}
+                  className={`${statusInfo.iconColor ?? statusInfo.color} ${statusInfo.spin ? 'animate-spin' : ''}`}
                 />
                 <span className={`text-xs ${statusInfo.color}`}>
                   {t(`ecr.status.${status?.state || 'disconnected'}`, statusInfo.label)}

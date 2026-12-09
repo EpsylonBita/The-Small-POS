@@ -52,7 +52,20 @@ vi.mock('react-hot-toast', async (original) => ({ ...(await original<typeof impo
 vi.mock('../../lib/i18n', () => ({ default: {} }));
 vi.mock('../contexts/i18n-context', () => ({ I18nProvider: ({ children }: Kids) => <>{children}</>, useI18n: () => fixture.i18n }));
 vi.mock('../contexts/theme-context', () => ({ ThemeProvider: ({ children }: Kids) => <>{children}</> }));
-vi.mock('../contexts/module-context', () => ({ ModuleProvider: ({ children }: Kids) => <>{children}</> }));
+// The real contract: useModules() throws outside ModuleProvider. The caller-ID
+// hook below reads it, so the App renders only while that hook runs beneath
+// the provider (it once ran in AppContent's body, above it, and crashed startup).
+vi.mock('../contexts/module-context', async () => {
+  const { createContext, useContext } = await import('react');
+  const InsideProvider = createContext(false);
+  return {
+    ModuleProvider: ({ children }: Kids) => <InsideProvider.Provider value>{children}</InsideProvider.Provider>,
+    useModules: () => {
+      if (!useContext(InsideProvider)) throw new Error('useModules must be used within a ModuleProvider');
+      return { isModuleEnabled: () => false };
+    },
+  };
+});
 vi.mock('../contexts/barcode-scanner-context', () => ({ BarcodeScannerProvider: ({ children }: Kids) => <>{children}</> }));
 vi.mock('../pages/CustomerDisplayPage', () => ({ default: () => <div data-testid="customer-display" /> }));
 vi.mock('../pages/CustomerDisplayOwner', () => ({ CustomerDisplayProvider: ({ children }: Kids) => <>{children}</> }));
@@ -120,7 +133,10 @@ vi.mock('../services/ParitySyncCoordinator', () => ({
 vi.mock('../hooks/useBlockerRegistration', () => ({ useBlockerRegistration: () => undefined }));
 vi.mock('../hooks/useFreezeWatchdog', () => ({ useFreezeWatchdog: () => undefined }));
 vi.mock('../hooks/useMenuVersionPolling', () => ({ useMenuVersionPolling: () => undefined }));
-vi.mock('../hooks/useCallerIdNotifications', () => ({ useCallerIdNotifications: () => undefined }));
+vi.mock('../hooks/useCallerIdNotifications', async () => {
+  const { useModules } = await import('../contexts/module-context');
+  return { useCallerIdNotifications: () => { useModules(); } };
+});
 vi.mock('../hooks/useAutoUpdater', () => ({ useAutoUpdater: () => fixture.updater }));
 vi.mock('../hooks/useWindowState', () => ({ useWindowState: () => fixture.windowState }));
 vi.mock('../hooks/useOrderStore', () => ({

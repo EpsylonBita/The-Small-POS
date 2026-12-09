@@ -1097,6 +1097,8 @@
     },
     "loadingOrders": "Loading orders...",
     "ordersTotal": "{{count}} orders total",
+    "ordersTotal_one": "{{count}} order total",
+    "ordersTotal_other": "{{count}} orders total",
     "refreshOrders": "Refresh orders",
     "syncingOrders": "Syncing orders",
     "showFilters": "Show filters",
@@ -5448,6 +5450,31 @@
       "ofWhichTips": "of which tips"
     },
     "zReport": {
+      "resolveBlockers": "Resolve Blockers",
+      "sendFinancialData": "Send again",
+      "nextStep": {
+        "pending_orders": "Finish or cancel the listed orders.",
+        "unpaid_finalized_orders": "Review the payment for the listed order.",
+        "card_sales_not_recorded": "Recover the original card payment.",
+        "active_shifts": "Close the listed shifts.",
+        "unreconciled_drawers": "Count the cash when closing the listed drawers.",
+        "transferred_drivers": "Close the listed driver shifts.",
+        "unsynced_financial_rows": "Press “Send again” to send the day’s data.",
+        "fiscal_queue_not_empty": "Press “Retry fiscal submissions” to send the receipts again.",
+        "payments_need_review": "Review the possible duplicate payment in the list.",
+        "payments_not_saved": "Review the options for the unsaved payment.",
+        "edit_settlement_not_saved": "Review the held order correction.",
+        "paid_orders_without_payment": "Review the missing payment in the list.",
+        "unconfirmed_gift_closings": "Retry closing the listed gift card drawers.",
+        "phone_shifts": "Close the listed phone shifts.",
+        "phone_shifts_unavailable": "Press “Retry” to check the phone shifts again.",
+        "startCashierShift": "Start a cashier shift.",
+        "restoreConnection": "Reconnect this till to the internet.",
+        "refresh": "Refresh the Z-Report.",
+        "sending": "Sending data…",
+        "syncFinished": "Sending finished. The report has been refreshed.",
+        "syncRemaining": "Some of the day’s data still could not be sent. Check the connection and press Send again."
+      },
       "title": "Z Report - {{date}}",
       "clarity": {
         "totalSales": "Total sales",
@@ -5455,7 +5482,8 @@
         "issues": "Issues",
         "nextStep": "Next step",
         "readyHint": "Everything checks out — submit to admin.",
-        "reviewHint": "Fix {{count}} item(s) below, then submit.",
+        "reviewHint_one": "Fix {{count}} item below, then submit.",
+        "reviewHint_other": "Fix {{count}} items below, then submit.",
         "seeIssuesTab": "See the Issues tab",
         "reviewIssues": "Review issues",
         "tabMoney": "Money",
@@ -5471,7 +5499,8 @@
         "checksStepTitle": "Checks",
         "submitStepTitle": "Submit",
         "allChecksPassed": "All checks passed",
-        "checksNeedAttention": "{{count}} to fix — start with {{issue}}",
+        "checksNeedAttention_one": "{{count}} to fix — start with {{issue}}",
+        "checksNeedAttention_other": "{{count}} to fix — start with {{issue}}",
         "submitLocked": "Submit unlocks when all checks pass.",
         "assistantTitle": "Close day",
         "locked": "Locked",
@@ -5504,7 +5533,8 @@
       "paymentCoverage": "Recorded payments",
       "reconciliationDifference": "Difference",
       "reconciliationOrdersAffected": "Orders affected",
-      "reconciliationCarriedOver": "{{count}} order(s) worth {{amount}} belong to a day an earlier Z already closed and are excluded from these totals.",
+      "reconciliationCarriedOver_one": "{{count}} order worth {{amount}} belongs to a day an earlier Z already closed and is excluded from these totals.",
+      "reconciliationCarriedOver_other": "{{count}} orders worth {{amount}} belong to a day an earlier Z already closed and are excluded from these totals.",
       "reconciliationUnclassifiedSources": "Orders from unknown sources are included in the totals above.",
       "reconciliationUnclassifiedSource": "Unknown order source",
       "reconciliationExplainedByRefunds": "{{amount}} explained by refunds",
@@ -5556,17 +5586,20 @@
       "syncNeedsRetry": "Report load or sync failed. Refresh and retry before closing.",
       "paymentsCaptured": "Payments captured",
       "paymentsReady": "All order payments are balanced.",
-      "paymentsNeedAction": "{{count}} payment blocker(s) must be resolved before commit.",
+      "paymentsNeedAction_one": "{{count}} payment blocker must be resolved before commit.",
+      "paymentsNeedAction_other": "{{count}} payment blockers must be resolved before commit.",
       "cashDrawerReady": "Cash drawer totals are balanced.",
       "cashDrawerNeedsReview": "Drawer variance of {{variance}}. Reconcile before closing.",
       "cashDrawerCheckoutNeeded": "The cashier must close their shift and reconcile the drawer before closing the day.",
       "cashDrawerCheckoutAndVariance": "Close the cashier shift and review the {{variance}} variance before closing.",
       "expensesReady": "No pending expense review.",
-      "expensesNeedReview": "{{count}} expense item(s) still need review.",
+      "expensesNeedReview_one": "{{count}} expense item still needs review.",
+      "expensesNeedReview_other": "{{count}} expense items still need review.",
       "staffReady": "Staff shifts are available for this report.",
       "staffNeedsMainTerminal": "Only the main POS can execute this Z report.",
       "allStaffCheckoutTitle": "Checkout All Staff",
-      "allStaffCheckoutSubtitle": "In order to commit Z report, all users must check out.",
+      "allStaffCheckoutSubtitle_one": "{{count}} shift is still open. Close it before committing the Z report.",
+      "allStaffCheckoutSubtitle_other": "{{count}} shifts are still open. Close them before committing the Z report.",
       "drawerVariance": "Drawer Variance",
       "closeoutSummary": "Closeout Summary",
       "operatingSignals": "Operating Signals",
@@ -5777,18 +5810,23 @@
           "snapshotStale": "This stored Z-report was saved before a gift card close was confirmed, so it cannot be reused. Contact support; the stored report was not changed."
         }
       },
-      "fiscalCloseBlocked": "The day cannot be closed yet: {{count}} fiscal submission(s) of {{date}} have not been sent. You can keep selling; keep the terminal online and send them again from this report.",
-      "fiscalCloseBlockedNoDate": "The day cannot be closed yet: {{count}} fiscal submission(s) have not been sent. You can keep selling; keep the terminal online and send them again from this report.",
+      "fiscalCloseBlocked_one": "The day cannot be closed yet: {{count}} fiscal submission of {{date}} has not been sent. You can keep selling; keep the terminal online and send it again from this report.",
+      "fiscalCloseBlocked_other": "The day cannot be closed yet: {{count}} fiscal submissions of {{date}} have not been sent. You can keep selling; keep the terminal online and send them again from this report.",
+      "fiscalCloseBlockedNoDate_one": "The day cannot be closed yet: {{count}} fiscal submission has not been sent. You can keep selling; keep the terminal online and send it again from this report.",
+      "fiscalCloseBlockedNoDate_other": "The day cannot be closed yet: {{count}} fiscal submissions have not been sent. You can keep selling; keep the terminal online and send them again from this report.",
       "fiscalCloseCheckFailed": "The day cannot be closed yet: the fiscal submissions of {{date}} could not be checked. You can keep selling; try again in a moment, and if it keeps failing, export diagnostics for support.",
       "fiscalCloseCheckFailedNoDate": "The day cannot be closed yet: the fiscal submissions could not be checked. You can keep selling; try again in a moment, and if it keeps failing, export diagnostics for support.",
       "fiscalQueue": {
         "label": "Fiscal submissions",
-        "pending": "{{count}} fiscal submission(s) of {{date}} have not reached the fiscal service yet. You can keep selling; the day closes once they are sent.",
-        "pendingNoDate": "{{count}} fiscal submission(s) have not reached the fiscal service yet. You can keep selling; the day closes once they are sent.",
+        "pending_one": "{{count}} fiscal submission of {{date}} has not reached the fiscal service yet. You can keep selling; the day closes once it is sent.",
+        "pending_other": "{{count}} fiscal submissions of {{date}} have not reached the fiscal service yet. You can keep selling; the day closes once they are sent.",
+        "pendingNoDate_one": "{{count}} fiscal submission has not reached the fiscal service yet. You can keep selling; the day closes once it is sent.",
+        "pendingNoDate_other": "{{count}} fiscal submissions have not reached the fiscal service yet. You can keep selling; the day closes once they are sent.",
         "retryAction": "Send again",
         "retryRequested": "Sending the fiscal submissions again. The list updates once they are accepted.",
         "retryFailed": "Could not send the fiscal submissions again: {{error}}",
-        "listTitle": "Fiscal submissions waiting ({{count}})",
+        "listTitle_one": "Fiscal submission waiting ({{count}})",
+        "listTitle_other": "Fiscal submissions waiting ({{count}})",
         "attempts": "Attempts {{attempts}}/{{max}}"
       },
       "setAsideConfirmTitle": "Money given back?",
@@ -6041,14 +6079,14 @@
       "phoneInvalidCharacters": "Use only digits and spaces in the phone number, with + only at the start.",
       "phoneTooWide": "The phone number is too long to save (at most {{max}} characters). Remove extra spaces or brackets.",
       "phoneKeptAsSaved": "The saved number stays as it is, so you can still save the other changes.",
-      "phoneRejected": "The office did not accept this phone number. Check it and try again.",
+      "phoneRejected": "The system did not accept this phone number. Check it and try again.",
       "customerExists": "A customer with this phone number or email already exists. Close this form, search for the customer and select them.",
-      "addressLocationRejected": "The office could not use this address’s location. Pick the address again from the suggestions.",
-      "customerNotFound": "This customer no longer exists at the office. Close the form and search again.",
-      "saveRejected": "The office did not accept the change (code {{code}}). Check the details and try again.",
-      "addressNotFound": "This saved address no longer exists at the office. Close the form and pick the customer again.",
-      "customerSyncInProgress": "This customer is being sent to the office right now. Wait a moment and save again.",
-      "customerNotSynced": "This customer is not in the office’s customer list yet, so it cannot be changed here. Close the form and add them as a new customer.",
+      "addressLocationRejected": "The system could not use this address’s location. Pick the address again from the suggestions.",
+      "customerNotFound": "This customer no longer exists in the system. Close the form and search again.",
+      "saveRejected": "The system did not accept the change (code {{code}}). Check the details and try again.",
+      "addressNotFound": "This saved address no longer exists in the system. Close the form and pick the customer again.",
+      "customerSyncInProgress": "This customer is syncing right now. Wait a moment and save again.",
+      "customerNotSynced": "This customer is not in the customer list in the system yet, so it cannot be changed here. Close the form and add them as a new customer.",
       "saveRefusedLocally": "This register could not save the change (code {{code}}). Try again; if it happens again, contact support.",
       "minimize": "Minimize",
       "floorTooLong": "The floor can be at most {{max}} characters long.",
@@ -7375,7 +7413,7 @@
         "poDecline": "No, this is something else",
         "poorTitle": "This scan is hard to read",
         "poorDescription": "You can scan it again, or just type in what it says.",
-        "queued": "Saved here. It will reach the office as soon as you are back online.",
+        "queued": "Saved here. It will sync as soon as you are back online.",
         "saved": "Invoice saved.",
         "amountInvalid": "Enter the invoice amount with its cents, for example 1234.50 or 1,234.50. Nothing was saved.",
         "amountHasPayments": "This invoice already has payments, so its amount can no longer change. Nothing was saved — put the amount back to save your other changes."
@@ -7402,7 +7440,7 @@
         "COMMIT_IN_PROGRESS": "This one is already being saved. Give it a moment.",
         "CAPTURE_ALREADY_COMMITTED": "This invoice is already saved. There is nothing more to do.",
         "render_failed": "We could not open that file. Scan the invoice again, or type it in by hand.",
-        "commit_rejected": "The office would not accept this invoice. Your changes are still here — check it and try again."
+        "commit_rejected": "The system would not accept this invoice. Your changes are still here — check it and try again."
       },
       "device": {
         "device_offline": "The scanner is switched off or unplugged. Turn it on and try again.",
@@ -7619,7 +7657,7 @@
     "import": {
       "negativeStockWarning": "Stock is negative after this entry. Check the stock balance.",
       "appliedStockQuantity": "Quantity applied: {{quantity}}",
-      "staffSessionRequired": "Connect to the office and check in again. Your input is kept.",
+      "staffSessionRequired": "Connect to the system and check in again. Your input is kept.",
       "tillSpreadsheetUnavailable": "Spreadsheet import is not available on this till yet. Your typed rows are kept.",
       "documentRetained": "Document retained for reading. Open scanned invoices to follow its progress.",
       "documentRetainedUnsupported": "Original Word document retained on this till. Word upload is not available yet. Export it as PDF and choose the PDF.",
@@ -9402,12 +9440,12 @@
       "pendingProvider": "Waiting for efood to activate this branch. Credentials and secrets are managed in Admin Dashboard.",
       "targetTerminal": "Target terminal",
       "lastError": "Last error",
-      "openAdmin": "Open Admin Dashboard",
+      "openAdmin": "Open store settings",
       "adminUrlMissing": "Admin Dashboard URL is not configured on this terminal.",
       "adminLinkCopied": "Admin Dashboard link copied.",
       "adminOpenFailed": "Could not open the Admin Dashboard.",
-      "sandbox": "Test environment",
-      "production": "Live environment"
+      "sandbox": "Test orders",
+      "production": "Customer orders"
     },
     "callerId": {
       "setupInAdmin": "Set up Caller ID in Admin Dashboard",
@@ -9518,8 +9556,8 @@
     },
     "savedCopy": {
       "title": "Saved copy — not up to date",
-      "bodyAt": "The office could not be reached, so this is the plugin list this till saved at {{time}}. Statuses may have changed and are not shown until the list refreshes.",
-      "body": "The office could not be reached, so this is the plugin list this till saved earlier. Statuses may have changed and are not shown until the list refreshes."
+      "bodyAt": "The system could not be reached, so this is the plugin list this till saved at {{time}}. Statuses may have changed and are not shown until the list refreshes.",
+      "body": "The system could not be reached, so this is the plugin list this till saved earlier. Statuses may have changed and are not shown until the list refreshes."
     },
     "mydata": {
       "title": "MyData Configuration",
@@ -9793,7 +9831,7 @@
         "label": "Correct it: the platform holds this money",
         "description": "Removes the till row and records the settlement the platform owes, in one step. Doing only the first leaves the day blocked for the opposite reason.",
         "confirmTitle": "Correct this order to platform money?",
-        "confirmMessage": "The customer paid the platform, not this till: the order's own delivery details say prepaid online, or collected by the platform's rider. This voids the cash or card row recorded against it — with a reason, so the office sees the correction — and records the settlement instead. The drawer count does not change, because that money was never in the drawer.",
+        "confirmMessage": "The customer paid the platform, not this till: the order's own delivery details say prepaid online, or collected by the platform's rider. This voids the cash or card row recorded against it — with a reason, so the correction is visible in the system — and records the settlement instead. The drawer count does not change, because that money was never in the drawer.",
         "confirmCheckbox": "I confirm no cash or card was taken at this till for this order."
       },
       "settlePlatformOrder": {
@@ -9805,10 +9843,10 @@
       },
       "resolveDuplicateCustomerConflict": {
         "label": "Link to the existing customer",
-        "description": "The office already holds this phone number. Adopt its customer record here so the blocked change can leave the queue.",
+        "description": "The system already holds this phone number. Adopt its customer record here so the blocked change can leave the queue.",
         "confirmTitle": "Link this terminal to the existing customer?",
-        "confirmMessage": "The office rejected this customer because its phone number already belongs to a record it holds. This reads that record, points this terminal's orders and queued changes at it, and removes the change that can never be accepted. Nothing is sent to the office.",
-        "confirmCheckbox": "I confirm this is the same customer as the one the office already has."
+        "confirmMessage": "The system rejected this customer because its phone number already belongs to a record it holds. This reads that record, points this terminal's orders and queued changes at it, and removes the change that can never be accepted. Nothing is synced.",
+        "confirmCheckbox": "I confirm this is the same customer as the one the system already has."
       },
       "retryCustomerAddressDefault": {
         "label": "Retry saving this address",
@@ -10039,9 +10077,9 @@
         "verification": "The issue stays visible until a fresh check confirms the saved address was accepted. If it fails again, open support details."
       },
       "duplicateCustomerConflictResolve": {
-        "label": "Adopt the office's customer record",
-        "explanation": "A customer created on this terminal duplicates one the office already has. The office will not merge the two on its own — it asks for the existing record to be selected explicitly — so retrying the same change can never succeed.",
-        "verification": "The issue clears once the queue is empty and the customer opens with the office's details. If the office has no customer for this number, the change stays for review."
+        "label": "Adopt the customer record in the system",
+        "explanation": "A customer created on this terminal duplicates one the system already has. The system will not merge the two on its own — it asks for the existing record to be selected explicitly — so retrying the same change can never succeed.",
+        "verification": "The issue clears once the queue is empty and the customer opens with the details from the system. If the system has no customer for this number, the change stays for review."
       },
       "platformSettlementSettle": {
         "label": "Settle from the platform's own disposition",
@@ -10072,7 +10110,7 @@
       },
       "parityProcessorStalled": {
         "title": "Updates are waiting to be sent",
-        "summary": "The last sync made no progress. Some saved changes have not reached the office yet.",
+        "summary": "The last sync made no progress. Some saved changes have not synced yet.",
         "guidance": "Check the connection, then try syncing once. If the problem remains, open support details."
       },
       "paymentTotalConflict": {
@@ -10112,7 +10150,7 @@
       },
       "parityModuleConflict": {
         "title": "Some updates are blocked",
-        "summary": "{{count}} update(s) in {{moduleLabel}} were rejected by the office and cannot be sent as they are.",
+        "summary": "{{count}} update(s) in {{moduleLabel}} were rejected by the system and cannot be sent as they are.",
         "guidance": "Open support details to see the reason. Retrying alone will not clear a rejected update until its cause is fixed."
       },
       "parityModulePending": {
@@ -10176,9 +10214,9 @@
         "guidance": "Ask a manager to open this order, compare it with the receipt and correct it once, before the Z. Do not charge or give back money again for this edit."
       },
       "duplicateCustomerConflict": {
-        "title": "This customer already exists at the office",
-        "summary": "A customer saved on this terminal has the same phone number as one the office already holds, so the change cannot be sent. It does not stop the end of day, but the office does not have this customer until you link it.",
-        "guidance": "If it is the same person, link this terminal to the existing record. Retrying will not help: the office answers with the same rejection every time."
+        "title": "This customer already exists in the system",
+        "summary": "A customer saved on this terminal has the same phone number as one the system already holds, so the change cannot be sent. It does not stop the end of day, but the system does not have this customer until you link it.",
+        "guidance": "If it is the same person, link this terminal to the existing record. Retrying will not help: the system answers with the same rejection every time."
       },
       "customerAddressDefaultConflict": {
         "title": "Default address could not be saved",
@@ -10191,13 +10229,13 @@
         "guidance": "Contact Dev and include the diagnostics bundle so the next occurrence can be mapped to a guided fix."
       },
       "customerPhoneRejected": {
-        "title": "The office refused a customer’s phone number",
+        "title": "The system refused a customer’s phone number",
         "summary_one": "One customer change saved on this register was refused because of the phone number. It does not stop the end of day, and orders keep the customer’s name and phone.",
         "summary_other": "{{count}} customer changes saved on this register were refused because of the phone number. They do not stop the end of day, and orders keep the customer’s name and phone.",
         "guidance": "Try the change once more. If it is refused again, you can still close the day: correct the customer’s phone the next time they order, and ask support to remove this change."
       },
       "customerDirectoryNotSynced": {
-        "title": "A customer change was not saved at the office",
+        "title": "A customer change was not saved in the system",
         "summary_one": "One customer change saved on this register could not be sent. It does not stop the end of day, and orders keep the customer’s name and phone.",
         "summary_other": "{{count}} customer changes saved on this register could not be sent. They do not stop the end of day, and orders keep the customer’s name and phone.",
         "guidance": "Try the change once more. If it fails again, open support details; you can still close the day."
@@ -11119,6 +11157,47 @@
     "tryAgain": "Try again",
     "notSolved": "It was not solved. Tell the manager.",
     "noRemedy": "This cannot be solved from here. Tell the manager."
+  },
+  "aiReceptionist": {
+    "title": "AI Receptionist",
+    "headerCount": "AI Receptionist ({{count}})",
+    "unknownCaller": "No name",
+    "noNumber": "No callback number",
+    "noReason": "No reason recorded",
+    "urgent": "Urgent",
+    "handled": "Handled",
+    "findCustomer": "Find customer",
+    "openOrder": "Open order",
+    "openingOrder": "Opening order…",
+    "markHandled": "Mark handled",
+    "handling": "Marking handled…",
+    "retryHandle": "Try marking handled again",
+    "unavailableOrder": "This till doesn’t have that order.",
+    "unavailableMessage": "This message is no longer available.",
+    "handleError": "Couldn’t mark this message handled.",
+    "signIn": "Sign in on this till with your staff PIN, then try again.",
+    "offline": "Connect to the internet to mark this message handled.",
+    "stale": "Showing saved messages. They may be out of date.",
+    "loadError": "Couldn’t load phone messages.",
+    "loading": "Loading phone messages…",
+    "empty": "No phone messages.",
+    "retry": "Try again",
+    "notice_one": "New phone message",
+    "notice_other": "{{count}} new phone messages",
+    "kind": {
+      "complaint": "Complaint",
+      "late_order": "Late order",
+      "order_change": "Order change",
+      "order_cancel": "Order cancellation"
+    },
+    "language": {
+      "el": "Greek",
+      "en": "English",
+      "de": "German",
+      "fr": "French",
+      "it": "Italian",
+      "sq": "Albanian"
+    }
   },
   "tillHealth": {
     "history": {

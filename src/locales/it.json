@@ -1097,6 +1097,8 @@
     },
     "loadingOrders": "Caricamento ordini...",
     "ordersTotal": "{{count}} ordini totali",
+    "ordersTotal_one": "{{count}} ordine in totale",
+    "ordersTotal_other": "{{count}} ordini in totale",
     "refreshOrders": "Aggiorna ordini",
     "syncingOrders": "Sincronizzazione ordini",
     "showFilters": "Mostra filtri",
@@ -5448,6 +5450,31 @@
       "ofWhichTips": "di cui mance"
     },
     "zReport": {
+      "resolveBlockers": "Risolvi blocchi",
+      "sendFinancialData": "Invia di nuovo",
+      "nextStep": {
+        "pending_orders": "Completate o annullate gli ordini elencati.",
+        "unpaid_finalized_orders": "Controllate il pagamento dell’ordine elencato.",
+        "card_sales_not_recorded": "Recuperate il pagamento con carta originale.",
+        "active_shifts": "Chiudete i turni elencati.",
+        "unreconciled_drawers": "Contate i contanti alla chiusura dei cassetti elencati.",
+        "transferred_drivers": "Chiudete i turni dei fattorini elencati.",
+        "unsynced_financial_rows": "Premete «Invia di nuovo» per inviare i dati della giornata.",
+        "fiscal_queue_not_empty": "Premete «Reinvia gli invii fiscali» per inviare di nuovo le ricevute.",
+        "payments_need_review": "Controllate il possibile pagamento duplicato nell’elenco.",
+        "payments_not_saved": "Consultate le opzioni per il pagamento non salvato.",
+        "edit_settlement_not_saved": "Controllate la correzione dell’ordine in sospeso.",
+        "paid_orders_without_payment": "Controllate il pagamento mancante nell’elenco.",
+        "unconfirmed_gift_closings": "Provate di nuovo a chiudere i cassetti con carte regalo nell’elenco.",
+        "phone_shifts": "Chiudete i turni sui telefoni elencati.",
+        "phone_shifts_unavailable": "Premete «Riprova» per controllare i turni sui telefoni.",
+        "startCashierShift": "Avviate un turno di cassa.",
+        "restoreConnection": "Ricollegate questa cassa a Internet.",
+        "refresh": "Aggiornate il report Z.",
+        "sending": "Invio dei dati…",
+        "syncFinished": "L’invio è terminato e il rapporto è stato aggiornato.",
+        "syncRemaining": "Non è ancora stato possibile inviare alcuni dati della giornata. Controlla la connessione e tocca «Invia di nuovo»."
+      },
       "title": "Rapporto Z - {{date}}",
       "clarity": {
         "totalSales": "Vendite totali",
@@ -5455,7 +5482,8 @@
         "issues": "Problemi",
         "nextStep": "Prossimo passo",
         "readyHint": "Tutto a posto — invia all'amministrazione.",
-        "reviewHint": "Correggi gli elementi segnalati qui sotto ({{count}}), poi invia.",
+        "reviewHint_one": "Correggi {{count}} elemento qui sotto, poi invia il rapporto.",
+        "reviewHint_other": "Correggi {{count}} elementi qui sotto, poi invia il rapporto.",
         "seeIssuesTab": "Vedi la scheda Problemi",
         "reviewIssues": "Esamina i problemi",
         "tabMoney": "Denaro",
@@ -5471,7 +5499,8 @@
         "checksStepTitle": "Controlli",
         "submitStepTitle": "Invia",
         "allChecksPassed": "Tutti i controlli superati",
-        "checksNeedAttention": "{{count}} da correggere — inizia da {{issue}}",
+        "checksNeedAttention_one": "{{count}} da correggere — inizia da {{issue}}",
+        "checksNeedAttention_other": "{{count}} da correggere — inizia da {{issue}}",
         "submitLocked": "L'invio si sblocca quando tutti i controlli sono superati.",
         "assistantTitle": "Chiudi la giornata",
         "locked": "Bloccato",
@@ -5504,7 +5533,8 @@
       "paymentCoverage": "Pagamenti registrati",
       "reconciliationDifference": "Differenza",
       "reconciliationOrdersAffected": "Ordini interessati",
-      "reconciliationCarriedOver": "{{count}} ordini per {{amount}} appartengono a una giornata già chiusa da un rapporto Z precedente e sono esclusi da questi totali.",
+      "reconciliationCarriedOver_one": "{{count}} ordine da {{amount}} appartiene a una giornata già chiusa da un rapporto Z precedente ed è escluso da questi totali.",
+      "reconciliationCarriedOver_other": "{{count}} ordini per {{amount}} appartengono a una giornata già chiusa da un rapporto Z precedente e sono esclusi da questi totali.",
       "reconciliationUnclassifiedSources": "Gli importi degli ordini di origine sconosciuta sono inclusi nei totali qui sopra.",
       "reconciliationUnclassifiedSource": "Origine dell’ordine sconosciuta",
       "reconciliationExplainedByRefunds": "{{amount}} spiegato da rimborsi",
@@ -5551,17 +5581,20 @@
       "syncNeedsRetry": "Caricamento report o sincronizzazione non riusciti. Aggiorna e riprova prima della chiusura.",
       "paymentsCaptured": "Pagamenti registrati",
       "paymentsReady": "Tutti i pagamenti degli ordini sono bilanciati.",
-      "paymentsNeedAction": "Blocchi di pagamento da risolvere prima della conferma: {{count}}.",
+      "paymentsNeedAction_one": "{{count}} blocco di pagamento va risolto prima della conferma.",
+      "paymentsNeedAction_other": "{{count}} blocchi di pagamento vanno risolti prima della conferma.",
       "cashDrawerReady": "I totali di cassa sono bilanciati.",
       "cashDrawerNeedsReview": "Scostamento di cassa di {{variance}}. Effettua la riconciliazione prima della chiusura.",
       "cashDrawerCheckoutNeeded": "Il cassiere deve chiudere il turno e riconciliare la cassa prima di chiudere la giornata.",
       "cashDrawerCheckoutAndVariance": "Chiudi il turno cassa e verifica lo scostamento di {{variance}} prima della chiusura.",
       "expensesReady": "Nessuna spesa in attesa di verifica.",
-      "expensesNeedReview": "Voci di spesa ancora da verificare: {{count}}.",
+      "expensesNeedReview_one": "{{count}} voce di spesa è ancora da verificare.",
+      "expensesNeedReview_other": "{{count}} voci di spesa sono ancora da verificare.",
       "staffReady": "I turni del personale sono disponibili per questo report.",
       "staffNeedsMainTerminal": "Solo il POS principale può eseguire questo Rapporto Z.",
       "allStaffCheckoutTitle": "Fine turno per tutto il personale",
-      "allStaffCheckoutSubtitle": "Per confermare il report Z, tutti gli utenti devono prima chiudere il turno.",
+      "allStaffCheckoutSubtitle_one": "{{count}} turno è ancora aperto. Chiudilo prima di confermare il rapporto Z.",
+      "allStaffCheckoutSubtitle_other": "{{count}} turni sono ancora aperti. Chiudili prima di confermare il rapporto Z.",
       "drawerVariance": "Variazione cassa",
       "closeoutSummary": "Riepilogo chiusura",
       "operatingSignals": "Indicatori operativi",
@@ -5777,18 +5810,23 @@
           "snapshotStale": "Questo report Z è stato salvato prima della conferma di una chiusura carta regalo, quindi non può essere riutilizzato. Contatta l'assistenza; il report salvato non è stato modificato."
         }
       },
-      "fiscalCloseBlocked": "La giornata non può ancora essere chiusa: {{count}} invii fiscali del {{date}} non sono ancora stati trasmessi. Puoi continuare a vendere; tieni il terminale online e reinviali da questo report.",
-      "fiscalCloseBlockedNoDate": "La giornata non può ancora essere chiusa: {{count}} invii fiscali non sono ancora stati trasmessi. Puoi continuare a vendere; tieni il terminale online e reinviali da questo report.",
+      "fiscalCloseBlocked_one": "La giornata non può ancora essere chiusa: {{count}} invio fiscale del {{date}} non è ancora stato trasmesso. Puoi continuare a vendere; tieni il terminale online e reinvialo da questo report.",
+      "fiscalCloseBlocked_other": "La giornata non può ancora essere chiusa: {{count}} invii fiscali del {{date}} non sono ancora stati trasmessi. Puoi continuare a vendere; tieni il terminale online e reinviali da questo report.",
+      "fiscalCloseBlockedNoDate_one": "La giornata non può ancora essere chiusa: {{count}} invio fiscale non è ancora stato trasmesso. Puoi continuare a vendere; tieni il terminale online e reinvialo da questo report.",
+      "fiscalCloseBlockedNoDate_other": "La giornata non può ancora essere chiusa: {{count}} invii fiscali non sono ancora stati trasmessi. Puoi continuare a vendere; tieni il terminale online e reinviali da questo report.",
       "fiscalCloseCheckFailed": "La giornata non può ancora essere chiusa: non è stato possibile verificare gli invii fiscali del {{date}}. Puoi continuare a vendere; riprova tra poco e, se il problema persiste, esporta la diagnostica per l'assistenza.",
       "fiscalCloseCheckFailedNoDate": "La giornata non può ancora essere chiusa: non è stato possibile verificare gli invii fiscali. Puoi continuare a vendere; riprova tra poco e, se il problema persiste, esporta la diagnostica per l'assistenza.",
       "fiscalQueue": {
         "label": "Invii fiscali",
-        "pending": "{{count}} invii fiscali del {{date}} non hanno ancora raggiunto il servizio fiscale. Puoi continuare a vendere; la giornata si chiude appena vengono inviati.",
-        "pendingNoDate": "{{count}} invii fiscali non hanno ancora raggiunto il servizio fiscale. Puoi continuare a vendere; la giornata si chiude appena vengono inviati.",
+        "pending_one": "{{count}} invio fiscale del {{date}} non ha ancora raggiunto il servizio fiscale. Puoi continuare a vendere; la giornata si chiude appena viene inviato.",
+        "pending_other": "{{count}} invii fiscali del {{date}} non hanno ancora raggiunto il servizio fiscale. Puoi continuare a vendere; la giornata si chiude appena vengono inviati.",
+        "pendingNoDate_one": "{{count}} invio fiscale non ha ancora raggiunto il servizio fiscale. Puoi continuare a vendere; la giornata si chiude appena viene inviato.",
+        "pendingNoDate_other": "{{count}} invii fiscali non hanno ancora raggiunto il servizio fiscale. Puoi continuare a vendere; la giornata si chiude appena vengono inviati.",
         "retryAction": "Reinvia",
         "retryRequested": "Gli invii fiscali vengono reinviati. L'elenco si aggiorna appena vengono accettati.",
         "retryFailed": "Impossibile reinviare gli invii fiscali: {{error}}",
-        "listTitle": "Invii fiscali in attesa ({{count}})",
+        "listTitle_one": "Invio fiscale in attesa ({{count}})",
+        "listTitle_other": "Invii fiscali in attesa ({{count}})",
         "attempts": "Tentativi {{attempts}}/{{max}}"
       },
       "setAsideConfirmTitle": "Denaro restituito?",
@@ -6041,14 +6079,14 @@
       "phoneInvalidCharacters": "Nel numero usa solo cifre e spazi, con il + solo all’inizio.",
       "phoneTooWide": "Il numero è troppo lungo da salvare (al massimo {{max}} caratteri). Togli spazi o parentesi in più.",
       "phoneKeptAsSaved": "Il numero salvato resta com’è, quindi puoi comunque salvare le altre modifiche.",
-      "phoneRejected": "L’ufficio non ha accettato questo numero di telefono. Controllalo e riprova.",
+      "phoneRejected": "Il sistema non ha accettato questo numero di telefono. Controllalo e riprova.",
       "customerExists": "Esiste già un cliente con questo numero di telefono o email. Chiudi il modulo, cerca il cliente e selezionalo.",
-      "addressLocationRejected": "L’ufficio non ha potuto usare la posizione di questo indirizzo. Scegli di nuovo l’indirizzo dai suggerimenti.",
-      "customerNotFound": "Questo cliente non esiste più in ufficio. Chiudi il modulo e cercalo di nuovo.",
-      "saveRejected": "L’ufficio non ha accettato la modifica (codice {{code}}). Controlla i dati e riprova.",
-      "addressNotFound": "Questo indirizzo salvato non esiste più in ufficio. Chiudi il modulo e seleziona di nuovo il cliente.",
-      "customerSyncInProgress": "Questo cliente è in fase di invio all’ufficio. Attendi un momento e salva di nuovo.",
-      "customerNotSynced": "Questo cliente non è ancora nell’elenco clienti dell’ufficio, quindi non può essere modificato qui. Chiudi il modulo e aggiungilo come nuovo cliente.",
+      "addressLocationRejected": "Il sistema non ha potuto usare la posizione di questo indirizzo. Scegli di nuovo l’indirizzo dai suggerimenti.",
+      "customerNotFound": "Questo cliente non esiste più nel sistema. Chiudi il modulo e cercalo di nuovo.",
+      "saveRejected": "Il sistema non ha accettato la modifica (codice {{code}}). Controlla i dati e riprova.",
+      "addressNotFound": "Questo indirizzo salvato non esiste più nel sistema. Chiudi il modulo e seleziona di nuovo il cliente.",
+      "customerSyncInProgress": "Questo cliente si sta sincronizzando. Attendi un momento e salva di nuovo.",
+      "customerNotSynced": "Questo cliente non è ancora nell’elenco clienti del sistema, quindi non può essere modificato qui. Chiudi il modulo e aggiungilo come nuovo cliente.",
       "saveRefusedLocally": "Questa cassa non è riuscita a salvare la modifica (codice {{code}}). Riprova; se succede di nuovo, contatta l’assistenza.",
       "minimize": "Riduci a icona",
       "floorTooLong": "Il piano può avere al massimo {{max}} caratteri.",
@@ -7375,7 +7413,7 @@
         "poDecline": "No, è un'altra cosa",
         "poorTitle": "Questa scansione si legge male",
         "poorDescription": "Puoi scansionarla di nuovo, oppure scrivere semplicemente quello che c'è scritto.",
-        "queued": "Salvata qui. Arriverà in ufficio appena torni online.",
+        "queued": "Salvata qui. Si sincronizzerà appena torni online.",
         "saved": "Fattura salvata.",
         "amountInvalid": "Scrivi l'importo della fattura con i centesimi, ad esempio 1234,50 o 1.234,50. Non è stato salvato nulla.",
         "amountHasPayments": "Questa fattura ha già dei pagamenti, quindi il suo importo non può più cambiare. Non è stato salvato nulla: rimetti l'importo di prima per salvare le altre modifiche."
@@ -7402,7 +7440,7 @@
         "COMMIT_IN_PROGRESS": "Questa si sta già salvando. Dalle un attimo.",
         "CAPTURE_ALREADY_COMMITTED": "Questa fattura è già salvata. Non c'è altro da fare.",
         "render_failed": "Non siamo riusciti ad aprire quel file. Scansiona di nuovo la fattura, oppure scrivila a mano.",
-        "commit_rejected": "L'ufficio non ha accettato questa fattura. Le tue modifiche sono ancora qui — controllala e riprova."
+        "commit_rejected": "Il sistema non ha accettato questa fattura. Le tue modifiche sono ancora qui — controllala e riprova."
       },
       "device": {
         "device_offline": "Lo scanner è spento o staccato. Accendilo e riprova.",
@@ -7619,7 +7657,7 @@
     "import": {
       "negativeStockWarning": "La scorta è negativa dopo questa registrazione. Controlla il saldo di magazzino.",
       "appliedStockQuantity": "Quantità applicata: {{quantity}}",
-      "staffSessionRequired": "Collegati all’ufficio ed effettua nuovamente l’ingresso in turno. I dati sono conservati.",
+      "staffSessionRequired": "Collegati al sistema ed effettua nuovamente l’ingresso in turno. I dati sono conservati.",
       "tillSpreadsheetUnavailable": "L’importazione dei fogli di calcolo non è ancora disponibile su questa cassa. Le righe sono conservate.",
       "documentRetained": "Documento conservato per la lettura. Segui lo stato nelle fatture scansionate.",
       "documentRetainedUnsupported": "Il documento Word originale è conservato su questa cassa. Il caricamento Word non è ancora disponibile. Esportalo in PDF e seleziona il PDF.",
@@ -9402,12 +9440,12 @@
       "pendingProvider": "In attesa che efood attivi questa filiale. Credenziali e chiavi segrete si gestiscono nel pannello di amministrazione.",
       "targetTerminal": "Terminale di destinazione",
       "lastError": "Ultimo errore",
-      "openAdmin": "Apri il pannello di amministrazione",
+      "openAdmin": "Apri le impostazioni del negozio",
       "adminUrlMissing": "L'URL del pannello di amministrazione non è configurato su questo terminale.",
       "adminLinkCopied": "Link del pannello di amministrazione copiato.",
       "adminOpenFailed": "Impossibile aprire il pannello di amministrazione.",
-      "sandbox": "Ambiente di prova",
-      "production": "Ambiente operativo"
+      "sandbox": "Ordini di prova",
+      "production": "Ordini dei clienti"
     },
     "callerId": {
       "setupInAdmin": "Configura l'ID chiamante nel pannello di amministrazione",
@@ -9518,8 +9556,8 @@
     },
     "savedCopy": {
       "title": "Copia salvata — non aggiornata",
-      "bodyAt": "Non è stato possibile raggiungere l'ufficio: questa è la lista dei plugin salvata da questa cassa ({{time}}). Gli stati potrebbero essere cambiati e non vengono mostrati finché la lista non si aggiorna.",
-      "body": "Non è stato possibile raggiungere l'ufficio: questa è la lista dei plugin salvata in precedenza da questa cassa. Gli stati potrebbero essere cambiati e non vengono mostrati finché la lista non si aggiorna."
+      "bodyAt": "Non è stato possibile raggiungere il sistema: questa è la lista dei plugin salvata da questa cassa ({{time}}). Gli stati potrebbero essere cambiati e non vengono mostrati finché la lista non si aggiorna.",
+      "body": "Non è stato possibile raggiungere il sistema: questa è la lista dei plugin salvata in precedenza da questa cassa. Gli stati potrebbero essere cambiati e non vengono mostrati finché la lista non si aggiorna."
     },
     "mydata": {
       "title": "Configurazione MyData",
@@ -9877,10 +9915,10 @@
       },
       "resolveDuplicateCustomerConflict": {
         "label": "Collega al cliente esistente",
-        "description": "L'ufficio ha già questo numero di telefono. Adotta qui la sua scheda cliente, così la modifica bloccata può uscire dalla coda.",
+        "description": "Il sistema ha già questo numero di telefono. Adotta qui la sua scheda cliente, così la modifica bloccata può uscire dalla coda.",
         "confirmTitle": "Collegare questa cassa al cliente esistente?",
-        "confirmMessage": "L'ufficio ha rifiutato questo cliente perché il suo numero di telefono appartiene già a una scheda che conserva. Questa operazione legge quella scheda, fa puntare a essa gli ordini e le modifiche in coda di questa cassa e rimuove la modifica che non potrà mai essere accettata. All'ufficio non viene inviato nulla.",
-        "confirmCheckbox": "Confermo che si tratta dello stesso cliente che l'ufficio ha già."
+        "confirmMessage": "Il sistema ha rifiutato questo cliente perché il suo numero di telefono appartiene già a una scheda che conserva. Questa operazione legge quella scheda, fa puntare a essa gli ordini e le modifiche in coda di questa cassa e rimuove la modifica che non potrà mai essere accettata. Non viene sincronizzato nulla.",
+        "confirmCheckbox": "Confermo che si tratta dello stesso cliente che il sistema ha già."
       },
       "settlePlatformOrder": {
         "label": "Registra il saldo della piattaforma",
@@ -9893,7 +9931,7 @@
         "label": "Correggi: questo denaro lo tiene la piattaforma",
         "description": "Toglie la riga di cassa e registra il saldo dovuto dalla piattaforma, in un solo passo. Fare solo il primo lascia la giornata bloccata per il motivo opposto.",
         "confirmTitle": "Correggere questo ordine in denaro della piattaforma?",
-        "confirmMessage": "Il cliente ha pagato la piattaforma, non questa cassa: i dati di consegna dell'ordine stesso dicono prepagato online, oppure incassato dal fattorino della piattaforma. Questo annulla la riga contanti o carta registrata su di esso — con una motivazione, così l'ufficio vede la correzione — e registra al suo posto il saldo. Il conteggio di cassa non cambia, perché quel denaro in cassa non è mai entrato.",
+        "confirmMessage": "Il cliente ha pagato la piattaforma, non questa cassa: i dati di consegna dell'ordine stesso dicono prepagato online, oppure incassato dal fattorino della piattaforma. Questo annulla la riga contanti o carta registrata su di esso — con una motivazione, così la correzione è visibile nel sistema — e registra al suo posto il saldo. Il conteggio di cassa non cambia, perché quel denaro in cassa non è mai entrato.",
         "confirmCheckbox": "Confermo che a questa cassa non sono stati incassati contanti né carta per questo ordine."
       },
       "syncNow": {
@@ -10039,9 +10077,9 @@
         "verification": "Il problema resta visibile finché un nuovo controllo conferma che l’indirizzo è stato accettato. Se fallisce di nuovo, apri i dettagli di assistenza."
       },
       "duplicateCustomerConflictResolve": {
-        "label": "Adotta la scheda cliente dell'ufficio",
-        "explanation": "Un cliente creato su questa cassa duplica uno che l'ufficio ha già. L'ufficio non unisce i due da solo — chiede di selezionare esplicitamente la scheda esistente — quindi riprovare la stessa modifica non potrà mai riuscire.",
-        "verification": "Il problema si risolve quando la coda è vuota e il cliente si apre con i dati dell'ufficio. Se l'ufficio non ha un cliente per questo numero, la modifica resta in attesa di revisione."
+        "label": "Adotta la scheda cliente del sistema",
+        "explanation": "Un cliente creato su questa cassa duplica uno che il sistema ha già. Il sistema non unisce i due da solo — chiede di selezionare esplicitamente la scheda esistente — quindi riprovare la stessa modifica non potrà mai riuscire.",
+        "verification": "Il problema si risolve quando la coda è vuota e il cliente si apre con i dati del sistema. Se il sistema non ha un cliente per questo numero, la modifica resta in attesa di revisione."
       },
       "platformSettlementSettle": {
         "label": "Salda dai dati della piattaforma stessa",
@@ -10072,7 +10110,7 @@
       },
       "parityProcessorStalled": {
         "title": "Aggiornamenti in attesa di invio",
-        "summary": "L’ultima sincronizzazione non è avanzata. Alcune modifiche salvate non sono ancora arrivate in ufficio.",
+        "summary": "L’ultima sincronizzazione non è avanzata. Alcune modifiche salvate non sono ancora state sincronizzate.",
         "guidance": "Controlla la connessione, poi sincronizza una volta. Se il problema persiste, apri i dettagli di assistenza."
       },
       "paymentTotalConflict": {
@@ -10112,7 +10150,7 @@
       },
       "parityModuleConflict": {
         "title": "Alcune modifiche sono bloccate",
-        "summary": "{{count}} modifiche in {{moduleLabel}} sono state rifiutate dall'ufficio e non possono essere inviate così come sono.",
+        "summary": "{{count}} modifiche in {{moduleLabel}} sono state rifiutate dal sistema e non possono essere inviate così come sono.",
         "guidance": "Apri i dettagli di supporto per vedere il motivo. Il solo nuovo tentativo non sblocca una modifica rifiutata finché la causa non viene risolta."
       },
       "parityModulePending": {
@@ -10186,18 +10224,18 @@
         "guidance": "Chiedi a un responsabile di aprire questo ordine, confrontarlo con la ricevuta e correggerlo una sola volta, prima della Z. Non incassare né restituire di nuovo denaro per questa correzione."
       },
       "duplicateCustomerConflict": {
-        "title": "Questo cliente esiste già in ufficio",
-        "summary": "Un cliente salvato su questa cassa ha lo stesso numero di telefono di uno che l’ufficio conserva già, quindi la modifica non può essere inviata. Non impedisce la chiusura della giornata, ma l’ufficio non avrà questo cliente finché non lo colleghi.",
-        "guidance": "Se è la stessa persona, collega questa cassa alla scheda esistente. Riprovare non serve: l'ufficio risponde ogni volta con lo stesso rifiuto."
+        "title": "Questo cliente esiste già nel sistema",
+        "summary": "Un cliente salvato su questa cassa ha lo stesso numero di telefono di uno che il sistema conserva già, quindi la modifica non può essere inviata. Non impedisce la chiusura della giornata, ma il sistema non avrà questo cliente finché non lo colleghi.",
+        "guidance": "Se è la stessa persona, collega questa cassa alla scheda esistente. Riprovare non serve: il sistema risponde ogni volta con lo stesso rifiuto."
       },
       "customerPhoneRejected": {
-        "title": "L’ufficio ha rifiutato il numero di telefono di un cliente",
+        "title": "Il sistema ha rifiutato il numero di telefono di un cliente",
         "summary_one": "Una modifica a un cliente salvata su questa cassa è stata rifiutata per il numero di telefono. Non impedisce la chiusura della giornata e gli ordini conservano nome e telefono del cliente.",
         "summary_other": "{{count}} modifiche ai clienti salvate su questa cassa sono state rifiutate per il numero di telefono. Non impediscono la chiusura della giornata e gli ordini conservano nome e telefono del cliente.",
         "guidance": "Riprova la modifica una volta. Se viene rifiutata di nuovo, puoi comunque chiudere la giornata: correggi il telefono del cliente al suo prossimo ordine e chiedi all’assistenza di rimuovere questa modifica."
       },
       "customerDirectoryNotSynced": {
-        "title": "Una modifica cliente non è stata salvata in ufficio",
+        "title": "Una modifica cliente non è stata salvata nel sistema",
         "summary_one": "Una modifica a un cliente salvata su questa cassa non è stata inviata. Non impedisce la chiusura della giornata e gli ordini conservano nome e telefono del cliente.",
         "summary_other": "{{count}} modifiche ai clienti salvate su questa cassa non sono state inviate. Non impediscono la chiusura della giornata e gli ordini conservano nome e telefono del cliente.",
         "guidance": "Riprova la modifica una volta. Se fallisce ancora, apri i dettagli di assistenza; puoi comunque chiudere la giornata."
@@ -11119,6 +11157,47 @@
     "tryAgain": "Riprovare",
     "notSolved": "Il problema non è stato risolto. Avvisi il responsabile.",
     "noRemedy": "Questo problema non può essere risolto da qui. Avvisi il responsabile."
+  },
+  "aiReceptionist": {
+    "title": "Assistente telefonico IA",
+    "headerCount": "Assistente telefonico IA ({{count}})",
+    "unknownCaller": "Senza nome",
+    "noNumber": "Nessun numero da richiamare",
+    "noReason": "Motivo della chiamata non registrato",
+    "urgent": "Urgente",
+    "handled": "Gestito",
+    "findCustomer": "Cerca il cliente",
+    "openOrder": "Apri l’ordine",
+    "openingOrder": "Apertura dell’ordine…",
+    "markHandled": "Segna come gestito",
+    "handling": "Salvataggio in corso…",
+    "retryHandle": "Riprova a segnare come gestito",
+    "unavailableOrder": "Quest’ordine non è presente su questa cassa.",
+    "unavailableMessage": "Questo messaggio non è più disponibile.",
+    "handleError": "Non è stato possibile segnare il messaggio come gestito.",
+    "signIn": "Accedi a questa cassa con il tuo PIN e riprova.",
+    "offline": "Collega la cassa a Internet per segnare il messaggio come gestito.",
+    "stale": "Stai vedendo i messaggi salvati. Potrebbero non essere aggiornati.",
+    "loadError": "Impossibile caricare i messaggi telefonici.",
+    "loading": "Caricamento dei messaggi telefonici…",
+    "empty": "Nessun messaggio telefonico.",
+    "retry": "Riprova",
+    "notice_one": "Nuovo messaggio telefonico",
+    "notice_other": "{{count}} nuovi messaggi telefonici",
+    "kind": {
+      "complaint": "Reclamo",
+      "late_order": "Ordine in ritardo",
+      "order_change": "Modifica dell’ordine",
+      "order_cancel": "Annullamento dell’ordine"
+    },
+    "language": {
+      "el": "Greco",
+      "en": "Inglese",
+      "de": "Tedesco",
+      "fr": "Francese",
+      "it": "Italiano",
+      "sq": "Albanese"
+    }
   },
   "tillHealth": {
     "history": {

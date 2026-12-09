@@ -210,6 +210,82 @@ pub(crate) fn eligible(
     Ok(result)
 }
 
+/// Cancellation retains its original rule. A final-paid adoption only retires
+/// stale status intent; it cannot establish payment or reconcile money.
+fn automatic_state(c: &Connection, local: &str, server: &Value) -> Result<(), String> {
+    if matches!(server["status"].as_str(), Some("cancelled" | "canceled")) {
+        return Ok(());
+    }
+    if !matches!(server["status"].as_str(), Some("completed" | "delivered"))
+        || server["payment_status"] != "paid"
+    {
+        return Err("ORDER_NOT_FINAL_PAID".into());
+    }
+    // The state endpoint returns all eight fields, including nullable
+    // cancellation metadata. An incomplete response is not authority.
+    if [
+        "id",
+        "status",
+        "version",
+        "updated_at",
+        "cancelled_at",
+        "cancellation_reason",
+        "payment_status",
+        "total_amount",
+    ]
+    .iter()
+    .any(|key| server.get(*key).is_none())
+    {
+        return Err("INVALID_SERVER_ORDER_STATE".into());
+    }
+    let (version, remote_version, updated_at, payment, total, cents): (
+        i64,
+        i64,
+        String,
+        Option<String>,
+        f64,
+        Option<i64>,
+    ) = c
+        .query_row(
+            "SELECT version,COALESCE(remote_version,0),updated_at,payment_status,total_amount,total_amount_cents FROM orders WHERE id=?1",
+            [local],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
+        )
+        .map_err(|_| "INVALID_LOCAL_ORDER_STATE")?;
+    let server_version = server["version"]
+        .as_i64()
+        .ok_or("INVALID_SERVER_ORDER_STATE")?;
+    let server_time = server["updated_at"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .ok_or("INVALID_SERVER_ORDER_STATE")?;
+    let local_time = chrono::DateTime::parse_from_rfc3339(&updated_at)
+        .map(|date| date.with_timezone(&chrono::Utc))
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(&updated_at, "%Y-%m-%d %H:%M:%S%.f")
+                .map(|date| date.and_utc())
+        })
+        .map_err(|_| "INVALID_LOCAL_ORDER_STATE")?;
+    let server_total = server["total_amount"]
+        .as_f64()
+        .filter(|total| total.is_finite() && *total >= 0.0)
+        .ok_or("INVALID_SERVER_ORDER_STATE")?;
+    if server_version <= version.max(remote_version) || server_time <= local_time {
+        return Err("SERVER_ORDER_STATE_NOT_NEWER".into());
+    }
+    if crate::sync::normalize_payment_status_for_sync(payment.as_deref()) != "paid" {
+        return Err("LOCAL_ORDER_NOT_PAID".into());
+    }
+    if !total.is_finite()
+        || total < 0.0
+        || crate::money::Cents::round_half_even(server_total).as_i64()
+            != cents.unwrap_or_else(|| crate::money::Cents::round_half_even(total).as_i64())
+    {
+        return Err("ORDER_TOTAL_MISMATCH".into());
+    }
+    Ok(())
+}
+
 /// Caller owns a writer transaction (the savepoint composes with the confirmed
 /// executor). The normal pull is the only state-application implementation.
 pub(crate) fn adopt(
@@ -230,8 +306,8 @@ pub(crate) fn adopt(
         let status = server["status"]
             .as_str()
             .ok_or("INVALID_SERVER_ORDER_STATE")?;
-        if !confirmed && !matches!(status, "cancelled" | "canceled") {
-            return Err("ORDER_NOT_CANCELLED".into());
+        if !confirmed {
+            automatic_state(c, &local, server)?;
         }
         if status.is_empty()
             || status.len() > 80
@@ -261,6 +337,16 @@ pub(crate) fn adopt(
             .map_err(|_| "INTERNAL_ERROR")?;
         let state = json!({"id":remote,"status":status,"version":server["version"],"updated_at":server["updated_at"],"cancelled_at":server["cancelled_at"],"cancellation_reason":server["cancellation_reason"],"payment_status":payment_status});
         crate::sync::apply_authoritative_order_state(c, &local, state)?;
+        if !confirmed && matches!(status, "completed" | "delivered") {
+            // The shared pull normalizes legacy "completed" payment labels.
+            // This remedy preserves even that original spelling: it changes
+            // order status only, never the recorded payment state.
+            c.execute(
+                "UPDATE orders SET payment_status=?1 WHERE id=?2 AND payment_status IS NOT ?1",
+                params![payment_status, local],
+            )
+            .map_err(|_| "INTERNAL_ERROR")?;
+        }
         let fresh: String = c
             .query_row("SELECT status FROM orders WHERE id=?1", [&local], |r| {
                 r.get(0)
@@ -333,21 +419,27 @@ pub(crate) async fn heal_one(
         (local, remote, path)
     };
     let server = fetch(base, key, &remote).await?;
-    if !matches!(server["status"].as_str(), Some("cancelled" | "canceled")) {
-        return Err("ORDER_NOT_CANCELLED".into());
+    heal_fetched(&path, &local, &server)
+}
+
+fn heal_fetched(path: &str, local: &str, server: &Value) -> Result<Value, String> {
+    if path.is_empty() {
+        return Err("SNAPSHOT_REQUIRED".into());
     }
     let gate = crate::support::critical_op::global();
     let reader = gate
         .try_begin_support(false, None)
         .map_err(str::to_string)?;
-    if path.is_empty() {
-        return Err("SNAPSHOT_REQUIRED".into());
-    }
     let snapshot_db = crate::db::DbState {
         conn: std::sync::Mutex::new(Connection::open(&path).map_err(|_| "SNAPSHOT_REQUIRED")?),
         db_path: path.into(),
     };
-    crate::recovery::create_pre_recovery_action_snapshot(&snapshot_db)
+    {
+        let c = snapshot_db.conn.lock().map_err(|_| "INTERNAL_ERROR")?;
+        eligible(&c, local, false)?;
+        automatic_state(&c, local, server)?;
+    }
+    let snapshot = crate::recovery::create_pre_recovery_action_snapshot(&snapshot_db)
         .map_err(|_| "SNAPSHOT_REQUIRED")?;
     if reader.is_cancelled() {
         return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
@@ -356,7 +448,25 @@ pub(crate) async fn heal_one(
     let writer = gate.try_begin_support(true, None).map_err(str::to_string)?;
     let c = snapshot_db.conn.lock().map_err(|_| "INTERNAL_ERROR")?;
     let tx = writer.begin_write(&c)?;
-    let result = adopt(&c, &local, &server, false)?;
+    let result = adopt(&c, local, server, false)?;
+    if matches!(server["status"].as_str(), Some("completed" | "delivered")) {
+        // Same order_adopt evidence as the confirmed Health owner, with a
+        // durable restore reference and automatic resolution in the live log.
+        let audit = crate::incident_reporting::recipe_audit_scope(
+            &c,
+            json!({"resolution":"auto_server_final","outcome":"resolved",
+                "snapshot_id":snapshot.id,"evidence":result}),
+        );
+        c.execute(
+            "INSERT INTO recovery_action_log
+             (id,action_id,issue_code,recipe_id,recipe_version,entity_type,entity_id,order_id,
+              snapshot_point_id,success,message,payload_json)
+             VALUES (?1,'auto_server_final','ORDER_STATUS_TRANSITION_REFUSED','order.adopt_server_state.v1',1,
+                     'order',?2,?2,?3,1,'Adopted verified final paid server order state',?4)",
+            params![uuid::Uuid::new_v4().to_string(),local,snapshot.id,audit.to_string()],
+        )
+        .map_err(|_| "INTERNAL_ERROR")?;
+    }
     if writer.is_cancelled() {
         return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
     }
@@ -447,6 +557,288 @@ mod tests {
     fn server(status: &str) -> Value {
         json!({"id":REMOTE,"status":status,"version":4,"updated_at":"2026-11-15T02:18:23.118+00:00","cancelled_at":"2026-11-15T02:18:23.118+00:00","cancellation_reason":"customer: ORDER_MODIFICATION_NOT_POSSIBLE","payment_status":"completed","total_amount":39})
     }
+
+    fn final_paid_fixture() -> Connection {
+        let c = fixture();
+        c.execute_batch(
+            "DELETE FROM parity_sync_queue WHERE id<>'refused-ready';
+             UPDATE orders SET organization_id='org',status='ready',version=9,remote_version=9;",
+        )
+        .unwrap();
+        let mut payload = json!({"orderId":"local","status":"ready"});
+        crate::order_ownership::add_order_organization(&c, "local", &mut payload);
+        assert_eq!(payload["organization_id"], "org");
+        c.execute(
+            "UPDATE parity_sync_queue SET data=?1,error_message='HTTP_400_CLIENT_ERROR: ORDER_STATUS_TRANSITION_REFUSED'",
+            [payload.to_string()],
+        )
+        .unwrap();
+        c
+    }
+
+    fn final_paid_server(status: &str) -> Value {
+        // Exactly the /api/pos/orders/state `order` object, not a sync-row
+        // response or a fabricated version-conflict body.
+        json!({"id":REMOTE,"status":status,"version":10,
+            "updated_at":"2026-11-15T03:48:00Z","cancelled_at":null,
+            "cancellation_reason":null,"payment_status":"paid","total_amount":39})
+    }
+
+    fn assert_final_paid_heal(status: &str) {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let _gate = crate::support::critical_op::install_test_gate();
+        // The support writer's 250 ms native deadline is a production cap, not
+        // what this test checks: a loaded CI runner crossed it and the commit
+        // was interrupted (OUTCOME_UNKNOWN). Freeze it as the confirmed tests do.
+        let _clock = crate::support::clock::freeze_deadline_clock();
+        let directory = crate::tests::harness::TempDir::new();
+        let path = directory.path().join("pos.db");
+        let seed = final_paid_fixture();
+        seed.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+        drop(seed);
+        let db = crate::db::DbState {
+            conn: std::sync::Mutex::new(Connection::open(&path).unwrap()),
+            db_path: path.clone(),
+        };
+        let evidence =
+            heal_fetched(path.to_str().unwrap(), "local", &final_paid_server(status)).unwrap();
+        assert_eq!(evidence["before_status"], "ready");
+        assert_eq!(evidence["after_status"], status);
+        assert_eq!(evidence["rows"][0]["queue_id"], "refused-ready");
+        let points = crate::recovery::list_recovery_points(&db).unwrap();
+        assert_eq!(points.len(), 1);
+        let snapshot = Connection::open(&points[0].snapshot_path).unwrap();
+        assert_eq!(
+            snapshot
+                .query_row("SELECT status FROM orders WHERE id='local'", [], |r| r
+                    .get::<_, String>(
+                    0
+                ))
+                .unwrap(),
+            "ready"
+        );
+        assert_eq!(
+            snapshot
+                .query_row(
+                    "SELECT status FROM parity_sync_queue WHERE id='refused-ready'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "failed"
+        );
+        {
+            let c = db.conn.lock().unwrap();
+            let order: (String, String, i64, i64, i64) = c.query_row(
+                "SELECT status,payment_status,total_amount_cents,version,remote_version FROM orders WHERE id='local'",
+                [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+            ).unwrap();
+            assert_eq!(order, (status.into(), "paid".into(), 3900, 10, 10));
+            assert_eq!(
+                c.query_row(
+                    "SELECT status FROM parity_sync_queue WHERE id='refused-ready'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "superseded"
+            );
+            let (snapshot_id, audit): (String, String) = c.query_row(
+                "SELECT snapshot_point_id,payload_json FROM recovery_action_log WHERE action_id='auto_server_final' AND success=1",
+                [], |r| Ok((r.get(0)?,r.get(1)?)),
+            ).unwrap();
+            assert_eq!(snapshot_id, points[0].id);
+            let audit: Value = serde_json::from_str(&audit).unwrap();
+            assert_eq!(audit["resolution"], "auto_server_final");
+            assert_eq!(audit["snapshot_id"], snapshot_id);
+            assert_eq!(audit["evidence"], evidence);
+            assert_eq!(
+                crate::sync_queue::get_closeout_blocking_status(&c)
+                    .unwrap()
+                    .total,
+                0
+            );
+        }
+        // The healed rows are superseded, so a repeat finds nothing to adopt.
+        assert_eq!(
+            heal_fetched(path.to_str().unwrap(), "local", &final_paid_server(status)).unwrap_err(),
+            "ORDER_STATUS_ROWS_INELIGIBLE"
+        );
+        assert_eq!(crate::recovery::list_recovery_points(&db).unwrap().len(), 1);
+        let c = db.conn.lock().unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM recovery_action_log WHERE action_id='auto_server_final'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert!(
+            claim_heal_candidates(&c, chrono::Utc::now().timestamp_millis())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn refused_ready_adopts_newer_completed_paid_with_snapshot_audit_and_idempotence() {
+        assert_final_paid_heal("completed");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn refused_ready_adopts_newer_delivered_paid_with_snapshot_audit_and_idempotence() {
+        assert_final_paid_heal("delivered");
+    }
+
+    #[test]
+    fn automatic_final_paid_requires_complete_newer_equal_total_server_state() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let c = final_paid_fixture();
+        for (key, value) in [
+            ("status", json!("ready")),
+            ("status", json!("preparing")),
+            ("payment_status", json!("pending")),
+            ("payment_status", json!("completed")),
+            ("payment_status", Value::Null),
+            ("version", json!(9)),
+            ("version", json!(8)),
+            ("updated_at", json!("2026-11-15T03:47:00Z")),
+            ("updated_at", json!("2026-11-15T03:46:00Z")),
+            ("total_amount", json!(39.01)),
+            ("total_amount", Value::Null),
+            ("id", json!("another-order")),
+        ] {
+            let mut state = final_paid_server("completed");
+            state[key] = value;
+            assert!(adopt(&c, "local", &state, false).is_err(), "{key}: {state}");
+            assert_final_paid_still_held(&c);
+        }
+        for key in [
+            "id",
+            "status",
+            "version",
+            "updated_at",
+            "cancelled_at",
+            "cancellation_reason",
+            "payment_status",
+            "total_amount",
+        ] {
+            let mut state = final_paid_server("completed");
+            state.as_object_mut().unwrap().remove(key);
+            assert!(adopt(&c, "local", &state, false).is_err(), "missing {key}");
+            assert_final_paid_still_held(&c);
+        }
+    }
+
+    fn assert_final_paid_still_held(c: &Connection) {
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM parity_sync_queue WHERE status='superseded'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            c.query_row("SELECT status FROM orders WHERE id='local'", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+            "ready"
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM recovery_action_log WHERE action_id='auto_server_final'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn automatic_final_paid_preserves_existing_local_work_and_scope_barriers() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let c = final_paid_fixture();
+        for sql in [
+            "UPDATE orders SET payment_status='pending'",
+            "UPDATE orders SET remote_version=10",
+            "UPDATE orders SET version=10",
+            "UPDATE orders SET total_amount_cents=3899",
+            "UPDATE orders SET branch_id='other-branch'",
+            "UPDATE orders SET organization_id='other-org'",
+            "UPDATE orders SET order_context='repair_settlement'",
+            "UPDATE order_payments SET sync_status='pending'",
+            "UPDATE order_payments SET sync_state='waiting_parent'",
+            "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status) VALUES('money','payments','payment','INSERT','{\"orderId\":\"local\",\"amount\":39}','org','payments','pending')",
+            "UPDATE parity_sync_queue SET data='{\"orderId\":\"local\",\"status\":\"ready\",\"organization_id\":\"org\",\"items\":[]}'",
+            "UPDATE parity_sync_queue SET data='{\"orderId\":\"local\",\"paymentStatus\":\"paid\",\"paymentMethod\":\"card\",\"organization_id\":\"org\"}'",
+            "UPDATE parity_sync_queue SET status='processing'",
+            "UPDATE parity_sync_queue SET status='conflict'",
+            "UPDATE parity_sync_queue SET error_message='HTTP_500_SERVER_ERROR'",
+        ] {
+            c.execute_batch("SAVEPOINT final_paid_case").unwrap();
+            c.execute_batch(sql).unwrap();
+            assert!(adopt(&c, "local", &final_paid_server("completed"), false).is_err(), "{sql}");
+            assert_final_paid_still_held(&c);
+            c.execute_batch("ROLLBACK TO final_paid_case; RELEASE final_paid_case").unwrap();
+        }
+    }
+
+    #[test]
+    fn automatic_final_paid_preserves_normalized_paid_label_and_uses_half_even_cents() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let c = final_paid_fixture();
+        c.execute("UPDATE orders SET payment_status='completed',total_amount=39.125,total_amount_cents=3912,updated_at='2026-11-15 03:47:00'", []).unwrap();
+        let mut state = final_paid_server("completed");
+        state["total_amount"] = json!(39.125);
+        adopt(&c, "local", &state, false).unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT payment_status FROM orders WHERE id='local'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "completed"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn automatic_final_paid_audit_failure_rolls_back_order_and_queue() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let _gate = crate::support::critical_op::install_test_gate();
+        // Without the frozen deadline a slow runner fails on time instead of
+        // on the refused audit row, and the rollback below proves nothing.
+        let _clock = crate::support::clock::freeze_deadline_clock();
+        let directory = crate::tests::harness::TempDir::new();
+        let path = directory.path().join("pos.db");
+        let c = final_paid_fixture();
+        c.execute_batch("CREATE TRIGGER reject_final_paid_audit BEFORE INSERT ON recovery_action_log BEGIN SELECT RAISE(ABORT,'test audit refused'); END").unwrap();
+        c.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+        assert_eq!(
+            heal_fetched(
+                path.to_str().unwrap(),
+                "local",
+                &final_paid_server("completed")
+            )
+            .unwrap_err(),
+            "INTERNAL_ERROR"
+        );
+        let c = Connection::open(path).unwrap();
+        assert_final_paid_still_held(&c);
+    }
+
     #[test]
     fn tomikro_cancellation_adopts_old_server_time_and_retains_all_three_refusals() {
         let _keyring = crate::tests::fake_keyring::install_empty();

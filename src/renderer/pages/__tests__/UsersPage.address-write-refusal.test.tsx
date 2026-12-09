@@ -159,7 +159,7 @@ describe('Customers page: saving an edited address', () => {
     ['VERSION_MISMATCH', 409, true, en.modals.addCustomer.conflictError],
     ['CUSTOMER_NOT_SYNCED', null, false, en.modals.addCustomer.customerNotSynced],
     ['CUSTOMER_SYNC_IN_PROGRESS', null, false, en.modals.addCustomer.customerSyncInProgress],
-    ['HTTP_422', 422, false, 'The office did not accept the change (code HTTP_422). Check the details and try again.'],
+    ['HTTP_422', 422, false, 'The system did not accept the change (code HTTP_422). Check the details and try again.'],
   ])('a %s refusal is named and the address stays in edit mode', async (code, status, conflict, text) => {
     mock.updateAddress.mockResolvedValue(refusal(code, status, conflict));
     const { dialog } = await openCustomerDetails();
@@ -221,7 +221,7 @@ describe('Customers page: deleting an address', () => {
     ['NOT_FOUND', 404, en.modals.addCustomer.addressNotFound],
     ['CUSTOMER_NOT_SYNCED', null, en.modals.addCustomer.customerNotSynced],
     ['CUSTOMER_SYNC_IN_PROGRESS', null, en.modals.addCustomer.customerSyncInProgress],
-    ['HTTP_400', 400, 'The office did not accept the change (code HTTP_400). Check the details and try again.'],
+    ['HTTP_400', 400, 'The system did not accept the change (code HTTP_400). Check the details and try again.'],
   ])('a %s refusal is named and the address stays listed', async (code, status, text) => {
     mock.deleteAddress.mockResolvedValue(refusal(code, status));
     const { dialog } = await openCustomerDetails();

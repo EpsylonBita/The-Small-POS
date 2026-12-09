@@ -432,18 +432,20 @@ test('StaffShiftModal checkout says each heading once and keeps every amount col
   assert.equal((modal.match(/\{t\('modals\.staffShift\.auditDetails', 'Audit Details'\)\}/g) ?? []).length, 1);
   assert.doesNotMatch(modal, /<(?:div|p|span) className="[^"]*text-(?:xs|\[11px\])[^"]*">\s*\{t\('modals\.staffShift\.expenses'\)\}/);
   // Founder 01/11 («δεν ήθελα να βγάλεις τα χρώματα στα ποσά»): every amount keeps the colour that gives it
-  // meaning, zero included: income green, deductions red, payouts yellow, tips yellow, expenses red.
-  assert.doesNotMatch(modal, /row\.amount > 0 \? row\.tone/);
+  // meaning. Since 26/11, amounts that display as zero use the muted tone in checkout.
+  assert.match(modal, /return toCents\(amount\) === 0 \? 'liquid-glass-modal-text-muted' : tone;/);
+  assert.match(modal, /checkoutAmountClass\(row\.amount, row\.tone\)/);
   assert.match(modal, /tone: 'text-emerald-600 dark:text-emerald-300', prefix: '\+'/);
   assert.match(modal, /tone: 'text-rose-600 dark:text-rose-300', prefix: '-'/);
   assert.match(modal, /amount: breakdown\.deductedStaffPayments, tone: 'text-yellow-700 dark:text-yellow-300'/);
-  assert.match(modal, /className="mt-1 text-2xl font-black text-rose-500 dark:text-rose-300">\s*\{formatCurrency\(totalExpenses\)\}/);
-  assert.match(modal, /text-3xl font-black tracking-tight text-yellow-700 dark:text-yellow-300">\s*\{formatCurrency\(tipsReceived\)\}/);
+  assert.match(modal, /checkoutAmountClass\(totalExpenses, 'text-rose-500 dark:text-rose-300'\)\}`\}>\s*\{formatCurrency\(totalExpenses\)\}/);
+  assert.match(modal, /checkoutAmountClass\(tipsReceived, 'text-yellow-700 dark:text-yellow-300'\)\}`\}>\s*\{formatCurrency\(tipsReceived\)\}/);
   // Founder 01/11/2026 («κανε το αναμενομενο πρασινο και στα 2»): the expected cash is green in the card and the bar;
   // «Not entered» is amber until the counted cash is typed.
   assert.match(modal, /accentClass: 'text-\(--pos-s-ok\)'/);
-  assert.match(modal, /data-expected-in-drawer className="mt-3 text-4xl font-black tracking-tight text-\(--pos-s-ok\)"/);
-  assert.match(modal, /actual === null \? 'text-\(--pos-s-warn\)' : Math\.abs\(actual - breakdown\.expected\) < 0\.005 \? 'text-\(--pos-s-ok\)' : 'text-rose-500 dark:text-rose-300'/);
+  assert.match(modal, /data-expected-in-drawer className=\{`mt-3 text-4xl font-black tracking-tight \$\{checkoutAmountClass\(breakdown\.expected, 'text-\(--pos-s-ok\)'\)\}/);
+  assert.match(modal, /checkoutAmountClass\(checkoutFooterData\.amount, checkoutFooterData\.accentClass\)/);
+  assert.match(modal, /actual === null \? 'text-\(--pos-s-warn\)' : checkoutAmountClass\(\s*actual,\s*Math\.abs\(actual - breakdown\.expected\) < 0\.005 \? 'text-\(--pos-s-ok\)' : 'text-rose-500 dark:text-rose-300'/);
   // The checkout action is the one kit yellow primary (it was a red gradient).
   const footer = source(checkoutFooterActionsPath);
   assert.match(footer, /data-testid="staff-checkout-confirm-button"\s*className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary/);

@@ -646,7 +646,9 @@ export const GuestBillingView: React.FC = memo(() => {
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
               {t('guestBilling.stats.outstandingBalance', { defaultValue: 'Outstanding Balance' })}
             </div>
-            <div className={`text-xl font-bold text-amber-500`}>{formatMoney(stats.activeBalance, commonFolioCurrency(folios.filter(folio => folio.status === 'active')))}</div>
+            <div className={`text-xl font-bold ${Math.abs(stats.activeBalance) < 0.005 ? 'text-(--pos-s-muted)' : 'text-amber-500'}`}>
+              {formatMoney(stats.activeBalance, commonFolioCurrency(folios.filter(folio => folio.status === 'active')))}
+            </div>
           </motion.div>
           <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
@@ -710,7 +712,10 @@ export const GuestBillingView: React.FC = memo(() => {
                 <span className={isDark ? 'text-gray-400' : 'text-gray-600'}>
                   {t('guestBilling.room', { defaultValue: 'Room' })} {folio.roomNumber}
                 </span>
-                <span className={`font-bold ${folio.balance > 0 ? 'text-amber-500' : 'text-green-500'}`}>
+                <span className={`font-bold ${
+                  Math.abs(folio.balance) < 0.005 ? 'text-(--pos-s-muted)'
+                    : folio.balance > 0 ? 'text-amber-500' : 'text-green-500'
+                }`}>
                   {formatMoney(folio.balance, folio.currency ?? null)}
                 </span>
               </div>
@@ -812,7 +817,9 @@ export const GuestBillingView: React.FC = memo(() => {
               <span className={`font-medium ${isDark ? 'text-white' : 'text-gray-900'}`}>
                 {t('guestBilling.balance', { defaultValue: 'Balance' })}
               </span>
-              <span className="text-xl font-bold text-amber-500">{formatMoney(selectedFolio.balance, selectedFolio.currency ?? null)}</span>
+              <span className={`text-xl font-bold ${Math.abs(selectedFolio.balance) < 0.005 ? 'text-(--pos-s-muted)' : 'text-amber-500'}`}>
+                {formatMoney(selectedFolio.balance, selectedFolio.currency ?? null)}
+              </span>
             </div>
             {selectedFolio.status === 'active' && (
               <>

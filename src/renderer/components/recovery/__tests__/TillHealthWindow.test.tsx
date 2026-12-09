@@ -47,7 +47,13 @@ describe('Till health window', () => {
     const support = screen.getByRole('button', { name: new RegExp(i18n.t('tillHealth.support.title')) });
     expect(support).toHaveAttribute('aria-expanded', 'false');
     const forbidden = /\b(?:server|sync|queue|conflict|recovery|retry)\b|διακομιστ|συγχρονισ|\bουρ[άα]|σύγκρουσ|ανάκτησ|[A-Z0-9]+(?:_[A-Z0-9]+){2,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu;
-    expect(dialog.textContent).not.toMatch(forbidden);
+    const staffContent = () => {
+      const view = dialog.cloneNode(true) as Element;
+      view.querySelector('.till-health-support-content')?.remove();
+      view.querySelector('[data-testid="health-service-sync"]')?.remove();
+      return view.textContent;
+    };
+    expect(staffContent()).not.toMatch(forbidden);
     if (state === 'support') {
       const card = within(dialog).getByTestId('till-health-card');
       expect(within(card).getAllByRole('button')).toHaveLength(1);
@@ -59,9 +65,26 @@ describe('Till health window', () => {
     }
     expect(support).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(new RegExp(OFFICIAL_REFUSAL))).toBeVisible();
-    const staffView = dialog.cloneNode(true) as Element;
-    staffView.querySelector('.till-health-support-content')?.remove();
-    expect(staffView.textContent).not.toMatch(forbidden);
+    expect(staffContent()).not.toMatch(forbidden);
+  });
+
+  it.each([
+    ['el', 1, false, 'Συγχρονισμός', '1 αλλαγή δεν συγχρονίστηκε'],
+    ['el', 3, false, 'Συγχρονισμός', '3 αλλαγές δεν συγχρονίστηκαν'],
+    ['en', 1, false, 'Sync', '1 change not synced'],
+    ['en', 3, false, 'Sync', '3 changes not synced'],
+    ['el', 1, true, 'Συγχρονισμός', 'Συγχρονίζεται…'],
+    ['el', 0, false, 'Συγχρονισμός', 'Δεν ολοκληρώθηκε ο συγχρονισμός'],
+  ] as const)('names the sync row for %s with %i failed changes (running: %s)', async (language, count, syncing, title, status) => {
+    await act(async () => { await i18n.changeLanguage(language); });
+    const fixture = tillHealthFixture('ok');
+    render(<I18nextProvider i18n={i18n}>
+      <TillHealthWindow {...fixture} {...actions()}
+        services={{ ...fixture.services, sync: 'failed' }} syncInProgress={syncing} unsyncedChangeCount={count} />
+    </I18nextProvider>);
+    const row = within(screen.getByTestId('health-service-sync'));
+    expect(row.getByText(title)).toBeVisible();
+    expect(row.getByText(status)).toBeVisible();
   });
 
   it('uses business-event identity to collapse three collectors and retain two distinct incidents', () => {

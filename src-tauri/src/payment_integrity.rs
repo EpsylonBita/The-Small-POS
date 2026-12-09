@@ -31,11 +31,85 @@ impl IntegritySeverity {
     }
 }
 
+/// Optional presentation data. Older snapshots and unsaved orders may have none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockerOrderDisplay {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_order_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform_short_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    box_order_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_plugin_order_id: Option<String>,
+}
+
+fn blocker_order_display(conn: &Connection, order_id: &str) -> BlockerOrderDisplay {
+    // Display enrichment must never cause a payment-integrity read to fail.
+    // `orders.payment_method` was dropped in v55 and must not be read here:
+    // selecting it made this query fail on every till, so no blocker ever
+    // carried its order-card number (caught by the test below, 02/12/2026).
+    let display = conn.query_row(
+        "SELECT NULLIF(TRIM(display_order_number), ''), NULLIF(TRIM(table_number), ''),
+                NULLIF(TRIM(currency), ''), created_at, status,
+                CASE WHEN json_valid(ghost_metadata)
+                     THEN CAST(json_extract(ghost_metadata, '$.food_delivery.short_code') AS TEXT)
+                END, plugin, external_plugin_order_id, ghost_metadata, order_number
+         FROM orders WHERE id = ?1",
+        [order_id],
+        |row| {
+            let display_order_number: Option<String> = row.get(0)?;
+            let plugin: Option<String> = row.get(6)?;
+            let metadata: Option<String> = row.get(8)?;
+            let order_number: Option<String> = row.get(9)?;
+            let box_order_label = crate::box_slip::checkout_number(
+                plugin.as_deref(),
+                display_order_number.as_deref(),
+                metadata.as_deref(),
+                order_number.as_deref(),
+            );
+            Ok(BlockerOrderDisplay {
+                display_order_number,
+                table_number: row.get(1)?,
+                currency: row.get(2)?,
+                created_at: row.get(3)?,
+                order_status: row.get(4)?,
+                platform_short_code: row.get(5)?,
+                plugin,
+                external_plugin_order_id: row.get(7)?,
+                box_order_label,
+            })
+        },
+    );
+    match display {
+        Ok(display) => display,
+        // An unsaved or foreign order simply has no presentation data.
+        Err(rusqlite::Error::QueryReturnedNoRows) => BlockerOrderDisplay::default(),
+        Err(error) => {
+            tracing::warn!(order_id, %error, "payment blocker display lookup failed");
+            BlockerOrderDisplay::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsettledPaymentBlocker {
     pub order_id: String,
     pub order_number: String,
+    #[serde(flatten)]
+    pub order_display: BlockerOrderDisplay,
     // W4b: internal Cents; serialized as f64-dp2 to keep the existing
     // admin-dashboard wire shape unchanged. The serializer adapter is
     // removed in 4d when the wire-format cutover lands.
@@ -272,6 +346,7 @@ fn build_blocker_with_severity(
     UnsettledPaymentBlocker {
         order_id: row.order_id.clone(),
         order_number: row.order_number.clone(),
+        order_display: BlockerOrderDisplay::default(),
         total_amount: row.total_amount,
         settled_amount: row.settled_amount,
         payment_status: row.payment_status.clone(),
@@ -356,6 +431,7 @@ pub fn load_payments_need_review_blockers(
                 )
             };
             UnsettledPaymentBlocker {
+                order_display: blocker_order_display(conn, &payment.order_id),
                 order_id: payment.order_id,
                 order_number: payment.order_number,
                 total_amount: Cents::new(payment.order_total_cents),
@@ -425,6 +501,7 @@ pub fn load_payments_not_saved_blockers(
              "Check the bank POS and the drawer. A manager can close it here without recording money, or the cashier prepares the correction again from the order. Do not collect or return the money again.")
         };
         blockers.push(UnsettledPaymentBlocker {
+            order_display: blocker_order_display(conn, &order_id),
             order_id,
             order_number: number,
             total_amount: Cents::round_half_even(total),
@@ -470,6 +547,7 @@ pub fn load_payments_not_saved_blockers(
             )
         };
         blockers.push(UnsettledPaymentBlocker {
+            order_display: blocker_order_display(conn, &order_id),
             order_id,
             order_number: number,
             total_amount: Cents::round_half_even(total),
@@ -538,6 +616,7 @@ pub fn load_payments_not_saved_blockers(
         reason_amounts.insert("paymentAmount".to_string(), record.amount_cents.max(0));
         let can_save_again = crate::unsaved_payments::can_save_again(&record);
         blockers.push(UnsettledPaymentBlocker {
+            order_display: blocker_order_display(conn, &record.order_id),
             order_id: record.order_id.clone(),
             order_number,
             total_amount: order_total,
@@ -1320,7 +1399,11 @@ pub fn load_branch_window_payment_blockers(
         )
         .map_err(|e| format!("query branch payment blocker lookup: {e}"))?;
 
-    map_blocker_rows(conn, rows)
+    let mut blockers = map_blocker_rows(conn, rows)?;
+    for blocker in &mut blockers {
+        blocker.order_display = blocker_order_display(conn, &blocker.order_id);
+    }
+    Ok(blockers)
 }
 
 /// Reason code of the non-blocking Z finding for a cancelled order that still
@@ -1395,6 +1478,7 @@ pub fn load_cancelled_order_claims_payment_findings(
             continue;
         }
         findings.push(UnsettledPaymentBlocker {
+            order_display: blocker_order_display(conn, &order_id),
             order_id,
             order_number,
             total_amount: Cents::new(total_cents),
@@ -1492,10 +1576,10 @@ mod tests {
         conn.execute(
             "INSERT INTO orders (
                 id, order_number, branch_id, items, total_amount, total_amount_cents,
-                status, payment_status, created_at, updated_at
+                status, payment_status, created_at, updated_at, display_order_number, table_number, currency
             ) VALUES (
                 'ord-missing-local', 'ORD-1', 'branch-1', '[]', 13.7, 1370,
-                'completed', 'paid', '2026-03-26T16:53:37Z', '2026-03-26T17:19:54Z'
+                'completed', 'paid', '2026-03-26T16:53:37Z', '2026-03-26T17:19:54Z', '00001', 'B01', 'CHF'
             )",
             [],
         )
@@ -1513,6 +1597,12 @@ mod tests {
         assert_eq!(blockers.len(), 1);
         assert_eq!(blockers[0].reason_code, "missing_local_payment_row");
         assert_eq!(blockers[0].order_number, "ORD-1");
+        let wire = serde_json::to_value(&blockers[0]).unwrap();
+        assert_eq!(wire["orderNumber"], "ORD-1");
+        assert_eq!(wire["displayOrderNumber"], "00001");
+        assert_eq!(wire["tableNumber"], "B01");
+        assert_eq!(wire["currency"], "CHF");
+        assert_eq!(wire["orderStatus"], "completed");
     }
 
     /// Live 05/09/2026 (Το Μικρό Παρίσι): the 03:36Z Z-report closed the

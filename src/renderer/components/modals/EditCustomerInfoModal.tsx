@@ -773,8 +773,8 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
               )}
 
               {!isValidatingDelivery && validationStatus !== 'in_zone' && (
-                <div className={`flex items-center gap-2 text-sm ${validationStatus === 'unverified_offline' ? 'text-yellow-500' : 'text-red-500'}`}>
-                  <AlertTriangle className="w-4 h-4" />
+                <div className={`flex items-center gap-2 text-sm ${validationStatus === 'unverified_offline' ? 'text-yellow-700 dark:text-yellow-400' : 'text-red-500'}`}>
+                  <AlertTriangle className={`w-4 h-4 ${validationStatus === 'unverified_offline' ? 'text-yellow-500' : ''}`} />
                   <span>
                     {validationResult.message
                       || (validationStatus === 'requires_selection'

@@ -215,6 +215,10 @@ interface PosIntegrationPayload {
 const STAFF_AUTH_CACHE_CATEGORY = 'staff_auth_cache';
 const ERGANI_PLUGIN_ID = 'ergani_digital_schedule';
 
+function checkoutAmountClass(amount: number, tone: string): string {
+  return toCents(amount) === 0 ? 'liquid-glass-modal-text-muted' : tone;
+}
+
 type CheckInStep = 'select-staff' | 'enter-pin' | 'select-role' | 'enter-cash';
 type MotionDirection = 1 | -1;
 
@@ -5209,7 +5213,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         <div className="text-sm text-yellow-700 dark:text-yellow-300 font-semibold">
           {t('modals.staffShift.tipsReceived', { defaultValue: 'Tips Received' })}
         </div>
-        <div className="mt-2 text-3xl font-black tracking-tight text-yellow-700 dark:text-yellow-300">
+        <div className={`mt-2 text-3xl font-black tracking-tight ${checkoutAmountClass(tipsReceived, 'text-yellow-700 dark:text-yellow-300')}`}>
           {formatCurrency(tipsReceived)}
         </div>
         <p className="mt-2 text-sm liquid-glass-modal-text-muted">
@@ -5300,7 +5304,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           <div className="text-sm liquid-glass-modal-text-muted font-semibold">
             {t('modals.staffShift.totalExpenses')}
           </div>
-          <div className="mt-1 text-2xl font-black text-rose-500 dark:text-rose-300">
+          <div className={`mt-1 text-2xl font-black ${checkoutAmountClass(totalExpenses, 'text-rose-500 dark:text-rose-300')}`}>
             {formatCurrency(totalExpenses)}
           </div>
           {canRecordInlineExpenses && (
@@ -5943,8 +5947,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   <div className="text-sm text-yellow-700 dark:text-yellow-300 font-semibold">
                     {t('modals.staffShift.expectedInDrawer', { defaultValue: 'Expected In Drawer' })}
                   </div>
-                  {/* Founder 01/11/2026 («κανε το αναμενομενο πρασινο και στα 2»): the expected cash in the kit green. */}
-                  <div data-expected-in-drawer className="mt-3 text-4xl font-black tracking-tight text-(--pos-s-ok)">
+                  {/* Expected cash carries the kit green when it has an amount. */}
+                  <div data-expected-in-drawer className={`mt-3 text-4xl font-black tracking-tight ${checkoutAmountClass(breakdown.expected, 'text-(--pos-s-ok)')}`}>
                     {formatDrawerCurrency(breakdown.expected)}
                   </div>
                   <p className="mt-3 text-sm liquid-glass-modal-text-muted">
@@ -5991,12 +5995,13 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   <div className="text-sm liquid-glass-modal-text-muted font-semibold">
                     {t('modals.staffShift.actualLabel', 'Actual')}
                   </div>
-                  {/* Founder 01/11/2026: «Not entered» in the kit amber until the counted cash is typed, so it is not missed;
-                      then green when it matches the expected cash, the expenses' rose red when it does not («αυτο το
-                      κοκκινο μου αρεσει»). */}
+                  {/* Amber until cash is entered, then green or rose for nonzero counts. The badge shows the variance. */}
                   <div
                     data-actual-cash={actual === null ? 'not-entered' : Math.abs(actual - breakdown.expected) < 0.005 ? 'matches' : 'differs'}
-                    className={`mt-1 text-2xl font-black ${actual === null ? 'text-(--pos-s-warn)' : Math.abs(actual - breakdown.expected) < 0.005 ? 'text-(--pos-s-ok)' : 'text-rose-500 dark:text-rose-300'}`}
+                    className={`mt-1 text-2xl font-black ${actual === null ? 'text-(--pos-s-warn)' : checkoutAmountClass(
+                      actual,
+                      Math.abs(actual - breakdown.expected) < 0.005 ? 'text-(--pos-s-ok)' : 'text-rose-500 dark:text-rose-300',
+                    )}`}
                   >
                     {actual === null
                       ? t('common.notEntered', { defaultValue: 'Not entered' })
@@ -6026,7 +6031,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                       className="flex items-center justify-between px-1 py-3"
                     >
                       <span className="text-sm font-medium liquid-glass-modal-text-muted">{row.label}</span>
-                      <span className={`text-lg font-black ${row.tone}`}>
+                      <span className={`text-lg font-black ${checkoutAmountClass(row.amount, row.tone)}`}>
                         {row.prefix}{formatDrawerCurrency(row.amount)}
                       </span>
                     </div>
@@ -6513,7 +6518,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     className="flex items-center justify-between px-1 py-3"
                   >
                     <span className="text-sm font-medium liquid-glass-modal-text-muted">{row.label}</span>
-                    <span className={`text-lg font-black ${row.tone}`}>
+                    <span className={`text-lg font-black ${checkoutAmountClass(row.amount, row.tone)}`}>
                       {row.prefix}{formatCurrency(row.amount)}
                     </span>
                   </div>
@@ -6700,7 +6705,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     className="flex items-center justify-between px-1 py-3"
                   >
                     <span className="text-sm font-medium liquid-glass-modal-text-muted">{row.label}</span>
-                    <span className={`text-lg font-black ${row.tone}`}>
+                    <span className={`text-lg font-black ${checkoutAmountClass(row.amount, row.tone)}`}>
                       {row.prefix}{formatCurrency(row.amount)}
                     </span>
                   </div>
@@ -9472,7 +9477,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     {checkoutFooterData.label}
                   </div>
                   {!checkoutFooterData.minimal && (
-                    <div className={`mt-1 text-2xl font-black ${checkoutFooterData.accentClass}`}>
+                    <div className={`mt-1 text-2xl font-black ${checkoutAmountClass(checkoutFooterData.amount, checkoutFooterData.accentClass)}`}>
                       {isCashierCheckoutRole ? formatDrawerCurrency(checkoutFooterData.amount) : formatCurrency(checkoutFooterData.amount)}
                     </div>
                   )}

@@ -135,7 +135,7 @@ test('the Z modal shows the reconciliation and blocks the close on real findings
   // submit-time rejections alone.
   assert.match(source, /const blockingPaymentIssues = useMemo\(/);
   assert.match(source, /blocker\.severity !== 'warning'/);
-  assert.match(source, /hasActiveStaffShifts \|\|\s*blockingPaymentIssues\.length > 0;/);
+  assert.match(source, /hasActiveStaffShifts \|\|[\s\S]*?blockingPaymentIssues\.length > 0;/);
   assert.match(source, /closeoutIssueCount =\s*blockingPaymentIssues\.length \+/);
 
   // Turnover and coverage are shown side by side and never summed.
@@ -239,7 +239,8 @@ test('every locale carries the reconciliation copy, including each reason code',
     'paymentCoverage',
     'reconciliationDifference',
     'reconciliationOrdersAffected',
-    'reconciliationCarriedOver',
+    'reconciliationCarriedOver_one',
+    'reconciliationCarriedOver_other',
     'reconciliationUnclassifiedSources',
     'reconciliationExplainedByRefunds',
   ] as const;

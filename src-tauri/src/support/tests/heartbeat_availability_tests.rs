@@ -167,6 +167,88 @@ fn terminal_heartbeat_availability_validation_is_closed_and_typed() {
 }
 
 #[test]
+fn terminal_heartbeat_retains_only_scoped_ai_receptionist_signals() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let _gate = crate::support::critical_op::install_test_gate();
+    let db = crate::tests::harness::TestDb::open();
+    {
+        let conn = db.state.conn.lock().unwrap();
+        for (key, value) in [
+            ("__ignore_keyring", "1"),
+            ("organization_id", "receptionist-org"),
+            ("branch_id", "receptionist-branch"),
+            ("terminal_id", "receptionist-terminal"),
+        ] {
+            crate::db::set_setting(&conn, "terminal", key, value).unwrap();
+        }
+    }
+    let state = SyncState::new();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let valid = json!({
+        "success": true,
+        "terminal": {
+            "organization_id": "receptionist-org",
+            "branch_id": "receptionist-branch",
+            "terminal_id": "receptionist-terminal",
+        },
+        "ai_receptionist": {"active": true, "inbox_revision": 7}
+    });
+    let send = |response: Value| {
+        assert!(runtime
+            .block_on(send_terminal_heartbeat_with_sender(
+                &db.state,
+                &state,
+                true,
+                |_| async { Ok(response) },
+            ))
+            .unwrap());
+    };
+    let retained_token =
+        || crate::ai_receptionist::test_retained_mark(&state).map(|(token, _, _)| token);
+    assert_eq!(retained_token(), None);
+    send(valid.clone());
+    let mark = crate::ai_receptionist::test_retained_mark(&state).unwrap();
+    assert!(mark.1);
+    assert_eq!(mark.2, 7);
+    assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&mark.0)).is_ok());
+
+    let mut absent = valid.clone();
+    absent.as_object_mut().unwrap().remove("ai_receptionist");
+    send(absent);
+    for (path, value) in [
+        ("/ai_receptionist/active", json!("false")),
+        ("/ai_receptionist/inbox_revision", json!(-1)),
+        ("/ai_receptionist/inbox_revision", json!(2.5)),
+        (
+            "/ai_receptionist/inbox_revision",
+            json!(9_007_199_254_740_992u64),
+        ),
+        ("/terminal/organization_id", json!("wrong-org")),
+        ("/terminal/branch_id", json!("wrong-branch")),
+        ("/terminal/terminal_id", json!("wrong-terminal")),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        send(invalid);
+        assert_eq!(
+            crate::ai_receptionist::test_retained_mark(&state),
+            Some(mark.clone())
+        );
+    }
+    let mut inactive = valid.clone();
+    inactive["ai_receptionist"]["active"] = json!(false);
+    send(inactive);
+    assert!(
+        !crate::ai_receptionist::test_retained_mark(&state)
+            .unwrap()
+            .1
+    );
+    send(valid);
+    assert_ne!(retained_token().as_deref(), Some(mark.0.as_str()));
+    assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&mark.0)).is_err());
+}
+
+#[test]
 fn old_support_servers_default_catalogue_mutations_to_false() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../../shared/pos/support/__fixtures__/routes/pos-terminal-heartbeat-support.json"

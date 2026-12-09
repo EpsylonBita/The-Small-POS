@@ -207,6 +207,12 @@ test('Plugin setup modals keep light-theme text and controls readable', () => {
 // the local id set as the fallback for older servers. Rendering behaviour is pinned in
 // src/renderer/pages/__tests__/IntegrationsPage.box-admin-setup.test.tsx (vitest); this
 // guard pins the source-level contract so the fallback set and the flag cannot drift.
+test('AI Receptionist is a communications integration managed in the Admin Dashboard', () => {
+  assert.match(source, /id: 'ai_receptionist',[^}]*category: 'communications'/);
+  assert.match(source, /ADMIN_DASHBOARD_SETUP_PLUGIN_IDS = new Set\(\[[^\]]*'ai_receptionist'/);
+  assert.match(source, /integration\.id === 'ai_receptionist' \? t\('aiReceptionist\.title'\)/);
+});
+
 test('BOX is Admin-Dashboard-managed on the till (no credential form, data-driven flag)', () => {
   // Local fallback set includes box and wolt next to efood. The set went multi-line when
   // customer_messaging joined it, so pin membership rather than the literal's shape.

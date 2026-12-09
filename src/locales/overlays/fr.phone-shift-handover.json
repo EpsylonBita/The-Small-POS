@@ -17,7 +17,8 @@
     "zReport": {
       "phoneShifts": {
         "checking": "Vérification des services sur téléphone…",
-        "openDescription": "Services sur téléphone encore ouverts : {{count}}. La journée ne peut pas être clôturée tant que chacun n'est pas fermé.",
+        "openDescription_one": "{{count}} service sur téléphone est encore ouvert. Clôturez-le avant la fin de journée.",
+        "openDescription_other": "{{count}} services sur téléphone sont encore ouverts. Clôturez-les avant la fin de journée.",
         "noneOpen": "Aucun service sur téléphone n'est ouvert.",
         "closeAction": "Fermez-le sur le téléphone, ou depuis Personnel sur cette caisse",
         "pendingReturnsTitle": "Espèces des téléphones à recevoir",

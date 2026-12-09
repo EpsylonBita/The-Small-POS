@@ -37,6 +37,20 @@ describe('shared Health i18n keys in the desktop locale bundles', () => {
     expect(Object.keys(localeBundles).sort()).toEqual([...HEALTH_LOCALES].sort())
   })
 
+  it.each(HEALTH_LOCALES)('%s uses the same sync row wording as Android', locale => {
+    const mobile: unknown = JSON.parse(readFileSync(resolve(process.cwd(), `../POSSystemMobile/src/locales/${locale}.json`), 'utf8'))
+    const keys = [
+      ['services.sync', 'names.sending'],
+      ['status.healthy', 'sentAll'],
+      ...['syncInProgress', 'syncFailed_one', 'syncFailed_other', 'syncNotCompleted'].map(key => [`status.${key}`, key]),
+    ]
+    for (const [desktopKey, androidKey] of keys) {
+      const value = localeValue(localeBundles[locale], `tillHealth.${desktopKey}`)
+      expect(value, desktopKey).toEqual(expect.any(String))
+      expect(value, desktopKey).toBe(localeValue(mobile, `tillHealth.${androidKey}`))
+    }
+  })
+
   it('has every shared key, non-blank, with the English tokens and genuine Greek', () => {
     expect(SHARED_HEALTH_I18N_KEYS.length).toBeGreaterThan(200)
     expect(checkSharedHealthLocales(localeBundles)).toEqual([])

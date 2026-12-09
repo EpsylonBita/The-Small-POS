@@ -1443,7 +1443,7 @@ pub(crate) fn purge_repair_owned_sync_state(
 /// their renderer-supplied payload. The single UPDATE is atomic and the final
 /// guard makes repeated startup/runtime passes byte-for-byte idempotent.
 pub(crate) fn quarantine_reserved_repair_lookalikes(conn: &Connection) -> Result<i64, String> {
-    let poison = reserved_repair_lookalike_predicate("parity_sync_queue");
+    let predicate = repair_quarantine_candidate();
     let sql = format!(
         "UPDATE parity_sync_queue
             SET status = 'failed',
@@ -1451,17 +1451,34 @@ pub(crate) fn quarantine_reserved_repair_lookalikes(conn: &Connection) -> Result
                 next_retry_at = NULL,
                 claim_generation = claim_generation
                     + CASE WHEN status = 'processing' THEN 1 ELSE 0 END
-          WHERE status IN ('pending', 'processing', 'failed', 'conflict')
+          WHERE {predicate}"
+    );
+    conn.execute(&sql, [])
+        .map(|affected| affected as i64)
+        .map_err(|error| format!("sync_queue reserved-owner quarantine: {error}"))
+}
+
+fn repair_quarantine_candidate() -> String {
+    let poison = reserved_repair_lookalike_predicate("parity_sync_queue");
+    format!(
+        "status IN ('pending', 'processing', 'failed', 'conflict')
             AND {poison}
             AND NOT (
                 status = 'failed'
                 AND error_message = '{REPAIR_RESERVED_OWNER_QUARANTINED}'
                 AND next_retry_at IS NULL
             )"
-    );
-    conn.execute(&sql, [])
-        .map(|affected| affected as i64)
-        .map_err(|error| format!("sync_queue reserved-owner quarantine: {error}"))
+    )
+}
+
+/// Support must leave unrelated queue maintenance to the normal producer.
+pub(crate) fn enqueue_needs_queue_maintenance(conn: &Connection) -> rusqlite::Result<bool> {
+    let predicate = repair_quarantine_candidate();
+    conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM parity_sync_queue WHERE {predicate})"),
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn renderer_non_repair_owned_predicate(alias: &str) -> String {
@@ -5674,21 +5691,47 @@ pub fn clear_unsynced_items(
     table_name: &str,
     record_id: &str,
 ) -> Result<usize, String> {
+    let predicate = unsynced_item_predicate();
+    conn.execute(
+        &format!("DELETE FROM parity_sync_queue WHERE {predicate}"),
+        params![table_name, record_id],
+    )
+    .map_err(|e| format!("sync_queue clear_unsynced_items: {e}"))
+}
+
+pub(crate) fn support_count_queue_replacements(
+    conn: &Connection,
+    table_name: &str,
+    record_id: &str,
+    organization_id: &str,
+) -> rusqlite::Result<Option<u64>> {
+    let predicate = unsynced_item_predicate();
+    conn.query_row(
+        &format!(
+            "SELECT count(*), COALESCE(SUM(organization_id IS NOT ?3), 0)
+            FROM parity_sync_queue WHERE {predicate}"
+        ),
+        params![table_name, record_id, organization_id],
+        |row| {
+            let count = row.get(0)?;
+            let foreign: u64 = row.get(1)?;
+            Ok((foreign == 0).then_some(count))
+        },
+    )
+}
+
+fn unsynced_item_predicate() -> String {
     let generic_owner = semantic_generic_nonfinancial_owner_predicate("parity_sync_queue");
     let gift_close_bound = gift_close_bound_predicate("parity_sync_queue");
-    // A set-aside row is never deleted (Ω4): a replacement queues beside it.
+    // A set-aside row is never deleted: a replacement queues beside it.
     let not_set_aside = set_aside_exclusion_sql("parity_sync_queue");
-    let sql = format!(
-        "DELETE FROM parity_sync_queue
-         WHERE table_name = ?1
-           AND record_id = ?2
+    format!(
+        "table_name = ?1 AND record_id = ?2
            AND {generic_owner}
            AND NOT {gift_close_bound}
            AND {not_set_aside}
            AND status IN ('pending', 'failed', 'conflict')"
-    );
-    conn.execute(&sql, params![table_name, record_id])
-        .map_err(|e| format!("sync_queue clear_unsynced_items: {e}"))
+    )
 }
 
 /// Dequeue the next item to process (highest priority first, then oldest).

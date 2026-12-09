@@ -2197,8 +2197,8 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
                         </span>
                       </div>
                     ) : (
-                      <div className={`flex items-center gap-2 ${deliveryValidationStatus === 'unverified_offline' ? 'text-yellow-500' : 'text-red-600'}`}>
-                        <AlertTriangle className="w-4 h-4" />
+                      <div className={`flex items-center gap-2 ${deliveryValidationStatus === 'unverified_offline' ? 'text-yellow-700 dark:text-yellow-400' : 'text-red-600'}`}>
+                        <AlertTriangle className={`w-4 h-4 ${deliveryValidationStatus === 'unverified_offline' ? 'text-yellow-500' : ''}`} />
                         <span className="text-sm">
                           {isAddAddressMode
                             ? t('modals.addCustomer.validationError')

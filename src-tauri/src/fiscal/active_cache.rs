@@ -151,8 +151,29 @@ fn last_confirmed_verdict(cache: &CacheState, branch_id: &str) -> CacheVerdict {
 /// — they may still be observed by tests; eviction happens lazily on the
 /// next [`update`] for the same branch.
 pub fn verdict(branch_id: &str) -> CacheVerdict {
-    let s = state();
-    match s.by_branch.get(branch_id) {
+    #[cfg(test)]
+    if let Some(pinned) = pinned_fresh_for_test(branch_id) {
+        return pinned;
+    }
+    fresh_verdict(&state(), branch_id)
+}
+
+/// Used when support already holds the SQLite writer. A background refresh
+/// can be persisting its answer, so do not wait on the fiscal cache lock.
+pub(crate) fn try_fresh_verdict(branch_id: &str) -> CacheVerdict {
+    #[cfg(test)]
+    if let Some(pinned) = pinned_fresh_for_test(branch_id) {
+        return pinned;
+    }
+    CACHE
+        .get()
+        .and_then(|cache| cache.try_lock().ok())
+        .map(|cache| fresh_verdict(&cache, branch_id))
+        .unwrap_or(CacheVerdict::Unknown)
+}
+
+fn fresh_verdict(cache: &CacheState, branch_id: &str) -> CacheVerdict {
+    match cache.by_branch.get(branch_id) {
         Some(entry) if entry.is_fresh() => {
             if entry.active {
                 CacheVerdict::Active
@@ -301,6 +322,50 @@ pub(crate) fn pin_for_test(branch_id: &str, verdict: CacheVerdict) {
 #[cfg(test)]
 fn pinned_for_test(branch_id: &str) -> Option<CacheVerdict> {
     TEST_VERDICTS.with(|pins| pins.borrow().get(branch_id).copied())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FRESH: std::cell::RefCell<std::collections::HashMap<String, CacheEntry>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(test)]
+pub(crate) fn pin_fresh_for_test(branch_id: &str, answer: Option<(bool, Duration)>) {
+    TEST_FRESH.with(|pins| {
+        pins.borrow_mut().insert(
+            branch_id.to_owned(),
+            match answer {
+                Some((active, age)) => CacheEntry {
+                    active,
+                    fetched_at: Instant::now() - age,
+                    plugin_id: None,
+                    reason: None,
+                },
+                None => CacheEntry {
+                    active: false,
+                    fetched_at: Instant::now() - FRESHNESS_TTL,
+                    plugin_id: None,
+                    reason: None,
+                },
+            },
+        );
+    });
+}
+
+#[cfg(test)]
+fn pinned_fresh_for_test(branch_id: &str) -> Option<CacheVerdict> {
+    TEST_FRESH.with(|pins| {
+        pins.borrow().get(branch_id).map(|entry| {
+            if !entry.is_fresh() {
+                CacheVerdict::Unknown
+            } else if entry.active {
+                CacheVerdict::Active
+            } else {
+                CacheVerdict::Inactive
+            }
+        })
+    })
 }
 
 /// Test-only: clear all cached entries between tests. NEVER call in production.

@@ -281,7 +281,7 @@ describe('deleting a saved address from customer search', () => {
     await renderSearch();
     await confirmDelete(pickedAddress.street_address);
     await waitFor(() => expect(mock.toast.error).toHaveBeenCalledWith(
-      'The office did not accept the change (code HTTP_422). Check the details and try again.',
+      'The system did not accept the change (code HTTP_422). Check the details and try again.',
     ));
   });
 

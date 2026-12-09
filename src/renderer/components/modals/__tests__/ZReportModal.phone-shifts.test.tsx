@@ -191,6 +191,8 @@ const renderModal = (props: Partial<React.ComponentProps<typeof ZReportModal>> =
   render(<ZReportModal isOpen onClose={vi.fn()} branchId="branch-1" {...props} />);
 const commitButton = () =>
   screen.getByRole('button', { name: 'modals.zReport.commitZReport' }) as HTMLButtonElement;
+const resolveButton = () =>
+  screen.getByRole('button', { name: 'modals.zReport.resolveBlockers' });
 const phoneShiftLines = () =>
   Array.from(document.querySelectorAll('[data-z-report-checklist-details="phone-shifts"] li'))
     .map((line) => line.textContent ?? '');
@@ -280,11 +282,11 @@ describe('ZReportModal phone shifts', () => {
     mocks.bridge.shifts.unitReadiness.mockResolvedValue(readiness({ open: [openShift()] }));
     const modal = renderModal();
     await waitFor(() => expect(phoneShiftLines()).toContain('workCard.zHint'));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
     mocks.workCardEnabled = false;
     modal.rerender(<ZReportModal isOpen onClose={vi.fn()} branchId="branch-1" />);
     await waitFor(() => expect(phoneShiftLines()).not.toContain('workCard.zHint'));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
   });
 
   it('names every open phone shift and holds the commit', async () => {
@@ -314,9 +316,9 @@ describe('ZReportModal phone shifts', () => {
     expect(nikos).toContain('Nikos');
     expect(nikos).toContain('Phone 2 (phone deactivated)');
     // The row, and the verdict's subtitle while it is the first thing to fix.
-    expect(screen.getAllByText('2 phone shift(s) still open. The day cannot close until each one is closed.').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('2 phone shifts are still open. Close them before closing the day.').length).toBeGreaterThan(0);
     expect(screen.getByText('Close it on the phone, or from Staff on this register')).toBeTruthy();
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
     expect(screen.queryByText('modals.zReport.readyToClose')).toBeNull();
   });
 
@@ -325,7 +327,7 @@ describe('ZReportModal phone shifts', () => {
     mocks.bridge.shifts.unitReadiness.mockResolvedValue(readiness({ open: [openShift()] }));
     renderModal();
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
 
     mocks.bridge.shifts.unitReadiness.mockResolvedValue(readiness());
     await act(async () => {
@@ -357,7 +359,7 @@ describe('ZReportModal phone shifts', () => {
 
     const unavailable = 'Phone shifts could not be checked. Check the connection and try again.';
     expect((await screen.findAllByText(unavailable)).length).toBeGreaterThan(0);
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
     expect(screen.queryByText('modals.zReport.readyToClose')).toBeNull();
     expect(screen.queryByText('No phone shift is open.')).toBeNull();
 
@@ -368,7 +370,7 @@ describe('ZReportModal phone shifts', () => {
     await act(async () => { fireEvent.click(retry as HTMLButtonElement); });
     await waitFor(() => expect(mocks.bridge.shifts.unitReadiness).toHaveBeenCalledTimes(2));
     expect(screen.getAllByText(unavailable).length).toBeGreaterThan(0);
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
 
     // The server answers again: the latest read decides.
     mocks.bridge.shifts.unitReadiness.mockResolvedValue(readiness());
@@ -427,7 +429,7 @@ describe('ZReportModal phone shifts', () => {
       date: '2020-01-01',
     }));
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
   });
 
   it('lists cash still to receive from closed phone tills as a warning, not a blocker', async () => {
@@ -490,7 +492,7 @@ describe('ZReportModal phone shifts', () => {
     // Re-read, and held on the named shift.
     await waitFor(() => expect(mocks.bridge.shifts.unitReadiness).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
     expect(mocks.clearShift).not.toHaveBeenCalled();
   });
 
@@ -517,7 +519,7 @@ describe('ZReportModal phone shifts', () => {
     )).toBeTruthy();
     expect(screen.queryByText(/HTTP 503/)).toBeNull();
     await waitFor(() => expect(mocks.bridge.shifts.unitReadiness).toHaveBeenCalledTimes(2));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
   });
 
   it('treats a preview that ended well before it arrived as a frozen window, and a live one as open-ended', async () => {
@@ -540,7 +542,7 @@ describe('ZReportModal phone shifts', () => {
     }));
     renderModal();
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
   });
 
   it('counts only phone shifts that checked in by the cutoff of a frozen (pending) Z window', async () => {
@@ -572,7 +574,7 @@ describe('ZReportModal phone shifts', () => {
     renderModal({ date: '2026-10-14', lockDate: true });
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(2));
     expect(phoneShiftLines().join('\n')).not.toContain('Dora');
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
   });
 
   it('lists the phone staff of the live window with their handover in the Staff tab', async () => {
@@ -713,7 +715,7 @@ describe('ZReportModal phone shifts, review 14/10/2026', () => {
     mocks.bridge.shifts.unitReadiness.mockResolvedValue(offline);
     renderModal();
     expect((await screen.findAllByText(unavailable)).length).toBeGreaterThan(0);
-    expect(commitButton().disabled).toBe(true);
+    expect(resolveButton()).toBeEnabled();
   });
 
   it('lists a till received in this window even though it closed before, and not one that did neither', async () => {

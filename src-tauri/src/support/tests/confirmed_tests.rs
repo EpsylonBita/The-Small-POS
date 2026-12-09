@@ -401,7 +401,12 @@ fn support_confirmed_admission_refuses_an_app_command_step_this_till_does_not_ad
         "app.command.v1",
         json!({"task_id":"70000000-0000-4000-8000-000000000001","plan_revision":1,"step_index":0,"operation":"ui.reload","mode":"run","args":{},"queue_id":"your-row"}),
     );
-    assert_eq!(confirmed::validate(&c, true), Err("FEATURE_DISABLED"));
+    // The shipped till names the capability, but a session that did not
+    // advertise it (no consent 1.2 pinned) still refuses the step.
+    assert_eq!(
+        confirmed::validate_for_session(&c, true, false, None),
+        Err("FEATURE_DISABLED")
+    );
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
     let db = fixture();

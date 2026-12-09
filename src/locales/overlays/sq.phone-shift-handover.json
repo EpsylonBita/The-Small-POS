@@ -17,7 +17,8 @@
     "zReport": {
       "phoneShifts": {
         "checking": "Po kontrollohen turnet në telefon…",
-        "openDescription": "Turne në telefon ende të hapura: {{count}}. Dita nuk mbyllet derisa të mbyllet secili.",
+        "openDescription_one": "{{count}} turn në telefon është ende i hapur. Mbylle para se të mbyllësh ditën.",
+        "openDescription_other": "{{count}} turne në telefona janë ende të hapura. Mbylli para se të mbyllësh ditën.",
         "noneOpen": "S'ka asnjë turn të hapur në telefon.",
         "closeAction": "Mbylle në telefon, ose te Stafi në këtë arkë",
         "pendingReturnsTitle": "Kesh nga telefonat për t'u marrë",

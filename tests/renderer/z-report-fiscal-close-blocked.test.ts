@@ -33,8 +33,10 @@ const modalPath = path.join(
 const LOCALES = ['en', 'el', 'de', 'fr', 'it', 'sq'] as const;
 
 type ZReportLocale = {
-  fiscalCloseBlocked: string;
-  fiscalCloseBlockedNoDate: string;
+  fiscalCloseBlocked_one: string;
+  fiscalCloseBlocked_other: string;
+  fiscalCloseBlockedNoDate_one: string;
+  fiscalCloseBlockedNoDate_other: string;
   fiscalQueue: Record<string, string>;
 };
 
@@ -45,7 +47,8 @@ const zReportLocale = (lng: string): ZReportLocale =>
 const translatorFor = (lng: string) => {
   const table = zReportLocale(lng) as unknown as Record<string, unknown>;
   return ((key: string, options: Record<string, unknown> = {}) => {
-    const leaf = key.replace(/^modals\.zReport\./, '').split('.');
+    const suffix = typeof options.count === 'number' ? (options.count === 1 ? '_one' : '_other') : '';
+    const leaf = (key.replace(/^modals\.zReport\./, '') + suffix).split('.');
     let template: unknown = table;
     for (const part of leaf) {
       template = (template as Record<string, unknown> | undefined)?.[part];
@@ -76,17 +79,22 @@ const toGreekDate = (isoDay: string) => isoDay.split('-').reverse().join('/');
 test('every POS locale carries the fiscal close-day sentences with their parameters', () => {
   for (const lng of LOCALES) {
     const z = zReportLocale(lng);
-    assert.match(z.fiscalCloseBlocked, /\{\{count\}\}/, `${lng}: fiscalCloseBlocked needs {{count}}`);
-    assert.match(z.fiscalCloseBlocked, /\{\{date\}\}/, `${lng}: fiscalCloseBlocked needs {{date}}`);
-    assert.match(z.fiscalCloseBlockedNoDate, /\{\{count\}\}/, `${lng}: NoDate needs {{count}}`);
+    for (const form of ['one', 'other'] as const) {
+      assert.match(z[`fiscalCloseBlocked_${form}`], /\{\{count\}\}/);
+      assert.match(z[`fiscalCloseBlocked_${form}`], /\{\{date\}\}/);
+      assert.match(z[`fiscalCloseBlockedNoDate_${form}`], /\{\{count\}\}/);
+    }
     for (const key of [
       'label',
-      'pending',
-      'pendingNoDate',
+      'pending_one',
+      'pending_other',
+      'pendingNoDate_one',
+      'pendingNoDate_other',
       'retryAction',
       'retryRequested',
       'retryFailed',
-      'listTitle',
+      'listTitle_one',
+      'listTitle_other',
       'attempts',
     ]) {
       assert.ok(z.fiscalQueue?.[key], `${lng} is missing modals.zReport.fiscalQueue.${key}`);
@@ -95,7 +103,7 @@ test('every POS locale carries the fiscal close-day sentences with their paramet
 });
 
 test('the refusal reads in each store language, never as the native English', () => {
-  const english = zReportLocale('en').fiscalCloseBlocked.split('{{')[0];
+  const english = zReportLocale('en').fiscalCloseBlocked_other.split('{{')[0];
   for (const lng of LOCALES) {
     const message = formatFiscalCloseBlockedError(nativeRefusal, translatorFor(lng), toGreekDate);
     assert.ok(message, `${lng}: the typed refusal must be recognised`);
@@ -142,7 +150,7 @@ test('the refusal is detected by its code, never by its text', () => {
     { errorCode: FISCAL_CLOSE_BLOCKED_ERROR_CODE, count: 1 },
     translatorFor('de'),
   );
-  assert.equal(noDate, zReportLocale('de').fiscalCloseBlockedNoDate.replace('{{count}}', '1'));
+  assert.equal(noDate, zReportLocale('de').fiscalCloseBlockedNoDate_one.replace('{{count}}', '1'));
 });
 
 test('the native guard and the renderer agree on the refusal code', () => {
@@ -196,7 +204,7 @@ test('an unreadable fiscal queue reads as "could not be checked" in each store l
 
 test('the Z modal localizes the refusal before any generic formatting and holds the commit', () => {
   const modal = readFileSync(modalPath, 'utf8');
-  const submit = modal.slice(modal.indexOf('const handleSubmitReport = useCallback'));
+  const submit = modal.slice(modal.indexOf('const handleSubmitReport = async'));
   const fiscal = submit.indexOf('formatFiscalCloseBlockedError(res, t, formatFiscalBusinessDay)');
   const generic = submit.indexOf('formatOperatorFacingError(');
   assert.ok(fiscal > 0, 'the submit handler must localize the typed fiscal refusal');

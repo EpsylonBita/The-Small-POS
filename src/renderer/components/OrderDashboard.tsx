@@ -42,6 +42,7 @@ import type { Customer, CustomerInfo } from "../types/customer";
 import { mergeCustomerInfoModalSave } from "../utils/customerInfoModalMerge";
 import OrderGrid from "./OrderGrid";
 import OrderTabsBar, { type TabId } from "./OrderTabsBar";
+import { AiReceptionistHeaderEntry } from "./notices/AiReceptionistInboxHost";
 import { TableWorkspaceToolbar, TableWorkspaceCard, WorkspaceGroup } from "./tables/TableWorkspace";
 import BulkActionsBar from "./BulkActionsBar";
 import DriverAssignmentModal from "./modals/DriverAssignmentModal";
@@ -7933,6 +7934,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         ) : null}
 
         {/* Order Tabs - Module dependent */}
+        <AiReceptionistHeaderEntry />
         <div className="shrink-0">
           <OrderTabsBar
             activeTab={activeTab}

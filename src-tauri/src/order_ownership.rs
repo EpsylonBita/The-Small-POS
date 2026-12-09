@@ -791,10 +791,9 @@ pub(crate) fn order_money_is_platform_held(conn: &Connection, order_id: &str) ->
 /// Courier checkout reads `driver_earnings`, rather than `order_payments`
 /// directly. Once a courier shift has been closed, settled, or transferred,
 /// that materialization is financial history and must not be rewritten.
-pub fn refresh_existing_driver_earning_payment_snapshot(
+pub(crate) fn editable_driver_earning(
     conn: &Connection,
     order_id: &str,
-    now: &str,
 ) -> Result<Option<String>, String> {
     let earning: Option<(
         String,
@@ -893,6 +892,17 @@ pub fn refresh_existing_driver_earning_payment_snapshot(
         return Err("DRIVER_SETTLEMENT_NOT_EDITABLE".into());
     }
 
+    Ok(Some(earning_id))
+}
+
+pub fn refresh_existing_driver_earning_payment_snapshot(
+    conn: &Connection,
+    order_id: &str,
+    now: &str,
+) -> Result<Option<String>, String> {
+    let Some(earning_id) = editable_driver_earning(conn, order_id)? else {
+        return Ok(None);
+    };
     // Item D9: only a refund the courier handed back lowers the courier's
     // cash (`courier_order_tender_cents`).
     let tender = courier_order_tender_cents(conn, order_id)
@@ -1670,7 +1680,7 @@ pub fn repair_historical_pickup_financial_attribution(
     Ok(repaired)
 }
 
-fn get_recorded_order_payment_totals(
+pub(crate) fn get_recorded_order_payment_totals(
     conn: &Connection,
     order_id: &str,
 ) -> Result<(f64, f64, f64), String> {

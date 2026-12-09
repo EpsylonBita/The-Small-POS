@@ -69,7 +69,7 @@ describe('describeCustomerAddressWriteRefusal', () => {
   it('an HTTP_4xx from the office is named inside the office sentence, never alone', () => {
     const result = readCustomerAddressWrite(refusal('HTTP_422', 422));
     expect(describeCustomerAddressWriteRefusal(t, result, 'update', FALLBACK)).toBe(
-      'The office did not accept the change (code HTTP_422). Check the details and try again.',
+      'The system did not accept the change (code HTTP_422). Check the details and try again.',
     );
   });
 
@@ -77,7 +77,7 @@ describe('describeCustomerAddressWriteRefusal', () => {
     const result = readCustomerAddressWrite(refusal('LOCAL_CACHE_UNAVAILABLE', null));
     const text = describeCustomerAddressWriteRefusal(t, result, 'add', FALLBACK);
     expect(text).toBe('This register could not save the change (code LOCAL_CACHE_UNAVAILABLE). Try again; if it happens again, contact support.');
-    expect(text).not.toContain('office');
+    expect(text).not.toContain('system');
   });
 
   it('a refusal without a code, or an empty answer, gets the caller’s generic message', () => {

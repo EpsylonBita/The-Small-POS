@@ -57,6 +57,7 @@ pub fn capabilities() -> Vec<String> {
 /// Partner page as a second webview in the main window from startup
 /// (`efood_partner::ensure_webview`). Such a till read as hidden for good, so
 /// its banner said paused and no support command ever started (12/11/2026).
+#[cfg(not(test))]
 pub fn window_visible() -> bool {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     crate::main_thread::run(move |app| {
@@ -69,6 +70,13 @@ pub fn window_visible() -> bool {
         && rx
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap_or(false)
+}
+/// Lib tests have no event loop. The support print admission is reachable from
+/// the print worker, so the real lookup above would link Tauri's window
+/// handling into the test binary, which then fails to load (0xc0000139).
+#[cfg(test)]
+pub fn window_visible() -> bool {
+    true
 }
 pub fn visible_admission(
     active: bool,
@@ -326,10 +334,25 @@ pub async fn drive(rt: &Arc<Runtime>) {
                 let super::session::Core{executor,clock,..}=&mut *core;
                 if let Err(code)=executor.start(&c,&a,clock){executor.refuse_queued(&c,&code,now)?;return Ok(())}
                 let path=core.executor.db.path.clone();drop(core);
-                tokio::task::spawn_blocking(move ||{
-                    let result=(||{let store=rusqlite::Connection::open(path).map_err(|_|"INTERNAL_ERROR")?;store.busy_timeout(std::time::Duration::from_millis(100)).map_err(|_|"INTERNAL_ERROR")?;super::confirmed::run(&app,&rt,&store,&c)})();
-                    if let Ok(mut core)=rt.core.lock(){let now=core.now();settle_confirmed(&mut core.executor,&c,result,now);}
-                });return Ok(());
+                tokio::spawn(async move {
+                    let fiscal = super::app_commands::preflight_fiscal(&app, &rt, &c).await;
+                    tokio::task::spawn_blocking(move || {
+                        let result = (|| {
+                            let fiscal = fiscal?;
+                            let store = rusqlite::Connection::open(path).map_err(|_| "INTERNAL_ERROR")?;
+                            store.busy_timeout(std::time::Duration::from_millis(100))
+                                .map_err(|_| "INTERNAL_ERROR")?;
+                            super::confirmed::run(&app, &rt, &store, &c, fiscal)
+                        })();
+                        if let Ok(mut core) = rt.core.lock() {
+                            let now = core.now();
+                            let result = result.or_else(|code|
+                                super::app_commands::result_for_error(&c, &code, now).ok_or(code));
+                            settle_confirmed(&mut core.executor, &c, result, now);
+                        }
+                    });
+                });
+                return Ok(());
             }
             let evidence_started=std::time::Instant::now();
             let permit = match critical_op::global().try_begin_support(false, None) {

@@ -78,6 +78,7 @@ test('ExpenseModal record actions are the kit yellow primary, row actions kit bu
 });
 
 test('ExpenseModal keeps every amount colour (founder 01/11)', () => {
+  assert.match(source, /toCents\(amount\) === 0 \? 'text-\(--pos-s-muted\)' : accentClass/);
   assert.match(source, /'text-rose-500 dark:text-rose-300',\s*\)\}/);
   assert.match(source, /'text-amber-500 dark:text-amber-300',\s*\)\}/);
   assert.match(source, /'text-emerald-500 dark:text-emerald-300',\s*\)\}/);

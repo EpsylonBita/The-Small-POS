@@ -86,7 +86,7 @@ describe('desktop human supplier entry', () => {
     await enter(); await preview();
     mocks.fetch.mockResolvedValue({ success: false, code: 'INVOICE_HUMAN_ACTOR_REQUIRED', error: 'Refused', status: 403 });
     save();
-    await screen.findByText('Connect to the office and check in again. Your input is kept.');
+    await screen.findByText('Connect to the system and check in again. Your input is kept.');
     expect(screen.getByDisplayValue('Farm')).toBeInTheDocument();
     expect(commits()).toHaveLength(1);
   });

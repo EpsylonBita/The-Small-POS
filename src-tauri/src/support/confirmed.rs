@@ -24,18 +24,21 @@ impl Drop for AuthorityWatch {
     }
 }
 pub(super) fn watch_authority(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     c: &Command,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<AuthorityWatch, String> {
-    let rt = super::session::runtime(app)?;
-    let app = crate::main_thread::shared();
+    // A command only arrives through the running transport, so the runtime is
+    // already installed and `session::runtime` (which installs it) is not needed.
+    // Lib tests reach this code; the window lookup they must not link is in
+    // `dispatch::window_visible`, which has a test stub (0xc0000139).
+    let rt = super::session::installed_runtime()?;
     let c = c.clone();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = stop.clone();
     std::thread::spawn(move || {
         while !done.load(Ordering::Acquire) {
-            if current(&app, &rt, &c).is_err() {
+            if current_authority(&rt, &c).is_err() {
                 cancel.store(true, Ordering::Release);
                 break;
             }
@@ -166,6 +169,12 @@ pub(super) fn consent_pinned(store: &Connection, c: &Command) -> Result<bool, St
 }
 
 pub fn current(_app: &tauri::AppHandle, rt: &Runtime, c: &Command) -> Result<(), String> {
+    current_authority(rt, c)
+}
+
+/// The same check for an owner that keeps no app handle: a `tauri::AppHandle`
+/// held in a static makes the Windows lib test binary fail to load (0xc0000139).
+pub(crate) fn current_authority(rt: &Runtime, c: &Command) -> Result<(), String> {
     if !rt.banner_ready.load(Ordering::Acquire) || !super::dispatch::window_visible() {
         return Err("TILL_PAUSED".into());
     }
@@ -203,8 +212,8 @@ pub fn event(store: &Connection, c: &Command, name: &str, now: i64) -> Result<()
     };
     let mut details = json!({"event":name,"command_id":c.command_id,"session_id":c.session_id,"explanation":safe("explanation"),"reason":safe("reason"),"payload_sha256":c.payload_sha256,"at":clock::iso(now)});
     let action = &c.payload["action"];
-    if super::app_commands::handles(c) && action["inputs"]["operation"] == "held_edit.close" {
-        details["app_command_close"] = json!(true);
+    if super::app_commands::shows_mutation_notice(c) {
+        details["app_command_mutation"] = json!(true);
     }
     if super::confirmed_payment_receipt::handles(c) {
         let input = &action["inputs"];
@@ -257,11 +266,41 @@ pub fn rate(store: &Connection, c: &Command, now: i64) -> Result<(), &'static st
     if c.kind != KIND {
         return Ok(());
     }
-    let (count,last):(u64,Option<String>)=store.query_row("SELECT count(*),max(accepted_at) FROM support_accepted_commands WHERE session_id=?1 AND kind=?2",params![c.session_id,KIND],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"INTERNAL_ERROR")?;
-    if count >= contracts::cap("confirmed", "perSession")
+    // A support plan's app commands have their own limits, apart from every
+    // other confirmed command's.
+    let app = super::app_commands::handles(c);
+    let preview = app && c.payload["action"]["inputs"]["mode"] == "preview";
+    let (limit, interval) = match (app, preview) {
+        (false, _) => (
+            contracts::cap("confirmed", "perSession"),
+            contracts::cap("confirmed", "intervalMs"),
+        ),
+        (true, true) => (contracts::cap("appCommands", "previewsPerSession"), 0),
+        (true, false) => (
+            contracts::cap("appCommands", "perSession"),
+            contracts::cap("appCommands", "runIntervalMs"),
+        ),
+    };
+    let (count, last): (u64, Option<String>) = store
+        .query_row(
+            "SELECT count(*),max(accepted_at) FROM support_accepted_commands
+             WHERE session_id=?1 AND kind=?2
+               AND coalesce(json_extract(envelope_json,'$.payload.action.action_id')=?3,0)=?4
+               AND (?4=0 OR coalesce(json_extract(envelope_json,'$.payload.action.inputs.mode')='preview',0)=?5)",
+            params![
+                c.session_id,
+                KIND,
+                super::app_commands::action_id(),
+                app,
+                preview
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "INTERNAL_ERROR")?;
+    if count >= limit
         || last
             .and_then(|s| clock::parse(&s).ok())
-            .is_some_and(|at| now - at < contracts::cap("confirmed", "intervalMs") as i64)
+            .is_some_and(|at| now - at < interval as i64)
     {
         return Err("RATE_LIMITED");
     }
@@ -288,7 +327,27 @@ pub fn history(store: &Connection, scope: &guards::Scope) -> Result<Value, Strin
             v["state"] = json!(event.trim_start_matches("confirmed_command_"));
             if let Some(result) = result {
                 let r: Value = serde_json::from_str(&result).map_err(|_| "INTERNAL_ERROR")?;
-                v["outcome"] = r["data"]["outcome"].clone();
+                let data = &r["data"];
+                v["outcome"] = if matches!(
+                    data["operation"].as_str(),
+                    Some(
+                        "order.cancel"
+                            | "receipt.reprint"
+                            | "order.correct"
+                            | "order.refund"
+                            | "payment.change_method"
+                    )
+                ) {
+                    match data["status"].as_str() {
+                        Some("done") => json!("resolved"),
+                        Some("pending") => json!("pending"),
+                        Some("unknown") => json!("unknown"),
+                        Some("refused") => json!("failed"),
+                        _ => Value::Null,
+                    }
+                } else {
+                    data["outcome"].clone()
+                };
             }
             Ok(v)
         })
@@ -301,9 +360,10 @@ pub fn run(
     rt: &Runtime,
     store: &Connection,
     c: &Command,
+    fiscal: Option<(guards::Scope, critical_op::ProcessCancelGuard)>,
 ) -> Result<Value, String> {
     if super::app_commands::handles(c) {
-        return super::app_commands::run(app, rt, store, c);
+        return super::app_commands::run(app, rt, store, c, fiscal);
     }
     current(app, rt, c)?;
     if critical_op::global().active() {

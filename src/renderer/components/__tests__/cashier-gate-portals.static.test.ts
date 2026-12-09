@@ -69,22 +69,16 @@ describe('cashier-gate portal classification', () => {
 
   it('keeps login outside the mounted cashier gate', () => {
     const app = readFileSync(path.join(renderer, 'App.tsx'), 'utf8');
-    // Logged out, App returns only the login layer: no GlobalCashierGate exists yet.
-    const loggedOutStart = app.indexOf('if (!user) {', app.indexOf('// Show login'));
-    const loggedOut = app.slice(loggedOutStart, app.indexOf('// Show main POS interface', loggedOutStart));
-    expect(loggedOut).toContain('{loginLayer}');
-    expect(loggedOut).not.toContain('<GlobalCashierGate');
-    // The login layer holds LoginPage; signed in, it exists only as the sign-in / sign-out cover.
     const layerStart = app.indexOf('const loginLayer = ');
-    expect(app.slice(layerStart, layerStart + 80)).toMatch(/const loginLayer = !user \|\| loginExit !== null \?/);
-    expect(app.indexOf('<LoginPage', layerStart)).toBeGreaterThan(layerStart);
-    expect(app.indexOf('<LoginPage', layerStart)).toBeLessThan(app.indexOf('<GlobalCashierGate'));
-    // The sign-in page lives in one login layer (31/10: it stays over the till while the till opens or closes).
-    const layer = app.slice(layerStart, app.indexOf('// Show login'));
+    const mainStart = app.indexOf('\n  return (', layerStart);
+    const layer = app.slice(layerStart, mainStart);
+    expect(layer).toMatch(/^const loginLayer = !user \|\| loginExit !== null \?/);
     expect(layer).toContain('<LoginPage');
     expect(layer).not.toContain('<GlobalCashierGate');
-    // Logged in, the layer (while it animates) sits after the gate closes, never inside its fence.
-    const loggedIn = app.slice(app.indexOf('// Show main POS interface'));
-    expect(loggedIn.indexOf('{loginLayer}')).toBeGreaterThan(loggedIn.indexOf('</GlobalCashierGate>'));
+
+    // The gate mounts in the signed-in branch. The provider renders the login layer as its sibling.
+    const main = app.slice(mainStart);
+    expect(main).toMatch(/<ModuleProvider>\s*\{callerIdNotifications\}\s*\{user\s*\?\s*\([\s\S]*?<GlobalCashierGate>[\s\S]*?<\/GlobalCashierGate>[\s\S]*?\)\s*:\s*null\}\s*\{loginLayer\}\s*<\/ModuleProvider>/);
+    expect(app.match(/\{\s*loginLayer\s*\}/g)).toEqual(['{loginLayer}']);
   });
 });

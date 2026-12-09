@@ -363,7 +363,7 @@ const DeliveryCard = memo<DeliveryCardProps>(({
               </span>
             )}
             {delivery.isTest && (
-              <span className="rounded-full border border-(--pos-s-yellow) px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-amber-400">
+              <span className="rounded-full border border-(--pos-s-yellow) px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-yellow-700 dark:text-yellow-400">
                 TEST
               </span>
             )}

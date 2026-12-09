@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { UnsettledPaymentBlocker } from '../../lib/ipc-contracts';
+import { getPaymentBlockerOrderNumber } from '../../lib/payment-integrity';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { formatCurrency } from '../utils/format';
 import { isPrivilegedConfirmationCancelled, isPrivilegedShiftRequired } from '../utils/privileged-actions';
@@ -161,7 +162,8 @@ export function useRecordPaymentBlocker({
       message={t('modals.zReport.recordConfirmMessage', {
         amount: formatMoney(pending.amountCents / 100),
         method: methodLabel(pending.method),
-        order: pending.blocker.orderNumber,
+        // The number the cashier sees on the order card, not the internal id.
+        order: getPaymentBlockerOrderNumber(pending.blocker) || pending.blocker.orderNumber,
         defaultValue:
           'Record {{amount}} ({{method}}) for order {{order}} only if the customer already paid it. Nothing is charged, and the record keeps your name.',
       })}

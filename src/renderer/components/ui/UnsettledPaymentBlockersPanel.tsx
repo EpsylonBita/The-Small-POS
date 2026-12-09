@@ -58,6 +58,7 @@ interface UnsettledPaymentBlockersPanelProps {
   onCloseHeldEdit?: (blocker: UnsettledPaymentBlocker) => void;
   onDiscardHeldEdit?: (blocker: UnsettledPaymentBlocker) => void;
   resolvingKey?: string | null;
+  currency?: string | null;
 }
 
 /** Busy key of a held-correction close, shared with the caller. */
@@ -66,6 +67,33 @@ export const heldEditClosingKey = (orderId: string) => `held-edit:${orderId}`;
 /** Native re-proves non-application before a manager can close held corrections. */
 export function isHeldEdit(blocker: UnsettledPaymentBlocker): boolean {
   return blocker.reasonCode === "edit_settlement_not_saved";
+}
+
+// Never offer a tender for an uncertain capture, duplicate, cancelled order,
+// or money the delivery platform already holds.
+const NON_TENDER_REASON_CODES = [
+    "unsupported_payment_method",
+    "platform_settlement_missing",
+    "platform_settlement_mismatch",
+    "overpaid_order",
+    "duplicate_payment",
+    "payments_need_review",
+    "payments_not_saved",
+    "edit_settlement_not_saved",
+    // A cancelled order still labelled paid (item D7, a warning): its
+    // record is restored from the server or the owner decides; money
+    // is never recorded on a cancelled order from here.
+    "cancelled_order_claims_payment",
+  ];
+
+export function canRecordPaymentBlocker(blocker: UnsettledPaymentBlocker): boolean {
+  return Number(blocker.totalAmount || 0) - Number(blocker.settledAmount || 0) > 0.009
+    && blocker.platformHeld !== true
+    && !NON_TENDER_REASON_CODES.includes(blocker.reasonCode);
+}
+
+function amountTone(amount: number, color = "text-(--pos-s-fg)"): string {
+  return Math.abs(amount || 0) < 0.005 ? "text-(--pos-s-muted)" : color;
 }
 
 function getMethodBadgeClasses(method: string): string {
@@ -116,6 +144,7 @@ export function UnsettledPaymentBlockersPanel({
   onCloseHeldEdit,
   onDiscardHeldEdit,
   resolvingKey = null,
+  currency,
 }: UnsettledPaymentBlockersPanelProps) {
   const { t } = useTranslation();
   const reported = useRef(new Set<string>());
@@ -197,51 +226,20 @@ export function UnsettledPaymentBlockersPanel({
             Number(blocker.totalAmount || 0) - Number(blocker.settledAmount || 0),
             0,
           );
-          // Reason codes the operator must NOT "resolve here" by recording a
-          // cash/card payment.
-          //
-          // `platform_settlement_missing` looks like a plain outstanding
-          // balance — order total, nothing settled — but the money is sitting
-          // with efood/Wolt, not in the till. Offering the cash/card buttons
-          // would invite exactly the guess the 16/09/2026 reconciliation work
-          // exists to prevent: platform-held money booked as drawer cash,
-          // which then never reconciles at close. The same applies to a
-          // settlement recorded in the wrong tender — that one needs a void,
-          // not more money.
-          // A set-aside payment is money to give BACK, never money to take;
-          // a card charged but not saved is money already taken: never again.
-          const NON_TENDER_REASON_CODES = [
-            "unsupported_payment_method",
-            "platform_settlement_missing",
-            "platform_settlement_mismatch",
-            "overpaid_order",
-            "duplicate_payment",
-            "payments_need_review",
-            "payments_not_saved",
-            "edit_settlement_not_saved",
-            // A cancelled order still labelled paid (item D7, a warning): its
-            // record is restored from the server or the owner decides; money
-            // is never recorded on a cancelled order from here.
-            "cancelled_order_claims_payment",
-          ];
           const reviewPayment = isPaymentsNeedReviewBlocker(blocker)
             ? blocker.reviewPayment
             : undefined;
           const unsavedPayment = isPaymentsNotSavedBlocker(blocker)
             ? blocker.unsavedPayment
             : undefined;
+          const unsavedAmount = unsavedPayment && isManualTwintRecord(unsavedPayment)
+            ? unsavedPayment.amountCents / 100
+            : unsavedPayment?.amount || 0;
           const formatBlockerAmount = (amount: number) => unsavedPayment && isManualTwintRecord(unsavedPayment)
             ? formatCurrency(amount, invalidTwintCurrency ? null : twintCurrency)
-            : formatCurrency(amount);
-          // Shared rule R4 (round 3, 01/10/2026): an order whose money the
-          // delivery platform holds is never offered "Record the payment":
-          // the money is restored from the server (Sync Now), never taken at
-          // the till (the server refuses it, and the loop starts again).
+            : formatCurrency(amount, blocker.currency ?? currency);
           const canResolveHere =
-            typeof onResolveBlocker === "function" &&
-            outstanding > 0.009 &&
-            blocker.platformHeld !== true &&
-            !NON_TENDER_REASON_CODES.includes(blocker.reasonCode);
+            typeof onResolveBlocker === "function" && canRecordPaymentBlocker(blocker);
           const preferredMethod =
             blocker.reasonCode === "missing_cash_payment" ||
             blocker.reasonCode === "partial_cash_payment" ||
@@ -258,6 +256,8 @@ export function UnsettledPaymentBlockersPanel({
           return (
             <div
               key={paymentBlockerKey(blocker)}
+              data-z-payment-blocker={paymentBlockerKey(blocker)}
+              tabIndex={-1}
               data-testid={
                 reviewPayment
                   ? `set-aside-payment-${reviewPayment.paymentId}`
@@ -276,7 +276,15 @@ export function UnsettledPaymentBlockersPanel({
                       ? t("payment.notSaved.newOrder", {
                           defaultValue: "New order, not saved yet",
                         })
-                      : orderNumber || t("paymentIntegrity.orderNumberFallback")}
+                      : <>
+                        {orderNumber || t("paymentIntegrity.orderNumberFallback")}
+                        {blocker.tableNumber && <>
+                          {' · '}{blocker.tableNumber}
+                          <span className={amountTone(blocker.totalAmount)}>
+                            {' · '}{formatBlockerAmount(blocker.totalAmount || 0)}
+                          </span>
+                        </>}
+                      </>}
                   </div>
                   <div className="mt-1 text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
                     {t("paymentIntegrity.reasonLabel", {
@@ -298,8 +306,8 @@ export function UnsettledPaymentBlockersPanel({
                         defaultValue: "Set-aside payment",
                       })}
                     </div>
-                    <div className="mt-2 text-sm font-bold text-amber-800 dark:text-amber-200">
-                      {formatCurrency(reviewPayment.amount || 0)}
+                    <div className={`mt-2 text-sm font-bold ${amountTone(reviewPayment.amount, "text-amber-800 dark:text-amber-200")}`}>
+                      {formatBlockerAmount(reviewPayment.amount || 0)}
                     </div>
                   </div>
                   <div className="rounded-2xl border border-white/10 bg-white/4 px-3 py-3">
@@ -325,7 +333,7 @@ export function UnsettledPaymentBlockersPanel({
                         defaultValue: "Total",
                       })}
                     </div>
-                    <div className="mt-2 text-sm font-bold text-(--pos-s-fg)">
+                    <div className={`mt-2 text-sm font-bold ${amountTone(blocker.totalAmount)}`}>
                       {formatBlockerAmount(blocker.totalAmount || 0)}
                     </div>
                   </div>
@@ -338,8 +346,8 @@ export function UnsettledPaymentBlockersPanel({
                         defaultValue: "Charged, not saved",
                       })}
                     </div>
-                    <div className="mt-2 text-sm font-bold text-red-800 dark:text-red-200">
-                      {isManualTwintRecord(unsavedPayment) ? formatBlockerAmount(unsavedPayment.amountCents / 100) : formatCurrency(unsavedPayment.amount || 0)}
+                    <div className={`mt-2 text-sm font-bold ${amountTone(unsavedAmount, "text-red-800 dark:text-red-200")}`}>
+                      {formatBlockerAmount(unsavedAmount)}
                     </div>
                   </div>
                   <div className="rounded-2xl border border-white/10 bg-white/4 px-3 py-3">
@@ -365,7 +373,7 @@ export function UnsettledPaymentBlockersPanel({
                         defaultValue: "Total",
                       })}
                     </div>
-                    <div className="mt-2 text-sm font-bold text-(--pos-s-fg)">
+                    <div className={`mt-2 text-sm font-bold ${amountTone(blocker.totalAmount)}`}>
                       {formatBlockerAmount(blocker.totalAmount || 0)}
                     </div>
                   </div>
@@ -378,7 +386,7 @@ export function UnsettledPaymentBlockersPanel({
                         defaultValue: "Total",
                       })}
                     </div>
-                    <div className="mt-2 text-sm font-bold text-(--pos-s-fg)">
+                    <div className={`mt-2 text-sm font-bold ${amountTone(blocker.totalAmount)}`}>
                       {formatBlockerAmount(blocker.totalAmount || 0)}
                     </div>
                   </div>
@@ -399,7 +407,7 @@ export function UnsettledPaymentBlockersPanel({
                       })}
                     </div>
                     <div className="mt-2 text-sm font-bold text-amber-800 dark:text-amber-200">
-                      {formatCurrency(outstanding)}
+                      {formatBlockerAmount(outstanding)}
                     </div>
                   </div>
                 </div>
@@ -595,12 +603,12 @@ export function UnsettledPaymentBlockersPanel({
                                 ? "modals.zReport.resolveBlockerCash"
                                 : "modals.zReport.resolveBlockerCard",
                               {
-                                amount: formatCurrency(outstanding),
+                                amount: formatBlockerAmount(outstanding),
                               },
                             )}
                         {isBusy ? null : (
                           <span className="text-xs opacity-80">
-                            {formatCurrency(outstanding)}
+                            {formatBlockerAmount(outstanding)}
                           </span>
                         )}
                       </button>

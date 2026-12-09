@@ -285,7 +285,14 @@ describe('ZReportModal gift card close', () => {
   });
 
   it('keeps pending gift proof not final: no final print, no submit, actionable recovery', async () => {
-    serveReports((date) => pendingGiftPreview(date));
+    serveReports((date) => ({
+      ...pendingGiftPreview(date),
+      integrity: { findings: [{
+        orderId: 'held-order',
+        orderNumber: '0017',
+        reasonCode: 'edit_settlement_not_saved',
+      }] },
+    }));
     renderModal();
     // founder 11/11/2026: the print reason is visible on the touch till, without a native tooltip.
     await waitFor(() => expect(document.querySelector('[data-z-print-hint]')).toHaveTextContent(GIFT_CLOSE_LABELS.blocked));

@@ -1,3 +1,4 @@
+import { formatGridOrderNumber } from '../renderer/utils/gridOrderNumber';
 import type { TFunction } from "i18next";
 import {
   extractPrivilegedActionError,
@@ -210,8 +211,10 @@ function blockerInterpolation(
 ): Record<string, string> {
   const total = Number(blocker.totalAmount) || 0;
   const settled = Number(blocker.settledAmount) || 0;
+  const hasDisplayNumber = Boolean(blocker.displayOrderNumber || blocker.platformShortCode
+    || blocker.boxOrderLabel || blocker.externalPluginOrderId);
   const values: Record<string, string> = {
-    orderNumber: blocker.orderNumber,
+    orderNumber: hasDisplayNumber ? getPaymentBlockerOrderNumber(blocker) : blocker.orderNumber,
     paymentMethod: getLocalizedPaymentMethod(blocker.paymentMethod, t),
     paymentStatus: getLocalizedPaymentStatus(blocker.paymentStatus, t),
     totalAmount: formatMoney(total),
@@ -316,7 +319,7 @@ function normalizeBlockers(value: unknown): UnsettledPaymentBlocker[] {
   }
 
   return parsed
-    .map((entry) => {
+    .map((entry): UnsettledPaymentBlocker | null => {
       const record = asRecord(entry);
       if (!record) {
         return null;
@@ -360,9 +363,22 @@ function normalizeBlockers(value: unknown): UnsettledPaymentBlocker[] {
         "difference_cents",
       ]);
 
+      const orderDisplay = {
+        displayOrderNumber: firstString(record, ["displayOrderNumber", "display_order_number"]),
+        tableNumber: firstString(record, ["tableNumber", "table_number"]),
+        currency: firstString(record, ["currency"]),
+        createdAt: firstString(record, ["createdAt", "created_at"]),
+        orderStatus: firstString(record, ["orderStatus", "order_status"]),
+        platformShortCode: firstString(record, ["platformShortCode", "platform_short_code"]),
+        boxOrderLabel: firstString(record, ["boxOrderLabel", "box_order_label"]),
+        plugin: firstString(record, ["plugin"]),
+        externalPluginOrderId: firstString(record, ["externalPluginOrderId", "external_plugin_order_id"]),
+      };
+
       return {
         orderId,
         orderNumber,
+        ...orderDisplay,
         ...(reasonAmounts ? { reasonAmounts } : {}),
         ...(reasonVariant ? { reasonVariant } : {}),
         ...(reviewPayment ? { reviewPayment } : {}),
@@ -509,8 +525,18 @@ export function extractSyncCloseoutPayload(
 const isLabelCode = (value: string) => /^[a-z0-9_]+$/.test(value);
 
 export function getPaymentBlockerOrderNumber(blocker: UnsettledPaymentBlocker): string {
-  const number = blocker.orderNumber;
-  return typeof number === "string" && number.trim() && number !== blocker.orderId ? number : "";
+  const orderNumber = blocker.orderNumber?.trim();
+  const order = {
+    orderNumber: orderNumber !== blocker.orderId ? orderNumber : undefined,
+    displayOrderNumber: blocker.displayOrderNumber?.trim(),
+    createdAt: blocker.createdAt,
+    box_order_label: blocker.boxOrderLabel,
+    plugin: blocker.plugin,
+    externalPluginOrderId: blocker.externalPluginOrderId,
+    ghostMetadata: { food_delivery: { short_code: blocker.platformShortCode } },
+  };
+  return order.orderNumber || order.displayOrderNumber || blocker.boxOrderLabel || blocker.platformShortCode || blocker.externalPluginOrderId
+    ? formatGridOrderNumber(order) : "";
 }
 
 export function getLocalizedPaymentMethod(

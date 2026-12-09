@@ -25,6 +25,7 @@ import { resolveExternalDisplayKind } from "./utils/externalDisplayKind";
 import { ErrorBoundary } from "./components/error/ErrorBoundary";
 import { SyncNotificationManager } from "./components/SyncNotificationManager";
 import { OrderNoticeHost } from './components/recovery/OrderNoticeHost';
+import { AiReceptionistInboxHost } from './components/notices/AiReceptionistInboxHost';
 import { CaptureNotificationManager } from "./components/CaptureNotificationManager";
 import { CancellationNoticeManager } from "./components/notices/CancellationNoticeManager";
 import { DriverReturnNoticeManager } from "./components/notices/DriverReturnNoticeManager";
@@ -772,6 +773,20 @@ function getFrameUpdateDetail(
   return null;
 }
 
+/**
+ * Runs the caller-ID hook beneath ModuleProvider. AppContent opens that
+ * provider in its own returns (B45: it must re-read the store's module scope
+ * in the render that opens the signed-in till), so no hook that reads
+ * useModules() may run in AppContent's body.
+ */
+function CallerIdNotifications(props: {
+  active: boolean;
+  onOpenCustomerSearch: (request: CallerIdCustomerSearchRequest) => void;
+}) {
+  useCallerIdNotifications(props);
+  return null;
+}
+
 function AppContent() {
   // Hydrates country-derived formatting and rerenders when the native snapshot changes.
   useTerminalSettings(true);
@@ -1079,11 +1094,15 @@ function AppContent() {
   // Start background menu version polling once a user session exists
   useMenuVersionPolling({ enabled: !!user });
 
-  // Caller ID notifications (gated by module availability inside the hook)
-  useCallerIdNotifications({
-    active: Boolean(user),
-    onOpenCustomerSearch: openCallerIdCustomerSearch,
-  });
+  // Caller ID notifications (gated by module availability inside the hook).
+  // The hook reads useModules(), so it runs in a child beneath the
+  // ModuleProvider that every return below opens, never in AppContent's body.
+  const callerIdNotifications = (
+    <CallerIdNotifications
+      active={Boolean(user)}
+      onOpenCustomerSearch={openCallerIdCustomerSearch}
+    />
+  );
 
   useEffect(() => {
     if (!user) {
@@ -1651,6 +1670,8 @@ function AppContent() {
       externalDisplayKind === 'kitchen_display' ? KitchenDisplayPage : CustomerDisplayPage;
 
     return (
+      <ModuleProvider>
+      {callerIdNotifications}
       <ErrorBoundary>
         <ThemeProvider>
           <HashRouter>
@@ -1669,18 +1690,22 @@ function AppContent() {
           </HashRouter>
         </ThemeProvider>
       </ErrorBoundary>
+      </ModuleProvider>
     );
   }
 
   // Show loading spinner during initial check
   if (isLoading) {
     return (
+      <ModuleProvider>
+      {callerIdNotifications}
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-center">
           <div className="w-16 h-16 border-4 border-t-transparent border-amber-400 rounded-full animate-spin mx-auto mb-4"></div>
           <p className="text-gray-800">{t('app.loading')}</p>
         </div>
       </div>
+      </ModuleProvider>
     );
   }
 
@@ -1747,19 +1772,12 @@ function AppContent() {
     </motion.div>
   ) : null;
 
-  // Show login when no user
-  if (!user) {
-    return (
-      <>
-        {null}
-        {loginLayer}
-      </>
-    );
-  }
-
-  // Show main POS interface if logged in
+  // Keep the provider mounted through PIN login and let it read the scope
+  // again in the same render that opens the signed-in till.
   return (
-    <>
+    <ModuleProvider>
+    {callerIdNotifications}
+    {user ? (
     <ErrorBoundary key="main-layer">
       <ThemeProvider>
         <HashRouter>
@@ -1855,6 +1873,7 @@ function AppContent() {
             <DriverReturnNoticeManager enabled={Boolean(user)} />
             <DriverAcceptanceNoticeManager enabled={Boolean(user)} />
             <WaiterServiceRequestManager enabled={Boolean(user)} />
+            <AiReceptionistInboxHost enabled={Boolean(user)} />
             {/* A phone shift that closes shows on the Main (founder rule
                 13/10/2026: phones hand over to the Main). Main only. */}
             <PhoneShiftNoticeManager enabled={Boolean(user)} />
@@ -1885,8 +1904,9 @@ function AppContent() {
         </HashRouter>
       </ThemeProvider>
     </ErrorBoundary>
+    ) : null}
     {loginLayer}
-    </>
+    </ModuleProvider>
   );
 }
 
@@ -1906,11 +1926,9 @@ function App() {
     <I18nProvider>
       <ConfigGuard>
         <ShiftProvider>
-          <ModuleProvider>
-            <BarcodeScannerProvider>
-              <SupportSessionProvider><SupportRestoreNotice><AppContent /><SupportInteractionHost /></SupportRestoreNotice></SupportSessionProvider>
-            </BarcodeScannerProvider>
-          </ModuleProvider>
+          <BarcodeScannerProvider>
+            <SupportSessionProvider><SupportRestoreNotice><AppContent /><SupportInteractionHost /></SupportRestoreNotice></SupportSessionProvider>
+          </BarcodeScannerProvider>
         </ShiftProvider>
       </ConfigGuard>
     </I18nProvider>

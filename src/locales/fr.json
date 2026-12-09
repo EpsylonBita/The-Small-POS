@@ -1097,6 +1097,8 @@
     },
     "loadingOrders": "Chargement des commandes...",
     "ordersTotal": "{{count}} commandes au total",
+    "ordersTotal_one": "{{count}} commande au total",
+    "ordersTotal_other": "{{count}} commandes au total",
     "refreshOrders": "Actualiser les commandes",
     "syncingOrders": "Synchronisation des commandes",
     "showFilters": "Afficher les filtres",
@@ -5448,6 +5450,31 @@
       "ofWhichTips": "dont pourboires"
     },
     "zReport": {
+      "resolveBlockers": "Résoudre les blocages",
+      "sendFinancialData": "Renvoyer",
+      "nextStep": {
+        "pending_orders": "Terminez ou annulez les commandes de la liste.",
+        "unpaid_finalized_orders": "Vérifiez le paiement de la commande affichée.",
+        "card_sales_not_recorded": "Récupérez le paiement par carte d’origine.",
+        "active_shifts": "Clôturez les services de la liste.",
+        "unreconciled_drawers": "Comptez les espèces à la fermeture des tiroirs de la liste.",
+        "transferred_drivers": "Clôturez les services des livreurs de la liste.",
+        "unsynced_financial_rows": "Appuyez sur « Renvoyer » pour envoyer les données de la journée.",
+        "fiscal_queue_not_empty": "Appuyez sur « Relancer les envois fiscaux » pour renvoyer les reçus.",
+        "payments_need_review": "Vérifiez le paiement potentiellement en double dans la liste.",
+        "payments_not_saved": "Consultez les options pour le paiement non enregistré.",
+        "edit_settlement_not_saved": "Vérifiez la correction de commande en attente.",
+        "paid_orders_without_payment": "Vérifiez le paiement manquant dans la liste.",
+        "unconfirmed_gift_closings": "Réessayez de clôturer les tiroirs-caisse avec des cartes-cadeaux dans la liste.",
+        "phone_shifts": "Clôturez les services sur téléphone affichés dans la liste.",
+        "phone_shifts_unavailable": "Appuyez sur « Réessayer » pour vérifier les services sur téléphone.",
+        "startCashierShift": "Commencez un service de caisse.",
+        "restoreConnection": "Reconnectez cette caisse à Internet.",
+        "refresh": "Actualisez le rapport Z.",
+        "sending": "Envoi des données…",
+        "syncFinished": "L’envoi est terminé. Le rapport a été actualisé.",
+        "syncRemaining": "Certaines données de la journée n’ont toujours pas pu être envoyées. Vérifiez la connexion et appuyez sur « Renvoyer »."
+      },
       "title": "Rapport Z - {{date}}",
       "clarity": {
         "totalSales": "Ventes totales",
@@ -5455,7 +5482,8 @@
         "issues": "Problèmes",
         "nextStep": "Étape suivante",
         "readyHint": "Tout est correct — envoyer à l'administration.",
-        "reviewHint": "Corrigez {{count}} élément(s) ci-dessous, puis envoyez.",
+        "reviewHint_one": "Corrigez {{count}} élément ci-dessous, puis envoyez le rapport.",
+        "reviewHint_other": "Corrigez {{count}} éléments ci-dessous, puis envoyez le rapport.",
         "seeIssuesTab": "Voir l'onglet Problèmes",
         "reviewIssues": "Examiner les problèmes",
         "tabMoney": "Argent",
@@ -5471,7 +5499,8 @@
         "checksStepTitle": "Vérifications",
         "submitStepTitle": "Envoyer",
         "allChecksPassed": "Toutes les vérifications sont passées",
-        "checksNeedAttention": "{{count}} à corriger — commencez par {{issue}}",
+        "checksNeedAttention_one": "{{count}} à corriger — commencez par {{issue}}",
+        "checksNeedAttention_other": "{{count}} à corriger — commencez par {{issue}}",
         "submitLocked": "L'envoi se débloque quand toutes les vérifications sont passées.",
         "assistantTitle": "Clôturer la journée",
         "locked": "Verrouillé",
@@ -5504,7 +5533,8 @@
       "paymentCoverage": "Paiements enregistrés",
       "reconciliationDifference": "Écart",
       "reconciliationOrdersAffected": "Commandes concernées",
-      "reconciliationCarriedOver": "{{count}} commande(s) pour {{amount}} appartiennent à une journée déjà clôturée par un Z précédent et ne sont pas comptées ici.",
+      "reconciliationCarriedOver_one": "{{count}} commande de {{amount}} appartient à une journée déjà clôturée par un Z précédent et ne compte pas dans ces totaux.",
+      "reconciliationCarriedOver_other": "{{count}} commandes pour {{amount}} appartiennent à une journée déjà clôturée par un Z précédent et ne comptent pas dans ces totaux.",
       "reconciliationUnclassifiedSources": "Les montants des commandes de source inconnue sont inclus dans les totaux ci-dessus.",
       "reconciliationUnclassifiedSource": "Source de commande inconnue",
       "reconciliationExplainedByRefunds": "{{amount}} expliqué par des remboursements",
@@ -5551,17 +5581,20 @@
       "syncNeedsRetry": "Le chargement du rapport ou la synchronisation a échoué. Actualisez puis réessayez avant de clôturer.",
       "paymentsCaptured": "Paiements enregistrés",
       "paymentsReady": "Tous les paiements de commandes sont équilibrés.",
-      "paymentsNeedAction": "{{count}} blocage(s) de paiement doivent être corrigés avant validation.",
+      "paymentsNeedAction_one": "{{count}} blocage de paiement doit être corrigé avant validation.",
+      "paymentsNeedAction_other": "{{count}} blocages de paiement doivent être corrigés avant validation.",
       "cashDrawerReady": "Les totaux de caisse sont équilibrés.",
       "cashDrawerNeedsReview": "Écart de caisse de {{variance}}. Effectuez le rapprochement avant la clôture.",
       "cashDrawerCheckoutNeeded": "Le caissier doit clôturer sa caisse et la rapprocher avant de clôturer la journée.",
       "cashDrawerCheckoutAndVariance": "Clôturez la caisse et vérifiez l'écart de {{variance}} avant la clôture.",
       "expensesReady": "Aucune dépense en attente de vérification.",
-      "expensesNeedReview": "{{count}} dépense(s) doivent encore être vérifiées.",
+      "expensesNeedReview_one": "{{count}} dépense doit encore être vérifiée.",
+      "expensesNeedReview_other": "{{count}} dépenses doivent encore être vérifiées.",
       "staffReady": "Les services du personnel sont disponibles pour ce rapport.",
       "staffNeedsMainTerminal": "Seul le POS principal peut exécuter ce rapport Z.",
       "allStaffCheckoutTitle": "Pointer la sortie du personnel",
-      "allStaffCheckoutSubtitle": "Pour valider le rapport Z, tous les utilisateurs doivent d'abord pointer leur sortie.",
+      "allStaffCheckoutSubtitle_one": "{{count}} service est encore ouvert. Clôturez-le avant de valider le rapport Z.",
+      "allStaffCheckoutSubtitle_other": "{{count}} services sont encore ouverts. Clôturez-les avant de valider le rapport Z.",
       "drawerVariance": "Écart de caisse",
       "closeoutSummary": "Résumé de clôture",
       "operatingSignals": "Indicateurs opérationnels",
@@ -5777,18 +5810,23 @@
           "snapshotStale": "Ce rapport Z a été enregistré avant la confirmation d'une clôture de carte cadeau ; il ne peut donc pas être réutilisé. Contactez le support ; le rapport enregistré n'a pas été modifié."
         }
       },
-      "fiscalCloseBlocked": "La journée ne peut pas encore être clôturée : {{count}} envoi(s) fiscal(aux) du {{date}} n'ont pas encore été transmis. Vous pouvez continuer à vendre ; gardez le terminal en ligne et relancez-les depuis ce rapport.",
-      "fiscalCloseBlockedNoDate": "La journée ne peut pas encore être clôturée : {{count}} envoi(s) fiscal(aux) n'ont pas encore été transmis. Vous pouvez continuer à vendre ; gardez le terminal en ligne et relancez-les depuis ce rapport.",
+      "fiscalCloseBlocked_one": "La journée ne peut pas encore être clôturée : {{count}} envoi fiscal du {{date}} n'a pas encore été transmis. Vous pouvez continuer à vendre ; gardez le terminal en ligne et relancez-le depuis ce rapport.",
+      "fiscalCloseBlocked_other": "La journée ne peut pas encore être clôturée : {{count}} envois fiscaux du {{date}} n'ont pas encore été transmis. Vous pouvez continuer à vendre ; gardez le terminal en ligne et relancez-les depuis ce rapport.",
+      "fiscalCloseBlockedNoDate_one": "La journée ne peut pas encore être clôturée : {{count}} envoi fiscal n'a pas encore été transmis. Vous pouvez continuer à vendre ; gardez le terminal en ligne et relancez-le depuis ce rapport.",
+      "fiscalCloseBlockedNoDate_other": "La journée ne peut pas encore être clôturée : {{count}} envois fiscaux n'ont pas encore été transmis. Vous pouvez continuer à vendre ; gardez le terminal en ligne et relancez-les depuis ce rapport.",
       "fiscalCloseCheckFailed": "La journée ne peut pas encore être clôturée : les envois fiscaux du {{date}} n'ont pas pu être vérifiés. Vous pouvez continuer à vendre ; réessayez dans un instant et, si l'échec persiste, exportez les diagnostics pour l'assistance.",
       "fiscalCloseCheckFailedNoDate": "La journée ne peut pas encore être clôturée : les envois fiscaux n'ont pas pu être vérifiés. Vous pouvez continuer à vendre ; réessayez dans un instant et, si l'échec persiste, exportez les diagnostics pour l'assistance.",
       "fiscalQueue": {
         "label": "Envois fiscaux",
-        "pending": "{{count}} envoi(s) fiscal(aux) du {{date}} n'ont pas encore atteint le service fiscal. Vous pouvez continuer à vendre ; la journée sera clôturée dès leur envoi.",
-        "pendingNoDate": "{{count}} envoi(s) fiscal(aux) n'ont pas encore atteint le service fiscal. Vous pouvez continuer à vendre ; la journée sera clôturée dès leur envoi.",
+        "pending_one": "{{count}} envoi fiscal du {{date}} n'a pas encore atteint le service fiscal. Vous pouvez continuer à vendre ; la journée sera clôturée dès son envoi.",
+        "pending_other": "{{count}} envois fiscaux du {{date}} n'ont pas encore atteint le service fiscal. Vous pouvez continuer à vendre ; la journée sera clôturée dès leur envoi.",
+        "pendingNoDate_one": "{{count}} envoi fiscal n'a pas encore atteint le service fiscal. Vous pouvez continuer à vendre ; la journée sera clôturée dès son envoi.",
+        "pendingNoDate_other": "{{count}} envois fiscaux n'ont pas encore atteint le service fiscal. Vous pouvez continuer à vendre ; la journée sera clôturée dès leur envoi.",
         "retryAction": "Renvoyer",
         "retryRequested": "Les envois fiscaux sont relancés. La liste se met à jour dès qu'ils sont acceptés.",
         "retryFailed": "Impossible de relancer les envois fiscaux : {{error}}",
-        "listTitle": "Envois fiscaux en attente ({{count}})",
+        "listTitle_one": "Envoi fiscal en attente ({{count}})",
+        "listTitle_other": "Envois fiscaux en attente ({{count}})",
         "attempts": "Tentatives {{attempts}}/{{max}}"
       },
       "setAsideConfirmTitle": "Argent rendu ?",
@@ -6041,14 +6079,14 @@
       "phoneInvalidCharacters": "Utilisez uniquement des chiffres et des espaces dans le numéro, avec le + seulement au début.",
       "phoneTooWide": "Le numéro est trop long pour être enregistré ({{max}} caractères au maximum). Retirez les espaces ou parenthèses en trop.",
       "phoneKeptAsSaved": "Le numéro enregistré reste tel quel : vous pouvez tout de même enregistrer les autres modifications.",
-      "phoneRejected": "Le bureau n’a pas accepté ce numéro de téléphone. Vérifiez-le et réessayez.",
+      "phoneRejected": "Le système n’a pas accepté ce numéro de téléphone. Vérifiez-le et réessayez.",
       "customerExists": "Un client avec ce numéro de téléphone ou cet e-mail existe déjà. Fermez ce formulaire, recherchez le client et sélectionnez-le.",
-      "addressLocationRejected": "Le bureau n’a pas pu utiliser l’emplacement de cette adresse. Choisissez à nouveau l’adresse dans les suggestions.",
-      "customerNotFound": "Ce client n’existe plus au bureau. Fermez le formulaire et recherchez-le à nouveau.",
-      "saveRejected": "Le bureau n’a pas accepté la modification (code {{code}}). Vérifiez les informations et réessayez.",
-      "addressNotFound": "Cette adresse enregistrée n’existe plus au bureau. Fermez le formulaire et sélectionnez à nouveau le client.",
-      "customerSyncInProgress": "Ce client est en cours d’envoi au bureau. Patientez un instant, puis enregistrez à nouveau.",
-      "customerNotSynced": "Ce client ne figure pas encore dans la liste des clients du bureau ; il ne peut donc pas être modifié ici. Fermez le formulaire et ajoutez-le comme nouveau client.",
+      "addressLocationRejected": "Le système n’a pas pu utiliser l’emplacement de cette adresse. Choisissez à nouveau l’adresse dans les suggestions.",
+      "customerNotFound": "Ce client n’existe plus dans le système. Fermez le formulaire et recherchez-le à nouveau.",
+      "saveRejected": "Le système n’a pas accepté la modification (code {{code}}). Vérifiez les informations et réessayez.",
+      "addressNotFound": "Cette adresse enregistrée n’existe plus dans le système. Fermez le formulaire et sélectionnez à nouveau le client.",
+      "customerSyncInProgress": "Ce client est en cours de synchronisation. Patientez un instant, puis enregistrez à nouveau.",
+      "customerNotSynced": "Ce client ne figure pas encore dans la liste des clients du système ; il ne peut donc pas être modifié ici. Fermez le formulaire et ajoutez-le comme nouveau client.",
       "saveRefusedLocally": "Cette caisse n’a pas pu enregistrer la modification (code {{code}}). Réessayez ; si cela se reproduit, contactez l’assistance.",
       "minimize": "Réduire",
       "floorTooLong": "L’étage peut comporter au maximum {{max}} caractères.",
@@ -7375,7 +7413,7 @@
         "poDecline": "Non, c'est autre chose",
         "poorTitle": "Ce scan est difficile à lire",
         "poorDescription": "Vous pouvez le scanner à nouveau, ou simplement taper ce qui est écrit.",
-        "queued": "Enregistrée ici. Elle arrivera au bureau dès que vous serez de nouveau en ligne.",
+        "queued": "Enregistrée ici. Elle sera synchronisée dès que vous serez de nouveau en ligne.",
         "saved": "Facture enregistrée.",
         "amountInvalid": "Saisissez le montant de la facture avec ses centimes, par exemple 1234,50 ou 1 234,50. Rien n'a été enregistré.",
         "amountHasPayments": "Cette facture a déjà des paiements, son montant ne peut donc plus changer. Rien n'a été enregistré — remettez le montant d'origine pour enregistrer vos autres modifications."
@@ -7402,7 +7440,7 @@
         "COMMIT_IN_PROGRESS": "Celle-ci est déjà en cours d'enregistrement. Un instant.",
         "CAPTURE_ALREADY_COMMITTED": "Cette facture est déjà enregistrée. Il n'y a plus rien à faire.",
         "render_failed": "Nous n'avons pas pu ouvrir ce fichier. Scannez la facture à nouveau, ou saisissez-la à la main.",
-        "commit_rejected": "Le bureau n'a pas accepté cette facture. Vos modifications sont toujours là — vérifiez-la et réessayez."
+        "commit_rejected": "Le système n'a pas accepté cette facture. Vos modifications sont toujours là — vérifiez-la et réessayez."
       },
       "device": {
         "device_offline": "Le scanner est éteint ou débranché. Allumez-le et réessayez.",
@@ -7619,7 +7657,7 @@
     "import": {
       "negativeStockWarning": "Le stock est négatif après cette saisie. Vérifiez le solde du stock.",
       "appliedStockQuantity": "Quantité appliquée : {{quantity}}",
-      "staffSessionRequired": "Connectez-vous au bureau et reprenez votre service. Vos données sont conservées.",
+      "staffSessionRequired": "Connectez-vous au système et reprenez votre service. Vos données sont conservées.",
       "tillSpreadsheetUnavailable": "L’import de feuilles de calcul n’est pas encore disponible sur cette caisse. Vos lignes sont conservées.",
       "documentRetained": "Document conservé pour lecture. Suivez son traitement dans les factures numérisées.",
       "documentRetainedUnsupported": "L’original Word est conservé sur cette caisse. Le transfert Word n’est pas encore disponible. Exportez-le en PDF et sélectionnez le PDF.",
@@ -9402,12 +9440,12 @@
       "pendingProvider": "En attente de l'activation de cet établissement par efood. Les identifiants et les secrets sont gérés dans le tableau de bord d'administration.",
       "targetTerminal": "Terminal cible",
       "lastError": "Dernière erreur",
-      "openAdmin": "Ouvrir le tableau de bord d'administration",
+      "openAdmin": "Ouvrir les réglages du commerce",
       "adminUrlMissing": "L'URL du tableau de bord d'administration n'est pas configurée sur ce terminal.",
       "adminLinkCopied": "Lien du tableau de bord d'administration copié.",
       "adminOpenFailed": "Impossible d'ouvrir le tableau de bord d'administration.",
-      "sandbox": "Environnement de test",
-      "production": "Environnement de production"
+      "sandbox": "Commandes de test",
+      "production": "Commandes clients"
     },
     "callerId": {
       "setupInAdmin": "Configurer l'identification de l'appelant dans le tableau de bord d'administration",
@@ -9518,8 +9556,8 @@
     },
     "savedCopy": {
       "title": "Copie enregistrée — pas à jour",
-      "bodyAt": "Le bureau n'a pas pu être joint : voici la liste des plugins enregistrée par cette caisse ({{time}}). Les états ont pu changer et ne sont pas affichés tant que la liste n'est pas actualisée.",
-      "body": "Le bureau n'a pas pu être joint : voici la liste des plugins enregistrée plus tôt par cette caisse. Les états ont pu changer et ne sont pas affichés tant que la liste n'est pas actualisée."
+      "bodyAt": "Le système n'a pas pu être joint : voici la liste des plugins enregistrée par cette caisse ({{time}}). Les états ont pu changer et ne sont pas affichés tant que la liste n'est pas actualisée.",
+      "body": "Le système n'a pas pu être joint : voici la liste des plugins enregistrée plus tôt par cette caisse. Les états ont pu changer et ne sont pas affichés tant que la liste n'est pas actualisée."
     },
     "mydata": {
       "title": "Configuration MyData",
@@ -9877,10 +9915,10 @@
       },
       "resolveDuplicateCustomerConflict": {
         "label": "Lier au client existant",
-        "description": "Le bureau détient déjà ce numéro de téléphone. Reprenez ici sa fiche client pour que la modification bloquée quitte la file d'attente.",
+        "description": "Le système détient déjà ce numéro de téléphone. Reprenez ici sa fiche client pour que la modification bloquée quitte la file d'attente.",
         "confirmTitle": "Lier cette caisse au client existant ?",
-        "confirmMessage": "Le bureau a refusé ce client parce que son numéro de téléphone appartient déjà à une fiche qu'il détient. Cette fiche est lue, les commandes et les modifications en attente de cette caisse pointent ensuite vers elle, et la modification qui ne pourra jamais être acceptée est retirée. Rien n'est envoyé au bureau.",
-        "confirmCheckbox": "Je confirme qu'il s'agit du même client que celui que le bureau détient déjà."
+        "confirmMessage": "Le système a refusé ce client parce que son numéro de téléphone appartient déjà à une fiche qu'il détient. Cette fiche est lue, les commandes et les modifications en attente de cette caisse pointent ensuite vers elle, et la modification qui ne pourra jamais être acceptée est retirée. Rien n’est synchronisé.",
+        "confirmCheckbox": "Je confirme qu'il s'agit du même client que celui que le système détient déjà."
       },
       "settlePlatformOrder": {
         "label": "Enregistrer le règlement de la plateforme",
@@ -9893,7 +9931,7 @@
         "label": "Corriger : cet argent est détenu par la plateforme",
         "description": "Retire la ligne de caisse et enregistre le règlement dû par la plateforme, en une seule étape. Ne faire que la première laisse la journée bloquée pour la raison inverse.",
         "confirmTitle": "Corriger cette commande en argent de plateforme ?",
-        "confirmMessage": "Le client a payé la plateforme, pas cette caisse : les informations de livraison de la commande indiquent un prépaiement en ligne, ou un encaissement par le livreur de la plateforme. Ceci annule la ligne espèces ou carte enregistrée dessus — avec un motif, pour que le bureau voie la correction — et enregistre le règlement à la place. Le comptage de caisse ne change pas, car cet argent n'y est jamais entré.",
+        "confirmMessage": "Le client a payé la plateforme, pas cette caisse : les informations de livraison de la commande indiquent un prépaiement en ligne, ou un encaissement par le livreur de la plateforme. Ceci annule la ligne espèces ou carte enregistrée dessus — avec un motif, pour que la correction soit visible dans le système — et enregistre le règlement à la place. Le comptage de caisse ne change pas, car cet argent n'y est jamais entré.",
         "confirmCheckbox": "Je confirme qu'aucun paiement en espèces ou par carte n'a été encaissé sur cette caisse pour cette commande."
       },
       "syncNow": {
@@ -10039,9 +10077,9 @@
         "verification": "Le problème reste visible jusqu’à ce qu’un nouveau contrôle confirme l’acceptation de l’adresse. En cas de nouvel échec, ouvrez les détails d’assistance."
       },
       "duplicateCustomerConflictResolve": {
-        "label": "Reprendre la fiche client du bureau",
-        "explanation": "Un client créé sur cette caisse fait double emploi avec un client que le bureau détient déjà. Le bureau ne fusionne pas les deux de lui-même — il demande de sélectionner explicitement la fiche existante — donc réessayer la même modification ne peut jamais aboutir.",
-        "verification": "Le problème disparaît dès que la file est vide et que le client s'ouvre avec les informations du bureau. Si le bureau n'a aucun client pour ce numéro, la modification reste à examiner."
+        "label": "Reprendre la fiche client du système",
+        "explanation": "Un client créé sur cette caisse fait double emploi avec un client que le système détient déjà. Le système ne fusionne pas les deux de lui-même — il demande de sélectionner explicitement la fiche existante — donc réessayer la même modification ne peut jamais aboutir.",
+        "verification": "Le problème disparaît dès que la file est vide et que le client s'ouvre avec les informations du système. Si le système n'a aucun client pour ce numéro, la modification reste à examiner."
       },
       "platformSettlementSettle": {
         "label": "Régler à partir des informations de la plateforme",
@@ -10072,7 +10110,7 @@
       },
       "parityProcessorStalled": {
         "title": "Des mises à jour attendent d’être envoyées",
-        "summary": "La dernière synchronisation n’a pas avancé. Certaines modifications enregistrées ne sont pas encore arrivées au bureau.",
+        "summary": "La dernière synchronisation n’a pas avancé. Certaines modifications enregistrées ne sont pas encore synchronisées.",
         "guidance": "Vérifiez la connexion, puis synchronisez une fois. Si le problème persiste, ouvrez les détails d’assistance."
       },
       "paymentTotalConflict": {
@@ -10112,7 +10150,7 @@
       },
       "parityModuleConflict": {
         "title": "Certaines modifications sont bloquées",
-        "summary": "{{count}} modification(s) dans {{moduleLabel}} ont été refusées par le bureau et ne peuvent pas être envoyées telles quelles.",
+        "summary": "{{count}} modification(s) dans {{moduleLabel}} ont été refusées par le système et ne peuvent pas être envoyées telles quelles.",
         "guidance": "Ouvrez les détails du support pour voir la raison. Une simple nouvelle tentative ne débloquera pas une modification refusée tant que la cause subsiste."
       },
       "parityModulePending": {
@@ -10186,18 +10224,18 @@
         "guidance": "Demandez à un responsable d'ouvrir cette commande, de la comparer avec le reçu et de la corriger une seule fois, avant le Z. N'encaissez et ne rendez pas d'argent une nouvelle fois pour cette correction."
       },
       "duplicateCustomerConflict": {
-        "title": "Ce client existe déjà au bureau",
-        "summary": "Un client enregistré sur cette caisse porte le même numéro de téléphone qu’un client déjà détenu par le bureau : la modification ne peut donc pas être envoyée. Elle n’empêche pas la clôture de la journée, mais le bureau n’aura ce client qu’une fois la fiche liée.",
-        "guidance": "S'il s'agit de la même personne, liez cette caisse à la fiche existante. Réessayer ne sert à rien : le bureau répond chaque fois par le même refus."
+        "title": "Ce client existe déjà dans le système",
+        "summary": "Un client enregistré sur cette caisse porte le même numéro de téléphone qu’un client déjà détenu par le système : la modification ne peut donc pas être envoyée. Elle n’empêche pas la clôture de la journée, mais le système n’aura ce client qu’une fois la fiche liée.",
+        "guidance": "S'il s'agit de la même personne, liez cette caisse à la fiche existante. Réessayer ne sert à rien : le système répond chaque fois par le même refus."
       },
       "customerPhoneRejected": {
-        "title": "Le bureau a refusé le numéro de téléphone d’un client",
+        "title": "Le système a refusé le numéro de téléphone d’un client",
         "summary_one": "Une modification de client enregistrée sur cette caisse a été refusée à cause du numéro de téléphone. Elle n’empêche pas la clôture de la journée, et les commandes gardent le nom et le téléphone du client.",
         "summary_other": "{{count}} modifications de clients enregistrées sur cette caisse ont été refusées à cause du numéro de téléphone. Elles n’empêchent pas la clôture de la journée, et les commandes gardent le nom et le téléphone du client.",
         "guidance": "Réessayez la modification une fois. Si elle est de nouveau refusée, vous pouvez quand même clôturer la journée : corrigez le téléphone du client lors de sa prochaine commande et demandez à l’assistance de supprimer cette modification."
       },
       "customerDirectoryNotSynced": {
-        "title": "Une modification de client n’a pas été enregistrée au bureau",
+        "title": "Une modification de client n’a pas été enregistrée dans le système",
         "summary_one": "Une modification de client enregistrée sur cette caisse n’a pas pu être envoyée. Elle n’empêche pas la clôture de la journée, et les commandes gardent le nom et le téléphone du client.",
         "summary_other": "{{count}} modifications de clients enregistrées sur cette caisse n’ont pas pu être envoyées. Elles n’empêchent pas la clôture de la journée, et les commandes gardent le nom et le téléphone du client.",
         "guidance": "Réessayez la modification une fois. En cas de nouvel échec, ouvrez les détails d’assistance ; vous pouvez quand même clôturer la journée."
@@ -11119,6 +11157,47 @@
     "tryAgain": "Réessayer",
     "notSolved": "Le problème n’a pas été résolu. Prévenez le responsable.",
     "noRemedy": "Ce problème ne peut pas être résolu ici. Prévenez le responsable."
+  },
+  "aiReceptionist": {
+    "title": "Assistant téléphonique IA",
+    "headerCount": "Assistant téléphonique IA ({{count}})",
+    "unknownCaller": "Sans nom",
+    "noNumber": "Pas de numéro de rappel",
+    "noReason": "Motif non renseigné",
+    "urgent": "Urgent",
+    "handled": "Traité",
+    "findCustomer": "Rechercher le client",
+    "openOrder": "Ouvrir la commande",
+    "openingOrder": "Ouverture de la commande…",
+    "markHandled": "Marquer comme traité",
+    "handling": "Marquage en cours…",
+    "retryHandle": "Réessayer de marquer comme traité",
+    "unavailableOrder": "Cette commande n’est pas sur cette caisse.",
+    "unavailableMessage": "Ce message n’est plus disponible.",
+    "handleError": "Impossible de marquer ce message comme traité.",
+    "signIn": "Connectez-vous à cette caisse avec votre code PIN, puis réessayez.",
+    "offline": "Connectez cette caisse à Internet pour marquer le message comme traité.",
+    "stale": "Messages enregistrés. Ils peuvent ne plus être à jour.",
+    "loadError": "Impossible de charger les messages téléphoniques.",
+    "loading": "Chargement des messages téléphoniques…",
+    "empty": "Aucun message téléphonique.",
+    "retry": "Réessayer",
+    "notice_one": "Nouveau message téléphonique",
+    "notice_other": "{{count}} nouveaux messages téléphoniques",
+    "kind": {
+      "complaint": "Réclamation",
+      "late_order": "Commande en retard",
+      "order_change": "Modification de commande",
+      "order_cancel": "Annulation de commande"
+    },
+    "language": {
+      "el": "Grec",
+      "en": "Anglais",
+      "de": "Allemand",
+      "fr": "Français",
+      "it": "Italien",
+      "sq": "Albanais"
+    }
   },
   "tillHealth": {
     "history": {

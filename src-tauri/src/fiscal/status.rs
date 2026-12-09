@@ -318,6 +318,20 @@ pub async fn refresh_from_stored_credentials() -> FiscalStatusRefresh {
     refresh_now(&admin_url, &api_key, &branch_id).await
 }
 
+/// Support's own fiscal read for one branch (app commands that cancel, refund
+/// or change a tender). It refreshes from the stored credentials and confirms
+/// `inactive` only while this till is still on `branch_id` before and after
+/// the read. No staff path calls it.
+pub async fn refresh_confirms_inactive_for_branch(branch_id: &str) -> bool {
+    let same_branch = || crate::storage::get_credential("branch_id").as_deref() == Some(branch_id);
+    same_branch()
+        && matches!(
+            refresh_from_stored_credentials().await,
+            FiscalStatusRefresh::Inactive(_)
+        )
+        && same_branch()
+}
+
 /// [`refresh_from_stored_credentials`] behind the background throttle (the
 /// Z preview, which re-reads every 30 s while it is open).
 pub async fn refresh_if_due_from_stored_credentials() -> Option<FiscalStatusRefresh> {

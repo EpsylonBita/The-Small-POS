@@ -61,7 +61,7 @@ export function formatTime(value: Date | string | number, options: Intl.DateTime
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return '-'
   try {
-    return date.toLocaleTimeString(resolvedLocale, options)
+    return date.toLocaleTimeString(resolvedLocale, { hour12: resolvedLocale.startsWith('en') ? undefined : false, ...options })
   } catch {
     return '-'
   }
@@ -72,7 +72,7 @@ export function formatDateTime(value: Date | string | number, options: Intl.Date
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return '-'
   try {
-    return date.toLocaleString(resolvedLocale, options)
+    return date.toLocaleString(resolvedLocale, { hour12: resolvedLocale.startsWith('en') ? undefined : false, ...options })
   } catch {
     return '-'
   }

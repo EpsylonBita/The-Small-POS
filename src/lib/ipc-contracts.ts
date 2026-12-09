@@ -298,6 +298,15 @@ export interface SyncFinancialIntegrityResponse {
 export interface UnsettledPaymentBlocker {
   orderId: string;
   orderNumber: string;
+  displayOrderNumber?: string;
+  tableNumber?: string;
+  currency?: string;
+  createdAt?: string;
+  orderStatus?: string;
+  platformShortCode?: string;
+  boxOrderLabel?: string;
+  plugin?: string;
+  externalPluginOrderId?: string;
   totalAmount: number;
   settledAmount: number;
   paymentStatus: string;

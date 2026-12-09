@@ -25,6 +25,7 @@ import type {
   StaffShift,
 } from '../../types';
 import { formatCurrency, formatDateTime } from '../../utils/format';
+import { toCents } from '@shared/utils/money';
 import { parseMoneyInputValue } from '../../utils/moneyInput';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 import { CashHandIcon } from '../icons/PaymentMethodIcons';
@@ -1360,13 +1361,15 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
 
   const renderSummaryCard = (
     label: string,
-    value: string,
+    amount: number,
     helper: string,
     accentClass: string,
   ) => (
     <div className={drawerSummaryCardClass}>
       <p className="text-sm font-semibold text-(--pos-s-muted)">{label}</p>
-      <div className={`mt-1 text-xl font-black ${accentClass}`}>{value}</div>
+      <div className={`mt-1 text-xl font-black ${toCents(amount) === 0 ? 'text-(--pos-s-muted)' : accentClass}`}>
+        {formatCurrency(amount)}
+      </div>
       <p className="mt-1 text-sm text-(--pos-s-muted)">{helper}</p>
     </div>
   );
@@ -1683,13 +1686,13 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
           <aside className="flex flex-col gap-3">
             {renderSummaryCard(
               t('modals.expense.totalExpenses', 'Total expenses'),
-              formatCurrency(totalExpenses),
+              totalExpenses,
               t('modals.expense.sessionExpenseCount', '{{count}} expense entries this shift', { count: expenses.length }),
               'text-rose-500 dark:text-rose-300',
             )}
             {renderSummaryCard(
               t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
-              formatCurrency(combinedOutflow),
+              combinedOutflow,
               t('modals.expense.combinedOutflowHelper', 'Expenses and staff payments currently charged to this cashier'),
               'text-emerald-500 dark:text-emerald-300',
             )}
@@ -1884,13 +1887,13 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
           <aside className="flex flex-col gap-3">
             {renderSummaryCard(
               t('modals.expense.totalStaffPayments', 'Total staff payments'),
-              formatCurrency(totalStaffPayments),
+              totalStaffPayments,
               t('modals.expense.sessionPaymentCount', '{{count}} payments recorded this shift', { count: staffPayments.length }),
               'text-amber-500 dark:text-amber-300',
             )}
             {renderSummaryCard(
               t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
-              formatCurrency(combinedOutflow),
+              combinedOutflow,
               t('modals.expense.combinedOutflowHelper', 'Expenses and staff payments currently charged to this cashier'),
               'text-emerald-500 dark:text-emerald-300',
             )}
@@ -1967,19 +1970,19 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
           <div className="grid gap-4 lg:grid-cols-3">
             {renderSummaryCard(
               t('modals.expense.totalExpenses', 'Total expenses'),
-              formatCurrency(totalExpenses),
+              totalExpenses,
               t('modals.expense.sessionExpenseCount', '{{count}} expense entries this shift', { count: expenses.length }),
               'text-rose-500 dark:text-rose-300',
             )}
             {renderSummaryCard(
               t('modals.expense.totalStaffPayments', 'Total staff payments'),
-              formatCurrency(totalStaffPayments),
+              totalStaffPayments,
               t('modals.expense.sessionPaymentCount', '{{count}} payments recorded this shift', { count: staffPayments.length }),
               'text-amber-500 dark:text-amber-300',
             )}
             {renderSummaryCard(
               t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
-              formatCurrency(combinedOutflow),
+              combinedOutflow,
               t('modals.expense.activityHelper', 'Live combined outflow for the resolved cashier shift'),
               'text-emerald-500 dark:text-emerald-300',
             )}

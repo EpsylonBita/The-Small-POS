@@ -2978,7 +2978,9 @@ pub async fn settings_get(
         }
 
         if let (Some(cat), Some(k)) = (category.clone(), key.clone()) {
-            if crate::is_sensitive_setting_path(&cat, &k) {
+            if crate::is_sensitive_setting_path(&cat, &k)
+                || (cat == "local" && k.starts_with(crate::ai_receptionist::SNAPSHOT_PREFIX))
+            {
                 if !default_value.is_null() {
                     return Ok(default_value);
                 }
@@ -3062,7 +3064,10 @@ pub async fn settings_get_local(
 
         if let Some(serde_json::Value::String(key)) = arg0 {
             if let Some((category, setting_key)) = key.split_once('.') {
-                if crate::is_sensitive_setting_path(category, setting_key) {
+                if crate::is_sensitive_setting_path(category, setting_key)
+                    || (category == "local"
+                        && setting_key.starts_with(crate::ai_receptionist::SNAPSHOT_PREFIX))
+                {
                     return Ok(serde_json::Value::Null);
                 }
 
@@ -3839,7 +3844,10 @@ pub async fn terminal_config_get_setting(
         let (category, key) = parse_terminal_config_get_setting_payload(arg0, arg1);
         if let Some(ref terminal_key) = key {
             let cat = category.as_deref().unwrap_or("terminal");
-            if crate::is_sensitive_setting_path(cat, terminal_key) {
+            if crate::is_sensitive_setting_path(cat, terminal_key)
+                || (cat == "local"
+                    && terminal_key.starts_with(crate::ai_receptionist::SNAPSHOT_PREFIX))
+            {
                 return Ok(serde_json::Value::Null);
             }
             if let Some(local) = read_runtime_setting(&db, cat, terminal_key) {

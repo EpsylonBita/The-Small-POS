@@ -654,8 +654,18 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
                 let message: Option<String> = row.get(9)?;
                 let staff_id: Option<String> = row.get(11)?;
                 let mut staff_name: Option<String> = row.get(12)?;
+                let payload_json: Option<String> = row.get(17)?;
+                let support_actor = payload_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .is_some_and(|payload| {
+                        payload["support"]["actor"] == "support"
+                            || (action_id == "support.order.cancel"
+                                && payload["actor"] == "support")
+                    });
                 let mut shift_inferred = false;
-                if staff_name.is_none()
+                if !support_actor
+                    && staff_name.is_none()
                     && staff_id
                         .as_deref()
                         .is_none_or(|id| Uuid::parse_str(id.trim()).is_err())
@@ -689,10 +699,11 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
                         "shiftId": row.get::<_, Option<String>>(16)?,
                     },
                 });
-                if shift_inferred {
+                if support_actor {
+                    entry["actorSource"] = json!("support");
+                } else if shift_inferred {
                     entry["actorSource"] = json!("shift");
                 }
-                let payload_json: Option<String> = row.get(17)?;
                 if action_id == "manager_approval" {
                     let payload = payload_json
                         .as_deref()

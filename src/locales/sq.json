@@ -1097,6 +1097,8 @@
     },
     "loadingOrders": "Duke ngarkuar porositë...",
     "ordersTotal": "{{count}} porosi gjithsej",
+    "ordersTotal_one": "{{count}} porosi gjithsej",
+    "ordersTotal_other": "{{count}} porosi gjithsej",
     "refreshOrders": "Rifresko porositë",
     "syncingOrders": "Duke sinkronizuar porositë",
     "showFilters": "Shfaq filtrat",
@@ -5448,6 +5450,31 @@
       "ofWhichTips": "nga të cilat bakshishe"
     },
     "zReport": {
+      "resolveBlockers": "Zgjidh pengesat",
+      "sendFinancialData": "Dërgo përsëri",
+      "nextStep": {
+        "pending_orders": "Përfundoni ose anuloni porositë në listë.",
+        "unpaid_finalized_orders": "Kontrolloni pagesën e porosisë në listë.",
+        "card_sales_not_recorded": "Riktheni pagesën fillestare me kartë.",
+        "active_shifts": "Mbyllni turnet në listë.",
+        "unreconciled_drawers": "Numëroni paratë në dorë kur të mbyllni sirtarët në listë.",
+        "transferred_drivers": "Mbyllni turnet e shpërndarësve në listë.",
+        "unsynced_financial_rows": "Shtypni «Dërgo përsëri» për të dërguar të dhënat e ditës.",
+        "fiscal_queue_not_empty": "Shtypni «Dërgo përsëri dërgesat fiskale» për të ridërguar faturat.",
+        "payments_need_review": "Kontrolloni në listë pagesën që mund të jetë bërë dy herë.",
+        "payments_not_saved": "Shikoni mundësitë për pagesën e paruajtur.",
+        "edit_settlement_not_saved": "Kontrolloni korrigjimin e porosisë që është në pritje.",
+        "paid_orders_without_payment": "Kontrolloni në listë pagesën që mungon.",
+        "unconfirmed_gift_closings": "Provoni sërish të mbyllni sirtarët me karta dhuratash që janë në listë.",
+        "phone_shifts": "Mbyllni turnet e telefonave në listë.",
+        "phone_shifts_unavailable": "Shtypni «Provo përsëri» për të kontrolluar turnet e telefonave.",
+        "startCashierShift": "Filloni një turn arke.",
+        "restoreConnection": "Rilidhni këtë arkë me internetin.",
+        "refresh": "Rifreskoni raportin Z.",
+        "sending": "Po dërgohen të dhënat…",
+        "syncFinished": "Dërgimi përfundoi dhe raporti u rifreskua.",
+        "syncRemaining": "Disa të dhëna të ditës ende nuk u dërguan. Kontrollo lidhjen dhe shtyp «Dërgo përsëri»."
+      },
       "title": "Raporti Z - {{date}}",
       "clarity": {
         "totalSales": "Shitjet totale",
@@ -5455,7 +5482,8 @@
         "issues": "Probleme",
         "nextStep": "Hapi tjetër",
         "readyHint": "Gjithçka del në rregull — dërgoje te admini.",
-        "reviewHint": "Rregullo {{count}} pika më poshtë, pastaj dërgoje.",
+        "reviewHint_one": "Rregullo {{count}} pikë më poshtë, pastaj dërgo raportin.",
+        "reviewHint_other": "Rregullo {{count}} pika më poshtë, pastaj dërgo raportin.",
         "seeIssuesTab": "Shiko skedën Probleme",
         "reviewIssues": "Shiko problemet",
         "tabMoney": "Paratë",
@@ -5471,7 +5499,8 @@
         "checksStepTitle": "Kontrolle",
         "submitStepTitle": "Dërgo",
         "allChecksPassed": "Të gjitha kontrollet kaluan",
-        "checksNeedAttention": "{{count}} për t'u rregulluar — nis me: {{issue}}",
+        "checksNeedAttention_one": "{{count}} për t'u rregulluar — nis me: {{issue}}",
+        "checksNeedAttention_other": "{{count}} për t'u rregulluar — nis me: {{issue}}",
         "submitLocked": "Dërgimi hapet kur të kalojnë të gjitha kontrollet.",
         "assistantTitle": "Mbyll ditën",
         "locked": "Kyçur",
@@ -5504,7 +5533,8 @@
       "paymentCoverage": "Pagesat e regjistruara",
       "reconciliationDifference": "Diferenca",
       "reconciliationOrdersAffected": "Porosi të prekura",
-      "reconciliationCarriedOver": "{{count}} porosi me vlerë {{amount}} i përkasin një dite që e ka mbyllur tashmë një Z i mëparshëm dhe nuk përfshihen në këto totale.",
+      "reconciliationCarriedOver_one": "{{count}} porosi me vlerë {{amount}} i përket një dite të mbyllur nga një Z i mëparshëm dhe nuk përfshihet në këto totale.",
+      "reconciliationCarriedOver_other": "{{count}} porosi me vlerë {{amount}} u përkasin ditëve të mbyllura nga një Z i mëparshëm dhe nuk përfshihen në këto totale.",
       "reconciliationUnclassifiedSources": "Shumat e porosive nga burime të panjohura përfshihen në totalet më sipër.",
       "reconciliationUnclassifiedSource": "Burim i panjohur i porosisë",
       "reconciliationExplainedByRefunds": "{{amount}} shpjegohen nga rimbursimet",
@@ -5556,17 +5586,20 @@
       "syncNeedsRetry": "Raporti nuk u ngarkua ose sinkronizimi dështoi. Rifresko dhe provo përsëri para mbylljes.",
       "paymentsCaptured": "Pagesat e regjistruara",
       "paymentsReady": "Të gjitha pagesat e porosive janë të barazuara.",
-      "paymentsNeedAction": "Pengesa pagese që duhen zgjidhur para mbylljes: {{count}}.",
+      "paymentsNeedAction_one": "{{count}} pengesë pagese duhet zgjidhur para mbylljes.",
+      "paymentsNeedAction_other": "{{count}} pengesa pagese duhen zgjidhur para mbylljes.",
       "cashDrawerReady": "Totalet e arkës janë të barazuara.",
       "cashDrawerNeedsReview": "Diferencë në arkë: {{variance}}. Rakordoje para mbylljes.",
       "cashDrawerCheckoutNeeded": "Arkëtari duhet të mbyllë turnin dhe të rakordojë arkën para se të mbyllet dita.",
       "cashDrawerCheckoutAndVariance": "Mbyll turnin e arkëtarit dhe kontrollo diferencën {{variance}} para mbylljes.",
       "expensesReady": "S'ka shpenzime në pritje për kontroll.",
-      "expensesNeedReview": "Shpenzime që presin ende kontroll: {{count}}.",
+      "expensesNeedReview_one": "{{count}} shpenzim pret ende kontroll.",
+      "expensesNeedReview_other": "{{count}} shpenzime presin ende kontroll.",
       "staffReady": "Turnet e stafit janë gati për këtë raport.",
       "staffNeedsMainTerminal": "Vetëm POS-i kryesor mund ta nxjerrë këtë Raport Z.",
       "allStaffCheckoutTitle": "Mbyll turnet e gjithë stafit",
-      "allStaffCheckoutSubtitle": "Për të nxjerrë Raportin Z, të gjithë përdoruesit duhet të mbyllin turnin.",
+      "allStaffCheckoutSubtitle_one": "{{count}} turn është ende i hapur. Mbylle para se të nxjerrësh raportin Z.",
+      "allStaffCheckoutSubtitle_other": "{{count}} turne janë ende të hapura. Mbylli para se të nxjerrësh raportin Z.",
       "drawerVariance": "Diferenca e arkës",
       "closeoutSummary": "Përmbledhja e mbylljes",
       "operatingSignals": "Treguesit e punës",
@@ -5777,18 +5810,23 @@
           "snapshotStale": "Ky raport Z u ruajt para se të konfirmohej një mbyllje karte dhuratë, prandaj nuk mund të ripërdoret. Kontakto mbështetjen; raporti i ruajtur nuk u ndryshua."
         }
       },
-      "fiscalCloseBlocked": "Dita nuk mund të mbyllet ende: {{count}} dërgesa fiskale të datës {{date}} nuk janë dërguar ende. Mund të vazhdosh shitjet; mbaje terminalin të lidhur dhe dërgoji përsëri nga ky raport.",
-      "fiscalCloseBlockedNoDate": "Dita nuk mund të mbyllet ende: {{count}} dërgesa fiskale nuk janë dërguar ende. Mund të vazhdosh shitjet; mbaje terminalin të lidhur dhe dërgoji përsëri nga ky raport.",
+      "fiscalCloseBlocked_one": "Dita nuk mund të mbyllet ende: {{count}} dërgesë fiskale e datës {{date}} nuk është dërguar ende. Mund të vazhdosh shitjet; mbaje terminalin të lidhur dhe dërgoje përsëri nga ky raport.",
+      "fiscalCloseBlocked_other": "Dita nuk mund të mbyllet ende: {{count}} dërgesa fiskale të datës {{date}} nuk janë dërguar ende. Mund të vazhdosh shitjet; mbaje terminalin të lidhur dhe dërgoji përsëri nga ky raport.",
+      "fiscalCloseBlockedNoDate_one": "Dita nuk mund të mbyllet ende: {{count}} dërgesë fiskale nuk është dërguar ende. Mund të vazhdosh shitjet; mbaje terminalin të lidhur dhe dërgoje përsëri nga ky raport.",
+      "fiscalCloseBlockedNoDate_other": "Dita nuk mund të mbyllet ende: {{count}} dërgesa fiskale nuk janë dërguar ende. Mund të vazhdosh shitjet; mbaje terminalin të lidhur dhe dërgoji përsëri nga ky raport.",
       "fiscalCloseCheckFailed": "Dita nuk mund të mbyllet ende: dërgesat fiskale të datës {{date}} nuk u kontrolluan dot. Mund të vazhdosh shitjet; provo sërish pas pak dhe, nëse vazhdon të dështojë, eksporto diagnostikën për suportin.",
       "fiscalCloseCheckFailedNoDate": "Dita nuk mund të mbyllet ende: dërgesat fiskale nuk u kontrolluan dot. Mund të vazhdosh shitjet; provo sërish pas pak dhe, nëse vazhdon të dështojë, eksporto diagnostikën për suportin.",
       "fiscalQueue": {
         "label": "Dërgesat fiskale",
-        "pending": "{{count}} dërgesa fiskale të datës {{date}} nuk kanë arritur ende te shërbimi fiskal. Mund të vazhdosh shitjet; dita mbyllet sapo të dërgohen.",
-        "pendingNoDate": "{{count}} dërgesa fiskale nuk kanë arritur ende te shërbimi fiskal. Mund të vazhdosh shitjet; dita mbyllet sapo të dërgohen.",
+        "pending_one": "{{count}} dërgesë fiskale e datës {{date}} nuk ka arritur ende te shërbimi fiskal. Mund të vazhdosh shitjet; dita mbyllet sapo të dërgohet.",
+        "pending_other": "{{count}} dërgesa fiskale të datës {{date}} nuk kanë arritur ende te shërbimi fiskal. Mund të vazhdosh shitjet; dita mbyllet sapo të dërgohen.",
+        "pendingNoDate_one": "{{count}} dërgesë fiskale nuk ka arritur ende te shërbimi fiskal. Mund të vazhdosh shitjet; dita mbyllet sapo të dërgohet.",
+        "pendingNoDate_other": "{{count}} dërgesa fiskale nuk kanë arritur ende te shërbimi fiskal. Mund të vazhdosh shitjet; dita mbyllet sapo të dërgohen.",
         "retryAction": "Dërgo përsëri",
         "retryRequested": "Dërgesat fiskale po dërgohen përsëri. Lista përditësohet sapo të pranohen.",
         "retryFailed": "Dërgesat fiskale nuk u dërguan dot përsëri: {{error}}",
-        "listTitle": "Dërgesa fiskale në pritje ({{count}})",
+        "listTitle_one": "Dërgesë fiskale në pritje ({{count}})",
+        "listTitle_other": "Dërgesa fiskale në pritje ({{count}})",
         "attempts": "Përpjekje {{attempts}}/{{max}}"
       },
       "setAsideConfirmTitle": "Iu kthyen paratë?",
@@ -6041,14 +6079,14 @@
       "phoneInvalidCharacters": "Te numri i telefonit përdor vetëm shifra dhe hapësira, me + vetëm në fillim.",
       "phoneTooWide": "Numri është shumë i gjatë për t’u ruajtur (deri në {{max}} karaktere). Hiq hapësirat ose kllapat e tepërta.",
       "phoneKeptAsSaved": "Numri i ruajtur mbetet siç është, kështu që mund t’i ruash gjithsesi ndryshimet e tjera.",
-      "phoneRejected": "Zyra nuk e pranoi këtë numër telefoni. Kontrolloje dhe provo përsëri.",
+      "phoneRejected": "Sistemi nuk e pranoi këtë numër telefoni. Kontrolloje dhe provo përsëri.",
       "customerExists": "Ekziston tashmë një klient me këtë numër telefoni ose email. Mbylle formularin, kërko klientin dhe zgjidhe.",
-      "addressLocationRejected": "Zyra nuk mundi ta përdorë vendndodhjen e kësaj adrese. Zgjidhe përsëri adresën nga sugjerimet.",
-      "customerNotFound": "Ky klient nuk ekziston më në zyrë. Mbylle formularin dhe kërko përsëri.",
-      "saveRejected": "Zyra nuk e pranoi ndryshimin (kodi {{code}}). Kontrollo të dhënat dhe provo përsëri.",
-      "addressNotFound": "Kjo adresë e ruajtur nuk ekziston më në zyrë. Mbylle formularin dhe zgjidhe përsëri klientin.",
-      "customerSyncInProgress": "Ky klient po i dërgohet zyrës pikërisht tani. Prit pak dhe ruaje përsëri.",
-      "customerNotSynced": "Ky klient nuk është ende në listën e klientëve të zyrës, prandaj nuk mund ta ndryshosh këtu. Mbylle formularin dhe shtoje si klient të ri.",
+      "addressLocationRejected": "Sistemi nuk mundi ta përdorë vendndodhjen e kësaj adrese. Zgjidhe përsëri adresën nga sugjerimet.",
+      "customerNotFound": "Ky klient nuk ekziston më në sistem. Mbylle formularin dhe kërko përsëri.",
+      "saveRejected": "Sistemi nuk e pranoi ndryshimin (kodi {{code}}). Kontrollo të dhënat dhe provo përsëri.",
+      "addressNotFound": "Kjo adresë e ruajtur nuk ekziston më në sistem. Mbylle formularin dhe zgjidhe përsëri klientin.",
+      "customerSyncInProgress": "Ky klient po sinkronizohet tani. Prit pak dhe ruaje përsëri.",
+      "customerNotSynced": "Ky klient nuk është ende në listën e klientëve të sistemit, prandaj nuk mund ta ndryshosh këtu. Mbylle formularin dhe shtoje si klient të ri.",
       "saveRefusedLocally": "Kjo kasë nuk e ruajti dot ndryshimin (kodi {{code}}). Provo përsëri; nëse ndodh sërish, kontakto suportin.",
       "minimize": "Minimizo",
       "floorTooLong": "Kati mund të ketë deri në {{max}} karaktere.",
@@ -7362,7 +7400,7 @@
         "poDecline": "Jo, kjo është diçka tjetër",
         "poorTitle": "Ky skanim lexohet me vështirësi",
         "poorDescription": "Mund ta skanosh përsëri, ose thjesht shkruaj çfarë thotë.",
-        "queued": "U ruajt këtu. Do të mbërrijë në zyrë sapo të kthehesh online.",
+        "queued": "U ruajt këtu. Do të sinkronizohet sapo të kthehesh online.",
         "saved": "Fatura u ruajt.",
         "amountInvalid": "Shkruaj shumën e faturës me qindarkat, p.sh. 1234,50 ose 1.234,50. Nuk u ruajt asgjë.",
         "amountHasPayments": "Kjo faturë ka tashmë pagesa, ndaj shuma e saj nuk mund të ndryshojë më. Nuk u ruajt asgjë — ktheje shumën siç ishte që të ruash ndryshimet e tjera."
@@ -7389,7 +7427,7 @@
         "COMMIT_IN_PROGRESS": "Kjo po ruhet tashmë. Prit pak.",
         "CAPTURE_ALREADY_COMMITTED": "Kjo faturë është ruajtur tashmë. S'ka më gjë për të bërë.",
         "render_failed": "S'e hapëm dot atë skedar. Skanoje përsëri faturën, ose shkruaje me dorë.",
-        "commit_rejected": "Zyra s'e pranoi këtë faturë. Ndryshimet e tua janë ende këtu — kontrolloje dhe provo përsëri."
+        "commit_rejected": "Sistemi s'e pranoi këtë faturë. Ndryshimet e tua janë ende këtu — kontrolloje dhe provo përsëri."
       },
       "device": {
         "device_offline": "Skaneri është i fikur ose i shkëputur nga priza. Ndize dhe provo përsëri.",
@@ -7613,7 +7651,7 @@
     "import": {
       "negativeStockWarning": "Stoku është negativ pas këtij regjistrimi. Kontrolloni gjendjen e stokut.",
       "appliedStockQuantity": "Sasia e zbatuar: {{quantity}}",
-      "staffSessionRequired": "Lidhuni me zyrën dhe hyni përsëri në turn. Të dhënat tuaja ruhen.",
+      "staffSessionRequired": "Lidhuni me sistemin dhe hyni përsëri në turn. Të dhënat tuaja ruhen.",
       "tillSpreadsheetUnavailable": "Importi i fletëllogaritjeve nuk është ende i disponueshëm në këtë arkë. Rreshtat tuaj ruhen.",
       "documentRetained": "Dokumenti u ruajt për lexim. Ndiqni ecurinë te faturat e skanuara.",
       "documentRetainedUnsupported": "Dokumenti origjinal Word ruhet në këtë arkë. Ngarkimi Word nuk është ende i disponueshëm. Eksportojeni si PDF dhe zgjidhni PDF-në.",
@@ -9402,12 +9440,12 @@
       "pendingProvider": "Në pritje që efood ta aktivizojë këtë degë. Kredencialet dhe sekretet menaxhohen te paneli i adminit.",
       "targetTerminal": "Terminali pritës",
       "lastError": "Gabimi i fundit",
-      "openAdmin": "Hap panelin e adminit",
+      "openAdmin": "Hap cilësimet e dyqanit",
       "adminUrlMissing": "URL-ja e panelit të adminit s'është konfiguruar në këtë terminal.",
       "adminLinkCopied": "Linku i panelit të adminit u kopjua.",
       "adminOpenFailed": "Paneli i adminit s'u hap dot.",
-      "sandbox": "Mjedisi i testimit",
-      "production": "Mjedisi real"
+      "sandbox": "Porosi provë",
+      "production": "Porosi të klientëve"
     },
     "callerId": {
       "setupInAdmin": "Konfiguro Caller ID te paneli i adminit",
@@ -9518,8 +9556,8 @@
     },
     "savedCopy": {
       "title": "Kopje e ruajtur — jo e përditësuar",
-      "bodyAt": "Zyra nuk u arrit, ndaj kjo është lista e integrimeve që kjo arkë ruajti ({{time}}). Gjendjet mund të kenë ndryshuar dhe nuk shfaqen derisa të rifreskohet lista.",
-      "body": "Zyra nuk u arrit, ndaj kjo është lista e integrimeve që kjo arkë ruajti më herët. Gjendjet mund të kenë ndryshuar dhe nuk shfaqen derisa të rifreskohet lista."
+      "bodyAt": "Sistemi nuk u arrit, ndaj kjo është lista e integrimeve që kjo arkë ruajti ({{time}}). Gjendjet mund të kenë ndryshuar dhe nuk shfaqen derisa të rifreskohet lista.",
+      "body": "Sistemi nuk u arrit, ndaj kjo është lista e integrimeve që kjo arkë ruajti më herët. Gjendjet mund të kenë ndryshuar dhe nuk shfaqen derisa të rifreskohet lista."
     },
     "mydata": {
       "title": "Konfigurimi i MyData",
@@ -9793,7 +9831,7 @@
         "label": "Korrigjoje: këto para i mban platforma",
         "description": "Heq rreshtin e arkës dhe regjistron shlyerjen që ta ka borxh platforma, me një hap të vetëm. Po të bësh vetëm të parën, dita mbetet e bllokuar për arsyen e kundërt.",
         "confirmTitle": "Do ta korrigjosh këtë porosi si para të platformës?",
-        "confirmMessage": "Klienti ka paguar platformën, jo këtë arkë: vetë të dhënat e dërgesës së porosisë thonë se është parapaguar online ose se paratë i ka marrë korrieri i platformës. Kjo anulon rreshtin kesh ose kartë të regjistruar për të — me arsye, që zyra ta shohë korrigjimin — dhe në vend të tij regjistron shlyerjen. Numërimi i arkës nuk ndryshon, sepse ato para s'kanë qenë kurrë në arkë.",
+        "confirmMessage": "Klienti ka paguar platformën, jo këtë arkë: vetë të dhënat e dërgesës së porosisë thonë se është parapaguar online ose se paratë i ka marrë korrieri i platformës. Kjo anulon rreshtin kesh ose kartë të regjistruar për të — me arsye, që korrigjimi të duket në sistem — dhe në vend të tij regjistron shlyerjen. Numërimi i arkës nuk ndryshon, sepse ato para s'kanë qenë kurrë në arkë.",
         "confirmCheckbox": "Konfirmoj që për këtë porosi s'u mor as kesh, as kartë në këtë arkë."
       },
       "settlePlatformOrder": {
@@ -9805,10 +9843,10 @@
       },
       "resolveDuplicateCustomerConflict": {
         "label": "Lidhe me klientin ekzistues",
-        "description": "Zyra e ka tashmë këtë numër telefoni. Merre këtu kartelën e saj të klientit, që ndryshimi i bllokuar të dalë nga radha.",
+        "description": "Sistemi e ka tashmë këtë numër telefoni. Merre këtu kartelën e klientit nga sistemi, që ndryshimi i bllokuar të dalë nga radha.",
         "confirmTitle": "Do ta lidhësh këtë terminal me klientin ekzistues?",
-        "confirmMessage": "Zyra e refuzoi këtë klient, sepse numri i tij i telefonit është tashmë te një kartelë që ajo e ka. Kjo e lexon atë kartelë, i kalon tek ajo porositë e këtij terminali dhe ndryshimet në radhë, dhe heq ndryshimin që s'mund të pranohet kurrë. Zyrës nuk i dërgohet asgjë.",
-        "confirmCheckbox": "Konfirmoj që është i njëjti klient me atë që zyra e ka tashmë."
+        "confirmMessage": "Sistemi e refuzoi këtë klient, sepse numri i tij i telefonit është tashmë te një kartelë që e ka sistemi. Kjo e lexon atë kartelë, i kalon tek ajo porositë e këtij terminali dhe ndryshimet në radhë, dhe heq ndryshimin që s'mund të pranohet kurrë. Asgjë nuk sinkronizohet.",
+        "confirmCheckbox": "Konfirmoj që është i njëjti klient me atë që sistemi e ka tashmë."
       },
       "retryCustomerAddressDefault": {
         "label": "Provo përsëri ta ruash këtë adresë",
@@ -10039,9 +10077,9 @@
         "verification": "Problemi mbetet i dukshëm derisa një kontroll i ri të konfirmojë që adresa e ruajtur u pranua. Nëse dështon përsëri, hap detajet për suportin."
       },
       "duplicateCustomerConflictResolve": {
-        "label": "Merr kartelën e klientit që ka zyra",
-        "explanation": "Një klient i krijuar në këtë terminal është i njëjtë me një që zyra e ka tashmë. Zyra nuk i bashkon vetë të dy — kërkon që kartela ekzistuese të zgjidhet shprehimisht — prandaj po ta provosh përsëri të njëjtin ndryshim, s'ka për të kaluar kurrë.",
-        "verification": "Problemi zgjidhet sapo radha të zbrazet dhe klienti të hapet me të dhënat e zyrës. Nëse zyra s'ka klient me këtë numër, ndryshimi mbetet për t'u parë."
+        "label": "Merr kartelën e klientit që ka sistemi",
+        "explanation": "Një klient i krijuar në këtë terminal është i njëjtë me një që sistemi e ka tashmë. Sistemi nuk i bashkon vetë të dy — kërkon që kartela ekzistuese të zgjidhet shprehimisht — prandaj po ta provosh përsëri të njëjtin ndryshim, s'ka për të kaluar kurrë.",
+        "verification": "Problemi zgjidhet sapo radha të zbrazet dhe klienti të hapet me të dhënat e sistemit. Nëse sistemi s'ka klient me këtë numër, ndryshimi mbetet për t'u parë."
       },
       "platformSettlementSettle": {
         "label": "Shlyerje sipas vetë të dhënave të platformës",
@@ -10072,7 +10110,7 @@
       },
       "parityProcessorStalled": {
         "title": "Ka ndryshime që presin të dërgohen",
-        "summary": "Sinkronizimi i fundit s'eci fare. Disa ndryshime të ruajtura s'kanë arritur ende në zyrë.",
+        "summary": "Sinkronizimi i fundit s'eci fare. Disa ndryshime të ruajtura nuk janë sinkronizuar ende.",
         "guidance": "Kontrollo lidhjen, pastaj provo një herë sinkronizimin. Nëse problemi mbetet, hap detajet për suportin."
       },
       "paymentTotalConflict": {
@@ -10112,7 +10150,7 @@
       },
       "parityModuleConflict": {
         "title": "Disa ndryshime janë të bllokuara",
-        "summary": "{{count}} ndryshim(e) te {{moduleLabel}} u refuzuan nga zyra dhe s'mund të dërgohen kështu siç janë.",
+        "summary": "{{count}} ndryshim(e) te {{moduleLabel}} u refuzuan nga sistemi dhe s'mund të dërgohen kështu siç janë.",
         "guidance": "Hap detajet për suportin për të parë arsyen. Vetëm me provë të re, një ndryshim i refuzuar s'kalon derisa t'i rregullohet shkaku."
       },
       "parityModulePending": {
@@ -10176,9 +10214,9 @@
         "guidance": "Kërkoji një menaxheri ta hapë këtë porosi, ta krahasojë me kuponin dhe ta korrigjojë një herë, para Z-së. Mos merr dhe mos kthe sërish para për këtë korrigjim."
       },
       "duplicateCustomerConflict": {
-        "title": "Ky klient ekziston tashmë në zyrë",
-        "summary": "Një klient i ruajtur në këtë terminal ka të njëjtin numër telefoni me një që zyra e ka tashmë, prandaj ndryshimi s’mund të dërgohet. Nuk e pengon mbylljen e ditës, por zyra nuk e ka këtë klient derisa ta lidhësh.",
-        "guidance": "Nëse është i njëjti person, lidhe këtë terminal me kartelën ekzistuese. Të provosh përsëri s'ndihmon: zyra përgjigjet çdo herë me të njëjtin refuzim."
+        "title": "Ky klient ekziston tashmë në sistem",
+        "summary": "Një klient i ruajtur në këtë terminal ka të njëjtin numër telefoni me një që sistemi e ka tashmë, prandaj ndryshimi s’mund të dërgohet. Nuk e pengon mbylljen e ditës, por sistemi nuk e ka këtë klient derisa ta lidhësh.",
+        "guidance": "Nëse është i njëjti person, lidhe këtë terminal me kartelën ekzistuese. Të provosh përsëri s'ndihmon: sistemi përgjigjet çdo herë me të njëjtin refuzim."
       },
       "customerAddressDefaultConflict": {
         "title": "Adresa e paracaktuar s'u ruajt dot",
@@ -10191,13 +10229,13 @@
         "guidance": "Kontakto zhvilluesit dhe bashkëngjit paketën e diagnostikës, që herën tjetër ky rast të ketë një zgjidhje të udhëzuar."
       },
       "customerPhoneRejected": {
-        "title": "Zyra refuzoi numrin e telefonit të një klienti",
+        "title": "Sistemi refuzoi numrin e telefonit të një klienti",
         "summary_one": "Një ndryshim klienti i ruajtur në këtë kasë u refuzua për shkak të numrit të telefonit. Nuk e pengon mbylljen e ditës dhe porositë e mbajnë emrin dhe telefonin e klientit.",
         "summary_other": "{{count}} ndryshime klientësh të ruajtura në këtë kasë u refuzuan për shkak të numrit të telefonit. Nuk e pengojnë mbylljen e ditës dhe porositë e mbajnë emrin dhe telefonin e klientit.",
         "guidance": "Provoje edhe një herë ndryshimin. Nëse refuzohet përsëri, mund ta mbyllësh gjithsesi ditën: korrigjoje telefonin e klientit herën tjetër që porosit dhe kërkoji suportit ta heqë këtë ndryshim."
       },
       "customerDirectoryNotSynced": {
-        "title": "Një ndryshim klienti nuk u ruajt në zyrë",
+        "title": "Një ndryshim klienti nuk u ruajt në sistem",
         "summary_one": "Një ndryshim klienti i ruajtur në këtë kasë nuk u dërgua dot. Nuk e pengon mbylljen e ditës dhe porositë e mbajnë emrin dhe telefonin e klientit.",
         "summary_other": "{{count}} ndryshime klientësh të ruajtura në këtë kasë nuk u dërguan dot. Nuk e pengojnë mbylljen e ditës dhe porositë e mbajnë emrin dhe telefonin e klientit.",
         "guidance": "Provoje edhe një herë ndryshimin. Nëse dështon përsëri, hap detajet për suportin; ditën mund ta mbyllësh gjithsesi."
@@ -11119,6 +11157,47 @@
     "tryAgain": "Provo përsëri",
     "notSolved": "Problemi nuk u zgjidh. Njofto përgjegjësin.",
     "noRemedy": "Ky problem nuk mund të zgjidhet këtu. Njofto përgjegjësin."
+  },
+  "aiReceptionist": {
+    "title": "Asistenti telefonik AI",
+    "headerCount": "Asistenti telefonik AI ({{count}})",
+    "unknownCaller": "Pa emër",
+    "noNumber": "Nuk ka numër për ta marrë mbrapsht",
+    "noReason": "Nuk është shënuar arsyeja e telefonatës",
+    "urgent": "Urgjent",
+    "handled": "I trajtuar",
+    "findCustomer": "Gjej klientin",
+    "openOrder": "Hap porosinë",
+    "openingOrder": "Po hapet porosia…",
+    "markHandled": "Shënoje si të trajtuar",
+    "handling": "Po shënohet si i trajtuar…",
+    "retryHandle": "Provo ta shënosh përsëri si të trajtuar",
+    "unavailableOrder": "Kjo porosi nuk gjendet në këtë arkë.",
+    "unavailableMessage": "Ky mesazh nuk është më i disponueshëm.",
+    "handleError": "Mesazhi nuk u shënua si i trajtuar.",
+    "signIn": "Hyr në këtë arkë me PIN-in tënd dhe provo përsëri.",
+    "offline": "Lidhe arkën me internetin për ta shënuar mesazhin si të trajtuar.",
+    "stale": "Po sheh mesazhet e ruajtura. Mund të mos jenë të përditësuara.",
+    "loadError": "Mesazhet telefonike nuk u hapën dot.",
+    "loading": "Po ngarkohen mesazhet telefonike…",
+    "empty": "Nuk ka mesazhe telefonike.",
+    "retry": "Provo përsëri",
+    "notice_one": "Mesazh i ri telefonik",
+    "notice_other": "{{count}} mesazhe të reja telefonike",
+    "kind": {
+      "complaint": "Ankesë",
+      "late_order": "Porosi me vonesë",
+      "order_change": "Ndryshim porosie",
+      "order_cancel": "Anulim porosie"
+    },
+    "language": {
+      "el": "Greqisht",
+      "en": "Anglisht",
+      "de": "Gjermanisht",
+      "fr": "Frëngjisht",
+      "it": "Italisht",
+      "sq": "Shqip"
+    }
   },
   "tillHealth": {
     "history": {

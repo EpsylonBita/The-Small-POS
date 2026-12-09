@@ -170,8 +170,9 @@ test('the sign-in screen leaves at once: the logo glides to the middle, then the
   assert.match(app, /key="login-layer"/);
   assert.match(app, /animate=\{\{ opacity: isOpeningTill \? 0 : 1 \}\}/);
   assert.match(app, /delay: LOGIN_TILL_REVEAL_DELAY_S, duration: LOGIN_TILL_REVEAL_S/);
-  assert.match(app, /if \(!user\) \{\s*return \(\s*<>\s*\{null\}\s*\{loginLayer\}\s*<\/>/);
-  assert.match(app, /<\/ErrorBoundary>\s*\{loginLayer\}\s*<\/>/);
+  assert.match(app, /const loginLayer = !user \|\| loginExit !== null \?/);
+  assert.match(app, /<ModuleProvider>\s*\{callerIdNotifications\}\s*\{user \? \(\s*<ErrorBoundary key="main-layer">[\s\S]*?<\/ErrorBoundary>\s*\) : null\}\s*\{loginLayer\}\s*<\/ModuleProvider>/);
+  assert.equal(app.match(/\{loginLayer\}/g)?.length, 1);
   assert.match(app, /<MotionConfig reducedMotion="user">/);
   // A failure after the PIN was accepted brings the card back.
   assert.match(app, /loginLeftRef\.current = null;\s*setLoginExit\(null\);\s*throw err;/);
