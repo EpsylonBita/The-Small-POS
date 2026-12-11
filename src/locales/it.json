@@ -4923,6 +4923,7 @@
       "deleteAddressFailed": "Impossibile eliminare l'indirizzo",
       "deleteAddressSuccess": "Indirizzo eliminato",
       "deleteAddressQueued": "Indirizzo eliminato e messo in coda per la sincronizzazione",
+      "addressActionsHint": "Tieni premuto un indirizzo per modificarlo o eliminarlo.",
       "banned": "BANNATO",
       "bannedCustomer": "Cliente bannato",
       "banReason": "Motivo",
@@ -9275,9 +9276,11 @@
     "selectBranch": "Seleziona una filiale per visualizzare gli appuntamenti",
     "stats": {
       "total": "Totale",
+      "scheduled": "Programmati",
       "confirmed": "Confermati",
       "inProgress": "In corso",
-      "completed": "Completati"
+      "completed": "Completati",
+      "cancelled": "Annullati"
     },
     "actions": {
       "checkIn": "Check-in",

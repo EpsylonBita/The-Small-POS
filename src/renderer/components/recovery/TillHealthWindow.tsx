@@ -10,7 +10,7 @@ import type { RecoveryActionDescriptor } from '../../../lib';
 import { CashierRecovery } from '../../contexts/cashier-gate-context';
 import { formatTime } from '../../utils/format';
 import { useBackgroundAccessibilityIsolation } from '../ui/pos-glass-components';
-import { issueSubject, safeOrderNumber, staffActionLabel, tillHealthTone, type TillHealthCard, type TillHealthState } from './till-health-model';
+import { issueSubject, safeOrderNumber, staffActionLabel, tillHealthHeadline, tillHealthTone, type TillHealthCard, type TillHealthState } from './till-health-model';
 import './till-health.css';
 
 gsap.registerPlugin(useGSAP);
@@ -171,7 +171,8 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
   const titleId = useId();
   const headlineId = useId();
   const supportId = useId();
-  const initialRead = props.availability === 'loading' && !props.lastChecked;
+  const headline = tillHealthHeadline(props.state, props.availability, props.lastChecked);
+  const initialRead = headline === 'loading';
   const unavailable = props.availability === 'unavailable';
   const stale = props.state === 'stale' && !initialRead;
   const locale = i18n?.resolvedLanguage || i18n?.language;
@@ -250,7 +251,7 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
         <div className="till-health-body">
           <section className="till-health-headline">
             <div ref={headlineRef} aria-live="polite">
-              <h3 data-health-tone={tillHealthTone(props.state)}><Icon aria-hidden="true" />{t(`tillHealth.states.${props.state}.title`)}</h3>
+              <h3 data-health-tone={tillHealthTone(headline)}><Icon aria-hidden="true" />{t(`tillHealth.states.${headline}.title`)}</h3>
               <p id={headlineId}>{t(`tillHealth.states.${lead}.detail`, { time: checked })}</p>
             </div>
             <TillHealthButton primary={stale} disabled={props.busy} onClick={props.onRefresh}>{t('tillHealth.action.recheck')}</TillHealthButton>

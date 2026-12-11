@@ -47,6 +47,7 @@
         "detail": "We could not check this till. Check again in a moment."
       },
       "loading": {
+        "title": "Check in progress",
         "detail": "The till is checking now."
       }
     },
@@ -164,7 +165,7 @@
       "attempts": "What was tried",
       "identifiers": "Details",
       "automaticActor": "Automatic",
-      "unknownActor": "Staff member not identified",
+      "unknownActor": "No staff name",
       "report": "Report to The Small",
       "reportTopic": "Report subject",
       "allTopics": "Whole till",

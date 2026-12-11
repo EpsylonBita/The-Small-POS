@@ -77,10 +77,11 @@ export function TillHealthSupport({
           const newest = row.entries[0];
           const oldest = row.entries[row.entries.length - 1];
           const clock = (value: string) => formatTime(value, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, locale);
-          // A folded group shows its day and the span of its entries.
-          const when = row.count > 1
-            ? `${formatDate(newest.timestamp, {}, locale)} · ${clock(oldest.timestamp)}–${clock(newest.timestamp)}`
-            : formatDateTime(newest.timestamp, {}, locale);
+          // One clock for every row: the day, then hours and minutes on 24
+          // hours. A folded group shows the span of its entries.
+          const when = `${formatDate(newest.timestamp, {}, locale)} · ${row.count > 1
+            ? `${clock(oldest.timestamp)}–${clock(newest.timestamp)}`
+            : clock(newest.timestamp)}`;
           const sentence = row.sentenceKey
             ? t(row.sentenceKey, { count: row.count })
             : t(`recovery.actions.${row.actionId}.label`, { defaultValue: t('tillHealth.history.other') });

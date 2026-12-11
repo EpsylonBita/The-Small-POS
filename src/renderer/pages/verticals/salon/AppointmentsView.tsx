@@ -703,9 +703,11 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
           heading={embedded ? t('dashboard.tabs.services', { defaultValue: 'Services' }) : t('navigation.menu.appointments', { defaultValue: 'Appointments' })}
           stats={[
             { key: 'total', label: t('appointments.stats.total', 'Total'), value: stats.total },
+            { key: 'scheduled', label: t('appointments.stats.scheduled', 'Scheduled'), value: stats.scheduled },
             { key: 'confirmed', label: t('appointments.stats.confirmed', 'Confirmed'), value: stats.confirmed },
             { key: 'inProgress', label: t('appointments.stats.inProgress', 'In Progress'), value: stats.inProgress },
             { key: 'completed', label: t('appointments.stats.completed', 'Completed'), value: stats.completed },
+            { key: 'cancelled', label: t('appointments.stats.cancelled', 'Cancelled'), value: stats.cancelled },
           ]}
         >
           {/* A walk-in sale starts from the hub's «+»; this page alone has no «+» for it, so it keeps

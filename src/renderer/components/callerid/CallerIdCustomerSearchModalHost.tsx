@@ -32,6 +32,9 @@ export function CallerIdCustomerSearchModalHost({
   const { t } = useTranslation()
   const [addCustomerPhone, setAddCustomerPhone] = useState<string | null>(null)
   const [addAddressCustomer, setAddAddressCustomer] = useState<CallerIdOrderCustomer | null>(null)
+  // Set when the address session edits a saved address (long press → Edit)
+  // instead of adding one; it shares the add-address session's guards.
+  const [editAddressId, setEditAddressId] = useState<string | null>(null)
   const [addedCustomer, setAddedCustomer] = useState<CallerIdOrderCustomer | null>(null)
   const [isMinimized, setIsMinimized] = useState(false)
   const addAddressGenerationRef = useRef(0)
@@ -69,7 +72,10 @@ export function CallerIdCustomerSearchModalHost({
     activeAddAddressSessionRef.current = null
   }, [])
 
-  const openAddAddressSession = useCallback((customer: CallerIdOrderCustomer) => {
+  const openAddAddressSession = useCallback((
+    customer: CallerIdOrderCustomer,
+    addressIdToEdit: string | null = null,
+  ) => {
     if (!request) return
     const generation = addAddressGenerationRef.current + 1
     addAddressGenerationRef.current = generation
@@ -78,13 +84,23 @@ export function CallerIdCustomerSearchModalHost({
       requestKey: request.requestKey,
       customerId: String(customer.id),
     }
+    setEditAddressId(addressIdToEdit)
     setAddAddressCustomer(customer)
   }, [request])
+
+  // A stable object: the form prefills again whenever its customer changes.
+  const addressFormCustomer = useMemo(
+    () => (addAddressCustomer && editAddressId
+      ? { ...addAddressCustomer, editAddressId }
+      : addAddressCustomer),
+    [addAddressCustomer, editAddressId],
+  )
 
   useEffect(() => {
     invalidateAddAddressSession()
     setAddCustomerPhone(null)
     setAddAddressCustomer(null)
+    setEditAddressId(null)
     setAddedCustomer(null)
     setIsMinimized(false)
   }, [invalidateAddAddressSession, request?.requestKey])
@@ -124,6 +140,7 @@ export function CallerIdCustomerSearchModalHost({
     )
     setAddCustomerPhone(null)
     setAddAddressCustomer(null)
+    setEditAddressId(null)
     setAddedCustomer(null)
     setIsMinimized(false)
     onClose()
@@ -133,6 +150,7 @@ export function CallerIdCustomerSearchModalHost({
     invalidateAddAddressSession()
     setAddCustomerPhone(null)
     setAddAddressCustomer(null)
+    setEditAddressId(null)
     setAddedCustomer(null)
     setIsMinimized(false)
     onClose()
@@ -169,6 +187,10 @@ export function CallerIdCustomerSearchModalHost({
         onAddNewAddress={hasDeliveryModule
           ? (customer) => openAddAddressSession(customer as unknown as CallerIdOrderCustomer)
           : undefined}
+        onEditAddress={hasDeliveryModule
+          ? (customer, addressId) =>
+              openAddAddressSession(customer as unknown as CallerIdOrderCustomer, addressId)
+          : undefined}
         onContinueWithoutCustomer={(phone) =>
           finishCallerIdLookup(null, phone)
         }
@@ -190,9 +212,9 @@ export function CallerIdCustomerSearchModalHost({
       {request && (addCustomerPhone !== null || addAddressCustomer !== null) && (
         <AddCustomerModal
           isOpen
-          mode={addAddressCustomer ? 'addAddress' : 'new'}
+          mode={addAddressCustomer ? (editAddressId ? 'editAddress' : 'addAddress') : 'new'}
           initialPhone={addCustomerPhone || request.displayPhone}
-          initialCustomer={addAddressCustomer as never}
+          initialCustomer={addressFormCustomer as never}
           onCustomerAdded={(customer) => {
             if (addAddressCustomer) {
               const activeSession = activeAddAddressSessionRef.current
@@ -210,9 +232,25 @@ export function CallerIdCustomerSearchModalHost({
               }
               invalidateAddAddressSession()
             }
-            setAddedCustomer(customer as unknown as CallerIdOrderCustomer)
+            if (editAddressId) {
+              // The edit form's hand-off hints are for the order flow's own
+              // edit; the Caller ID hand-off keeps its plain customer shape
+              // (the edited address comes back selected).
+              const {
+                editAddressId: _editedAddressId,
+                delivery_destination_unchanged: _destinationHint,
+                ...editedCustomer
+              } = customer as CallerIdOrderCustomer & {
+                editAddressId?: string
+                delivery_destination_unchanged?: boolean
+              }
+              setAddedCustomer(editedCustomer as CallerIdOrderCustomer)
+            } else {
+              setAddedCustomer(customer as unknown as CallerIdOrderCustomer)
+            }
             setAddCustomerPhone(null)
             setAddAddressCustomer(null)
+            setEditAddressId(null)
           }}
           callerIdWorkspace={{
             suspended: isMinimized,
@@ -225,6 +263,7 @@ export function CallerIdCustomerSearchModalHost({
             }
             setAddCustomerPhone(null)
             setAddAddressCustomer(null)
+            setEditAddressId(null)
           }}
         />
       )}

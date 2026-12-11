@@ -47,6 +47,7 @@
         "detail": "La caisse n’a pas pu être vérifiée. Relancez la vérification dans un instant."
       },
       "loading": {
+        "title": "Vérification en cours",
         "detail": "La caisse est en cours de vérification."
       }
     },
@@ -164,7 +165,7 @@
       "attempts": "Ce qui a été tenté",
       "identifiers": "Informations",
       "automaticActor": "Automatique",
-      "unknownActor": "Employé non identifié",
+      "unknownActor": "Sans nom d’employé",
       "report": "Rapport à The Small",
       "reportTopic": "Sujet du rapport",
       "allTopics": "Toute la caisse",

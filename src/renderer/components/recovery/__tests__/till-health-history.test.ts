@@ -127,6 +127,9 @@ describe('Health history: what a row says', () => {
       .toEqual({ type: 'unknown' });
     expect(historyActor(entry({ actionId: 'manual_payment_method_correction' }))).toEqual({ type: 'unknown' });
     expect(historyActor(entry({ actionId: 'retryParityItem' }))).toEqual({ type: 'unknown' });
+    // A person corrected the order; the row holds no name, and it is never «automatic».
+    expect(historyActor(entry({ actionId: 'order_header_edit' }))).toEqual({ type: 'unknown' });
+    expect(historyActor(entry({ actionId: 'order_customer_header_edit' }))).toEqual({ type: 'unknown' });
     // The order notice's own automatic resend keeps its existing mark.
     expect(historyActor(entry({ id: 'automatic:q1', actionId: 'resendOrderCustomerCorrection' }))).toEqual({ type: 'automatic' });
     expect(historyActor(entry({ id: 'automatic-order-header:q1', actionId: 'resendOrderCustomerCorrection' }))).toEqual({ type: 'automatic' });
@@ -191,12 +194,17 @@ describe('Health history: folding repeated automatic rows', () => {
       id, actionId: 'platform_cash_at_assignment', actor: { staffId: staffName ? 's1' : null, staffName },
     });
     const rows = buildHistoryRows([cash('c1', 'Maria'), cash('c2', 'Maria'), cash('c3', null), cash('c4', null),
-      entry({ id: 'x1', actionId: 'other_action_v1' })]);
+      entry({ id: 'x1', actionId: 'other_action_v1' }),
+      entry({ id: 'e1', actionId: 'order_header_edit' }), entry({ id: 'e2', actionId: 'order_header_edit' })]);
     expect(rows.map(row => [row.id, row.count, row.actor.type])).toEqual([
       ['c1', 1, 'staff'], ['c2', 1, 'staff'], ['c3', 2, 'automatic'], ['x1', 1, 'unknown'],
+      // A person's corrections stay one row each: only the till's own rows fold.
+      ['e1', 1, 'unknown'], ['e2', 1, 'unknown'],
     ]);
     expect(rows[3].sentenceKey).toBeNull();
     expect(rows[3].state).toBe('unknown');
+    expect(rows[4].sentenceKey).toBe('tillHealth.history.kinds.orderDetails.recorded');
+    expect(rows[4].state).toBe('recorded');
   });
 });
 

@@ -73,7 +73,7 @@ describe('Health history in the support section', () => {
     expect(fetched.getByText(/Η εκτύπωση 3 παραγγελιών πλατφόρμας περίμενε τα είδη τους/)).toBeVisible();
     expect(fetched.getByText('Ολοκληρώθηκε')).toHaveAttribute('data-health-tone', 'ok');
     expect(rows[0].textContent).not.toContain('Η αποκατάσταση δεν έχει επιβεβαιωθεί');
-    expect(rows[0].textContent).not.toContain('Ο υπάλληλος δεν ταυτοποιήθηκε');
+    expect(rows[0].textContent).not.toContain('Χωρίς όνομα υπαλλήλου');
 
     // The codes and the English evidence exist, closed, one line per fetch.
     const code = fetched.getAllByText(/hydrate_food_print_items/);
@@ -101,7 +101,7 @@ describe('Health history in the support section', () => {
     expect(within(rows[3]).getByText(/Το ταμείο κατέγραψε τα μετρητά στη βάρδια του/)).toBeVisible();
 
     // The recorded order change is readable even when the actor is unavailable.
-    expect(within(rows[4]).getByText('Ο υπάλληλος δεν ταυτοποιήθηκε')).toBeVisible();
+    expect(within(rows[4]).getByText('Χωρίς όνομα υπαλλήλου')).toBeVisible();
     expect(within(rows[4]).getByText(/Αποθηκεύτηκαν οι αλλαγές στα στοιχεία της παραγγελίας/)).toBeVisible();
     expect(within(rows[4]).getByText('Καταγράφηκε')).toHaveAttribute('data-health-tone', 'ok');
     expect(within(rows[4]).getByText(/order_header_edit/)).not.toBeVisible();
@@ -111,6 +111,31 @@ describe('Health history in the support section', () => {
       const staffView = row.cloneNode(true) as Element;
       staffView.querySelectorAll('details').forEach(details => details.remove());
       expect(staffView.textContent).not.toMatch(/[A-Za-z0-9]+_[A-Za-z0-9_]+|[0-9a-f]{8}-[0-9a-f]{4}|Structured|hydration/);
+    }
+  });
+
+  // What a store's till showed on 24/11/2026: two order corrections read «Άλλη
+  // ενέργεια στο ταμείο · Δεν επιβεβαιώθηκε», and they and a payment-method
+  // change read «Ο υπάλληλος δεν ταυτοποιήθηκε». Nothing had failed and nobody
+  // unknown had acted: the till wrote the rows with the change, without a name.
+  it('tells an order correction as a record and a missing name without alarm', async () => {
+    const rows = await show('el', [
+      entry({ id: 'e2', actionId: 'order_header_edit', issueCode: 'ORDER_HEADER_CORRECTION', timestamp: '2026-11-23T23:48:09Z' }),
+      entry({ id: 'e1', actionId: 'order_customer_header_edit', issueCode: 'ORDER_HEADER_CORRECTION', timestamp: '2026-11-23T23:46:42Z' }),
+      entry({ id: 'm1', actionId: 'manual_payment_method_correction', issueCode: 'MANUAL_PAYMENT_METHOD_CORRECTION', timestamp: '2026-11-23T19:37:00Z', actor: { staffId: 'till-sign-in', staffName: null } }),
+    ]);
+    expect(rows.map(row => row.getAttribute('data-history-state'))).toEqual(['recorded', 'recorded', 'recorded']);
+    expect(within(rows[0]).getByText(/Αποθηκεύτηκαν οι αλλαγές στα στοιχεία της παραγγελίας\./)).toBeVisible();
+    expect(within(rows[1]).getByText(/Διορθώθηκαν τα στοιχεία του πελάτη της παραγγελίας\./)).toBeVisible();
+    expect(within(rows[2]).getByText(/Άλλαξε ο τρόπος πληρωμής σε μια πληρωμή/)).toBeVisible();
+    for (const row of rows) {
+      expect(within(row).getByText('Καταγράφηκε')).toHaveAttribute('data-health-tone', 'ok');
+      expect(within(row).getByText('Χωρίς όνομα υπαλλήλου')).toBeVisible();
+      expect(row.textContent).not.toContain('Άλλη ενέργεια στο ταμείο');
+      expect(row.textContent).not.toContain('Δεν επιβεβαιώθηκε');
+      expect(row.textContent).not.toContain('δεν ταυτοποιήθηκε');
+      // One clock for a single row and a folded one: the day, then hours and minutes on 24 hours.
+      expect(row.querySelector('time')?.textContent).toMatch(/^\d{1,2}\/\d{1,2}\/\d{4} · \d{2}:\d{2}$/);
     }
   });
 

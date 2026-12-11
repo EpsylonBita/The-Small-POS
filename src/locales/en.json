@@ -4923,6 +4923,7 @@
       "deleteAddressFailed": "Failed to delete address",
       "deleteAddressSuccess": "Address deleted",
       "deleteAddressQueued": "Address deleted and queued for sync",
+      "addressActionsHint": "Press and hold an address to edit or delete it.",
       "banned": "BANNED",
       "bannedCustomer": "Banned Customer",
       "banReason": "Reason",
@@ -9275,9 +9276,11 @@
     "selectBranch": "Please select a branch to view appointments",
     "stats": {
       "total": "Total",
+      "scheduled": "Scheduled",
       "confirmed": "Confirmed",
       "inProgress": "In Progress",
-      "completed": "Completed"
+      "completed": "Completed",
+      "cancelled": "Cancelled"
     },
     "actions": {
       "checkIn": "Check In",

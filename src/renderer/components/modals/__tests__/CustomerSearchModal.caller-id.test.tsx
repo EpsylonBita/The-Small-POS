@@ -504,7 +504,9 @@ describe('CustomerSearchModal Caller ID lookup', () => {
       .toHaveTextContent('+41779990214')
   })
 
-  it('adds an address without exposing edit or delete actions', async () => {
+  // Address edit/delete wait for a long press (founder 22/11/2026, see
+  // CustomerSearchModal.caller-id-address-actions.test.tsx); customer ones stay hidden.
+  it('adds an address without exposing customer edit or delete actions', async () => {
     const existingCustomer = {
       id: 'customer-add-address',
       name: 'Address Customer',

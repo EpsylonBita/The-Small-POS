@@ -14,6 +14,7 @@ type PortalReview = {
 };
 const portalReview: Record<string, PortalReview> = {
   'components/FinancialSyncPanel.tsx': { classification: 'recovery', reason: 'Financial sync opens from Health; its root explicitly marks cashier recovery.' },
+  'components/OrderFlow.tsx': { classification: 'non-blocking', reason: 'The retail scan shortcut is one button placed into the slot beside the dashboard tabs. That slot is inside the operational subtree, so the button is hidden and inert with it while locked, and it has no backdrop.' },
   'components/PortaledToaster.tsx': { classification: 'non-blocking', reason: 'Toast notifications have no blocking backdrop.' },
   'components/UtilityRail.tsx': { classification: 'gate-aware', reason: 'The rail is a recovery root for Health; its slot portals (recent calls, expenses) unmount while the cashier gate is locked.' },
   'components/callerid/CallerIdMinimizedPanel.tsx': { classification: 'non-blocking', reason: 'Small movable caller-ID panel has no backdrop.' },

@@ -110,6 +110,14 @@ const OrderTabsBar: React.FC<OrderTabsBarProps> = React.memo(
       [onTabChange]
     );
 
+    // A shortcut can select a tab beyond the visible part of a narrow strip.
+    const revealSelectedTab = useCallback((button: HTMLButtonElement | null) => {
+      const strip = button?.parentElement;
+      if (strip && strip.scrollWidth > strip.clientWidth) {
+        button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }
+    }, []);
+
     return (
       // layoutScroll: the strip scrolls sideways, so the sliding indicator measures from it.
       // Founder 01/11 («εδώ δεν έχει βάθος»): the strip is the kit's sunken well (as .pos-seg) and the chosen tab
@@ -118,12 +126,13 @@ const OrderTabsBar: React.FC<OrderTabsBarProps> = React.memo(
         layoutScroll
         role="tablist"
         aria-label={t('dashboard.tabs.tablistLabel', 'Order status tabs')}
-        className="flex rounded-xl bg-(--pos-s-surface-2) p-1.5 shadow-(--pos-s-well) overflow-x-auto scrollbar-hide touch-pan-x sm:p-2"
+        className="@container flex rounded-xl bg-(--pos-s-surface-2) p-1.5 shadow-(--pos-s-well) overflow-x-auto scrollbar-hide touch-pan-x sm:p-2"
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {tabs.map((tab) => (
           <button
             key={tab.id}
+            ref={activeTab === tab.id ? revealSelectedTab : undefined}
             type="button"
             role="tab"
             aria-selected={activeTab === tab.id}
@@ -141,7 +150,7 @@ const OrderTabsBar: React.FC<OrderTabsBarProps> = React.memo(
                   })
             }
             onClick={() => handleTabChange(tab.id)}
-            className={`flex-1 min-w-[90px] px-3 sm:px-4 py-2.5 sm:py-3 rounded-lg font-medium transition-all duration-200 relative touch-feedback active:scale-95 ${
+            className={`flex-1 min-w-max px-2 @3xl:px-4 py-2.5 sm:py-3 rounded-lg font-medium transition-all duration-200 relative touch-feedback active:scale-95 ${
               activeTab === tab.id
                 ? ''
                 : 'active:bg-(--pos-s-raised-press)'
@@ -159,7 +168,7 @@ const OrderTabsBar: React.FC<OrderTabsBarProps> = React.memo(
             )}
             <div className="relative flex items-center justify-center gap-0.5 sm:gap-1">
               <span
-                className={`text-sm sm:text-lg font-bold transition-all duration-200 ${tabTextClass(activeTab === tab.id, resolvedTheme === 'dark')}`}
+                className={`text-sm @3xl:text-lg font-bold transition-all duration-200 ${tabTextClass(activeTab === tab.id, resolvedTheme === 'dark')}`}
               >
                 {tab.label}
               </span>

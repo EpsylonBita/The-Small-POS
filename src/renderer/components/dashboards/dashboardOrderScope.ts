@@ -1,12 +1,6 @@
 /**
- * Which orders the Orders screen of this register works on.
- *
- * The business type picks the dashboard layout (food / service / product) and
- * the food layout narrows the order list to food orders. That same narrowing
- * decides which pending platform orders the register is asked to accept, so
- * it lives here, in one place, for both the dashboard and the app-shell
- * incoming-order alert (IncomingOrderAlertManager): the alert must never ring for
- * an order the Orders screen would not offer to approve.
+ * The dashboard and incoming-order alert share the same order scope.
+ * All categories show every order, including product sales in a café.
  */
 import type { BusinessType } from '../../../shared/types/organization';
 import type { Order } from '../../types/orders';
@@ -20,7 +14,7 @@ export function normalizeBusinessTypeAlias<T>(value: T): T | 'convenience' {
 
 /**
  * Maps business types to their business categories.
- * This mapping determines which dashboard layout is used.
+ * The category selects the actions available in the shared workspace.
  */
 export const BUSINESS_TYPE_TO_CATEGORY: Record<BusinessType, BusinessCategory> = {
   // Food businesses - order-focused, kitchen operations

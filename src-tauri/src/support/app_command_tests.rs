@@ -12,7 +12,8 @@ const AT: &str = "2026-12-05T12:00:00.000Z";
 const EXPIRES: &str = "2026-12-05T12:10:00.000Z";
 const ORG: &str = "10000000-0000-4000-8000-000000000001";
 const BRANCH: &str = "10000000-0000-4000-8000-000000000002";
-const TERMINAL: &str = "10000000-0000-4000-8000-000000000003";
+// A real till's terminal id is never a UUID: `terminal-…` or `GEMX-…` (acceptance F2, 10/12/2026).
+const TERMINAL: &str = "terminal-10000003";
 const SESSION: &str = "10000000-0000-4000-8000-000000000004";
 const TASK: &str = "10000000-0000-4000-8000-000000000005";
 const OPERATOR: &str = "10000000-0000-4000-8000-000000000006";
@@ -358,6 +359,97 @@ fn app_commands_have_their_own_limits_apart_from_other_confirmed_commands() {
         assert_eq!(accept("plain", plain * 5_000), Ok(()), "plain {plain}");
     }
     assert_eq!(accept("plain", 300_000), limited);
+}
+
+#[test]
+fn real_terminal_ids_fit_the_app_command_scope() {
+    // Acceptance F2, 10/12/2026: production terminal ids are `terminal-…` or `GEMX-…`;
+    // the till refused every app command because it asked for a UUID.
+    let scope = |org: &str, branch: &str, terminal: &str| guards::Scope {
+        organization_id: org.into(),
+        branch_id: branch.into(),
+        terminal_id: terminal.into(),
+    };
+    for terminal in [TERMINAL, "terminal-ef288767", "GEMX-POS-01", "a"] {
+        assert!(scope_fits(&scope(ORG, BRANCH, terminal)), "{terminal}");
+    }
+    for terminal in [
+        "",
+        "-terminal",
+        "terminal 1",
+        "terminal/1",
+        "τερματικό",
+        &"t".repeat(129),
+    ] {
+        assert!(!scope_fits(&scope(ORG, BRANCH, terminal)), "{terminal}");
+    }
+    assert!(!scope_fits(&scope("your-org", BRANCH, TERMINAL)));
+    assert!(!scope_fits(&scope(ORG, "your-branch", TERMINAL)));
+}
+
+#[test]
+fn every_app_command_refusal_reaches_the_server_as_a_completed_typed_result() {
+    // Acceptance F3, 10/12/2026: a checkout or held-edit refusal went out as `failed`
+    // with typed data. The server keeps typed data only on a completed envelope, so it
+    // refused the result and the technician saw `pending` for good.
+    let _keys = fake_keyring::install_empty();
+    let mut fixture = Fixture::new();
+    let stored = |f: &Fixture, c: &Command| -> Value {
+        let encoded: String = f
+            .executor
+            .db
+            .conn
+            .query_row(
+                "SELECT result_json FROM support_accepted_commands WHERE command_id=?1",
+                [&c.command_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&encoded).unwrap()
+    };
+    let cases = [
+        (
+            "checkout.inspect",
+            json!({}),
+            "APP_COMMAND_STAFF_BUSY",
+            "APP_COMMAND_STAFF_BUSY",
+        ),
+        (
+            "checkout.inspect",
+            json!({}),
+            "PREEMPTED_BY_CRITICAL_OPERATION",
+            "APP_COMMAND_STAFF_BUSY",
+        ),
+        (
+            "held_edit.inspect",
+            json!({"order_id":"ORD-00008"}),
+            "APP_COMMAND_EFFECT_MISMATCH",
+            "APP_COMMAND_EFFECT_MISMATCH",
+        ),
+    ];
+    for (index, (operation, args, code, refusal)) in cases.into_iter().enumerate() {
+        let c = command(operation, "preview", args, index as i64 + 1);
+        // Each step arrives a second after the last, as from the server.
+        fixture.start(&c, 1_000 * (index as i64 + 1));
+        fixture.executor.fail(&c, code, fixture.now).unwrap();
+        let result = stored(&fixture, &c);
+        assert_eq!(result["status"], "completed", "{operation} {code}");
+        assert_eq!(result["outcome"], "failed");
+        assert_eq!(result["error_code"], code);
+        assert_eq!(result["data"]["status"], "refused");
+        assert_eq!(result["data"]["refusal_code"], refusal);
+        app_command_result(&result["data"]);
+    }
+    // A support refusal that is not an app-command code still carries no data.
+    let c = command("checkout.inspect", "preview", json!({}), 9);
+    fixture.start(&c, 10_000);
+    fixture
+        .executor
+        .fail(&c, "TIER_NOT_ALLOWED", fixture.now)
+        .unwrap();
+    let result = stored(&fixture, &c);
+    assert_eq!(result["status"], "failed");
+    assert!(result.get("data").is_none_or(Value::is_null));
 }
 
 #[test]

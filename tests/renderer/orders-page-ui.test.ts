@@ -69,9 +69,9 @@ const orderFlowSource = () =>
     'utf8',
   );
 
-const foodDashboardSource = () =>
+const orderWorkspaceSource = () =>
   readFileSync(
-    path.join(process.cwd(), 'src', 'renderer', 'components', 'dashboards', 'FoodDashboard.tsx'),
+    path.join(process.cwd(), 'src', 'renderer', 'components', 'dashboards', 'OrderWorkspace.tsx'),
     'utf8',
   );
 
@@ -794,7 +794,7 @@ test('OrderDashboard keeps tabs fixed while only the order area scrolls', () => 
   );
   assert.match(
     dashboardSource,
-    /<div className="shrink-0">\s*<OrderTabsBar/,
+    /<div className="[^"]*shrink-0[^"]*">\s*<div className="min-w-0 flex-1">\s*<OrderTabsBar/,
     'tabs should live in the non-scrolling header region',
   );
   assert.match(
@@ -816,7 +816,7 @@ test('OrderDashboard keeps tabs fixed while only the order area scrolls', () => 
 
 test('OrderDashboard keeps table controls fixed while only the table grid scrolls', () => {
   const dashboardSource = orderDashboardSource();
-  const foodSource = foodDashboardSource();
+  const workspaceShellSource = orderWorkspaceSource();
   const standaloneSource = tablesDashboardSource();
   const workspaceSource = tableWorkspaceSource();
   const workspaceCss = tableWorkspaceStyles();
@@ -860,14 +860,14 @@ test('OrderDashboard keeps table controls fixed while only the table grid scroll
     'standalone table dashboard should use fixed controls plus a bounded flex scroll body',
   );
   assert.match(
-    foodSource,
+    workspaceShellSource,
     /className=\{`flex h-full min-h-0 flex-col gap-4 overflow-hidden p-4 md:gap-6 md:p-6 \$\{className\}`\}/,
-    'the food dashboard wrapper must give OrderDashboard a bounded flex height',
+    'the shared order workspace must give OrderDashboard a bounded flex height',
   );
   assert.doesNotMatch(
-    foodSource,
+    workspaceShellSource,
     /space-y-4 md:space-y-6/,
-    'the food dashboard wrapper must not size itself from table-grid content',
+    'the shared order workspace must not size itself from table-grid content',
   );
 
   for (const [testIdPrefix, source] of [
@@ -3167,7 +3167,8 @@ test('the table check prepares a scoped cancellation before it asks the reason',
 // Founder 01/11 («εδώ δεν έχει βάθος και βγάλε από τα νούμερα που μετράνε τις παραγγελίες τα wrappers»).
 test('OrderTabsBar: a sunken well, the chosen tab raised, counts as plain numbers', () => {
   const source = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'components', 'OrderTabsBar.tsx'), 'utf8');
-  assert.match(source, /className="flex rounded-xl bg-\(--pos-s-surface-2\) p-1\.5 shadow-\(--pos-s-well\)/);
+  assert.match(source, /flex-1 min-w-max/, 'long labels and counts must fit their tab before the strip scrolls');
+  assert.match(source, /className="@container flex rounded-xl bg-\(--pos-s-surface-2\) p-1\.5 shadow-\(--pos-s-well\)/);
   assert.match(source, /<span\s+data-order-tab-count\s+className=\{`-mt-2 self-start text-\[10px\] font-bold tabular-nums/);
   assert.doesNotMatch(source, /rounded-full px-1\.5 text-center/);
   assert.doesNotMatch(source, /bg-white\/10 border-white\/20|bg-\[#fbf4e9\]/);

@@ -3,6 +3,7 @@ import type { SalonSale } from '../pages/verticals/salon/salon-sale';
 import { saleOrderTypeOf } from '../utils/saleOrderType';
 import { resolveAdjustmentAttribution } from '../utils/staffAttribution';
 import { memo, useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { LiquidGlassModal } from './ui/pos-glass-components';
 import { MenuModal, type MenuSplitCheckoutSession } from './modals/MenuModal';
 import { EditSettlementDeltaModal } from './modals/EditSettlementDeltaModal';
@@ -133,7 +134,8 @@ interface OrderFlowProps {
   forceRetailMode?: boolean;
   /** Hide the floating action button when a parent screen already owns the entry point */
   showFab?: boolean;
-  showRetailScan?: boolean;
+  /** Place just the scan shortcut beside the tabs. This flow owns the retail cart. */
+  retailScanTarget?: HTMLElement | null;
   /** Disable automatic draft restoration when a paired OrderDashboard owns it. */
   restoreDraftOnMount?: boolean;
 }
@@ -196,7 +198,7 @@ const composeOrderTypeAriaLabel = (title: string, description: string): string =
   return `${cleanTitle}. ${cleanDescription}`;
 };
 
-const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = false, showFab = true, showRetailScan = false, restoreDraftOnMount = true, salonSale, onSalonClose }) => {
+const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = false, showFab = true, retailScanTarget, restoreDraftOnMount = true, salonSale, onSalonClose }) => {
   const bridge = getBridge();
   const { t } = useI18n();
   const { isFeatureEnabled } = useFeatures();
@@ -2282,16 +2284,18 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
   return (
     <div className={`order-flow ${className}`}>
-      {showRetailScan && canCreateOrders && (
+      {retailScanTarget && canCreateOrders && createPortal(
         <button
           type="button"
+          title={t('dashboard.scanProduct')}
           disabled={!isOperationalShiftActive || isMenuModalOpen}
           onClick={() => { resetFlow(); void handleSelectOrderType('pickup'); }}
-          className="flex min-h-touch items-center gap-2 rounded-2xl bg-yellow-400 px-4 font-semibold text-black active:scale-[0.98] disabled:opacity-50"
+          className="flex min-h-touch min-w-touch items-center justify-center gap-2 rounded-xl bg-(--pos-s-surface) px-3 py-3 font-semibold text-(--pos-s-fg) shadow-(--pos-s-depth) active:scale-[0.98] disabled:opacity-50"
         >
           <Barcode className="h-5 w-5" aria-hidden="true" />
-          {t('dashboard.scanProduct')}
-        </button>
+          <span className="sr-only @5xl/toolbar:not-sr-only">{t('dashboard.scanProduct')}</span>
+        </button>,
+        retailScanTarget,
       )}
       {/* Floating Action Button for New Order - hidden when order creation is disabled */}
       {showFab && canCreateOrders && (

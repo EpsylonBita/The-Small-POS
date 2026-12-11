@@ -1,11 +1,4 @@
-/**
- * POS Dashboard Layouts by Business Category
- *
- * These dashboards provide optimized layouts for different business types:
- * - FoodDashboard: restaurant, fast_food, bar_cafe, food_truck
- * - ServiceDashboard: salon, hotel
- * - ProductDashboard: retail
- */
+// Each category uses the same order workspace and module-dependent tabs.
 
 export { FoodDashboard } from './FoodDashboard';
 export { ServiceDashboard } from './ServiceDashboard';

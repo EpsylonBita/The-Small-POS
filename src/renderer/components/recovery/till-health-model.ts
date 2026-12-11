@@ -208,8 +208,22 @@ export function tillHealthState(input: {
   return input.supportUnavailable ? 'support' : 'ok';
 }
 
-export function tillHealthTone(state: TillHealthState): 'ok' | 'warn' | 'bad' {
-  return state === 'ok' || state === 'solved' ? 'ok' : state === 'support' ? 'bad' : 'warn';
+/**
+ * What the heart, the window's title and the settings row say: the state, or `loading` from the
+ * first paint until the first check has answered. A check that is still running has not failed, so
+ * staff must not read "the check did not complete" in the warning colour for it (25/11/2026).
+ */
+export type TillHealthHeadline = TillHealthState | 'loading';
+
+export function tillHealthHeadline(
+  state: TillHealthState, availability: HealthAvailability, lastChecked?: string | null,
+): TillHealthHeadline {
+  return availability === 'loading' && !lastChecked ? 'loading' : state;
+}
+
+/** `neutral` carries no state colour: the first check has nothing to report yet. */
+export function tillHealthTone(state: TillHealthHeadline): 'ok' | 'warn' | 'bad' | 'neutral' {
+  return state === 'loading' ? 'neutral' : state === 'ok' || state === 'solved' ? 'ok' : state === 'support' ? 'bad' : 'warn';
 }
 
 export interface TillHealthReport {

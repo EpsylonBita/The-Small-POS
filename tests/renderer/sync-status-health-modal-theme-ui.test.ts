@@ -39,7 +39,9 @@ test('Till health keeps raised buttons and the shared close control readable in 
 });
 
 test('Till health applies semantic colours to status words and the headline', () => {
-  assert.match(view, /<h3 data-health-tone=\{tillHealthTone\(props\.state\)\}/);
+  assert.match(view, /<h3 data-health-tone=\{tillHealthTone\(headline\)\}/);
+  // The first check has nothing to report yet: no state colour on the heart (25/11/2026).
+  assert.ok(styles.includes("[data-health-tone='neutral'] { color: var(--pos-s-muted); }"));
   assert.match(view, /<strong data-health-tone=\{tone\}/);
   assert.match(view, /<Icon aria-hidden="true"/);
   // Founder 07/12: attention words are dark on light and yellow on dark; their icon is yellow in both.

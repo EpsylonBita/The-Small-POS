@@ -243,7 +243,7 @@ const h = vi.hoisted(() => {
     translate,
     hold,
     pickupCards,
-    modules: { hasDeliveryModule: false, hasTablesModule: false, hasProductCatalog: false },
+    modules: { hasDeliveryModule: false, hasTablesModule: false, hasProductCatalog: false, hasRoomsModule: false, hasAppointmentsModule: false },
     identity: { current: { branchId: 'branch-1', organizationId: 'org-1', terminalId: 'term-1' } },
     toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
     getSetting: (_category: string, _key: string, fallback: unknown) => fallback,
@@ -316,8 +316,8 @@ vi.mock('../../hooks/useAcquiredModules', async (importOriginal) => {
     modules: [],
     get hasDeliveryModule() { return h.modules.hasDeliveryModule; },
     get hasTablesModule() { return h.modules.hasTablesModule; },
-    hasRoomsModule: false,
-    hasAppointmentsModule: false,
+    get hasRoomsModule() { return h.modules.hasRoomsModule; },
+    get hasAppointmentsModule() { return h.modules.hasAppointmentsModule; },
     hasServiceCatalogModule: false,
     hasModule: (id: string) => id === actual.MODULE_IDS.GIFT_CARDS || (id === 'product_catalog' && h.modules.hasProductCatalog),
   };
@@ -542,6 +542,8 @@ vi.mock('../modals/SplitPaymentModal', () => ({
 
 import OrderDashboard from '../OrderDashboard';
 import FoodDashboard from '../dashboards/FoodDashboard';
+import ServiceDashboard from '../dashboards/ServiceDashboard';
+import ProductDashboard from '../dashboards/ProductDashboard';
 import { PaymentModal } from '../modals/PaymentModal';
 import { applyCardProviderSnapshot, cardProviderState, clearCardProviderMark } from '../../services/cardProviderMark';
 import {
@@ -814,6 +816,28 @@ describe('OrderDashboard gift receipt kept across an early Close (mounted host)'
     expect(h.store.createOrder).toHaveBeenCalledWith(expect.objectContaining({ clientRequestId: 'original-delivery-create', delivery_address: 'Test street 12',
       delivery_address_id: null, delivery_latitude: 40.6138032, delivery_longitude: 22.9601881, delivery_address_fingerprint: 'frozen-address-proof',
       delivery_zone_id: 'zone-1', delivery_floor: '2', delivery_fee: 0 }));
+  });
+
+  it.each(['salon', 'hotel'])('keeps the primary tabs available on an empty %s dashboard', async businessType => {
+    const { useModules } = await import('../../contexts/module-context');
+    const modules = useModules();
+    const previousType = modules.businessType;
+    const previousFlags = { ...h.modules };
+    try {
+      Object.assign(modules, { businessType });
+      Object.assign(h.modules, { hasTablesModule: true, hasRoomsModule: true, hasAppointmentsModule: true });
+      render(<ServiceDashboard />);
+      const tabs = await screen.findAllByRole('tab');
+      expect(tabs.map(tab => tab.textContent?.trim())).toEqual([
+        'Orders', 'Delivered', 'Tables', 'Rooms', 'Services', 'Canceled',
+      ]);
+      expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+      expect(screen.queryByText(/Salon Dashboard|Hotel Dashboard|Recent Orders|Appointments Today/)).toBeNull();
+      expect(h.store.initializeOrders).toHaveBeenCalled();
+    } finally {
+      Object.assign(modules, { businessType: previousType });
+      Object.assign(h.modules, previousFlags);
+    }
   });
 
   it('restores one pending checkout in the paired FoodDashboard and hidden OrderFlow hosts', async () => {
@@ -1437,6 +1461,31 @@ describe('OrderDashboard (+) pickup by business category (mounted host)', () => 
     h.modules.hasProductCatalog = false;
     h.pickupCards.splice(0, h.pickupCards.length, { id: 'pickup', enabled: true });
     cleanup();
+  });
+
+  it('puts the retail scan shortcut beside the same tabs, with no extra summary or second sale', async () => {
+    moduleValue.businessType = 'retail';
+    render(<ProductDashboard />);
+    const tabs = await screen.findByRole('tablist');
+    const scan = screen.getByRole('button', { name: 'dashboard.scanProduct' });
+    expect(tabs.parentElement?.parentElement).toContainElement(scan);
+    expect(screen.getByRole('tab', { name: /^Orders/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText(/Retail Dashboard|Recent Transactions|Active Orders|Delivered Today|Canceled Today/)).toBeNull();
+
+    fireEvent.click(scan);
+    expect(await screen.findByTestId('product-sale-complete')).toBeInTheDocument();
+    expect(productWindow.props.orderType).toBe('pickup');
+    expect(h.store.createOrder).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('product-close'));
+    expect(screen.getByRole('button', { name: 'dashboard.scanProduct' })).toBeEnabled();
+  });
+
+  it('keeps the common tabs without a scanner shortcut when the catalogue is disabled', async () => {
+    moduleValue.businessType = 'boutique';
+    h.modules.hasProductCatalog = false;
+    render(<ProductDashboard />);
+    expect(await screen.findByRole('tablist')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'dashboard.scanProduct' })).toBeNull();
   });
 
   it('a boutique without the product catalogue module keeps the menu (retail simulation #120)', async () => {

@@ -47,6 +47,7 @@
         "detail": "Arka nuk mundi të kontrollohej. Kontrolloni sërish pas pak."
       },
       "loading": {
+        "title": "Kontrolli po kryhet",
         "detail": "Arka po kontrollohet tani."
       }
     },
@@ -164,7 +165,7 @@
       "attempts": "Çfarë u provua",
       "identifiers": "Të dhënat",
       "automaticActor": "Automatikisht",
-      "unknownActor": "Punonjësi nuk u identifikua",
+      "unknownActor": "Pa emër punonjësi",
       "report": "Raport për The Small",
       "reportTopic": "Tema e raportit",
       "allTopics": "E gjithë arka",

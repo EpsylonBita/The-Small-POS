@@ -690,11 +690,12 @@ fn make_result(
     }
     let data = data.or_else(|| {
         let code = code?;
+        // A preview only reads, and the server takes only previewed or refused for it:
+        // an unknown preview goes out failed with no typed data, as on Android.
         if code == "OUTCOME_UNKNOWN"
             && super::app_commands::handles(c)
             && c.payload["action"]["inputs"]["operation"].is_string()
-            && (!super::app_commands::named_order_operation(c)
-                || c.payload["action"]["inputs"]["mode"] == "run")
+            && c.payload["action"]["inputs"]["mode"] == "run"
         {
             return Some(super::app_commands::unknown(c, now));
         }
@@ -716,10 +717,11 @@ fn make_result(
     let code = owner_code.map(|(outer, _)| outer).or(code);
     let detail = code.and_then(|code| super::evidence::split_error(code).1);
     let code = code.map(|code| super::evidence::split_error(code).0);
-    // Named app owners return a typed application result even for a denial
-    // or an unknown outcome. The server validates typed data on completed
-    // envelopes. Pre-existing app commands retain their delivery shape.
-    let typed_result = super::app_commands::named_order_operation(c) && data.is_some();
+    // Every app command returns a typed application result even for a refusal
+    // or an unknown outcome. The server keeps typed data only on a completed
+    // envelope (acceptance F3, 10/12/2026: a held-edit or checkout refusal sent
+    // as failed with data was rejected, and the technician never saw it).
+    let typed_result = super::app_commands::handles(c) && data.is_some();
     let status = if code.is_some() && !typed_result {
         "failed"
     } else {

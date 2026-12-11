@@ -325,6 +325,7 @@ const AppointmentsView = lazy(() => import('../pages/verticals/salon/Appointment
 interface OrderDashboardProps {
   className?: string;
   orderFilter?: (order: Order) => boolean;
+  retailScanRef?: React.Ref<HTMLDivElement>;
 }
 
 type EditableOrderType = "pickup" | "delivery" | "dine-in";
@@ -563,7 +564,7 @@ export function TableBookingChoice({ reservation, busy, onClose, onWalkIn, onSea
 }
 
 export const OrderDashboard = memo<OrderDashboardProps>(
-  ({ className = "", orderFilter }) => {
+  ({ className = "", orderFilter, retailScanRef }) => {
     const bridge = getBridge();
     const { t } = useI18n();
     const { askForPaymentPrint, shouldAskPaymentPrint, paymentPrintPromptModal } =
@@ -7935,21 +7936,25 @@ export const OrderDashboard = memo<OrderDashboardProps>(
 
         {/* Order Tabs - Module dependent */}
         <AiReceptionistHeaderEntry />
-        <div className="shrink-0">
-          <OrderTabsBar
-            activeTab={activeTab}
-            onTabChange={handleTabChange}
-            orderCounts={{
-              ...orderCounts,
-              rooms: roomsHubCount,
-              // Services count is intentionally 0: appointments data isn't loaded here and the
-              // brief forbids a heavy duplicate fetch just for a tab badge.
-              services: 0,
-            }}
-            showTablesTab={hasTablesModule}
-            showRoomsTab={hasRoomsModule}
-            showServicesTab={hasServicesModule}
-          />
+        <div className="@container/toolbar flex shrink-0 items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <OrderTabsBar
+              activeTab={activeTab}
+              onTabChange={handleTabChange}
+              orderCounts={{
+                ...orderCounts,
+                rooms: roomsHubCount,
+                // Appointments load inside Services. Avoid a second fetch just for a badge.
+                services: 0,
+              }}
+              showTablesTab={hasTablesModule}
+              showRoomsTab={hasRoomsModule}
+              showServicesTab={hasServicesModule}
+            />
+          </div>
+          {retailScanRef && hasProductCatalogModule && (
+            <div ref={retailScanRef} className="shrink-0 empty:hidden" />
+          )}
         </div>
 
         {/* Bulk Actions */}

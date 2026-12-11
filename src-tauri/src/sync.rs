@@ -12167,6 +12167,28 @@ fn local_order_has_completed_payment_rows(
     .map_err(|e| format!("check local completed payment rows: {e}"))
 }
 
+fn waiter_tip_stamp<'a>(
+    role: Option<&str>,
+    staff_id: Option<&'a str>,
+    shift_id: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    if role != Some("waiter") {
+        return None;
+    }
+    let staff_id = staff_id?;
+    let shift_id = shift_id?;
+    let guid = |id: &str| id.len() == 36 && Uuid::parse_str(id).is_ok();
+    (guid(staff_id) && guid(shift_id)).then_some((staff_id, shift_id))
+}
+
+fn metadata_waiter_tip_stamp(metadata: &Value) -> Option<(&str, &str)> {
+    waiter_tip_stamp(
+        metadata["tip_recipient_role"].as_str(),
+        metadata["tip_recipient_staff_id"].as_str(),
+        metadata["tip_recipient_staff_shift_id"].as_str(),
+    )
+}
+
 fn apply_remote_payment_table_identity(
     conn: &Connection,
     payment_id: &str,
@@ -12180,21 +12202,59 @@ fn apply_remote_payment_table_identity(
         .or_else(|| remote.get("seatNumber"))
         .or_else(|| metadata.get("seat_number"))
         .and_then(Value::as_i64);
-    let tip = num_any(remote, &["tip_amount", "tipAmount"])
+    let waiter_tip_cents = if let Some((staff_id, shift_id)) = metadata_waiter_tip_stamp(metadata) {
+        let (local_role, local_staff, local_shift): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT tip_recipient_role, tip_recipient_staff_id, tip_recipient_staff_shift_id
+                 FROM order_payments WHERE id = ?1",
+                [payment_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|error| format!("read local waiter tip stamp: {error}"))?;
+        let empty_recipient = [&local_role, &local_staff, &local_shift]
+            .iter()
+            .all(|field| field.as_deref().is_none_or(str::is_empty));
+        let incomplete_waiter = local_role.as_deref() == Some("waiter")
+            && waiter_tip_stamp(
+                local_role.as_deref(),
+                local_staff.as_deref(),
+                local_shift.as_deref(),
+            )
+            .is_none();
+        if empty_recipient || incomplete_waiter {
+            conn.execute(
+                "UPDATE order_payments SET tip_recipient_role = 'waiter',
+                    tip_recipient_staff_id = ?1, tip_recipient_staff_shift_id = ?2
+                 WHERE id = ?3",
+                params![staff_id, shift_id, payment_id],
+            )
+            .map_err(|error| format!("mirror waiter tip stamp: {error}"))?;
+        }
+        i64_any(remote, &["tip_amount_cents", "tipAmountCents"])
+            .or_else(|| {
+                num_any(remote, &["tip_amount", "tipAmount"])
+                    .map(|tip| Cents::round_half_even(tip).as_i64())
+            })
+            .or_else(|| i64_any(metadata, &["tip_amount_cents", "tipAmountCents"]))
+    } else {
+        None
+    };
+    let tip = waiter_tip_cents
+        .map(|cents| Cents::new(cents).to_f64_dp2())
+        .or_else(|| num_any(remote, &["tip_amount", "tipAmount"]))
         .or_else(|| num_any(metadata, &["tip_amount", "tipAmount"]));
+    let tip_cents = waiter_tip_cents.or_else(|| tip.map(|v| Cents::round_half_even(v).as_i64()));
     // Older server snapshots omit these fields. Absence must not erase local
     // check ownership or tips, while a supplied zero tip is authoritative.
     conn.execute(
         "UPDATE order_payments SET table_session_id = COALESCE(?1, table_session_id),
             seat_number = COALESCE(?2, seat_number), tip_amount = COALESCE(?3, tip_amount),
             tip_amount_cents = COALESCE(?4, tip_amount_cents) WHERE id = ?5",
-        params![
-            session_id,
-            seat,
-            tip,
-            tip.map(|v| Cents::round_half_even(v).as_i64()),
-            payment_id
-        ],
+        params![session_id, seat, tip, tip_cents, payment_id],
     )
     .map_err(|error| format!("preserve remote table payment identity: {error}"))?;
     Ok(())
@@ -13022,9 +13082,9 @@ fn sync_remote_payment_row_into_local(
         ));
     }
 
-    if let Some(local_payment_id) = metadata_local_payment_id.as_deref() {
-        let exact_local_payment_id: Option<String> = conn
-            .query_row(
+    let exact_local_payment_id: Option<String> =
+        if let Some(local_payment_id) = metadata_local_payment_id.as_deref() {
+            conn.query_row(
                 &format!(
                     "SELECT op.id
                      FROM order_payments op
@@ -13037,37 +13097,68 @@ fn sync_remote_payment_row_into_local(
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| format!("resolve local payment from remote metadata: {e}"))?;
+            .map_err(|e| format!("resolve local payment from remote metadata: {e}"))?
+        } else {
+            None
+        };
 
-        if let Some(local_payment_id) = exact_local_payment_id {
-            let server_status_applied = hydrate_local_payment_from_remote(
-                conn,
+    let exact_local_payment_id = if exact_local_payment_id.is_none()
+        && metadata_waiter_tip_stamp(&remote_payment["metadata"]).is_some()
+    {
+        // A waiter receipt can reach the mirror before the original till
+        // links its server ID. The exact key identifies that same payment,
+        // whatever its local recipient; the ownership rule then applies.
+        let key = ["idempotency_key", "idempotencyKey"]
+            .iter()
+            .find_map(|field| remote_payment.get(*field).and_then(Value::as_str))
+            .filter(|key| !key.is_empty());
+        if let Some(key) = key {
+            conn.query_row(
+                &format!(
+                    "SELECT op.id FROM order_payments op
+                     WHERE op.idempotency_key = ?1 AND op.order_id = ?2
+                       AND op.remote_payment_id IS NULL AND {not_set_aside}"
+                ),
+                params![key, local_order_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("resolve waiter payment by idempotency key: {e}"))?
+        } else {
+            None
+        }
+    } else {
+        exact_local_payment_id
+    };
+
+    if let Some(local_payment_id) = exact_local_payment_id {
+        let server_status_applied = hydrate_local_payment_from_remote(
+            conn,
+            &local_order_id,
+            &local_payment_id,
+            &remote_payment_id,
+            &method,
+            amount,
+            &currency,
+            transaction_ref.as_deref(),
+            items,
+            &created_at,
+            &updated_at,
+            remote_payment,
+        )?;
+        return Ok(Some(
+            build_synced_remote_payment_mirror(
                 &local_order_id,
                 &local_payment_id,
                 &remote_payment_id,
                 &method,
                 amount,
-                &currency,
                 transaction_ref.as_deref(),
-                items,
-                &created_at,
+                metadata_local_payment_id.as_deref(),
                 &updated_at,
-                remote_payment,
-            )?;
-            return Ok(Some(
-                build_synced_remote_payment_mirror(
-                    &local_order_id,
-                    &local_payment_id,
-                    &remote_payment_id,
-                    &method,
-                    amount,
-                    transaction_ref.as_deref(),
-                    metadata_local_payment_id.as_deref(),
-                    &updated_at,
-                )
-                .with_server_status_applied(server_status_applied),
-            ));
-        }
+            )
+            .with_server_status_applied(server_status_applied),
+        ));
     }
 
     // Canonical returned rows carry an adjustment array, possibly empty.

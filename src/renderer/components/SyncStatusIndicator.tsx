@@ -8,7 +8,7 @@ import { TillHealthButton, TillHealthWindow, type TillHealthOrderDetails } from 
 import { TillHealthConfirmation, TillHealthSupport } from './recovery/TillHealthSupport';
 import { useTillHealthActions } from './recovery/useTillHealthActions';
 import { useTillHealthReports } from './recovery/useTillHealthReports';
-import { buildTillHealthCards, OPEN_TILL_HEALTH, safeOrderNumber, tillHealthState, tillHealthTone, type TillHealthOpenContext, type TillHealthState } from './recovery/till-health-model';
+import { buildTillHealthCards, OPEN_TILL_HEALTH, safeOrderNumber, tillHealthHeadline, tillHealthState, tillHealthTone, type TillHealthHeadline, type TillHealthOpenContext } from './recovery/till-health-model';
 import { FinancialSyncPanel } from './FinancialSyncPanel';
 import { supportSessionLive, useSupportSession } from '../hooks/useSupportSession';
 import { registerSupportHealthObservation } from '../services/support/SupportMatcherBridge';
@@ -138,7 +138,8 @@ interface ParityQueueSnapshot {
 interface SyncStatusIndicatorProps {
   className?: string;
   showDetails?: boolean;
-  onHealthState?: (state: TillHealthState) => void;
+  /** The headline the heart shows: the state, or `loading` until the first check has answered. */
+  onHealthState?: (state: TillHealthHeadline) => void;
   /** 'rail' (founder 31/10): stacked in the right utility rail; offline and backlog become icons. */
   layout?: 'inline' | 'rail';
 }
@@ -1514,8 +1515,11 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     availability: healthAvailability, online, cards, sendState: currentSendState,
     supportUnavailable: Boolean(remoteSupportUnavailable),
   });
-  const tone = tillHealthTone(state);
-  useEffect(() => { onHealthState?.(state); }, [onHealthState, state]);
+  // Until the first check has answered, the heart and the settings row say a check is in
+  // progress, in no state colour; `state` itself stays `stale` for everything that gates on it.
+  const headline = tillHealthHeadline(state, healthAvailability, lastHealthCheckedAt);
+  const tone = tillHealthTone(headline);
+  useEffect(() => { onHealthState?.(headline); }, [onHealthState, headline]);
   useBlockerRegistration({ id: 'sync-status-detail-panel', label: 'Till health', source: 'sync-status', active: showDetailPanel });
 
   const handleReport = async () => {
@@ -1576,8 +1580,8 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   return <div className={`relative flex items-center ${inRail ? 'flex-col gap-2' : 'gap-1.5'} ${className}`}>
       <button type="button" className={`till-health-launcher flex min-h-touch min-w-touch items-center justify-center p-2 ${inRail ? 'h-12 w-12 rounded-xl' : 'rounded-full'}`}
       onClick={() => { if (showDetailPanel) closeHealth(); else { setFocus(null); setShowDetailPanel(true); void loadSystemHealth(); } }}
-      aria-label={`${t('tillHealth.title')} · ${t(`tillHealth.states.${state}.title`)}`}
-      data-heart-tone={tone === 'ok' ? 'healthy' : tone === 'bad' ? 'error' : 'attention'} data-health-tone={tone}
+      aria-label={`${t('tillHealth.title')} · ${t(`tillHealth.states.${headline}.title`)}`}
+      data-heart-tone={tone === 'ok' ? 'healthy' : tone === 'bad' ? 'error' : tone === 'neutral' ? 'checking' : 'attention'} data-health-tone={tone}
       aria-haspopup="dialog" aria-expanded={showDetailPanel} aria-controls={showDetailPanel ? healthDialogId : undefined}>
       <svg className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.218l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />

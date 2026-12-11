@@ -20,7 +20,7 @@ import { useHardwareManager } from '../../hooks/useHardwareManager';
 import { usePrivilegedActionConfirmation } from '../../hooks/usePrivilegedActionConfirmation';
 import { useFeatures } from '../../hooks/useFeatures';
 import { useModules } from '../../contexts/module-context';
-import { tillHealthTone, type TillHealthState } from '../recovery/till-health-model';
+import { tillHealthTone, type TillHealthHeadline } from '../recovery/till-health-model';
 import PrintQueuePanel from '../printing/PrintQueuePanel';
 import { DirtyFooter, SegmentedControl, SettingsDirtyProvider, SettingsGroup, SettingsRow, StatusLine, TechDisclosure, solidButton, useSettingsDirtyRegistry, type StatusTone } from '../settings/SettingsKit';
 import { buildSettingsNavGroups, resolveSettingsDeepLink, type SettingsDeepLink, type SettingsNavGroupId, type SettingsSectionId } from '../settings/settings-sections';
@@ -64,7 +64,8 @@ interface Props {
   onClose: () => void
   initialSection?: SettingsDeepLink
   onCheckForUpdates?: () => void
-  tillHealthState?: TillHealthState
+  /** The health headline: the state, or `loading` until the first check has answered. */
+  tillHealthState?: TillHealthHeadline
   onOpenTillHealth?: () => void
 }
 

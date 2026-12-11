@@ -312,8 +312,13 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
       expect(bridge.diagnostics.getSystemHealth).toHaveBeenCalledTimes(1)
     })
 
+    // The stale title also shows during the first read; wait for the failed
+    // read's own detail so this cannot pass while the check is still running.
     expect(
-      await screen.findByText(i18n.t('tillHealth.states.stale.title')),
+      await screen.findByText(i18n.t('tillHealth.states.unavailable.detail')),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('tillHealth.states.stale.title')),
     ).toBeInTheDocument()
     expect(
       screen.queryByText(i18n.t('tillHealth.states.ok.title')),
@@ -347,6 +352,66 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
     expect(
       await screen.findByText(i18n.t('tillHealth.states.ok.title')),
     ).toBeInTheDocument()
+  })
+
+  // 25/11/2026: until the first check had answered, the window's title read "The check did not
+  // complete" in the warning colour, right above "The till is checking now.", and the heart
+  // carried the attention colour with the same words. Nothing had failed: the check was running.
+  it('calls the first check a check in progress on the window, the heart and the settings row', async () => {
+    let resolveHealth: (value: typeof HEALTHY_SYSTEM_HEALTH) => void = () => undefined
+    bridge.diagnostics.getSystemHealth.mockReturnValueOnce(
+      new Promise<typeof HEALTHY_SYSTEM_HEALTH>((resolve) => {
+        resolveHealth = resolve
+      }),
+    )
+    const onHealthState = vi.fn()
+    render(
+      <I18nextProvider i18n={i18n}>
+        <SyncStatusIndicator showDetails onHealthState={onHealthState} />
+      </I18nextProvider>,
+    )
+    const heart = () => document.querySelector<HTMLElement>('[data-heart-tone]')
+    const checking = i18n.t('tillHealth.states.loading.title')
+
+    const title = await screen.findByRole('heading', { name: checking })
+    expect(checking).toBe('Check in progress')
+    expect(title).toHaveAttribute('data-health-tone', 'neutral')
+    expect(screen.queryByText(i18n.t('tillHealth.states.stale.title'))).not.toBeInTheDocument()
+    expect(screen.getByText(i18n.t('tillHealth.states.loading.detail'))).toBeInTheDocument()
+    expect(heart()).toHaveAttribute('data-heart-tone', 'checking')
+    expect(heart()).toHaveAttribute('data-health-tone', 'neutral')
+    expect(heart()).toHaveAttribute('aria-label', `${i18n.t('tillHealth.title')} · ${checking}`)
+    // What the settings row shows comes from here.
+    expect(onHealthState).toHaveBeenLastCalledWith('loading')
+
+    await act(async () => resolveHealth(HEALTHY_SYSTEM_HEALTH))
+    expect(
+      await screen.findByRole('heading', { name: i18n.t('tillHealth.states.ok.title') }),
+    ).toHaveAttribute('data-health-tone', 'ok')
+    expect(heart()).toHaveAttribute('data-heart-tone', 'healthy')
+    // The state is reported from an effect, which can run after the heading is already on screen.
+    await waitFor(() => expect(onHealthState).toHaveBeenLastCalledWith('ok'))
+  })
+
+  it('keeps "the check did not complete" for a first check that failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    bridge.diagnostics.getSystemHealth.mockRejectedValueOnce(
+      new Error('diagnostic transport unavailable'),
+    )
+    const onHealthState = vi.fn()
+    render(
+      <I18nextProvider i18n={i18n}>
+        <SyncStatusIndicator showDetails onHealthState={onHealthState} />
+      </I18nextProvider>,
+    )
+
+    const title = await screen.findByRole('heading', { name: i18n.t('tillHealth.states.stale.title') })
+    expect(title).toHaveAttribute('data-health-tone', 'warn')
+    expect(screen.getByText(i18n.t('tillHealth.states.unavailable.detail'))).toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('tillHealth.states.loading.title'))).not.toBeInTheDocument()
+    expect(document.querySelector('[data-heart-tone]')).toHaveAttribute('data-heart-tone', 'attention')
+    // Reported from an effect: on a loaded runner the heading was found before this call (seen once, 11/12).
+    await waitFor(() => expect(onHealthState).toHaveBeenLastCalledWith('stale'))
   })
 
   it('ages retained health data to stale and returns it to ready after a fresh refresh', async () => {

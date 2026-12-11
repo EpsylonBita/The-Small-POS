@@ -24,8 +24,12 @@ test('The rail controls have accessible names, touch feedback and one state sour
   assert.match(collapsed, /aria-label=.*tillHealth\.title.*tillHealth\.states/);
   assert.match(collapsed, /aria-haspopup="dialog"/);
   assert.match(collapsed, /if \(showDetailPanel\) closeHealth\(\); else \{[\s\S]*?setShowDetailPanel\(true\)/);
-  assert.match(indicator, /onHealthState\?\.\(state\)/);
-  assert.match(window, /data-health-tone=\{tillHealthTone\(props\.state\)\}/);
+  // One source for the heart, the window title and the settings row: the headline, which is
+  // the state, or the first check until it has answered (25/11/2026).
+  assert.match(indicator, /const headline = tillHealthHeadline\(state, healthAvailability, lastHealthCheckedAt\)/);
+  assert.match(indicator, /onHealthState\?\.\(headline\)/);
+  assert.match(window, /const headline = tillHealthHeadline\(props\.state, props\.availability, props\.lastChecked\)/);
+  assert.match(window, /data-health-tone=\{tillHealthTone\(headline\)\}/);
   assert.match(style, /button\.till-health-launcher:active/);
   assert.match(collapsed, /aria-label=\{t\('tillHealth\.capacity'\)\}/);
   assert.match(collapsed, /active:bg-\(--pos-s-surface-2\)/);

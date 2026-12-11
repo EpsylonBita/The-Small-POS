@@ -171,6 +171,8 @@
 .till-health-launcher[data-health-tone='warn'] { color: var(--pos-s-warn-ink); }
 .till-health-launcher[data-health-tone='warn'] svg { color: var(--pos-s-warn); }
 .till-health-launcher[data-health-tone='bad'] { color: var(--pos-s-bad); }
+/* The first check has nothing to report yet: the heart waits in the quiet text colour. */
+.till-health-launcher[data-health-tone='neutral'] { color: var(--pos-s-muted); }
 .till-health-launcher:focus-visible { outline: 2px solid var(--pos-s-yellow); }
 button.till-health-launcher:active { background: var(--pos-s-raised-press); translate: 0 1px; }
 

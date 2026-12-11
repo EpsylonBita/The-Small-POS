@@ -371,6 +371,18 @@ describe('ConnectionSettingsModal shell (wave 7B)', () => {
     expect(screen.getByTestId('cash-register')).toHaveAttribute('data-setup-mode', '')
   })
 
+  // 25/11/2026: before the first health check had answered, this row read "the check did not
+  // complete" in the warning colour.
+  it('shows the till health row as a check in progress until the first check has answered', async () => {
+    const { rerender } = render(<ConnectionSettingsModal isOpen onClose={vi.fn()} tillHealthState="loading" onOpenTillHealth={vi.fn()} />)
+    const row = await screen.findByText('tillHealth.states.loading.title')
+    expect(row).toHaveAttribute('data-health-tone', 'neutral')
+    expect(screen.queryByText('tillHealth.states.stale.title')).not.toBeInTheDocument()
+
+    rerender(<ConnectionSettingsModal isOpen onClose={vi.fn()} tillHealthState="stale" onOpenTillHealth={vi.fn()} />)
+    expect(screen.getByText('tillHealth.states.stale.title')).toHaveAttribute('data-health-tone', 'warn')
+  })
+
   it('shows LAN pairing with the waiter phones, not under Status & connection', async () => {
     render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
     await within(statusCard()).findByText('Settings are up to date')

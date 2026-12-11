@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../../../lib/i18n';
 import { TillHealthWindow } from '../TillHealthWindow';
 import { buildSyncRecoveryIssues } from '../sync-recovery-issues';
-import { buildTillHealthCards, tillHealthReportStatus, tillHealthState } from '../till-health-model';
+import {
+  buildTillHealthCards, tillHealthHeadline, tillHealthReportStatus, tillHealthState, tillHealthTone,
+} from '../till-health-model';
 import { CORRECTION_ROW, OFFICIAL_REFUSAL, ORDER_ID, OTHER_ORDER, OTHER_ROW, CHECKED, correctionHealth, fixtures, refusedHealth, refusedRow, tillHealthFixture } from './till-health-fixtures';
 
 const actions = () => ({
@@ -85,6 +87,33 @@ describe('Till health window', () => {
     const row = within(screen.getByTestId('health-service-sync'));
     expect(row.getByText(title)).toBeVisible();
     expect(row.getByText(status)).toBeVisible();
+  });
+
+  it('says a check is in progress only until the first check has answered', () => {
+    // A first check that is still running has not failed, so it is not "stale" to staff.
+    expect(tillHealthHeadline('stale', 'loading', null)).toBe('loading');
+    expect(tillHealthTone('loading')).toBe('neutral');
+    // A read that failed, an aged one, and a re-check after a good one keep the state's own words.
+    expect(tillHealthHeadline('stale', 'unavailable', null)).toBe('stale');
+    expect(tillHealthHeadline('stale', 'stale', CHECKED)).toBe('stale');
+    expect(tillHealthHeadline('stale', 'loading', CHECKED)).toBe('stale');
+    expect(tillHealthHeadline('ok', 'ready', CHECKED)).toBe('ok');
+    expect(tillHealthTone('stale')).toBe('warn');
+  });
+
+  it.each(['el', 'en', 'de', 'fr', 'it', 'sq'])('gives the first check its own title in %s, in the calm tone', async language => {
+    await act(async () => { await i18n.changeLanguage(language); });
+    render(<I18nextProvider i18n={i18n}>
+      <TillHealthWindow {...tillHealthFixture('stale')} availability="loading" lastChecked={null} cards={[]} {...actions()} support={null} />
+    </I18nextProvider>);
+    const title = i18n.t('tillHealth.states.loading.title');
+    expect(title).not.toMatch(/^tillHealth\./);
+    expect(title).not.toBe(i18n.t('tillHealth.states.stale.title'));
+    expect(screen.getByRole('heading', { name: title })).toHaveAttribute('data-health-tone', 'neutral');
+    expect(screen.queryByText(i18n.t('tillHealth.states.stale.title'))).toBeNull();
+    expect(screen.getByText(i18n.t('tillHealth.states.loading.detail'))).toBeVisible();
+    // The re-check button is not the one yellow action while the first check runs.
+    expect(screen.getByRole('button', { name: i18n.t('tillHealth.action.recheck') }).className).not.toMatch(/pos-raised--yellow/);
   });
 
   it('uses business-event identity to collapse three collectors and retain two distinct incidents', () => {

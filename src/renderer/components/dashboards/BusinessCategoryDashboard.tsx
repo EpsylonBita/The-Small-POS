@@ -12,18 +12,8 @@ export { getBusinessCategory };
 const ServiceDashboard = lazy(() => import('./ServiceDashboard').then(m => ({ default: m.ServiceDashboard })));
 const ProductDashboard = lazy(() => import('./ProductDashboard').then(m => ({ default: m.ProductDashboard })));
 
-/**
- * Business Category Dashboard
- *
- * Automatically selects and renders the appropriate dashboard layout
- * based on the organization's business type mapped to business categories:
- *
- * - Food Category: restaurant, fast_food, bar_cafe, food_truck, chain, franchise, cafe, bar, bakery, catering, ghost_kitchen
- * - Service Category: salon, spa, barbershop, beauty_salon, wellness, fitness, clinic, dental, medical_clinic, veterinary, physiotherapy, hotel, hotel_restaurant
- * - Product Category: retail, shop, boutique, convenience, grocery
- *
- * This provides an optimized POS experience tailored to each business's needs.
- */
+// All categories render OrderWorkspace. The category selects retail actions,
+// while enabled modules determine which tabs appear.
 
 interface BusinessCategoryDashboardProps {
   className?: string;

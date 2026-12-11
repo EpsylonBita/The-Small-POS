@@ -4923,6 +4923,7 @@
       "deleteAddressFailed": "Adresa nuk u fshi",
       "deleteAddressSuccess": "Adresa u fshi",
       "deleteAddressQueued": "Adresa u fshi dhe hyri në radhë për sinkronizim",
+      "addressActionsHint": "Mbani shtypur një adresë për ta ndryshuar ose fshirë.",
       "banned": "BLLOKUAR",
       "bannedCustomer": "Klient i bllokuar",
       "banReason": "Arsyeja",
@@ -9275,9 +9276,11 @@
     "selectBranch": "Zgjidh një degë për të parë takimet",
     "stats": {
       "total": "Totali",
+      "scheduled": "Planifikuar",
       "confirmed": "Konfirmuar",
       "inProgress": "Në vazhdim",
-      "completed": "Përfunduar"
+      "completed": "Përfunduar",
+      "cancelled": "Anuluar"
     },
     "actions": {
       "checkIn": "Mbërritje",

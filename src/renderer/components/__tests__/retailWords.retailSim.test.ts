@@ -28,7 +28,7 @@ const keysUsedIn = (source: string, namespaces: string[]) => {
 
 const SCREENS = [
   ['the product window', ['components', 'modals', 'ProductCatalogModal.tsx']],
-  ['the retail dashboard', ['components', 'dashboards', 'ProductDashboard.tsx']],
+  ['the shared retail tabs', ['components', 'OrderTabsBar.tsx']],
 ] as const;
 
 describe('the retail screens speak every till language', () => {
@@ -45,6 +45,10 @@ describe('the retail screens speak every till language', () => {
     });
   }
 
+  it.each(LANGS)('names the compact scan button in %s', (lang) => {
+    expect(lookup(locales[lang], 'dashboard.scanProduct')).toMatch(/\S/);
+  });
+
   it('the pay button completes the sale, in words and without a dollar sign', () => {
     expect(lookup(locales.el, 'productCatalog.checkout')).toBe('Ολοκλήρωση');
     expect(lookup(locales.sq, 'productCatalog.checkout')).not.toMatch(/turn/i);
@@ -59,7 +63,8 @@ describe('the retail screens speak every till language', () => {
 
   it('offers the retail scanner without showing metrics from unimplemented stock commands', () => {
     const dashboard = read('components', 'dashboards', 'ProductDashboard.tsx');
-    expect(dashboard).toMatch(/<OrderFlow[^>]*\bshowRetailScan\b/);
+    expect(dashboard).toContain('<OrderWorkspace category="product"');
+    expect(read('components', 'OrderFlow.tsx')).toContain("t('dashboard.scanProduct')");
     expect(dashboard).not.toMatch(/inventory:get-stock-metrics|products:get-catalog-count|dashboard\.inventoryHealthy/);
   });
 });

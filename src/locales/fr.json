@@ -4923,6 +4923,7 @@
       "deleteAddressFailed": "Échec de la suppression de l'adresse",
       "deleteAddressSuccess": "Adresse supprimée",
       "deleteAddressQueued": "Adresse supprimée et mise en attente de synchronisation",
+      "addressActionsHint": "Appuyez longuement sur une adresse pour la modifier ou la supprimer.",
       "banned": "BANNI",
       "bannedCustomer": "Client banni",
       "banReason": "Raison",
@@ -9275,9 +9276,11 @@
     "selectBranch": "Veuillez sélectionner une succursale pour voir les rendez-vous",
     "stats": {
       "total": "Total",
+      "scheduled": "Planifiés",
       "confirmed": "Confirmés",
       "inProgress": "En cours",
-      "completed": "Terminés"
+      "completed": "Terminés",
+      "cancelled": "Annulés"
     },
     "actions": {
       "checkIn": "Enregistrer",

@@ -103,13 +103,8 @@ const IconRenderer: React.FC<{ icon: string; className?: string }> = ({ icon, cl
 /**
  * DashboardCard Component
  *
- * A reusable card component for displaying metrics on business category dashboards.
+ * A reusable card component for displaying metrics.
  * Supports multiple color themes, icons (emoji or Lucide), and click navigation.
- *
- * Used by:
- * - FoodDashboard
- * - ServiceDashboard
- * - ProductDashboard
  */
 export const DashboardCard = memo<DashboardCardProps>(({
   icon,

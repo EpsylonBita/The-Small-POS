@@ -482,7 +482,8 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
 
   it('opens the existing retail pickup scanner and creates nothing from Scan alone', async () => {
     h.store.createOrder.mockClear();
-    render(<OrderFlow forceRetailMode showRetailScan showFab={false} restoreDraftOnMount={false} />);
+    const toolbar = render(<div />).container;
+    render(<OrderFlow forceRetailMode retailScanTarget={toolbar} showFab={false} restoreDraftOnMount={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'dashboard.scanProduct' }));
     expect(await screen.findByRole('textbox', { name: 'Scan barcode' })).toBeInTheDocument();
     expect(h.state.menuProps.orderType).toBe('pickup');
@@ -490,7 +491,8 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
   });
 
   it('preserves the gross retail subtotal in the order create request', async () => {
-    render(<OrderFlow forceRetailMode showRetailScan showFab={false} restoreDraftOnMount={false} />);
+    const toolbar = render(<div />).container;
+    render(<OrderFlow forceRetailMode retailScanTarget={toolbar} showFab={false} restoreDraftOnMount={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'dashboard.scanProduct' }));
     await screen.findByRole('textbox', { name: 'Scan barcode' });
     const productId = '10000000-0000-4000-8000-000000000001';

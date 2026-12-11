@@ -1,4 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { gsap } from 'gsap';
+import { useGSAP } from '@gsap/react';
 import React, { useState, useEffect, useCallback, useId, useRef } from 'react';
 import {
   AlertTriangle,
@@ -114,6 +116,18 @@ interface CustomerSearchModalBaseProps {
   };
 }
 
+gsap.registerPlugin(useGSAP);
+
+/** How long a press on a Caller ID address card lasts before its actions show. */
+const ADDRESS_LONG_PRESS_MS = 500;
+const ADDRESS_ACTION_BUTTONS = '[data-address-actions-open] [data-address-action]';
+
+/** Full motion, the reduced-motion fade, or none at all (no matchMedia, as in tests). */
+function addressMotionMode(): 'full' | 'reduced' | 'none' {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'none';
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full';
+}
+
 type CustomerSearchModalProps = CustomerSearchModalBaseProps & (
   | {
       lookupOnly: true;
@@ -122,6 +136,11 @@ type CustomerSearchModalProps = CustomerSearchModalBaseProps & (
       onAddNewCustomer?: (phone: string) => void;
       onContinueWithoutCustomer?: (phone: string) => void;
       onAddNewAddress?: (customer: Customer) => void;
+      /**
+       * Founder 22/11/2026: a long press on a saved address shows Edit and
+       * Delete for that address. Customer edit and delete stay hidden.
+       */
+      onEditAddress?: (customer: Customer, addressId: string) => void;
       onEditCustomer?: never;
     }
   | {
@@ -130,6 +149,7 @@ type CustomerSearchModalProps = CustomerSearchModalBaseProps & (
       onAddNewCustomer: (phone: string) => void;
       onContinueWithoutCustomer?: never;
       onAddNewAddress?: (customer: Customer) => void;
+      onEditAddress?: never;
       onEditCustomer?: (customer: Customer) => void;
     }
 );
@@ -228,6 +248,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
   onCustomerSelected,
   onAddNewCustomer,
   onAddNewAddress,
+  onEditAddress,
   onEditCustomer,
   initialCustomer,
   initialSearchTerm,
@@ -269,6 +290,87 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
   const localFirstPhoneLookupRef = useRef(Boolean(callerIdWorkspace));
   localFirstPhoneLookupRef.current = Boolean(callerIdWorkspace);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  // Caller ID: the address whose Edit and Delete a long press revealed
+  // (founder 22/11/2026). GSAP draws the hold, the card's pop and the
+  // buttons' entrance; without matchMedia (tests) nothing animates.
+  const addressActionsByLongPress = lookupOnly && Boolean(onEditAddress);
+  const [actionsAddressId, setActionsAddressId] = useState<string | null>(null);
+  const addressListRef = useRef<HTMLDivElement | null>(null);
+  const addressHoldRef = useRef<{ kill: () => void } | null>(null);
+  const addressLongPressRef = useRef(false);
+  const { contextSafe: addressMotionSafe } = useGSAP(() => {
+    if (!actionsAddressId) return;
+    const mode = addressMotionMode();
+    const buttons = addressListRef.current?.querySelectorAll(ADDRESS_ACTION_BUTTONS);
+    if (mode === 'none' || !buttons?.length) return;
+    if (mode === 'reduced') {
+      gsap.fromTo(buttons, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.12, clearProps: 'opacity,visibility' });
+      return;
+    }
+    gsap.fromTo(
+      buttons,
+      { x: 12, scale: 0.85, autoAlpha: 0 },
+      {
+        x: 0, scale: 1, autoAlpha: 1, duration: 0.28, ease: 'back.out(1.6)', stagger: 0.06,
+        clearProps: 'transform,opacity,visibility',
+      },
+    );
+  }, { scope: addressListRef, dependencies: [actionsAddressId] });
+  useEffect(() => () => addressHoldRef.current?.kill(), []);
+
+  /** A press on a Caller ID address card: after the hold, its actions show. */
+  const startAddressHold = addressMotionSafe((card: HTMLElement, addressId: string) => {
+    const reveal = () => {
+      addressHoldRef.current = null;
+      addressLongPressRef.current = true;
+      setActionsAddressId(addressId);
+    };
+    if (addressMotionMode() !== 'full') {
+      const timer = window.setTimeout(reveal, ADDRESS_LONG_PRESS_MS);
+      addressHoldRef.current = { kill: () => window.clearTimeout(timer) };
+      return;
+    }
+    const bar = card.querySelector('[data-address-hold]');
+    gsap.to(card, { scale: 0.98, duration: 0.1, ease: 'power2.out', overwrite: 'auto' });
+    addressHoldRef.current = gsap.fromTo(bar, { scaleX: 0, autoAlpha: 1 }, {
+      scaleX: 1,
+      duration: ADDRESS_LONG_PRESS_MS / 1000,
+      ease: 'none',
+      onComplete: () => {
+        // The card pops back as its actions arrive; the bar fades away.
+        gsap.to(card, { scale: 1, duration: 0.24, ease: 'back.out(2.2)', clearProps: 'transform' });
+        gsap.to(bar, { autoAlpha: 0, duration: 0.15, onComplete: () => { gsap.set(bar, { scaleX: 0, autoAlpha: 1 }); } });
+        reveal();
+      },
+    });
+  });
+
+  /** The press ended before the hold did: rewind the bar and the card. */
+  const cancelAddressHold = addressMotionSafe((card: HTMLElement | null) => {
+    const pending = addressHoldRef.current;
+    addressHoldRef.current = null;
+    if (!pending) return;
+    pending.kill();
+    if (!card || addressMotionMode() !== 'full') return;
+    gsap.to(card, { scale: 1, duration: 0.12, ease: 'power2.out', clearProps: 'transform' });
+    gsap.to(card.querySelector('[data-address-hold]'), { scaleX: 0, duration: 0.15, ease: 'power2.out' });
+  });
+
+  /** Hide the revealed actions: the buttons leave quickly, last one first. */
+  const closeAddressActions = addressMotionSafe(() => {
+    const closing = actionsAddressId;
+    if (!closing) return;
+    const finish = () => setActionsAddressId((current) => (current === closing ? null : current));
+    const mode = addressMotionMode();
+    const buttons = addressListRef.current?.querySelectorAll(ADDRESS_ACTION_BUTTONS);
+    if (mode === 'none' || !buttons?.length) {
+      finish();
+      return;
+    }
+    gsap.to(buttons, mode === 'full'
+      ? { x: 8, scale: 0.9, autoAlpha: 0, duration: 0.14, ease: 'power2.in', stagger: { each: 0.03, from: 'end' }, onComplete: finish }
+      : { autoAlpha: 0, duration: 0.1, onComplete: finish });
+  });
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -296,6 +398,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
     setCustomers([]);
     setError(null);
     setIsSearching(false);
+    setActionsAddressId(null);
 
     if (initialCustomer) {
       suppressAutomaticLookupRef.current = true;
@@ -948,7 +1051,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
 
           {customer.addresses && customer.addresses.length > 0 ? (
             // Multiple addresses - show a card for EACH address
-            <div className={callerIdWorkspace
+            <div ref={addressListRef} className={callerIdWorkspace
               ? 'mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'
               : 'mt-3 space-y-2'}>
               <p
@@ -956,25 +1059,126 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
               >
                 {t('modals.customerSearch.addresses', 'Addresses')}
               </p>
+              {addressActionsByLongPress && (
+                <p
+                  className={`-mt-1 mb-1 text-xs text-(--pos-s-muted) ${callerIdWorkspace ? 'md:col-span-2 xl:col-span-3' : ''}`}
+                >
+                  {t('modals.customerSearch.addressActionsHint', 'Press and hold an address to edit or delete it.')}
+                </p>
+              )}
               {customer.addresses.map((addr) => {
                 const isSelected = selectedAddressId === addr.id;
+                const actionsOpen = addressActionsByLongPress && actionsAddressId === addr.id;
+                const requestDeleteAddress = () => {
+                  // Use toast confirmation for address deletion
+                  toast((toastInstance) => (
+                    <div className="flex flex-col gap-3">
+                      <p className="text-sm font-medium">{t('modals.customerSearch.confirmDeleteAddress', 'Delete this address?')}</p>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={async () => {
+                            toast.dismiss(toastInstance.id);
+                            try {
+                              // A refusal (the address or customer is gone at the
+                              // office, this register's own refusals) is named and
+                              // the address stays listed; its `error` is a machine
+                              // code and is never shown.
+                              const result = expectCustomerAddressWrite(
+                                t,
+                                await bridge.customers.deleteAddress(customer.id, addr.id),
+                                'delete',
+                                'modals.customerSearch.deleteAddressFailed',
+                              );
+                              setCustomer(prev => prev ? {
+                                ...prev,
+                                addresses: prev.addresses?.filter(a => a.id !== addr.id)
+                              } : null);
+                              setActionsAddressId(prev => (prev === addr.id ? null : prev));
+                              if (isSelected) {
+                                const remaining = customer.addresses?.filter(a => a.id !== addr.id);
+                                setSelectedAddressId(remaining?.[0]?.id || null);
+                              }
+                              toast.success(
+                                result.queued
+                                  ? t('modals.customerSearch.deleteAddressQueued', 'Address deleted and queued for sync')
+                                  : t('modals.customerSearch.deleteAddressSuccess', 'Address deleted'),
+                              );
+                            } catch (err) {
+                              console.error('Error deleting address:', err);
+                              toast.error(customerAddressWriteErrorText(t, err, 'modals.customerSearch.deleteAddressFailed'));
+                            }
+                          }}
+                          className="pos-solid-btn pos-solid-btn--sm pos-solid-btn--danger"
+                        >
+                          {t('common.delete', 'Delete')}
+                        </button>
+                        <button
+                          onClick={() => toast.dismiss(toastInstance.id)}
+                          className="pos-solid-btn pos-solid-btn--sm"
+                        >
+                          {t('common.cancel', 'Cancel')}
+                        </button>
+                      </div>
+                    </div>
+                  ), { duration: 10000 });
+                };
                 return (
                   <div
                     key={addr.id}
                     role="button"
                     tabIndex={0}
                     aria-pressed={isSelected}
-                    onClick={() => setSelectedAddressId(addr.id)}
+                    aria-keyshortcuts={addressActionsByLongPress ? 'Shift+F10' : undefined}
+                    onClick={() => {
+                      // The release that ends a long press is not a tap: it
+                      // keeps the current selection and the revealed actions.
+                      if (addressLongPressRef.current) {
+                        addressLongPressRef.current = false;
+                        return;
+                      }
+                      if (actionsAddressId && actionsAddressId !== addr.id) closeAddressActions();
+                      setSelectedAddressId(addr.id);
+                    }}
+                    onPointerDown={addressActionsByLongPress ? (event) => {
+                      addressLongPressRef.current = false;
+                      cancelAddressHold(null);
+                      // A secondary button opens the actions through contextmenu instead.
+                      if (event.button > 0) return;
+                      if ((event.target as HTMLElement).closest('button')) return;
+                      startAddressHold(event.currentTarget, addr.id);
+                    } : undefined}
+                    onPointerUp={addressActionsByLongPress ? (event) => cancelAddressHold(event.currentTarget) : undefined}
+                    onPointerLeave={addressActionsByLongPress ? (event) => cancelAddressHold(event.currentTarget) : undefined}
+                    onPointerCancel={addressActionsByLongPress ? (event) => cancelAddressHold(event.currentTarget) : undefined}
+                    onContextMenu={addressActionsByLongPress ? (event) => {
+                      // A touch hold (and a right click) also raises the
+                      // browser menu: it opens this address's actions instead.
+                      event.preventDefault();
+                      cancelAddressHold(event.currentTarget);
+                      setActionsAddressId(addr.id);
+                    } : undefined}
                     onKeyDown={(event) => {
+                      // Keys on the card's own buttons (Edit, Delete) are theirs:
+                      // Enter or Space must press that button, not select the address.
+                      if (event.target !== event.currentTarget) return;
+                      if (
+                        addressActionsByLongPress
+                        && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
+                      ) {
+                        event.preventDefault();
+                        setActionsAddressId(addr.id);
+                        return;
+                      }
                       if (event.key !== 'Enter' && event.key !== ' ') return;
                       event.preventDefault();
                       setSelectedAddressId(addr.id);
                     }}
                     data-address-selected={isSelected ? 'true' : undefined}
+                    data-address-actions={actionsOpen ? 'true' : undefined}
                     className={`pos-glass-tap-card min-h-touch w-full cursor-pointer p-3 text-left focus-visible:outline-2 focus-visible:outline-yellow-400 ${isSelected
                       ? 'bg-(--pos-s-sel-bg)! text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)! [&_*]:text-(--pos-s-sel-fg)!'
                       : ''
-                      }`}
+                      } ${addressActionsByLongPress ? 'relative overflow-hidden touch-manipulation select-none [-webkit-touch-callout:none]' : ''}`}
                   >
                     <div className="flex items-start gap-2">
                       {/* Checkmark or MapPin icon */}
@@ -1017,56 +1221,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
                         <button
                           onClick={async (e) => {
                             e.stopPropagation();
-                            // Use toast confirmation for address deletion
-                            toast((toastInstance) => (
-                              <div className="flex flex-col gap-3">
-                                <p className="text-sm font-medium">{t('modals.customerSearch.confirmDeleteAddress', 'Delete this address?')}</p>
-                                <div className="flex gap-2">
-                                  <button
-                                    onClick={async () => {
-                                      toast.dismiss(toastInstance.id);
-                                      try {
-                                        // A refusal (the address or customer is gone at the
-                                        // office, this register's own refusals) is named and
-                                        // the address stays listed; its `error` is a machine
-                                        // code and is never shown.
-                                        const result = expectCustomerAddressWrite(
-                                          t,
-                                          await bridge.customers.deleteAddress(customer.id, addr.id),
-                                          'delete',
-                                          'modals.customerSearch.deleteAddressFailed',
-                                        );
-                                        setCustomer(prev => prev ? {
-                                          ...prev,
-                                          addresses: prev.addresses?.filter(a => a.id !== addr.id)
-                                        } : null);
-                                        if (isSelected) {
-                                          const remaining = customer.addresses?.filter(a => a.id !== addr.id);
-                                          setSelectedAddressId(remaining?.[0]?.id || null);
-                                        }
-                                        toast.success(
-                                          result.queued
-                                            ? t('modals.customerSearch.deleteAddressQueued', 'Address deleted and queued for sync')
-                                            : t('modals.customerSearch.deleteAddressSuccess', 'Address deleted'),
-                                        );
-                                      } catch (err) {
-                                        console.error('Error deleting address:', err);
-                                        toast.error(customerAddressWriteErrorText(t, err, 'modals.customerSearch.deleteAddressFailed'));
-                                      }
-                                    }}
-                                    className="pos-solid-btn pos-solid-btn--sm pos-solid-btn--danger"
-                                  >
-                                    {t('common.delete', 'Delete')}
-                                  </button>
-                                  <button
-                                    onClick={() => toast.dismiss(toastInstance.id)}
-                                    className="pos-solid-btn pos-solid-btn--sm"
-                                  >
-                                    {t('common.cancel', 'Cancel')}
-                                  </button>
-                                </div>
-                              </div>
-                            ), { duration: 10000 });
+                            requestDeleteAddress();
                           }}
                           className="pos-solid-btn pos-solid-btn--danger min-h-touch min-w-touch p-2"
                           aria-label={t('common.delete', 'Delete')}
@@ -1076,7 +1231,47 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
                       </motion.div>
                         )}
                       </AnimatePresence>
+                      {/* Caller ID: a long press on the address shows its own Edit and Delete
+                          (founder 22/11/2026). Neutral raised faces; Delete's rose is the glow
+                          behind it, and both keep their colours on the yellow selected card. */}
+                      {actionsOpen && (
+                        <div data-address-actions-open="true" className="flex shrink-0 items-center gap-2 self-center">
+                          <button
+                            type="button"
+                            data-address-action="edit"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActionsAddressId(null);
+                              onEditAddress?.(customer, addr.id);
+                            }}
+                            className="pos-solid-btn min-h-touch min-w-touch p-2 [[data-address-selected=true]_&]:text-(--pos-s-fg)!"
+                            aria-label={t('common.edit', 'Edit')}
+                          >
+                            <Edit className="h-[18px] w-[18px] [[data-address-selected=true]_&]:text-(--pos-s-fg)!" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            data-address-action="delete"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestDeleteAddress();
+                            }}
+                            className="pos-solid-btn pos-solid-btn--danger pos-raised--tint [--pos-tint:var(--pos-s-bad)] min-h-touch min-w-touch p-2 [[data-address-selected=true]_&]:text-(--pos-s-bad)!"
+                            aria-label={t('common.delete', 'Delete')}
+                          >
+                            <Trash2 className="h-[18px] w-[18px] [[data-address-selected=true]_&]:text-(--pos-s-bad)!" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
                     </div>
+                    {addressActionsByLongPress && (
+                      <span
+                        aria-hidden="true"
+                        data-address-hold=""
+                        className={`pointer-events-none absolute inset-x-3 bottom-1.5 h-[3px] rounded-full ${isSelected ? 'bg-(--pos-s-sel-fg)' : 'bg-(--pos-s-yellow)'}`}
+                        style={{ transform: 'scaleX(0)', transformOrigin: 'left center' }}
+                      />
+                    )}
                   </div>
                 );
               })}

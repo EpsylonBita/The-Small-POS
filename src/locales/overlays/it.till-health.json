@@ -47,6 +47,7 @@
         "detail": "Non è stato possibile controllare la cassa. Riprova tra poco."
       },
       "loading": {
+        "title": "Controllo in corso",
         "detail": "Il controllo della cassa è in corso."
       }
     },
@@ -164,7 +165,7 @@
       "attempts": "Cosa è stato tentato",
       "identifiers": "Dati",
       "automaticActor": "Automatico",
-      "unknownActor": "Operatore non identificato",
+      "unknownActor": "Nessun nome operatore",
       "report": "Rapporto a The Small",
       "reportTopic": "Oggetto del rapporto",
       "allTopics": "Tutta la cassa",

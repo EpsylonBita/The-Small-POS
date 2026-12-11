@@ -69,6 +69,12 @@
 .table-workspace-summary dd > span { color: var(--table-muted); font-weight: 500; font-size: 14px; }
 .table-workspace-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .table-workspace-search { display: flex; align-items: center; gap: 8px; height: 44px; width: 300px; padding: 0 12px; border: 1px solid var(--table-border); border-radius: 12px; background: var(--table-surface); color: var(--table-muted); }
+/* Use the actual workspace width so the appointment counts clear the search controls. */
+.table-workspace-heading[data-vertical-hero="appointments"] { flex-wrap: wrap; row-gap: 12px; }
+[data-vertical-hero="appointments"] .table-workspace-summary { flex: 1 1 max-content; flex-wrap: wrap; gap: 8px 0; }
+[data-vertical-hero="appointments"] .table-workspace-summary > div { padding-inline: 10px; }
+[data-vertical-hero="appointments"] .table-workspace-actions { flex-wrap: wrap; max-width: 100%; }
+[data-vertical-hero="appointments"] .table-workspace-search { flex: 1 1 180px; min-width: 0; }
 .table-workspace-search:focus-within { border-color: var(--table-yellow); }
 .table-workspace-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--table-text); font-size: 14px; }
 .table-workspace-search input::placeholder { color: var(--table-muted); }

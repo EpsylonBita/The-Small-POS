@@ -4923,6 +4923,7 @@
       "deleteAddressFailed": "Adresse konnte nicht gelöscht werden",
       "deleteAddressSuccess": "Adresse gelöscht",
       "deleteAddressQueued": "Adresse gelöscht und zur Synchronisierung vorgemerkt",
+      "addressActionsHint": "Halten Sie eine Adresse gedrückt, um sie zu bearbeiten oder zu löschen.",
       "banned": "GESPERRT",
       "bannedCustomer": "Gesperrter Kunde",
       "banReason": "Grund",
@@ -9275,9 +9276,11 @@
     "selectBranch": "Bitte wählen Sie eine Filiale, um Termine anzuzeigen",
     "stats": {
       "total": "Gesamt",
+      "scheduled": "Geplant",
       "confirmed": "Bestätigt",
       "inProgress": "In Bearbeitung",
-      "completed": "Abgeschlossen"
+      "completed": "Abgeschlossen",
+      "cancelled": "Storniert"
     },
     "actions": {
       "checkIn": "Einstempeln",

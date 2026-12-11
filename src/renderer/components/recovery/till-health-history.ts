@@ -171,8 +171,11 @@ export function historyState(entry: RecoveryActionLogEntry): HistoryState {
 
 /**
  * A stored name wins. «Αυτόματα» needs both: no staff id on the row and a
- * kind the till writes by itself. A row with a staff id and no name stays
- * «not identified»: a person acted, the till just cannot name them.
+ * kind the till writes by itself. Every other row reads «no staff name»,
+ * which is all the till knows: either the row holds no staff id (the order
+ * corrections store none), or it holds the id of the till's shared sign-in,
+ * which has no name of its own (the payment-method change stores that one).
+ * The label must not suggest that an unknown person acted.
  */
 export function historyActor(entry: RecoveryActionLogEntry): HistoryActor {
   const name = entry.actor?.staffName?.trim();

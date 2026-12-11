@@ -311,29 +311,53 @@ fn wt_close_keeps_all_501_tips_locally_and_omits_them_on_sync() {
 }
 
 #[test]
-fn wt_close_waiter_snapshot_failure_reconfirms_released_cash_figures() {
-    for action in [None, Some("ABORT"), Some("ROLLBACK")] {
+fn wt_close_waiter_snapshot_failure_preserves_confirmed_totals() {
+    for action in ["ROLLBACK", "ABORT"] {
+        assert_waiter_close_with_snapshot_failure(action, false);
+    }
+}
+
+#[test]
+fn wt_close_waiter_succeeds_when_both_snapshot_writes_roll_back() {
+    assert_waiter_close_with_snapshot_failure("ROLLBACK", true);
+}
+
+#[test]
+fn wt_close_waiter_succeeds_when_both_snapshot_writes_abort() {
+    assert_waiter_close_with_snapshot_failure("ABORT", true);
+}
+
+fn assert_waiter_close_with_snapshot_failure(action: &str, fail_totals: bool) {
+    for (opening, due, count, variance, payout) in
+        [(10.0, 9.0, 8.5, -0.5, 0.0), (0.0, -1.0, -1.0, 0.0, 1.0)]
+    {
         let db = waiter_check_cashier_fixture();
-        let order_id = action.map_or_else(
-            || "legacy-local-check".to_string(),
-            |_| Uuid::new_v4().to_string(),
-        );
+        let order_id = Uuid::new_v4().to_string();
         {
             let conn = db.conn.lock().unwrap();
             seed_waiter_shift(&conn, "active");
+            conn.execute(
+                "UPDATE staff_shifts SET opening_cash_amount=?1, opening_cash_amount_cents=?2
+                 WHERE id='waiter-shift'",
+                params![opening, Cents::round_half_even(opening).as_i64()],
+            )
+            .unwrap();
             conn.execute(
                 "UPDATE orders SET id=?1 WHERE id='waiter-check'",
                 [&order_id],
             )
             .unwrap();
-            if let Some(action) = action {
-                conn.execute_batch(&format!(
-                    "CREATE TEMP TRIGGER fail_waiter_snapshot BEFORE INSERT ON local_settings
-                     WHEN NEW.setting_category='shift_waiter_kept_tips'
-                     BEGIN SELECT RAISE({action}, 'cannot store waiter snapshot'); END;"
-                ))
-                .unwrap();
-            }
+            let categories = if fail_totals {
+                "'shift_waiter_kept_tips', 'shift_waiter_kept_tip_totals'"
+            } else {
+                "'shift_waiter_kept_tips'"
+            };
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER fail_waiter_snapshot BEFORE INSERT ON local_settings
+                 WHEN NEW.setting_category IN ({categories})
+                 BEGIN SELECT RAISE({action}, 'cannot store waiter snapshot'); END;"
+            ))
+            .unwrap();
         }
         record_payment(
             &db,
@@ -343,48 +367,547 @@ fn wt_close_waiter_snapshot_failure_reconfirms_released_cash_figures() {
             }),
         )
         .unwrap();
-        let close = crate::shifts::close_shift(
+        let preview = crate::shifts::get_shift_summary(&db, "waiter-shift").unwrap();
+        assert_eq!(preview["amountToReturn"], due);
+        assert_eq!(preview["keptTips"]["totalCents"], 100);
+        assert_eq!(
+            preview["keptTips"]["payoutCents"],
+            Cents::round_half_even(payout).as_i64()
+        );
+        let closed = crate::shifts::close_shift(
             &db,
             &json!({
-                "shiftId": "waiter-shift", "closingCash": -1.0,
-                "expectedWaiterKeptTips": 1.0, "expectedWaiterPayout": 1.0,
+                "shiftId": "waiter-shift", "closingCash": count,
+                "expectedWaiterKeptTips": 1.0, "expectedWaiterPayout": payout,
+            }),
+        )
+        .unwrap_or_else(|error| panic!("{action}: {error}"));
+        assert_eq!(closed["success"], true, "{action}: {closed}");
+        assert_eq!(closed["expected"], due);
+        assert_eq!(closed["closing"], count);
+        assert_eq!(closed["variance"], variance);
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(drawer(&conn), Cents::round_half_even(count).as_i64());
+            let stored: (String, i64, i64, i64) = conn
+                .query_row(
+                    "SELECT status, expected_cash_amount_cents, closing_cash_amount_cents, cash_variance_cents
+                     FROM staff_shifts WHERE id='waiter-shift'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                stored,
+                (
+                    "closed".into(),
+                    Cents::round_half_even(due).as_i64(),
+                    Cents::round_half_even(count).as_i64(),
+                    Cents::round_half_even(variance).as_i64(),
+                )
+            );
+            assert!(db::get_setting(&conn, "shift_waiter_kept_tips", "waiter-shift").is_none());
+            let queued = queued_waiter_close(&conn, "waiter-shift");
+            assert_eq!(queued["expectedCash"], due);
+            assert_eq!(queued["closingCash"], count);
+            assert_eq!(queued["variance"], variance);
+            assert_eq!(queued["keptTips"], preview["keptTips"], "{action}");
+            let saved = db::get_setting(&conn, "shift_waiter_kept_tip_totals", "waiter-shift")
+                .map(|raw| serde_json::from_str::<Value>(&raw).unwrap());
+            if fail_totals {
+                assert!(saved.is_none(), "{action}");
+            } else {
+                assert_eq!(saved.as_ref(), Some(&preview["keptTips"]), "{action}");
+                conn.execute(
+                    "UPDATE parity_sync_queue SET data=json_remove(data,'$.keptTips')
+                     WHERE table_name='staff_shifts' AND record_id='waiter-shift' AND operation='UPDATE'",
+                    [],
+                )
+                .unwrap();
+            }
+            conn.execute("DELETE FROM order_payments WHERE order_id=?1", [&order_id])
+                .unwrap();
+            crate::shifts::replace_unfinished_shift_sync_rows_with_current_snapshot(
+                &conn,
+                "waiter-shift",
+                &Utc::now().to_rfc3339(),
+            )
+            .unwrap();
+            assert_eq!(
+                queued_waiter_close(&conn, "waiter-shift")["keptTips"],
+                preview["keptTips"],
+                "{action}"
+            );
+        }
+        if fail_totals {
+            continue;
+        }
+        let summary = crate::shifts::get_shift_summary(&db, "waiter-shift").unwrap();
+        assert_eq!(summary["amountToReturn"], due);
+        assert_eq!(summary["tipsReceived"], 1.0);
+        assert_eq!(summary["keptTips"], preview["keptTips"]);
+        let document =
+            crate::print::build_document_for_job(&db, "shift_checkout", "waiter-shift", None)
+                .unwrap();
+        let crate::receipt_renderer::ReceiptDocument::ShiftCheckout(checkout) = document else {
+            panic!("expected a checkout receipt");
+        };
+        assert_eq!(checkout.expected_amount, Some(due));
+        assert_eq!(checkout.closing_amount, Some(count));
+        assert_eq!(checkout.variance_amount, Some(variance));
+        let printed = checkout.waiter_kept_tips.unwrap();
+        assert_eq!(printed.total_cents, 100);
+        assert_eq!(
+            printed.payout_cents,
+            Cents::round_half_even(payout).as_i64()
+        );
+        assert_eq!(printed.lines.len(), 1);
+
+        let z =
+            crate::zreport::generate_z_report(&db, &json!({"shiftId": "waiter-shift"})).unwrap();
+        let staff = &z["report"]["reportJson"]["staffReports"][0];
+        assert_eq!(staff["staffShiftId"], "waiter-shift");
+        assert_eq!(staff["keptTips"], summary["keptTips"]);
+        assert_eq!(staff["drawer"]["expected"], due);
+        assert_eq!(staff["drawer"]["closing"], count);
+        assert_eq!(staff["drawer"]["variance"], variance);
+    }
+}
+
+fn queued_waiter_close(conn: &Connection, shift_id: &str) -> Value {
+    let queued: String = conn
+        .query_row(
+            "SELECT data FROM parity_sync_queue WHERE table_name='staff_shifts'
+             AND record_id=?1 AND operation='UPDATE'",
+            [shift_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&queued).unwrap()
+}
+
+#[test]
+fn wt_rebuild_waiter_close_preserves_more_complete_queued_snapshot() {
+    for local_lines in [0, 1] {
+        let db = waiter_check_cashier_fixture();
+        let conn = db.conn.lock().unwrap();
+        seed_waiter_shift(&conn, "closed");
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE staff_shifts SET check_out_time=?1 WHERE id='waiter-shift'",
+            [&now],
+        )
+        .unwrap();
+        let line = || {
+            json!({
+                "paymentId": Uuid::new_v4(), "orderId": Uuid::new_v4(), "orderNumber": null,
+                "tableCode": null, "method": "card", "cents": 100
+            })
+        };
+        let full = json!({
+            "version": 1, "roleType": "waiter", "totalCents": 200, "payoutCents": 0,
+            "lines": [line(), line()]
+        });
+        let mut local = full.clone();
+        local["lines"].as_array_mut().unwrap().truncate(local_lines);
+        if local_lines == 1 {
+            local["totalCents"] = json!(100);
+        }
+        db::set_setting(
+            &conn,
+            "shift_waiter_kept_tip_totals",
+            "waiter-shift",
+            &local.to_string(),
+        )
+        .unwrap();
+        crate::sync_queue::enqueue_payload_item(
+            &conn,
+            "staff_shifts",
+            "waiter-shift",
+            "UPDATE",
+            &json!({"shiftId": "waiter-shift", "checkOutTime": now, "keptTips": full}),
+            Some(1),
+            Some("shifts"),
+            Some("manual"),
+            Some(1),
+        )
+        .unwrap();
+        crate::shifts::replace_unfinished_shift_sync_rows_with_current_snapshot(
+            &conn,
+            "waiter-shift",
+            &now,
+        )
+        .unwrap();
+        assert_eq!(
+            queued_waiter_close(&conn, "waiter-shift")["keptTips"],
+            full,
+            "{local_lines} stored lines"
+        );
+    }
+}
+
+#[test]
+fn wt_background_mirror_keeps_waiter_tip_at_local_close() {
+    let db = waiter_check_cashier_fixture();
+    let waiter_shift = Uuid::new_v4().to_string();
+    let waiter_staff = Uuid::new_v4().to_string();
+    {
+        let conn = db.conn.lock().unwrap();
+        seed_waiter_shift(&conn, "active");
+        conn.execute(
+            "UPDATE staff_shifts SET id=?1, staff_id=?2 WHERE id='waiter-shift'",
+            params![waiter_shift, waiter_staff],
+        )
+        .unwrap();
+        let mut receipt = json!({
+            "id": Uuid::new_v4().to_string(),
+            "order_id": "waiter-check",
+            "payment_method": "card", "status": "completed", "currency": "CHF",
+            "amount": 11.5, "tip_amount_cents": 100,
+            "created_at": Utc::now().to_rfc3339(),
+            "metadata": {
+                "tip_recipient_role": "waiter",
+                "tip_recipient_staff_id": waiter_staff,
+                "tip_recipient_staff_shift_id": waiter_shift,
+            }
+        });
+        assert_eq!(
+            crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap(),
+            1
+        );
+        let remote_id = receipt["id"].as_str().unwrap().to_string();
+        let stamp_and_amount = || {
+            conn.query_row(
+                "SELECT tip_recipient_role, tip_recipient_staff_id, tip_recipient_staff_shift_id,
+                        tip_amount, tip_amount_cents FROM order_payments WHERE remote_payment_id=?1",
+                [&remote_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, i64>(4)?)),
+            )
+            .unwrap()
+        };
+        let expected = (
+            "waiter".to_string(),
+            waiter_staff.clone(),
+            waiter_shift.clone(),
+            1.0,
+            100,
+        );
+        assert_eq!(stamp_and_amount(), expected);
+
+        receipt["metadata"]["tip_recipient_staff_id"] = json!(Uuid::new_v4());
+        receipt["metadata"]["tip_recipient_staff_shift_id"] = json!(Uuid::new_v4());
+        assert_eq!(
+            crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap(),
+            1
+        );
+        assert_eq!(stamp_and_amount(), expected);
+    }
+    let preview = crate::shifts::get_shift_summary(&db, &waiter_shift).unwrap();
+    assert_eq!(preview["keptTips"]["totalCents"], 100);
+    assert_eq!(preview["amountToReturn"], -1.0);
+    let closed = crate::shifts::close_shift(
+        &db,
+        &json!({
+            "shiftId": waiter_shift, "closingCash": -1.0,
+            "expectedWaiterKeptTips": 1.0, "expectedWaiterPayout": 1.0,
+        }),
+    )
+    .unwrap();
+    assert_eq!(closed["success"], true, "{closed}");
+    assert_eq!(closed["expected"], -1.0);
+}
+
+#[test]
+fn wt_background_mirror_requires_a_complete_waiter_stamp() {
+    let staff = Uuid::new_v4();
+    let shift = Uuid::new_v4();
+    for metadata in [
+        Value::Null,
+        json!({"tip_recipient_role": "driver", "tip_recipient_staff_id": staff,
+            "tip_recipient_staff_shift_id": shift}),
+        json!({"tip_recipient_role": "waiter", "tip_recipient_staff_id": "not-a-uuid",
+            "tip_recipient_staff_shift_id": shift}),
+        json!({"tip_recipient_role": "waiter", "tip_recipient_staff_id": staff}),
+    ] {
+        let db = waiter_check_cashier_fixture();
+        let conn = db.conn.lock().unwrap();
+        let remote_id = Uuid::new_v4().to_string();
+        let mut receipt = json!({
+            "id": remote_id, "order_id": "waiter-check", "payment_method": "card",
+            "status": "completed", "currency": "CHF", "amount": 11.5,
+            "tip_amount": 0.25, "tip_amount_cents": 100, "metadata": metadata,
+        });
+        let role_and_tip = || {
+            conn.query_row(
+                "SELECT tip_recipient_role, tip_amount_cents FROM order_payments
+                 WHERE remote_payment_id=?1",
+                [&remote_id],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap();
+        assert_eq!(role_and_tip(), (None, 25), "{metadata}");
+
+        receipt["metadata"] = json!({"tip_recipient_role": "waiter", "tip_recipient_staff_id": staff,
+            "tip_recipient_staff_shift_id": shift});
+        crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap();
+        assert_eq!(role_and_tip(), (Some("waiter".into()), 100));
+    }
+}
+
+#[test]
+fn wt_sync_waiter_mirror_preserves_existing_tip_recipient() {
+    for (role, staff_id, shift_id) in [
+        (Some("driver"), Some("driver-staff"), Some("driver-shift")),
+        (
+            Some("cashier"),
+            Some("cashier-staff"),
+            Some("cashier-shift"),
+        ),
+        (Some("staff"), Some("salon-staff"), Some("salon-shift")),
+        (None, Some("saved-staff"), None),
+        (None, None, Some("saved-shift")),
+        (Some("waiter"), Some("incomplete-staff"), None),
+    ] {
+        let db = waiter_check_cashier_fixture();
+        let conn = db.conn.lock().unwrap();
+        let mut receipt = json!({
+            "id": Uuid::new_v4(), "order_id": "waiter-check", "payment_method": "card",
+            "status": "completed", "currency": "CHF", "amount": 11.5, "tip_amount": 1.0
+        });
+        crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap();
+        conn.execute(
+            "UPDATE order_payments SET tip_recipient_role=?1, tip_recipient_staff_id=?2,
+                tip_recipient_staff_shift_id=?3 WHERE remote_payment_id=?4",
+            params![role, staff_id, shift_id, receipt["id"].as_str().unwrap()],
+        )
+        .unwrap();
+        let remote_staff = Uuid::new_v4().to_string();
+        let remote_shift = Uuid::new_v4().to_string();
+        receipt["metadata"] = json!({
+            "tip_recipient_role": "waiter", "tip_recipient_staff_id": remote_staff,
+            "tip_recipient_staff_shift_id": remote_shift
+        });
+        crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap();
+        let stamp: (Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT tip_recipient_role, tip_recipient_staff_id, tip_recipient_staff_shift_id
+                 FROM order_payments WHERE remote_payment_id=?1",
+                [receipt["id"].as_str().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        let (expected_staff, expected_shift) = if role == Some("waiter") {
+            (Some(remote_staff.as_str()), Some(remote_shift.as_str()))
+        } else {
+            (staff_id, shift_id)
+        };
+        assert_eq!(
+            (stamp.0.as_deref(), stamp.1.as_deref(), stamp.2.as_deref()),
+            (role, expected_staff, expected_shift)
+        );
+    }
+}
+
+#[test]
+fn wt_sync_waiter_mirror_prefers_receipt_decimal_over_metadata_cents() {
+    let db = waiter_check_cashier_fixture();
+    let waiter_shift = Uuid::new_v4().to_string();
+    let waiter_staff = Uuid::new_v4().to_string();
+    let order_id = Uuid::new_v4().to_string();
+    let receipt_id = Uuid::new_v4().to_string();
+    {
+        let conn = db.conn.lock().unwrap();
+        seed_waiter_shift(&conn, "active");
+        conn.execute(
+            "UPDATE staff_shifts SET id=?1, staff_id=?2 WHERE id='waiter-shift'",
+            params![waiter_shift, waiter_staff],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE orders SET id=?1 WHERE id='waiter-check'",
+            [&order_id],
+        )
+        .unwrap();
+        crate::sync::sync_remote_payment_into_local_for_test(
+            &conn,
+            &json!({
+                "id": receipt_id, "order_id": order_id, "payment_method": "card",
+                "status": "completed", "currency": "CHF", "amount": 11.5, "tip_amount": 1.0,
+                "metadata": {
+                    "tip_recipient_role": "waiter", "tip_recipient_staff_id": waiter_staff,
+                    "tip_recipient_staff_shift_id": waiter_shift, "tip_amount_cents": 150,
+                }
             }),
         )
         .unwrap();
-        let (closed, expected) = if action.is_some() {
-            assert_eq!(close["code"], "WAITER_CHECKOUT_CHANGED");
-            assert_eq!(close["waiterCheckout"]["keptTips"]["totalCents"], 0);
-            assert_eq!(close["waiterCheckout"]["keptTips"]["payoutCents"], 0);
-            let retry = crate::shifts::close_shift(
-                &db,
-                &json!({
-                    "shiftId": "waiter-shift", "closingCash": 0,
-                    "expectedWaiterKeptTips": 0, "expectedWaiterPayout": 0,
-                }),
+    }
+    let preview = crate::shifts::get_shift_summary(&db, &waiter_shift).unwrap();
+    assert_eq!(preview["keptTips"]["totalCents"], 100);
+    let closed = crate::shifts::close_shift(
+        &db,
+        &json!({
+            "shiftId": waiter_shift, "closingCash": -1.0,
+            "expectedWaiterKeptTips": 1.0, "expectedWaiterPayout": 1.0,
+        }),
+    )
+    .unwrap();
+    assert_eq!(closed["success"], true, "{closed}");
+    let conn = db.conn.lock().unwrap();
+    let queued = queued_waiter_close(&conn, &waiter_shift);
+    assert_eq!(queued["keptTips"]["lines"][0]["paymentId"], receipt_id);
+}
+
+#[test]
+fn wt_sync_waiter_close_counts_one_tip_after_mirroring_same_idempotency_key() {
+    // The second case is an older local row whose waiter stamp lacks the staff id.
+    for incomplete_local_stamp in [false, true] {
+        mirror_same_idempotency_key_counts_one_tip(incomplete_local_stamp);
+    }
+}
+
+#[test]
+fn wt_sync_mirror_links_only_the_verbatim_idempotency_key() {
+    let db = waiter_check_cashier_fixture();
+    let waiter_shift = Uuid::new_v4().to_string();
+    let waiter_staff = Uuid::new_v4().to_string();
+    let order_id = Uuid::new_v4().to_string();
+    {
+        let conn = db.conn.lock().unwrap();
+        seed_waiter_shift(&conn, "active");
+        conn.execute(
+            "UPDATE staff_shifts SET id=?1, staff_id=?2 WHERE id='waiter-shift'",
+            params![waiter_shift, waiter_staff],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE orders SET id=?1 WHERE id='waiter-check'",
+            [&order_id],
+        )
+        .unwrap();
+    }
+    record_payment(
+        &db,
+        &json!({
+            "orderId": order_id, "method": "cash", "amount": 5.0, "tipAmount": 1.0,
+            "idempotencyKey": "waiter-key", "tableSessionId": "table-session",
+            "tableCollectorShiftId": waiter_shift,
+        }),
+    )
+    .unwrap();
+    let conn = db.conn.lock().unwrap();
+    let receipt = json!({
+        "id": Uuid::new_v4().to_string(), "order_id": order_id, "payment_method": "card",
+        "status": "completed", "currency": "CHF", "amount": 6.5, "tip_amount_cents": 100,
+        "idempotency_key": " waiter-key ", "created_at": Utc::now().to_rfc3339(),
+        "metadata": {
+            "tip_recipient_role": "waiter", "tip_recipient_staff_id": waiter_staff,
+            "tip_recipient_staff_shift_id": waiter_shift
+        }
+    });
+    crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap();
+    let (method, amount, linked): (String, f64, Option<String>) = conn
+        .query_row(
+            "SELECT method, amount, remote_payment_id FROM order_payments
+             WHERE idempotency_key='waiter-key'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((method.as_str(), amount, linked), ("cash", 5.0, None));
+}
+
+fn mirror_same_idempotency_key_counts_one_tip(incomplete_local_stamp: bool) {
+    let db = waiter_check_cashier_fixture();
+    let waiter_shift = Uuid::new_v4().to_string();
+    let waiter_staff = Uuid::new_v4().to_string();
+    let receipt_id = Uuid::new_v4().to_string();
+    let order_id = Uuid::new_v4().to_string();
+    let key = "original-waiter-cash";
+    let created_at = Utc::now().to_rfc3339();
+    {
+        let conn = db.conn.lock().unwrap();
+        seed_waiter_shift(&conn, "active");
+        conn.execute(
+            "UPDATE staff_shifts SET id=?1, staff_id=?2, opening_cash_amount=10
+             WHERE id='waiter-shift'",
+            params![waiter_shift, waiter_staff],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE orders SET id=?1 WHERE id='waiter-check'",
+            [&order_id],
+        )
+        .unwrap();
+    }
+    record_payment(
+        &db,
+        &json!({
+            "orderId": order_id, "method": "cash", "amount": 11.5, "tipAmount": 1.0,
+            "idempotencyKey": key, "tableSessionId": "table-session",
+            "tableCollectorShiftId": waiter_shift,
+        }),
+    )
+    .unwrap();
+    let original_id: String = {
+        let conn = db.conn.lock().unwrap();
+        if incomplete_local_stamp {
+            conn.execute(
+                "UPDATE order_payments SET tip_recipient_staff_id=NULL WHERE idempotency_key=?1",
+                [key],
             )
             .unwrap();
-            (retry, 0.0)
-        } else {
-            (close, -1.0)
-        };
-        assert_eq!(closed["success"], true);
-        assert_eq!(closed["expected"], expected);
-        assert_eq!(closed["closing"], expected);
-        let conn = db.conn.lock().unwrap();
-        assert_eq!(drawer(&conn), Cents::round_half_even(expected).as_i64());
-        let queued: String = conn
+        }
+        let original_id = conn
             .query_row(
-                "SELECT data FROM parity_sync_queue WHERE table_name='staff_shifts'
-                 AND record_id='waiter-shift' AND operation='UPDATE'",
-                [],
+                "SELECT id FROM order_payments WHERE idempotency_key=?1 AND remote_payment_id IS NULL
+                 AND tip_recipient_role='waiter' AND tip_recipient_staff_shift_id=?2",
+                params![key, waiter_shift],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(serde_json::from_str::<Value>(&queued)
-            .unwrap()
-            .get("keptTips")
-            .is_none());
-    }
+        let receipt = json!({
+            "id": receipt_id, "order_id": order_id, "payment_method": "cash",
+            "status": "completed", "currency": "CHF", "amount": 11.5, "tip_amount_cents": 100,
+            "idempotency_key": key, "created_at": created_at,
+            "metadata": {
+                "tip_recipient_role": "waiter", "tip_recipient_staff_id": waiter_staff,
+                "tip_recipient_staff_shift_id": waiter_shift
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(
+                crate::sync::sync_remote_payment_into_local_for_test(&conn, &receipt).unwrap(),
+                1
+            );
+        }
+        original_id
+    };
+    let closed = crate::shifts::close_shift(
+        &db,
+        &json!({
+            "shiftId": waiter_shift, "closingCash": 20.5,
+            "expectedWaiterKeptTips": 1.0, "expectedWaiterPayout": 0.0,
+        }),
+    )
+    .unwrap();
+    assert_eq!(closed["success"], true, "{closed}");
+    assert_eq!(closed["expected"], 20.5);
+    let conn = db.conn.lock().unwrap();
+    let (rows, linked): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), SUM(id=?2 AND remote_payment_id=?3)
+             FROM order_payments WHERE order_id=?1",
+            params![order_id, original_id, receipt_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, linked), (1, 1));
+    let queued = queued_waiter_close(&conn, &waiter_shift);
+    assert_eq!(queued["keptTips"]["totalCents"], 100);
+    assert_eq!(queued["keptTips"]["lines"].as_array().unwrap().len(), 1);
 }
 
 #[test]

@@ -45,7 +45,7 @@ import { CallerIdCustomerSearchModalHost } from "./components/callerid/CallerIdC
 import { RecentCallsHost } from "./components/callerid/RecentCalls";
 import { recordCallerIdOrderStarted } from "./services/caller-id-call-record";
 import { DeferredModal } from "./components/ui/DeferredModal";
-import { openTillHealth, type TillHealthState } from "./components/recovery/till-health-model";
+import { openTillHealth, type TillHealthHeadline } from "./components/recovery/till-health-model";
 import PageLoadMotion from "./components/ui/PageLoadMotion";
 import PortaledToaster from "./components/PortaledToaster";
 
@@ -833,7 +833,7 @@ function AppContent() {
   const [showConnectionSettings, setShowConnectionSettings] = useState(false);
   const [connectionSettingsInitialSection, setConnectionSettingsInitialSection] =
     useState<ConnectionSettingsSection>(null);
-  const [tillHealthState, setTillHealthState] = useState<TillHealthState>('stale');
+  const [tillHealthState, setTillHealthState] = useState<TillHealthHeadline>('loading');
   const reopenHealthIssue = useRef<string | null>(null);
   const [realtimeReady, setRealtimeReady] = useState(false);
   const [terminalRealtimeSession, setTerminalRealtimeSession] =

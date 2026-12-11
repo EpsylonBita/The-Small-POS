@@ -863,10 +863,12 @@ pub(crate) fn close_shift_with_support(
 }
 
 const KEPT_TIPS_WRITE_ROLLED_BACK: &str = "KEPT_TIPS_WRITE_ROLLED_BACK";
+const WAITER_KEPT_TIPS: &str = "shift_waiter_kept_tips";
+const WAITER_KEPT_TIP_TOTALS: &str = "shift_waiter_kept_tip_totals";
 
-/// Keep an optional snapshot in the close transaction, while isolating even
-/// partial statement writes. If SQLite aborts the whole transaction, the
-/// caller retries the ordinary close once with snapshots disabled.
+/// Isolate optional snapshot writes, including partial statement writes.
+/// During close, a full SQLite rollback causes one retry without the primary
+/// snapshot write. After commit this savepoint owns its own transaction.
 fn freeze_optional_kept_tips(
     conn: &Connection,
     category: &str,
@@ -1168,6 +1170,7 @@ fn close_shift_attempt(
     }
 
     let mut changed_checkout = None;
+    let mut waiter_snapshot_fallback = None;
     let result = (|| -> Result<(f64, f64, f64, Option<crate::gift_financial_closing::ClosingOriginal>), String> {
         let mut drawer_payout = None;
         let mut kept_tips_for_sync = None;
@@ -1453,26 +1456,11 @@ fn close_shift_attempt(
                 ).map_err(|e| format!("freeze driver tips: {e}"))?;
                 due
             } else if is_waiter_role(&role_type) {
-                let mut due = opening_cash + cash_collected - expenses;
-                let mut confirmed_tips = KeptTipSnapshot::empty(KeptTipRole::Waiter);
-                if let Some(mut tips) = capture_kept_tips
-                    .then(|| read_waiter_kept_tips(&conn, &shift_id).ok())
-                    .flatten()
-                {
-                    let tipped_due =
-                        waiter_cash_due(opening_cash, cash_collected, expenses, &mut tips);
-                    // Local checkout and reports keep every receipt in the snapshot.
-                    if freeze_optional_kept_tips(
-                        &conn,
-                        "shift_waiter_kept_tips",
-                        &shift_id,
-                        &json!(&tips),
-                        &now,
-                    )? {
-                        due = tipped_due;
-                        confirmed_tips = tips;
-                    }
-                }
+                let tips = read_waiter_kept_tips(&conn, &shift_id).ok();
+                let can_freeze_lines = capture_kept_tips && tips.is_some();
+                let mut confirmed_tips =
+                    tips.unwrap_or_else(|| KeptTipSnapshot::empty(KeptTipRole::Waiter));
+                let due = waiter_cash_due(opening_cash, cash_collected, expenses, &mut confirmed_tips);
                 drawer_payout = (confirmed_tips.payout_cents > 0)
                     .then(|| Cents::new(confirmed_tips.payout_cents).to_f64_dp2());
                 let screen_confirmed = shown_waiter_tips.is_some() || shown_waiter_payout.is_some();
@@ -1495,8 +1483,16 @@ fn close_shift_attempt(
                     ));
                     return Err("WAITER_CHECKOUT_CHANGED".to_string());
                 }
+                let snapshot = json!(&confirmed_tips);
+                let lines_frozen = can_freeze_lines
+                    && freeze_optional_kept_tips(
+                        &conn, WAITER_KEPT_TIPS, &shift_id, &snapshot, &now,
+                    )?;
                 if confirmed_tips.total_cents > 0 {
                     kept_tips_for_sync = confirmed_tips.wire_value();
+                    if !lines_frozen {
+                        waiter_snapshot_fallback = Some(snapshot);
+                    }
                 }
                 due
             } else {
@@ -1888,6 +1884,17 @@ fn close_shift_attempt(
                     let _ = conn.execute_batch("ROLLBACK");
                 }
                 return Err(format!("commit: {e}"));
+            }
+            if let Some(snapshot) = waiter_snapshot_fallback {
+                // The shift and its sync payload are durable before trying the
+                // fallback. A trigger can roll back only this savepoint's transaction.
+                let _ = freeze_optional_kept_tips(
+                    &conn,
+                    WAITER_KEPT_TIP_TOTALS,
+                    &shift_id,
+                    &snapshot,
+                    &now,
+                );
             }
 
             if let Some(original) = gift_original {
@@ -4189,15 +4196,21 @@ pub(crate) fn replace_unfinished_shift_sync_rows_with_current_snapshot(
     _written_at: &str,
 ) -> Result<(), String> {
     refuse_gift_bound_shift_rewrite(conn, shift_id)?;
-    clear_unfinished_sync_queue_rows(conn, "shift", "staff_shifts", shift_id)?;
-
     // Wave 5 Session 6: corrected-snapshot shift UPDATE flows through the
     // parity queue. `build_shift_update_sync_payload_from_db` currently
     // returns a String (legacy API), so we parse it back to Value so the
     // parity helper can accept it without double-stringification.
     let sync_payload_str = build_shift_update_sync_payload_from_db(conn, shift_id)?;
-    let sync_payload: Value = serde_json::from_str(&sync_payload_str)
+    let mut sync_payload: Value = serde_json::from_str(&sync_payload_str)
         .map_err(|e| format!("parse corrected shift snapshot payload: {e}"))?;
+    if sync_payload["roleType"]
+        .as_str()
+        .is_some_and(is_waiter_role)
+        && sync_payload["checkOutTime"].is_string()
+    {
+        preserve_queued_waiter_kept_tips(conn, shift_id, &mut sync_payload)?;
+    }
+    clear_unfinished_sync_queue_rows(conn, "shift", "staff_shifts", shift_id)?;
 
     sync_queue::enqueue_payload_item(
         conn,
@@ -4212,6 +4225,41 @@ pub(crate) fn replace_unfinished_shift_sync_rows_with_current_snapshot(
     )
     .map_err(|e| format!("enqueue corrected shift snapshot sync: {e}"))?;
 
+    Ok(())
+}
+
+fn preserve_queued_waiter_kept_tips(
+    conn: &Connection,
+    shift_id: &str,
+    payload: &mut Value,
+) -> Result<(), String> {
+    // A queued close can hold confirmed receipt IDs missing from the settings
+    // snapshot. Read them before replacing the unfinished close.
+    let not_set_aside = sync_queue::set_aside_exclusion_sql("q");
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT q.data FROM parity_sync_queue q
+             WHERE q.table_name = 'staff_shifts' AND q.record_id = ?1 AND q.operation = 'UPDATE'
+               AND q.status IN ('pending', 'failed', 'conflict') AND {not_set_aside}
+             ORDER BY q.created_at DESC, q.id DESC"
+        ))
+        .map_err(|e| format!("prepare queued waiter snapshots: {e}"))?;
+    let rows = stmt
+        .query_map([shift_id], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("query queued waiter snapshots: {e}"))?;
+    let mut line_count = payload["keptTips"]["lines"].as_array().map_or(0, Vec::len);
+    for row in rows {
+        let raw = row.map_err(|e| format!("read queued waiter snapshot: {e}"))?;
+        let Ok(mut queued) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if let Some(tips) = KeptTipSnapshot::read_wire(&queued["keptTips"]) {
+            if tips.role_type == KeptTipRole::Waiter && tips.lines.len() > line_count {
+                line_count = tips.lines.len();
+                payload["keptTips"] = queued["keptTips"].take();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -5284,7 +5332,8 @@ pub(crate) fn load_frozen_waiter_kept_tips(
     conn: &Connection,
     shift_id: &str,
 ) -> Result<Option<KeptTipSnapshot>, String> {
-    crate::db::get_setting(conn, "shift_waiter_kept_tips", shift_id)
+    crate::db::get_setting(conn, WAITER_KEPT_TIPS, shift_id)
+        .or_else(|| crate::db::get_setting(conn, WAITER_KEPT_TIP_TOTALS, shift_id))
         .map(|saved| {
             serde_json::from_str(&saved).map_err(|e| format!("read frozen waiter tips: {e}"))
         })
@@ -5295,7 +5344,7 @@ fn read_waiter_kept_tips(conn: &Connection, shift_id: &str) -> Result<KeptTipSna
     let counted = crate::payments::counted_financial_payment_sql(conn, "op")?;
     let sql = format!(
         "WITH tips AS (
-             SELECT op.id AS payment_id, o.id AS order_id,
+             SELECT op.id AS payment_id, o.id AS order_id, op.remote_payment_id,
                  COALESCE(NULLIF(TRIM(o.display_order_number), ''), o.order_number) AS order_number,
                  NULLIF(TRIM(o.table_number), '') AS table_code,
                  LOWER(TRIM(op.method)) AS method, op.created_at,
@@ -5311,7 +5360,7 @@ fn read_waiter_kept_tips(conn: &Connection, shift_id: &str) -> Result<KeptTipSna
                  AND COALESCE(o.is_ghost, 0) = 0 AND COALESCE(o.is_test, 0) = 0
                  AND o.status NOT IN ('cancelled', 'canceled', 'refunded')
          )
-         SELECT payment_id, order_id, order_number, table_code, method, cents
+         SELECT payment_id, order_id, order_number, table_code, method, cents, remote_payment_id
          FROM tips WHERE cents > 0 ORDER BY created_at, payment_id"
     );
     let mut stmt = conn
@@ -5319,8 +5368,14 @@ fn read_waiter_kept_tips(conn: &Connection, shift_id: &str) -> Result<KeptTipSna
         .map_err(|e| format!("prepare waiter tips: {e}"))?;
     let rows = stmt
         .query_map([shift_id], |row| {
+            // The server recognizes its own receipt ID or the originating till's ID.
+            let remote_id: Option<String> = row.get(6)?;
+            let payment_id = remote_id
+                .and_then(|id| Uuid::parse_str(&id).ok())
+                .map(|id| id.to_string())
+                .or(row.get(0)?);
             Ok(KeptTipLine {
-                payment_id: row.get(0)?,
+                payment_id,
                 order_id: row.get(1)?,
                 order_number: row.get(2)?,
                 table_code: row.get(3)?,

@@ -26,7 +26,7 @@ vi.mock('../../../../hooks/useAppointments', () => ({ useAppointments: () => ({ 
   id: '20000000-0000-4000-8000-000000000001', organizationId: 'org', branchId: 'branch', status: 'scheduled',
   startTime: '2026-10-21T07:00:00Z', endTime: '2026-10-21T07:45:00Z', serviceId: mocks.service.id, serviceName: 'Haircut',
   customerName: 'Mia', staffName: 'Ana', staffId: 'stylist', services: [], totalPrice: 25,
-}], stats: { total: 1, scheduled: 1 }, staff: [], isLoading: false, refetch: mocks.refetch,
+}], stats: { total: 3, scheduled: 1, confirmed: 0, inProgress: 0, completed: 0, cancelled: 2 }, staff: [], isLoading: false, refetch: mocks.refetch,
   createAppointment: vi.fn(), updateStatus: mocks.update, checkIn: mocks.checkIn, complete: mocks.complete }) }));
 import { AppointmentsView } from '../AppointmentsView';
 import { APPOINTMENT_CLAIM_RENEW_MS, readStoredClaim, rememberClaim, resetClaimMemoryForTests } from '../../../../services/appointment-checkout-claims';
@@ -50,6 +50,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('desktop appointment actions', () => {
+  it('shows the appointment counts together inside Services', async () => {
+    render(<AppointmentsView embedded />);
+    const heading = await screen.findByRole('heading', { name: 'Services' });
+    const summary = heading.parentElement!.querySelector('dl')!;
+    expect(Array.from(summary.querySelectorAll('dt'), label => [
+      label.textContent, label.nextElementSibling?.textContent,
+    ])).toEqual([
+      ['Total', '3'], ['Scheduled', '1'], ['Confirmed', '0'],
+      ['In Progress', '0'], ['Completed', '0'], ['Cancelled', '2'],
+    ]);
+  });
+
   it('checks a scheduled appointment in, and checks out through the normal sale instead of completing it', async () => {
     render(<AppointmentsView embedded />);
     fireEvent.click(await screen.findByRole('button', { name: 'List' }));

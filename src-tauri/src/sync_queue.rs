@@ -10989,6 +10989,11 @@ pub fn log_conflict(
 }
 
 /// Check for items older than the age warning threshold and log warnings.
+///
+/// Only rows that can still sync count. A `superseded` row is terminal: the
+/// till adopted the server's order state and keeps the row only as evidence
+/// (`order_state::adopt`), so it never syncs again. Counting it logged the
+/// warning every cycle on a healthy till (Το Μικρό Παρίσι, 22/11/2026).
 pub fn check_age_warnings(conn: &Connection) -> Result<Vec<String>, String> {
     let threshold = Utc::now() - ChronoDuration::milliseconds(AGE_WARNING_THRESHOLD_MS);
     let threshold_str = threshold.to_rfc3339();
@@ -10997,7 +11002,8 @@ pub fn check_age_warnings(conn: &Connection) -> Result<Vec<String>, String> {
         .prepare(
             "SELECT id, table_name, record_id, created_at
              FROM parity_sync_queue
-             WHERE created_at <= ?1",
+             WHERE created_at <= ?1
+               AND status<>'superseded'",
         )
         .map_err(|e| format!("sync_queue age_warnings prepare: {e}"))?;
 
@@ -30780,6 +30786,87 @@ pub(crate) mod tests {
             )
             .expect("count remaining row");
         assert_eq!(remaining, 1);
+    }
+
+    fn seed_aged_queue_row(
+        conn: &Connection,
+        queue_id: &str,
+        table_name: &str,
+        status: &str,
+        age_days: i64,
+    ) {
+        let created_at = (Utc::now() - ChronoDuration::days(age_days))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        conn.execute(
+            "INSERT INTO parity_sync_queue (
+                 id, table_name, record_id, operation, data, organization_id,
+                 created_at, attempts, error_message, module_type, status
+             ) VALUES (?1, ?2, ?1, 'UPDATE', ?3, 'org-1', ?4, 1,
+                       'HTTP_400_CLIENT_ERROR', ?2, ?5)",
+            params![
+                queue_id,
+                table_name,
+                json!({ "orderId": queue_id, "status": "completed" }).to_string(),
+                created_at,
+                status
+            ],
+        )
+        .expect("seed aged queue row");
+    }
+
+    /// Regression, Το Μικρό Παρίσι, desktop 1.4.156, 22/11/2026. Symptom: the
+    /// till logged "Sync queue items exceed the age threshold total=4" about
+    /// every 16 s while sync was healthy. Root cause: `check_age_warnings`
+    /// counted the order status rows `order_state::adopt` keeps as terminal
+    /// `superseded` evidence, which never sync again.
+    #[test]
+    fn age_warnings_ignore_old_superseded_order_status_rows() {
+        let conn = test_connection();
+        for index in 0..4 {
+            seed_aged_queue_row(
+                &conn,
+                &format!("adopted-status-{index}"),
+                "orders",
+                "superseded",
+                7,
+            );
+        }
+
+        let warnings = check_age_warnings(&conn).expect("age warnings");
+        assert!(
+            warnings.is_empty(),
+            "superseded rows never sync again: {warnings:?}"
+        );
+        // The rows stay as the adoption's evidence; the check only reads.
+        let kept: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM parity_sync_queue WHERE status = 'superseded'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count superseded rows");
+        assert_eq!(kept, 4);
+    }
+
+    #[test]
+    fn age_warnings_still_report_old_rows_that_can_sync() {
+        let conn = test_connection();
+        for status in ["pending", "failed", "conflict", "superseded"] {
+            seed_aged_queue_row(&conn, &format!("old-{status}"), "orders", status, 3);
+        }
+        seed_aged_queue_row(&conn, "fresh-pending", "orders", "pending", 0);
+
+        let warnings = check_age_warnings(&conn).expect("age warnings");
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for queue_id in ["old-pending", "old-failed", "old-conflict"] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning.contains(&format!("Item {queue_id} "))),
+                "{queue_id} is still owed to the server: {warnings:?}"
+            );
+        }
     }
 
     #[test]

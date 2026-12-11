@@ -1144,6 +1144,21 @@ pub(super) async fn preflight_fiscal(
     Ok(Some((scope, handoff)))
 }
 
+/// The store and branch ids are UUIDs; the terminal id is the till's own reference
+/// (`terminal-…`, `GEMX-…`), never a UUID, as in the shared `AppCommandTerminalIdSchema`.
+/// Acceptance F2, 10/12/2026: a UUID rule on the terminal id refused every app command
+/// on every real till.
+pub(super) fn scope_fits(scope: &guards::Scope) -> bool {
+    let terminal = scope.terminal_id.as_bytes();
+    uuid::Uuid::parse_str(&scope.organization_id).is_ok()
+        && uuid::Uuid::parse_str(&scope.branch_id).is_ok()
+        && (1..=128).contains(&terminal.len())
+        && terminal[0].is_ascii_alphanumeric()
+        && terminal
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+}
+
 pub(super) fn run(
     app: &tauri::AppHandle,
     rt: &Runtime,
@@ -1230,10 +1245,7 @@ fn execute(
     if fiscal_operation(c) && fiscal.as_ref().is_none_or(|(checked, _)| checked != &scope) {
         return Err(orders::FISCAL.into());
     }
-    if [&scope.organization_id, &scope.branch_id, &scope.terminal_id]
-        .iter()
-        .any(|id| uuid::Uuid::parse_str(id).is_err())
-    {
+    if !scope_fits(&scope) {
         return Err(EFFECT.into());
     }
     let step = input(c);

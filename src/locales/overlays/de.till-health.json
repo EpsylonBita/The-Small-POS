@@ -47,6 +47,7 @@
         "detail": "Die Kasse konnte nicht geprüft werden. Prüfen Sie sie gleich noch einmal."
       },
       "loading": {
+        "title": "Prüfung läuft",
         "detail": "Die Kasse wird gerade geprüft."
       }
     },
@@ -164,7 +165,7 @@
       "attempts": "Was versucht wurde",
       "identifiers": "Angaben",
       "automaticActor": "Automatisch",
-      "unknownActor": "Person nicht ermittelt",
+      "unknownActor": "Kein Mitarbeitername",
       "report": "Bericht an The Small",
       "reportTopic": "Berichtsthema",
       "allTopics": "Gesamte Kasse",
