@@ -1,0 +1,17 @@
+/* Outside the scroller so the departing card can cross its lower edge. */
+[data-order-fall] {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-order-fall] > * {
+  /* Keep the selection ring and shadow together on the scaled card. */
+  --tw-shadow: 0 12px 26px -8px #16131f4a, 0 4px 4px -2px #16131f24;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-order-fall] { display: none; }
+}

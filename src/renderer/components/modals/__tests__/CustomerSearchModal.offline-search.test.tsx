@@ -239,6 +239,20 @@ describe('CustomerSearchModal offline search', () => {
     expect(screen.queryByTestId('customer-search-saved-results')).not.toBeInTheDocument()
   })
 
+  it('shows one add-customer prompt for an unknown number in ordinary search', async () => {
+    mocks.posApiGet.mockResolvedValue({ success: true, data: { success: false } })
+    const add = vi.fn()
+    render(
+      <CustomerSearchModal isOpen initialSearchTerm="123456789" searchRequestKey="add-miss"
+        onAddNewCustomer={add} onCustomerSelected={vi.fn()} onClose={vi.fn()} />,
+    )
+
+    expect(await screen.findByText('modals.customerSearch.notFoundPrompt')).toBeInTheDocument()
+    expect(screen.queryByText('Customer not found')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add customer' }))
+    expect(add).toHaveBeenCalledExactlyOnceWith('123456789')
+  })
+
   it('trusts the server when it answers: no saved copy for a customer it does not know', async () => {
     mocks.posApiGet.mockResolvedValue({ success: true, data: { success: false } })
     mocks.search.mockResolvedValue([savedMaria])

@@ -273,8 +273,8 @@ test('Round 200: OrderDashboard chooser buttons expose explicit aria-labels via 
     /className="group relative p-6 rounded-2xl border-2/,
     'chooser buttons must not keep the leftover "group" class',
   );
-  // Wave ΣΤ2: the chooser cards are solid kit cards (no coloured alpha accent border).
-  assert.match(orderDashboardSource, /border-2 border-\(--pos-s-border\) bg-\(--pos-s-surface\) transition-transform duration-150 active:scale-95/);
+  // The chooser supplies glass through the card hook and retains touch feedback.
+  assert.match(orderDashboardSource, /data-order-type-card="delivery"[\s\S]*?transition-transform duration-150 active:scale-95/);
   assert.doesNotMatch(orderDashboardSource, /border-\[#(?:facc15|34d399|60a5fa)\]\/45/);
 });
 
@@ -290,10 +290,9 @@ test('ZReportModal order audit row localizes order type and payment label, not r
     'audit row must not echo the raw orderType/paymentMethod slugs',
   );
   // The row renders through the localizing display helpers instead.
-  assert.match(
-    zReportSource,
-    /\{localizeZReportOrderType\(order\.orderType, t\)\} · \{localizeZReportPaymentLabel\(order\.paymentMethod, t\)\}/,
-  );
+  const orders = zReportSource.slice(zReportSource.indexOf('data-z-report-orders-list'));
+  assert.match(orders, /\{localizeZReportOrderType\(order\.orderType, t\)\}/);
+  assert.match(orders, /\{localizeZReportPaymentLabel\(order\.paymentMethod, t\)\}/);
 
   // Both helpers exist and resolve via the dedicated localized namespaces.
   assert.match(zReportSource, /function localizeZReportOrderType\(/);

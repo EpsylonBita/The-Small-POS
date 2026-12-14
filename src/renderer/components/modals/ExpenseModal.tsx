@@ -1,8 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BadgeDollarSign,
+  Check,
   ChevronDown,
+  Boxes,
+  Coins,
+  Ellipsis,
+  Gift,
+  HandCoins,
+  RotateCcw,
+  UserRound,
+  Wrench,
   ClipboardList,
   FileText,
   Pencil,
@@ -15,6 +24,8 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
+import { LayoutGroup } from 'framer-motion';
+import { DashboardTabStrip } from '../OrderTabsBar';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useShift } from '../../contexts/shift-context';
 import type {
@@ -25,6 +36,8 @@ import type {
   StaffShift,
 } from '../../types';
 import { formatCurrency, formatDateTime } from '../../utils/format';
+import { getStoreCurrency } from '../../utils/store-currency';
+import './expense-modal.css';
 import { toCents } from '@shared/utils/money';
 import { parseMoneyInputValue } from '../../utils/moneyInput';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
@@ -114,6 +127,10 @@ type ShiftExpenseBridgeRow = Partial<ShiftExpense> & {
 
 const EXPENSE_TYPES: ExpenseType[] = ['supplies', 'maintenance', 'petty_cash', 'refund', 'other'];
 const STAFF_PAYMENT_TYPES: StaffPaymentType[] = ['wage', 'tip', 'bonus', 'advance', 'other'];
+const optionIcons: Record<string, typeof Receipt> = {
+  supplies: Boxes, maintenance: Wrench, petty_cash: Coins, refund: RotateCcw,
+  wage: BadgeDollarSign, tip: HandCoins, bonus: Gift, advance: Coins, other: Ellipsis,
+};
 const SHIFT_SYNC_WARNING_GRACE_MS = 2 * 60 * 1000;
 const SHIFT_SYNC_PENDING_STATUSES = new Set(['pending', 'in_progress', 'queued_remote']);
 const INVALID_CONTEXT_VALUES = new Set([
@@ -397,6 +414,8 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
   const bridge = getBridge();
   const { t } = useTranslation();
   const { staff, activeShift } = useShift();
+  const formId = useId();
+  const currency = getStoreCurrency();
 
   const [activeTab, setActiveTab] = useState<ExpenseTab>('expenses');
   const [cashierContext, setCashierContext] = useState<ResolvedCashierContext>({
@@ -423,6 +442,56 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
   const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [openDropdown, setOpenDropdown] = useState<DrawerDropdownKey | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const list = dropdownRef.current;
+    const trigger = list?.previousElementSibling;
+    if (!openDropdown || !list || !(trigger instanceof HTMLButtonElement)) return;
+
+    // A top-layer list stays inside the dialog's focus tree without being
+    // clipped by the form's scrolling viewport.
+    const place = () => {
+      const bounds = trigger.getBoundingClientRect();
+      const below = window.innerHeight - bounds.bottom - 14;
+      const above = bounds.top - 14;
+      const minWidth = openDropdown === 'staffMember' ? 320 : 210;
+      const width = Math.min(Math.max(bounds.width, minWidth), window.innerWidth - 16);
+      list.style.width = width + 'px';
+      list.style.left = Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8)) + 'px';
+      const up = below < Math.min(list.scrollHeight + 2, 420) && above > below;
+      list.dataset.side = up ? 'above' : 'below';
+      list.style.maxHeight = Math.max(44, Math.min(up ? above : below, 420)) + 'px';
+      list.style.top = up ? 'auto' : bounds.bottom + 6 + 'px';
+      list.style.bottom = up ? window.innerHeight - bounds.top + 6 + 'px' : 'auto';
+    };
+    const onScroll = (event: Event) => {
+      if (list.contains(event.target as Node)) return;
+      const view = trigger.closest('.outflow-view')?.getBoundingClientRect();
+      const rect = trigger.getBoundingClientRect();
+      if (view && (rect.bottom < view.top || rect.top > view.bottom)) setOpenDropdown(null);
+      else place();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!list.parentElement?.contains(event.target as Node)) setOpenDropdown(null);
+    };
+    if (list.showPopover) {
+      list.showPopover();
+      place();
+      window.addEventListener('resize', place);
+      document.addEventListener('scroll', onScroll, true);
+    }
+    document.addEventListener('pointerdown', onPointerDown, true);
+    const selected = list.querySelector<HTMLButtonElement>('[aria-selected=true]') ?? list.querySelector('button');
+    selected?.focus({ preventScroll: true });
+    if (selected) list.scrollTop = selected.offsetTop - (list.clientHeight - selected.offsetHeight) / 2;
+    return () => {
+      window.removeEventListener('resize', place);
+      document.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      if (list.isConnected && list.hidePopover && list.matches(':popover-open')) list.hidePopover();
+    };
+  }, [openDropdown]);
+
   const [canUseExpenseReceiptReference, setCanUseExpenseReceiptReference] = useState(false);
   const [expenseDraft, setExpenseDraft] = useState({
     expenseType: 'other' as ExpenseType,
@@ -1263,26 +1332,21 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
   // Founder 01/11 (this window, «στο ίδιο στυλ» as the shift check-out forms; «γυαλί όπως τα υπόλοιπα»): kit cards
   // that frost on the shared glass shell, sentence-case labels, kit fields, one yellow primary per form. Every
   // amount keeps its colour.
-  const drawerSummaryCardClass = 'pos-card p-4';
+  const drawerSummaryCardClass = 'outflow-summary';
   const drawerPanelClass = 'pos-card flex flex-col p-5';
   const drawerSidePanelClass = 'pos-card p-4';
   const drawerListItemClass = 'pos-frost rounded-xl border px-4 py-3';
   const drawerActivityItemClass = 'pos-frost flex items-start justify-between gap-4 rounded-xl border px-4 py-3';
-  const drawerEmptyStateClass = 'rounded-xl border border-dashed border-zinc-400 px-6 py-5 text-center dark:border-zinc-600';
+  const drawerEmptyStateClass = 'outflow-empty';
   const drawerEmptyIconClass = 'mx-auto flex h-11 w-11 items-center justify-center text-(--pos-s-muted)';
   const drawerLabelClass = 'mb-1 block text-sm font-semibold text-(--pos-s-fg)';
-  const drawerInputClass = 'min-h-[48px] w-full rounded-xl border border-(--pos-s-control) bg-(--pos-s-surface) px-3 py-2.5 text-(--pos-s-fg) outline-hidden transition-colors placeholder:font-normal placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:border-(--pos-s-yellow) disabled:cursor-not-allowed disabled:opacity-60';
+  const drawerInputClass = 'outflow-field min-h-[48px] w-full px-3 py-2.5 outline-hidden transition-colors placeholder:font-normal disabled:cursor-not-allowed disabled:opacity-60';
   const drawerSubmitClass = 'pos-solid-btn pos-solid-btn--md pos-solid-btn--primary';
   // The action bar sits at the card's foot (the card stretches to the summary column). It has no fill or blur of
   // its own: inside the glass shell either one drew a lighter band over the card (founder 01/11, «βλέπεις τα λάθη;»).
-  const drawerFooterClass = '-mx-5 -mb-5 flex flex-wrap items-center gap-3 border-t border-(--modal-glass-line) px-5 py-4';
+  const drawerFooterClass = 'outflow-actions -mx-5 -mb-5 flex flex-wrap items-center border-t border-(--modal-glass-line) px-5 py-4';
   const drawerRowActionClass = 'pos-solid-btn pos-solid-btn--sm';
   const drawerSpinner = <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />;
-  // The open list is the kit dropdown list (the same look as every dropdown in the till): a solid rounded panel, 44 px
-  // rows, the chosen row in the kit selection yellow.
-  const drawerDropdownMenuClass = 'absolute left-0 right-0 top-full z-50 mt-1.5 max-h-[min(60vh,420px)] overflow-y-auto rounded-[14px] border border-(--pos-s-border) bg-(--pos-s-surface) p-1.5 text-(--pos-s-fg) shadow-xl';
-  const drawerDropdownOptionClass = 'flex min-h-11 w-full items-center gap-3 rounded-[10px] px-3 text-left text-[15px] font-medium text-(--pos-s-fg) transition-colors active:bg-(--pos-s-surface-2) focus-visible:outline-2 focus-visible:outline-(--pos-s-fg)';
-
   const renderDrawerDropdown = ({
     dropdownKey,
     value,
@@ -1298,33 +1362,59 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
   }) => {
     const isOpenDropdown = openDropdown === dropdownKey;
     const selectedOption = options.find((option) => option.value === value) || options[0];
+    const iconFor = (key: string) => dropdownKey === 'staffMember' ? UserRound : optionIcons[key] ?? Receipt;
+    const SelectedIcon = iconFor(selectedOption?.value ?? '');
+    const fieldId = formId + dropdownKey;
+    const closeList = () => {
+      setOpenDropdown(null);
+      document.getElementById(fieldId)?.focus({ preventScroll: true });
+    };
 
     return (
       <div
         className="relative"
         onBlur={(event) => {
-          const nextFocus = event.relatedTarget;
-          if (!(nextFocus instanceof Node) || !event.currentTarget.contains(nextFocus)) {
-            setOpenDropdown(null);
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOpenDropdown(null);
+        }}
+        onKeyDown={event => {
+          if (!isOpenDropdown) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeList();
+            return;
           }
+          const rows = dropdownRef.current?.querySelectorAll<HTMLButtonElement>('[role=option]');
+          if (!rows?.length) return;
+          const index = Array.from(rows).indexOf(document.activeElement as HTMLButtonElement);
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+            : event.key === 'ArrowDown' ? (index + 1) % rows.length
+            : event.key === 'ArrowUp' ? (index + rows.length - 1) % rows.length : null;
+          if (next === null) return;
+          event.preventDefault();
+          rows[next].focus();
         }}
       >
         <button
           type="button"
           disabled={disabled}
+          id={fieldId}
+          aria-controls={isOpenDropdown ? fieldId + 'list' : undefined}
           aria-haspopup="listbox"
           aria-expanded={isOpenDropdown}
           onClick={() => setOpenDropdown((current) => (current === dropdownKey ? null : dropdownKey))}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              setOpenDropdown(null);
+          onKeyDown={event => {
+            if (!isOpenDropdown && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+              event.preventDefault();
+              setOpenDropdown(dropdownKey);
             }
           }}
           className={`${drawerInputClass} flex items-center justify-between gap-3 text-left ${
             isOpenDropdown ? 'border-(--pos-s-yellow)' : ''
           }`}
         >
-          <span className={selectedOption?.value ? 'truncate' : 'truncate text-(--pos-s-muted)'}>
+          <SelectedIcon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+          <span className={selectedOption?.value ? 'min-w-0 flex-1 truncate' : 'min-w-0 flex-1 truncate text-(--pos-s-muted)'}>
             {selectedOption?.label}
           </span>
           <ChevronDown
@@ -1333,23 +1423,28 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
         </button>
 
         {isOpenDropdown && (
-          <div className={drawerDropdownMenuClass} role="listbox">
+          <div ref={dropdownRef} id={fieldId + 'list'}
+            popover={typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function' ? 'manual' : undefined}
+            className="pos-option-list outflow-list" role="listbox" aria-labelledby={fieldId}>
             {options.map((option) => {
               const selected = option.value === value;
+              const Icon = iconFor(option.value);
               return (
                 <button
                   key={`${dropdownKey}-${option.value || 'empty'}`}
                   type="button"
                   role="option"
                   aria-selected={selected}
-                  onMouseDown={(event) => event.preventDefault()}
+                  tabIndex={-1}
+                  onMouseDown={event => event.preventDefault()}
                   onClick={() => {
                     onChange(option.value);
-                    setOpenDropdown(null);
+                    closeList();
                   }}
-                  className={`${drawerDropdownOptionClass} ${selected ? 'bg-(--pos-s-sel-bg)! font-semibold text-(--pos-s-sel-fg)!' : ''}`}
                 >
-                  <span className="truncate">{option.label}</span>
+                  <Icon aria-hidden="true" />
+                  <span className="min-w-0 flex-1">{option.label}</span>
+                  {selected && <Check aria-hidden="true" />}
                 </button>
               );
             })}
@@ -1367,10 +1462,10 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
   ) => (
     <div className={drawerSummaryCardClass}>
       <p className="text-sm font-semibold text-(--pos-s-muted)">{label}</p>
-      <div className={`mt-1 text-xl font-black ${toCents(amount) === 0 ? 'text-(--pos-s-muted)' : accentClass}`}>
+      <strong className={`${toCents(amount) === 0 ? 'text-(--pos-s-muted)' : accentClass}`}>
         {formatCurrency(amount)}
-      </div>
-      <p className="mt-1 text-sm text-(--pos-s-muted)">{helper}</p>
+      </strong>
+      <p className="text-sm text-(--pos-s-muted)">{helper}</p>
     </div>
   );
 
@@ -1486,8 +1581,21 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
         onClose={onClose}
         title={t('modals.expense.title', 'Drawer Outflows')}
         size="lg"
-        className="max-w-4xl! w-[90vw]! max-h-[95vh]!"
-        contentClassName="flex min-h-0 flex-col gap-4"
+        className="drawer-outflows max-w-[62rem]! w-full!"
+        titleAccessory={
+          <button
+            type="button"
+            className="outflow-refresh pos-solid-btn pos-solid-btn--sm shrink-0"
+            aria-label={t('common.refresh', 'Refresh')}
+            aria-busy={resolving}
+            disabled={resolving}
+            onClick={() => { void refreshModalData(); }}
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            <span>{t('common.refresh', 'Refresh')}</span>
+          </button>
+        }
+        contentClassName="flex min-h-0 flex-col"
         ariaLabel={t('modals.expense.title', 'Drawer Outflows')}
       >
       {showCashierAttention && (
@@ -1530,61 +1638,30 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              disabled={resolving}
-              className="pos-solid-btn pos-solid-btn--sm shrink-0"
-              onClick={() => {
-                void refreshModalData();
-              }}
-            >
-              <RefreshCw className="h-4 w-4" />
-              {t('common.refresh', 'Refresh')}
-            </button>
           </div>
         </div>
       )}
 
-      <div className="shrink-0 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap gap-2">
-        {([
-          { key: 'expenses', label: t('modals.expense.tabs.expenses', 'Expenses'), icon: <Receipt className="h-4 w-4" /> },
-          { key: 'staffPayments', label: t('modals.expense.tabs.staffPayments', 'Staff Payments'), icon: <Users className="h-4 w-4" /> },
-          { key: 'activity', label: t('modals.expense.tabs.activity', 'Activity'), icon: <ClipboardList className="h-4 w-4" /> },
-        ] as Array<{ key: ExpenseTab; label: string; icon: React.ReactNode }>).map((tab) => {
-          const active = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              aria-pressed={active}
-              className={`pos-choice${active ? ' is-selected' : ''}`}
-            >
-              {tab.icon}
-              {tab.label}
-            </button>
-          );
-        })}
-        </div>
-        {cashierShift && !showCashierAttention && (
-          <button
-            type="button"
-            disabled={resolving}
-            className="pos-solid-btn pos-solid-btn--sm shrink-0"
-            onClick={() => {
-              void refreshModalData();
-            }}
-          >
-            <RefreshCw className="h-4 w-4" />
-            {t('common.refresh', 'Refresh')}
-          </button>
-        )}
+      <div className="outflow-tabs">
+        <LayoutGroup id={formId}>
+          <DashboardTabStrip<ExpenseTab>
+            label={t('modals.expense.title', 'Drawer Outflows')}
+            tabs={[
+              { id: 'expenses', label: t('modals.expense.tabs.expenses', 'Expenses') },
+              { id: 'staffPayments', label: t('modals.expense.tabs.staffPayments', 'Staff Payments') },
+              { id: 'activity', label: t('modals.expense.tabs.activity', 'Activity') },
+            ]}
+            activeTab={activeTab}
+            panelId={formId + 'panel'}
+            onTabChange={tab => { setOpenDropdown(null); setActiveTab(tab); }}
+          />
+        </LayoutGroup>
       </div>
 
-      <div className="pos-scroll-room min-h-0 flex-1 overflow-y-auto scrollbar-hide pb-4">
+      <div key={activeTab} role="tabpanel" id={formId + 'panel'} aria-labelledby={formId + 'panel' + activeTab}
+        className="outflow-view pos-scroll-room min-h-0 flex-auto overflow-y-auto scrollbar-hide">
       {activeTab === 'expenses' && (
-        <div className="grid gap-5 xl:grid-cols-[minmax(0,1.18fr)_360px]">
+        <div className="outflow-layout">
           <section className={drawerPanelClass}>
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -1599,7 +1676,7 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div>
-                <label className={drawerLabelClass}>
+                <label htmlFor={formId + 'expenseType'} className={drawerLabelClass}>
                   {t('modals.expense.expenseType', 'Expense type')}
                 </label>
                 {renderDrawerDropdown({
@@ -1613,11 +1690,12 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
               </div>
 
               <div>
-                <label className={drawerLabelClass}>
+                <label htmlFor={formId + 'amount'} className={drawerLabelClass}>
                   {t('modals.expense.amountLabel', 'Amount')}
                 </label>
-                <div className="relative">
+                <div className="relative outflow-amount">
                   <CentsMoneyInput
+                    id={formId + 'amount'}
                     aria-label={t('modals.expense.amountLabel', 'Amount')}
                     value={expenseDraft.amount}
                     onValueChange={(amount) => setExpenseDraft((current) => ({ ...current, amount }))}
@@ -1626,16 +1704,18 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
                     className={`${drawerInputClass} pl-10! text-lg font-bold`}
                   />
                   <CashHandIcon className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-(--pos-s-muted)" />
+                  {currency && <span aria-hidden="true">{currency}</span>}
                 </div>
               </div>
             </div>
 
             <div className="mt-4">
-              <label className={drawerLabelClass}>
+              <label htmlFor={formId + 'justification'} className={drawerLabelClass}>
                 {t('modals.expense.justification', 'Justification')}
               </label>
               <textarea
-                rows={5}
+                rows={3}
+                id={formId + 'justification'}
                 value={expenseDraft.description}
                 onChange={(event) => setExpenseDraft((current) => ({ ...current, description: event.target.value }))}
                 placeholder={t('modals.expense.justificationPlaceholder', 'Explain what left the drawer and why it was needed.')}
@@ -1646,12 +1726,13 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
 
             {canUseExpenseReceiptReference && (
               <div className="mt-4">
-                <label className={drawerLabelClass}>
+                <label htmlFor={formId + 'receiptReference'} className={drawerLabelClass}>
                   {t('modals.expense.receiptReference', 'Receipt or reference')}
                 </label>
                 <div className="relative">
                   <input
                     type="text"
+                    id={formId + 'receiptReference'}
                     value={expenseDraft.receiptNumber}
                     onChange={(event) => setExpenseDraft((current) => ({ ...current, receiptNumber: event.target.value }))}
                     placeholder={t('modals.expense.receiptPlaceholder', 'Invoice, receipt, or reference number')}
@@ -1683,19 +1764,21 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
             </div>
           </section>
 
-          <aside className="flex flex-col gap-3">
-            {renderSummaryCard(
-              t('modals.expense.totalExpenses', 'Total expenses'),
-              totalExpenses,
-              t('modals.expense.sessionExpenseCount', '{{count}} expense entries this shift', { count: expenses.length }),
-              'text-rose-500 dark:text-rose-300',
-            )}
-            {renderSummaryCard(
-              t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
-              combinedOutflow,
-              t('modals.expense.combinedOutflowHelper', 'Expenses and staff payments currently charged to this cashier'),
-              'text-emerald-500 dark:text-emerald-300',
-            )}
+          <aside>
+            <div className={drawerSidePanelClass}>
+              {renderSummaryCard(
+                t('modals.expense.totalExpenses', 'Total expenses'),
+                totalExpenses,
+                t('modals.expense.sessionExpenseCount', '{{count}} expense entries this shift', { count: expenses.length }),
+                'text-rose-500 dark:text-rose-300',
+              )}
+              {renderSummaryCard(
+                t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
+                combinedOutflow,
+                t('modals.expense.combinedOutflowHelper', 'Expenses and staff payments currently charged to this cashier'),
+                'text-emerald-500 dark:text-emerald-300',
+              )}
+            </div>
 
             <div className={drawerSidePanelClass}>
               <div className="flex items-center justify-between gap-3">
@@ -1768,7 +1851,7 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
       )}
 
       {activeTab === 'staffPayments' && (
-        <div className="grid gap-5 xl:grid-cols-[minmax(0,1.18fr)_360px]">
+        <div className="outflow-layout">
           <section className={drawerPanelClass}>
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -1789,7 +1872,7 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div>
-                <label className={drawerLabelClass}>
+                <label htmlFor={formId + 'staffMember'} className={drawerLabelClass}>
                   {t('modals.expense.selectStaff', 'Pay to staff')}
                 </label>
                 {renderDrawerDropdown({
@@ -1803,7 +1886,7 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
               </div>
 
               <div>
-                <label className={drawerLabelClass}>
+                <label htmlFor={formId + 'paymentType'} className={drawerLabelClass}>
                   {t('modals.expense.paymentType', 'Payment type')}
                 </label>
                 {renderDrawerDropdown({
@@ -1818,11 +1901,12 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
             </div>
 
             <div className="mt-4">
-              <label className={drawerLabelClass}>
+              <label htmlFor={formId + 'amount'} className={drawerLabelClass}>
                 {t('modals.expense.amountLabel', 'Amount')}
               </label>
-              <div className="relative">
+              <div className="relative outflow-amount">
                 <CentsMoneyInput
+                  id={formId + 'amount'}
                   aria-label={t('modals.expense.amountLabel', 'Amount')}
                   value={paymentDraft.amount}
                   onValueChange={(amount) => setPaymentDraft((current) => ({ ...current, amount }))}
@@ -1831,15 +1915,17 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
                   className={`${drawerInputClass} pl-10! text-lg font-bold`}
                 />
                 <CashHandIcon className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-(--pos-s-muted)" />
+                {currency && <span aria-hidden="true">{currency}</span>}
               </div>
             </div>
 
             <div className="mt-4">
-              <label className={drawerLabelClass}>
+              <label htmlFor={formId + 'notes'} className={drawerLabelClass}>
                 {t('modals.expense.notes', 'Notes')}
               </label>
               <textarea
-                rows={5}
+                rows={3}
+                id={formId + 'notes'}
                 value={paymentDraft.notes}
                 onChange={(event) => setPaymentDraft((current) => ({ ...current, notes: event.target.value }))}
                 placeholder={t('modals.expense.notesPlaceholder', 'Optional note for payroll, tip settlement, advance, or bonus.')}
@@ -1884,19 +1970,21 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
             </div>
           </section>
 
-          <aside className="flex flex-col gap-3">
-            {renderSummaryCard(
-              t('modals.expense.totalStaffPayments', 'Total staff payments'),
-              totalStaffPayments,
-              t('modals.expense.sessionPaymentCount', '{{count}} payments recorded this shift', { count: staffPayments.length }),
-              'text-amber-500 dark:text-amber-300',
-            )}
-            {renderSummaryCard(
-              t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
-              combinedOutflow,
-              t('modals.expense.combinedOutflowHelper', 'Expenses and staff payments currently charged to this cashier'),
-              'text-emerald-500 dark:text-emerald-300',
-            )}
+          <aside>
+            <div className={drawerSidePanelClass}>
+              {renderSummaryCard(
+                t('modals.expense.totalStaffPayments', 'Total staff payments'),
+                totalStaffPayments,
+                t('modals.expense.sessionPaymentCount', '{{count}} payments recorded this shift', { count: staffPayments.length }),
+                'text-amber-500 dark:text-amber-300',
+              )}
+              {renderSummaryCard(
+                t('modals.expense.combinedOutflow', 'Combined drawer outflow'),
+                combinedOutflow,
+                t('modals.expense.combinedOutflowHelper', 'Expenses and staff payments currently charged to this cashier'),
+                'text-emerald-500 dark:text-emerald-300',
+              )}
+            </div>
 
             <div className={drawerSidePanelClass}>
               <div className="flex items-center justify-between gap-3">
@@ -1967,7 +2055,7 @@ export function ExpenseModal({ isOpen, onClose }: ExpenseModalProps) {
 
       {activeTab === 'activity' && (
         <div className="flex flex-col gap-4">
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="outflow-activity-totals pos-card p-4">
             {renderSummaryCard(
               t('modals.expense.totalExpenses', 'Total expenses'),
               totalExpenses,

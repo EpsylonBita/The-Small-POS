@@ -1,0 +1,150 @@
+/* Customer, table and stay windows share one glass layer, with translucent
+   insets. Keep scrollable content between the header and the action bar. */
+.pos-service-window {
+  --service-pad: var(--pos-glass-gutter);
+  --service-line: var(--pos-glass-rule);
+  --service-field: var(--pos-glass-input);
+  --service-rim: var(--modal-glass-card-border);
+  color: var(--pos-s-fg);
+}
+.pos-service-window > .liquid-glass-modal-header {
+  padding: var(--pos-glass-pad-y) var(--service-pad);
+  border-bottom: 1px solid var(--service-line);
+}
+.pos-service-window .liquid-glass-modal-title {
+  font-weight: 750;
+  line-height: 1.22;
+  letter-spacing: -.02em;
+}
+.pos-service-window > .liquid-glass-modal-content {
+  padding: var(--pos-glass-pad-y) var(--service-pad);
+  overscroll-behavior: contain;
+  color: inherit;
+}
+.pos-service-window .pos-service-group {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--service-rim);
+  border-radius: 20px;
+  background: var(--modal-glass-card);
+  box-shadow: var(--pos-glass-rim);
+}
+.pos-service-window .pos-service-field {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 1px solid var(--service-rim);
+  border-radius: 14px;
+  color: var(--pos-s-fg);
+  background: var(--service-field);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 4%);
+  font-size: 1rem;
+  line-height: 1.4;
+}
+.pos-service-window .pos-service-field::placeholder { color: var(--pos-s-muted); opacity: .85; }
+.pos-service-window .pos-service-field:focus {
+  outline: 2px solid var(--pos-s-sel-bg);
+  outline-offset: 1px;
+}
+.pos-service-window .pos-service-action,
+.pos-service-window .pos-service-stepper button {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--pos-glass-control);
+  border: 1px solid var(--service-rim);
+  border-radius: 15px;
+  color: var(--pos-s-fg);
+  box-shadow: var(--pos-glass-depth);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.28;
+  text-align: center;
+  overflow-wrap: anywhere;
+  transition: transform 140ms var(--pos-ease), box-shadow 140ms var(--pos-ease);
+}
+.pos-service-action svg { flex: none; }
+.pos-service-window .pos-service-action.pos-service-primary {
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  border-color: transparent;
+  box-shadow: var(--pos-glass-gold-depth);
+  color: var(--pos-s-sel-fg, #18181b);
+}
+.pos-service-window .pos-service-stepper {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--pos-glass-track);
+  border: 1px solid var(--service-rim);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 7%);
+}
+.pos-service-window .pos-service-stepper button {
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 50%;
+}
+.pos-service-window .pos-service-stepper input {
+  width: 3rem;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+.pos-service-window :is(.pos-service-action, .pos-service-stepper button):disabled {
+  opacity: .52;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.pos-service-window :is(.pos-service-action, .pos-service-stepper button, .pos-service-stepper input):focus-visible {
+  outline: 2px solid var(--pos-s-fg);
+  outline-offset: 2px;
+}
+.pos-service-window :is(.pos-service-action, .pos-service-stepper button):enabled:is(:active, [data-pressed]) {
+  box-shadow: var(--pos-s-depth-press);
+  transform: scale(.98);
+}
+.pos-service-window .pos-service-footer {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  padding: var(--pos-glass-pad-y) var(--service-pad);
+  border-top: 1px solid var(--service-line);
+  background: var(--pos-glass-track);
+}
+.pos-service-footer > .pos-service-action { flex: 1; }
+.customer-edit-address {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.customer-edit-window .pos-service-field.customer-edit-street { padding-inline: 40px 32px; }
+.customer-edit-window .customer-edit-suggestions {
+  background: color-mix(in srgb, var(--modal-solid) 94%, transparent);
+  overscroll-behavior: contain;
+}
+@media (max-width: 639px) {
+  .customer-edit-address { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 500px), (max-height: 640px) {
+  .pos-service-window { --service-pad: 12px; }
+  .pos-service-window .pos-service-group { padding: 12px; }
+  .pos-service-window .pos-service-footer { gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-service-window :is(.pos-service-action, .pos-service-stepper button) { transition: none; }
+}

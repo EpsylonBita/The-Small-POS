@@ -1,11 +1,11 @@
-import React, { memo, useMemo } from 'react';
-import { EmptyOrdersBench } from './icons/EmptyOrdersBench';
+import React, { memo, useLayoutEffect, useMemo, useState } from 'react';
+import { EmptyOrdersPip } from './icons/EmptyOrdersPip';
 import { useTranslation } from 'react-i18next';
 import { useOrderStore } from '../hooks/useOrderStore';
 import type { Order } from '../types/orders';
 import OrderCard from './order/OrderCard';
 import SkeletonLoader from './ui/SkeletonLoader';
-import LoadingSpinner from './ui/LoadingSpinner';
+import { OrderLane } from './OrderLane';
 import type { StoreMapOrigin } from '../utils/delivery-routing';
 import { shouldShowInCompletedOrderLane, shouldShowInStandardOrderLane } from '../utils/tableOrderFlow';
 import { useAcquiredModules } from '../hooks/useAcquiredModules';
@@ -123,43 +123,49 @@ const OrderGrid = memo<OrderGridProps>(({
     [filteredOrders, selectedOrders, onToggleOrderSelection, onOrderDoubleClick, storeMapOrigin, localPreparation]
   );
 
-  if (isLoading) {
-    return (
-      <div className="flex flex-col gap-3">
-        {Array.from({ length: 6 }, (_, index) => (
-          <div key={index} className="animate-pulse">
-            <SkeletonLoader 
-              height="h-20" 
-              className="rounded-full"
-            />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  if (filteredOrders.length === 0) {
-    return (
-      // Founder 01/11: the skeleton on the bench says «nothing yet» (EmptyOrdersBench) — larger, in the middle of the
-      // list, with only «No orders found» under it in the founder's brush hand (Mansalva, with Greek), in its ink.
-      <div data-orders-empty className="flex h-full min-h-[28rem] flex-1 flex-col items-center justify-center gap-6 py-10">
-        <EmptyOrdersBench className="w-64 text-(--pos-s-muted) opacity-70 sm:w-80" />
-        <div
-          className="text-4xl text-(--pos-s-muted) sm:text-5xl"
-          style={{ fontFamily: "'Mansalva', Georgia, serif" }}
-        >
-          {t('dashboard.noOrders', 'No orders found')}
-        </div>
-      </div>
-    );
-  }
+  // Status writes briefly toggle the global loading flag. Retain the live
+  // active list until the store confirms which rows actually moved.
+  const emptyQueue = activeTab === 'orders' && !filter.searchTerm?.trim()
+    && (!filter.status || filter.status === 'all')
+    && (!filter.orderType || filter.orderType === 'all');
+  // A refresh of an already empty lane must not unmount Pip before the
+  // first incoming order can trigger its exit. Keep initial loading unchanged.
+  const [wasEmpty, setWasEmpty] = useState(false);
+  const showPip = emptyQueue && !filteredOrders.length && (!isLoading || wasEmpty);
+  useLayoutEffect(() => { setWasEmpty(showPip); }, [showPip]);
+  const loading = isLoading && !showPip && (!filteredOrders.length || activeTab !== 'orders');
 
   return (
-    <div className={`flex h-full min-h-0 flex-col gap-2 overflow-y-auto pr-1 scrollbar-hide touch-scroll sm:gap-3 sm:pr-2 ${className}`}>
-      {orderCards}
+    <div className="order-grid-stage">
+      {emptyQueue && (
+        <EmptyOrdersPip show={showPip} title={t('dashboard.noActiveOrders', 'No active orders')} />
+      )}
+      <OrderLane
+        active={activeTab === 'orders'}
+        rows={loading ? [] : filteredOrders}
+        orders={storeOrders ?? []}
+        className={`flex h-full min-h-0 flex-col gap-2 overflow-y-auto pr-1 scrollbar-hide touch-scroll sm:gap-3 sm:pr-2 ${className}`}
+      >
+        {loading ? (
+          <div className="flex flex-col gap-3">
+            {Array.from({ length: 6 }, (_, index) => (
+              <div key={index} className="animate-pulse">
+                <SkeletonLoader
+                  height="h-20"
+                  className="rounded-full"
+                />
+              </div>
+            ))}
+          </div>
+        ) : filteredOrders.length === 0 && !emptyQueue ? (
+          <div data-orders-empty className="orders-empty" role="status">
+            <h2>{t('dashboard.noOrders', 'No orders found')}</h2>
+          </div>
+        ) : orderCards}
+      </OrderLane>
     </div>
   );
 });
 
 OrderGrid.displayName = 'OrderGrid';
-export default OrderGrid; 
+export default OrderGrid;

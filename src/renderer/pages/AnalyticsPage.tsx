@@ -93,6 +93,7 @@ const AnalyticsPage: React.FC = () => {
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
+      data-page-part="panel"
       className={`p-4 rounded-2xl ${isDark ? 'bg-white/5' : 'bg-white/80'} backdrop-blur-sm border ${isDark ? 'border-white/10' : 'border-gray-200'} shadow-lg`}
     >
       <div className="flex items-center justify-between mb-2">
@@ -100,7 +101,7 @@ const AnalyticsPage: React.FC = () => {
           <Icon className="w-5 h-5 text-white" />
         </div>
         {change !== undefined && (
-          <div className={`flex items-center text-sm ${change >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+          <div className={`flex items-center text-sm ${change >= 0 ? 'text-(--pos-s-ok)' : 'text-(--pos-s-bad)'}`}>
             {change >= 0 ? <TrendingUp className="w-4 h-4 mr-1" /> : <TrendingDown className="w-4 h-4 mr-1" />}
             {Math.abs(change).toFixed(1)}%
           </div>
@@ -124,8 +125,8 @@ const AnalyticsPage: React.FC = () => {
   const maxOrders = Math.max(...hourlyDistribution.map((entry) => entry.orders), 1);
 
   return (
-    <div className={`h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4 ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
-      <div className="flex items-center justify-between mb-6">
+    <div data-page-part="canvas" className={`h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4 ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
+      <div data-page-part="header" className="flex items-center justify-between mb-6">
         <div className="min-w-0">
           <h1 className="truncate text-3xl font-bold tracking-tight">
             {t('analytics.title', 'Analytics')}
@@ -139,6 +140,7 @@ const AnalyticsPage: React.FC = () => {
             <button
               key={p}
               onClick={() => setPeriod(p)}
+              data-depth="off" data-page-part="choice"
               className={`px-3 py-1.5 rounded-2xl text-sm font-medium transition-transform active:scale-95 ${
                 period === p
                   ? 'bg-yellow-400 text-black'
@@ -153,6 +155,7 @@ const AnalyticsPage: React.FC = () => {
             onClick={() => void fetchAnalytics()}
             disabled={loading}
             aria-label={t('common.refresh', 'Refresh')}
+            data-depth="off" data-page-part="control"
             className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${loading ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
           >
             <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
@@ -160,7 +163,7 @@ const AnalyticsPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div data-page-part="stats" className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard
           icon={CashHandIcon}
           label={t('analytics.totalRevenue', 'Total Revenue')}
@@ -189,7 +192,7 @@ const AnalyticsPage: React.FC = () => {
         />
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div data-page-part="stats" className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard
           icon={Route}
           label={t('analytics.deliveryValidations', 'Delivery Validations')}
@@ -220,6 +223,7 @@ const AnalyticsPage: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
+          data-page-part="panel"
           className={`p-4 rounded-2xl ${isDark ? 'bg-white/5' : 'bg-white/80'} backdrop-blur-sm border ${isDark ? 'border-white/10' : 'border-gray-200'} shadow-lg`}
         >
           <div className="flex items-center gap-2 mb-4">
@@ -247,6 +251,7 @@ const AnalyticsPage: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
+          data-page-part="panel"
           className={`p-4 rounded-2xl ${isDark ? 'bg-white/5' : 'bg-white/80'} backdrop-blur-sm border ${isDark ? 'border-white/10' : 'border-gray-200'} shadow-lg`}
         >
           <div className="flex items-center gap-2 mb-4">
@@ -257,12 +262,12 @@ const AnalyticsPage: React.FC = () => {
             {hourlyDistribution.map((entry) => {
               const height = (entry.orders / maxOrders) * 100;
               return (
-                <div key={entry.hour} className="flex-1 flex flex-col items-center">
+                <div key={entry.hour} className="flex h-full flex-1 flex-col items-center justify-end pb-5 relative">
                   <div
                     className="w-full bg-linear-to-t from-yellow-300 to-yellow-400 rounded-t"
                     style={{ height: `${height}%`, minHeight: '4px' }}
                   />
-                  <span className={`text-xs mt-1 ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
+                  <span className="absolute bottom-0 text-xs text-(--pos-s-muted)">
                     {entry.hour}
                   </span>
                 </div>
@@ -276,6 +281,7 @@ const AnalyticsPage: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
+          data-page-part="panel"
           className={`p-4 rounded-2xl ${isDark ? 'bg-white/5' : 'bg-white/80'} backdrop-blur-sm border ${isDark ? 'border-white/10' : 'border-gray-200'} shadow-lg`}
         >
           <div className="grid grid-cols-2 gap-4">
@@ -307,6 +313,7 @@ const AnalyticsPage: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
+          data-page-part="panel"
           className={`p-4 rounded-2xl ${isDark ? 'bg-white/5' : 'bg-white/80'} backdrop-blur-sm border ${isDark ? 'border-white/10' : 'border-gray-200'} shadow-lg`}
         >
           <div className="flex items-center gap-2 mb-4">
@@ -322,6 +329,7 @@ const AnalyticsPage: React.FC = () => {
               {topZones.map((zone) => (
                 <div
                   key={zone.zoneId}
+                  data-page-part="inset"
                   className={`rounded-2xl border px-3 py-3 ${isDark ? 'border-gray-700 bg-black/20' : 'border-gray-200 bg-gray-50'}`}
                 >
                   <div className="flex items-center justify-between gap-3">

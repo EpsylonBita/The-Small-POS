@@ -355,7 +355,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('ecr.config.namePlaceholder', 'e.g., Main Terminal')}
-              className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+              className="pos-glass-field w-full min-h-11 px-4 py-2"
             />
           </div>
 
@@ -417,7 +417,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
               <select
                 value={connectionType}
                 onChange={(e) => setConnectionType(e.target.value as ConnectionType)}
-                className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+                className="pos-glass-field w-full min-h-11 px-4 py-2"
               >
                 <option value="serial_usb">USB/Serial</option>
                 <option value="bluetooth" disabled>{t('ecr.bluetoothUnavailableOption', 'Bluetooth (unavailable)')}</option>
@@ -432,7 +432,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
               <select
                 value={protocol}
                 onChange={(e) => setProtocol(e.target.value as Protocol)}
-                className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+                className="pos-glass-field w-full min-h-11 px-4 py-2"
               >
                 {showLegacyGenericOption && (
                   <option value="generic">
@@ -463,7 +463,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                   value={btAddress}
                   onChange={(e) => setBtAddress(e.target.value)}
                   placeholder="XX:XX:XX:XX:XX:XX"
-                  className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent font-mono"
+                  className="pos-glass-field w-full min-h-11 px-4 py-2 font-mono"
                 />
               </div>
               <div>
@@ -476,7 +476,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                   onChange={(e) => setBtChannel(parseInt(e.target.value) || 1)}
                   min={1}
                   max={30}
-                  className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+                  className="pos-glass-field w-full min-h-11 px-4 py-2"
                 />
               </div>
             </div>
@@ -493,7 +493,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                   value={serialPort}
                   onChange={(e) => setSerialPort(e.target.value)}
                   placeholder="COM3"
-                  className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent font-mono"
+                  className="pos-glass-field w-full min-h-11 px-4 py-2 font-mono"
                 />
               </div>
               <div>
@@ -503,7 +503,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                 <select
                   value={baudRate}
                   onChange={(e) => setBaudRate(parseInt(e.target.value))}
-                  className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+                  className="pos-glass-field w-full min-h-11 px-4 py-2"
                 >
                   <option value={9600}>9600</option>
                   <option value={19200}>19200</option>
@@ -526,7 +526,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                   value={networkIp}
                   onChange={(e) => setNetworkIp(e.target.value)}
                   placeholder="192.168.1.100"
-                  className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent font-mono"
+                  className="pos-glass-field w-full min-h-11 px-4 py-2 font-mono"
                 />
               </div>
               <div>
@@ -539,7 +539,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                   onChange={(e) => setNetworkPort(parseInt(e.target.value) || 20007)}
                   min={1}
                   max={65535}
-                  className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+                  className="pos-glass-field w-full min-h-11 px-4 py-2"
                 />
               </div>
             </div>
@@ -557,7 +557,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
               value={terminalId}
               onChange={(e) => setTerminalId(e.target.value)}
               placeholder="12345678"
-              className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent font-mono"
+              className="pos-glass-field w-full min-h-11 px-4 py-2 font-mono"
             />
           </div>
           <div>
@@ -569,7 +569,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
               value={merchantId}
               onChange={(e) => setMerchantId(e.target.value)}
               placeholder="123456789012345"
-              className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent font-mono"
+              className="pos-glass-field w-full min-h-11 px-4 py-2 font-mono"
             />
           </div>
         </div>
@@ -591,7 +591,7 @@ export const TerminalConfigModal: React.FC<Props> = ({
                 onChange={(e) => setTransactionTimeout(parseInt(e.target.value) || 60)}
                 min={30}
                 max={300}
-                className="w-full min-h-11 px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent"
+                className="pos-glass-field w-full min-h-11 px-4 py-2"
               />
             </div>
           </div>

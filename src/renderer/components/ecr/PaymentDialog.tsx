@@ -140,12 +140,12 @@ export const PaymentDialog: React.FC<Props> = ({
     <div className="fixed inset-0 z-1200 flex items-center justify-center">
       {/* Backdrop */}
       <div
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        className="absolute inset-0 pos-glass-scrim"
         onClick={status !== 'processing' ? handleCancel : undefined}
       />
 
       {/* Dialog */}
-      <div className="relative w-full max-w-md mx-4 p-8 rounded-2xl bg-linear-to-br from-gray-800/95 to-gray-900/95 backdrop-blur-lg border border-gray-700/50 shadow-2xl">
+      <div className="pos-dialog-glass relative w-full max-w-md max-h-[92dvh] overflow-y-auto mx-4 p-6 border text-(--pos-s-fg)">
         {/* Close button */}
         {status !== 'processing' && (
           <button
@@ -163,7 +163,7 @@ export const PaymentDialog: React.FC<Props> = ({
           <div className="mb-6">{statusIcons[status]}</div>
 
           {/* Amount */}
-          <div className="text-4xl font-bold text-white mb-2">
+          <div className="text-4xl font-bold tabular-nums mb-2">
             {formatAmount(amount)}
           </div>
 
@@ -172,21 +172,21 @@ export const PaymentDialog: React.FC<Props> = ({
 
           {/* Card info (if approved) */}
           {status === 'approved' && response && (
-            <div className="w-full p-4 rounded-2xl bg-gray-700/50 mb-6">
+            <div className="pos-glass-form-card w-full mb-5">
               <div className="flex items-center justify-between text-sm">
-                <span className="text-gray-400">
+                <span className="text-(--pos-s-muted)">
                   {t('ecr.payment.card', 'Card')}
                 </span>
-                <span className="text-white font-mono">
+                <span className="font-mono font-semibold">
                   {response.cardType} •••• {response.cardLastFour}
                 </span>
               </div>
               {response.authorizationCode && (
                 <div className="flex items-center justify-between text-sm mt-2">
-                  <span className="text-gray-400">
+                  <span className="text-(--pos-s-muted)">
                     {t('ecr.payment.authCode', 'Auth Code')}
                   </span>
-                  <span className="text-white font-mono">
+                  <span className="font-mono font-semibold">
                     {response.authorizationCode}
                   </span>
                 </div>
@@ -198,14 +198,14 @@ export const PaymentDialog: React.FC<Props> = ({
           {status === 'processing' ? (
             <button
               onClick={handleCancel}
-              className="w-full py-3 rounded-lg bg-(--pos-s-surface-2) text-red-800 dark:text-red-300 active:bg-(--pos-s-surface-2) transition-colors font-medium"
+              className="w-full pos-solid-btn pos-solid-btn--md pos-solid-btn--danger"
             >
               {t('ecr.payment.cancel', 'Cancel')}
             </button>
           ) : status === 'approved' ? (
             <button
               onClick={() => { if (response) { void supportPayment.run(async () => { await onComplete(response) }) } }}
-              className="w-full py-3 rounded-lg bg-(--pos-s-surface-2) text-green-800 dark:text-green-300 active:bg-(--pos-s-surface-2) transition-colors font-medium"
+              className="w-full pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
             >
               {t('common.done', 'Done')}
             </button>
@@ -213,13 +213,13 @@ export const PaymentDialog: React.FC<Props> = ({
             <div className="flex gap-3 w-full">
               <button
                 onClick={handleProcess}
-                className="flex-1 py-3 rounded-lg bg-slate-500/20 text-slate-200 active:bg-slate-500/30 transition-colors font-medium"
+                className="flex-1 pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
               >
                 {t('ecr.payment.retry', 'Retry')}
               </button>
               <button
                 onClick={handleCancel}
-                className="flex-1 py-3 rounded-lg bg-gray-700/50 text-gray-300 active:bg-gray-700 transition-colors font-medium"
+                className="flex-1 pos-solid-btn pos-solid-btn--md"
               >
                 {t('common.close', 'Close')}
               </button>

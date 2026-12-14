@@ -51,7 +51,7 @@ export function SupportOnsiteSheet({ request, deferred, canConfirm, busy = false
   }, [request.request_id, request.remaining_ms]);
   if (deferred) { return <SupportOnsiteChip />; }
   return <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="support-onsite-sheet"
-    className="max-h-[80vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-(--pos-s-border) bg-(--pos-s-surface) p-4 text-(--pos-s-fg) shadow-lg"
+    className="pos-dialog-glass max-h-[80vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-(--pos-s-border) p-4 text-(--pos-s-fg)"
     onKeyDown={event => {
       if (event.key === 'Escape' && !busy && canConfirm) { event.stopPropagation(); onDecision('declined'); }
       if (event.key === 'Tab') {
@@ -173,7 +173,7 @@ export function SupportInteractionHost() {
   };
   return <>
     {request && createPortal(<div ref={host} data-cashier-recovery="true" data-liquid-glass-modal-viewport
-      className={deferred ? 'pointer-events-none fixed right-3 z-[10080]' : 'fixed inset-0 z-[10080] flex items-end justify-center bg-(--pos-s-surface-2) p-3 sm:items-center'}
+      className={deferred ? 'pointer-events-none fixed right-3 z-[10080]' : 'fixed inset-0 pos-glass-scrim z-[10080] flex items-end justify-center p-3 sm:items-center'}
       style={{ top: 'calc(var(--app-window-frame-height, 0px) + var(--pos-support-banner-height, 0px))' }}>
       <SupportOnsiteSheet request={request} deferred={deferred} canConfirm={canConfirm} busy={busy} failed={failed}
         onShown={requestId => { void getBridge().invoke('support_onsite_decision', { request_id: requestId, session_id: request.session_id, decision: 'shown' }).catch(() => setFailed(true)); }}

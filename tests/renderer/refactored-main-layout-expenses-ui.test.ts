@@ -79,6 +79,9 @@ test('the main column reaches the window edges so the panel glow is not cut besi
     path.join(process.cwd(), 'src', 'renderer', 'components', 'ui', 'ContentContainer.tsx'),
     'utf8',
   );
-  // Rail room (64 / 80px) + the old gutter (16 / 24 / 32 / 48px) on each side; the same top and bottom.
-  assert.match(container, /className="flex-1 py-4 sm:py-6 md:py-8 lg:py-12 px-20 sm:px-26 md:px-28 lg:px-32 overflow-hidden relative"/);
+  assert.match(container, /className="pos-workspace-inset flex-1 overflow-hidden relative"/);
+  const glass = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'styles', 'workspace-glass.css'), 'utf8');
+  assert.match(glass, /\.pos-workspace-inset\s*\{[^}]*--panel-gap-x: clamp\(116px, 9\.5vw, 124px\)[^}]*padding: var\(--panel-gap-y\) var\(--panel-gap-x\)/);
+  assert.match(container, /aria-hidden="true" className="pos-workspace-light" \/>[\s\S]*?pos-workspace-panel/);
+  assert.match(glass, /@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\)[^{]*\{[\s\S]*?\.pos-workspace-light\s*\{[^}]*pointer-events: none/);
 });

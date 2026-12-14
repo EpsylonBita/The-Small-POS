@@ -1378,6 +1378,7 @@ const IntegrationCard = memo<IntegrationCardProps>(({
   return (
     <motion.div
       variants={pageMotionItem}
+      data-page-part="panel"
       className={`relative p-4 rounded-2xl border transition-all duration-200 ${
         isDark
           ? 'bg-zinc-950 border-zinc-800 active:border-zinc-600'
@@ -1504,7 +1505,7 @@ const IntegrationCard = memo<IntegrationCardProps>(({
             </p>
           )}
           {integration.id === 'efood' && (
-            <div className={`mt-3 grid grid-cols-2 gap-1 rounded-xl p-2 text-[11px] ${
+            <div data-page-part="inset" className={`mt-3 grid grid-cols-2 gap-1 rounded-xl p-2 text-[11px] ${
               isDark ? 'bg-white/5 text-gray-300' : 'bg-gray-50 text-gray-600'
             }`}>
               <span>{t('integrations.efood.sandbox')}</span><strong>{!integration.sandboxStatus || integration.sandboxStatus === 'not_configured' ? t('integrations.mydata.notConfigured', 'Not configured') : integration.sandboxStatus.replace(/_/g, ' ')}</strong>
@@ -1527,6 +1528,7 @@ const IntegrationCard = memo<IntegrationCardProps>(({
             <button
               type="button"
               onClick={() => onConfigure(integration)}
+              data-depth="off" data-page-part="control"
               className={`inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold transition-transform duration-150 active:scale-95 ${
                 isDark
                   ? 'bg-white/10 text-white active:bg-white/15'
@@ -1695,6 +1697,7 @@ interface StatsCardProps {
 const StatsCard = memo<StatsCardProps>(({ label, value, icon: Icon, color, isDark }) => (
   <motion.div
     variants={pageMotionItem}
+    data-page-part="panel"
     className={`p-4 rounded-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}
   >
     <div className="flex items-center gap-3">
@@ -2719,7 +2722,7 @@ export const IntegrationsPage: React.FC = () => {
   // Loading state
   if (isInitialPageLoading) {
     return (
-      <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
+      <div data-page-part="canvas" className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
         <div className="text-center">
           <Loader2 className={`w-8 h-8 animate-spin mx-auto mb-3 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
@@ -2735,6 +2738,7 @@ export const IntegrationsPage: React.FC = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
+      data-page-part="canvas"
       className={`min-h-screen ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}
     >
       {/* Content */}
@@ -2742,6 +2746,7 @@ export const IntegrationsPage: React.FC = () => {
         {/* Header + Stats Card */}
         <motion.div
           variants={pageMotionItem}
+          data-page-part="toolbar"
           className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -2773,6 +2778,7 @@ export const IntegrationsPage: React.FC = () => {
                 onClick={handleRefresh}
                 disabled={isRefreshing || !isOnline}
                 aria-label={t('common.refresh', 'Refresh')}
+                data-depth="off" data-page-part="control"
                 className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${isRefreshing || !isOnline ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
               >
                 <RefreshCw
@@ -2859,7 +2865,7 @@ export const IntegrationsPage: React.FC = () => {
 
         {/* Empty State */}
         {groupedIntegrations.length === 0 && !error && (
-          <motion.div variants={pageMotionItem} className={`text-center py-12 rounded-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`text-center py-12 rounded-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
             <Plug size={48} className={`mx-auto mb-4 ${isDark ? 'text-zinc-600' : 'text-gray-400'}`} />
             <h3 className={`text-lg font-semibold mb-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
               {t('integrations.empty.title', 'No purchased plugins')}

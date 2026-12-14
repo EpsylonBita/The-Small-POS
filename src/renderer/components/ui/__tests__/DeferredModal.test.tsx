@@ -37,9 +37,12 @@ describe('DeferredModal', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     act(() => { vi.advanceTimersByTime(DEFERRED_LOADING_DELAY_MS); });
     vi.useRealTimers();
-    expect(screen.getByRole('dialog', { name: 'Loading...' })).toBeInTheDocument();
+    const loading = screen.getByRole('dialog', { name: 'Loading...' });
+    expect(loading).toHaveClass('liquid-glass-modal-shell');
     expect(screen.getByRole('status')).toHaveTextContent('Loading...');
-    expect(document.querySelector('.liquid-glass-modal-viewport--solid')).not.toBeNull();
+    const viewport = loading.closest('.liquid-glass-modal-viewport');
+    expect(viewport).not.toHaveClass('liquid-glass-modal-viewport--solid');
+    expect(viewport?.querySelector('.liquid-glass-modal-backdrop')).toBeInTheDocument();
 
     await act(async () => { deferred.resolve(); await deferred.promise; });
     expect(screen.getByRole('dialog', { name: 'Loaded modal' })).toBeInTheDocument();

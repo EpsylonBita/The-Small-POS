@@ -369,7 +369,7 @@ const DownloadedState: React.FC<DownloadedStateProps> = ({
         <button
           type="button"
           onClick={handleClose}
-          className="w-full min-h-12 rounded-2xl bg-gray-600 px-6 py-3 font-semibold text-white transition-transform active:scale-[0.98] active:bg-gray-700 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--pos-s-fg)"
+          className="pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap w-full transition-transform active:scale-[0.98] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--pos-s-fg)"
         >
           {t('updates.actions.installLater')}
         </button>

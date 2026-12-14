@@ -1,6 +1,9 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import React, { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
+import { Banknote, Check, FileX2, Landmark } from 'lucide-react';
+import '../OrderTabsBar.css';
+import './order-actions.css';
 import { useTranslation } from 'react-i18next';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 
@@ -58,7 +61,8 @@ export const OrderCancellationModal: React.FC<OrderCancellationModalProps> = ({
   onConfirmCancel,
   onClose
 }) => {
-  
+  const reasonId = React.useId();
+  const platformLabelId = React.useId();
   const reduceMotion = useReducedMotion();
   const revealMotion = {
     initial: reduceMotion ? false as const : { opacity: 0, height: 0, y: 12, overflow: 'hidden' },
@@ -179,13 +183,15 @@ export const OrderCancellationModal: React.FC<OrderCancellationModalProps> = ({
       onClose={handleClose}
       title={t('modals.orderCancellation.title')}
       size="md"
-      className="max-w-lg! [&_.liquid-glass-modal-header]:border-b-0!"
+      className="order-action-window order-cancel-window"
+      contentClassName="order-action-scroll"
+      closeDisabled={submitting}
       closeOnBackdrop={!submitting}
       closeOnEscape={!submitting}
       initialFocusRef={reasonInputRef}
       footer={(
         /* Fixed actions: neutral safe close + red destructive confirm (disabled until a reason is given). */
-        <div className="flex gap-3 px-6 pb-5 pt-2">
+        <div className="order-cancel-actions flex gap-3 px-6 pb-5 pt-2">
           <button
             type="button"
             onClick={handleClose}
@@ -208,110 +214,132 @@ export const OrderCancellationModal: React.FC<OrderCancellationModalProps> = ({
           </button>
         </div>
       )}
+      titleAccessory={
+        <>
+          <span className="order-action-emblem" aria-hidden="true"><FileX2 /></span>
+          <p className="order-action-count">{t('modals.orderCancellation.message', { count: orderCount })}</p>
+        </>
+      }
     >
-      <p className="liquid-glass-modal-text-muted mb-6">
-        {t('modals.orderCancellation.message', { count: orderCount })}
-      </p>
-
-      <AnimatePresence initial={false}>{savedAttempt && (
-        <motion.div {...revealMotion}
-          data-testid="order-cancellation-saved-attempt"
-          role={savedAttempt.refused ? 'alert' : 'status'}
-          className="pos-glass-form-card mb-3 p-3! text-sm liquid-glass-modal-text"
-        >
-          <p className="mb-3">
-            {t(savedAttempt.refused
-              ? 'modals.orderCancellation.refusedAttemptNotice'
-              : 'modals.orderCancellation.pendingAttemptNotice')}
-          </p>
-          <button
-            type="button"
-            onClick={() => { void handleRelease(); }}
-            disabled={submitting}
-            className="liquid-glass-modal-button liquid-glass-modal-secondary min-h-touch w-full rounded-xl disabled:opacity-50"
-          >
-            {t('modals.orderCancellation.clearRefusedAttempt')}
-          </button>
-        </motion.div>
-      )}</AnimatePresence>
-
-      <AnimatePresence initial={false}>{manualReturn && !recovery && (
-        <motion.fieldset {...revealMotion} className="pos-glass-form-card mb-3" disabled={submitting}>
-          <legend className="mb-2 font-medium liquid-glass-modal-text">{t('modals.orderCancellation.returnChannel')}</legend>
-          <p className="mb-3 text-sm liquid-glass-modal-text-muted">
-            {t('modals.orderCancellation.returnRecorded', { amount: new Intl.NumberFormat(i18n?.resolvedLanguage || i18n?.language, { style: 'currency', currency: manualReturn.currency }).format(manualReturn.amountCents / 100) })}
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            {(['cash_drawer', 'bank'] as const).map((channel) => (
-              <button key={channel} type="button" aria-pressed={returnChannel === channel}
-                onClick={() => setReturnChannel(channel)}
-                className={`min-h-touch rounded-xl border px-4 py-3 font-medium ${returnChannel === channel ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)' : 'pos-glass-field'}`}>
-                {t(`modals.orderCancellation.${channel === 'cash_drawer' ? 'cashDrawer' : 'bank'}`)}
+      <div className="order-action-body">
+        <AnimatePresence initial={false}>
+          {savedAttempt && (
+            <motion.div
+              {...revealMotion}
+              data-testid="order-cancellation-saved-attempt"
+              role={savedAttempt.refused ? 'alert' : 'status'}
+              className="order-action-panel order-cancel-notice"
+            >
+              <p className="mb-3">
+                {t(savedAttempt.refused
+                  ? 'modals.orderCancellation.refusedAttemptNotice'
+                  : 'modals.orderCancellation.pendingAttemptNotice')}
+              </p>
+              <button
+                type="button"
+                onClick={() => { void handleRelease(); }}
+                disabled={submitting}
+                className="liquid-glass-modal-button liquid-glass-modal-secondary min-h-touch w-full rounded-xl disabled:opacity-50"
+              >
+                {t('modals.orderCancellation.clearRefusedAttempt')}
               </button>
-            ))}
-          </div>
-        </motion.fieldset>
-      )}</AnimatePresence>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {boxLocalCancellation && (
-        <p role="note" className="pos-glass-form-card mb-3 text-sm liquid-glass-modal-text">
-          {t('boxOrder.localCancellationNotice')}
-        </p>
-      )}
-      <AnimatePresence initial={false}>{!needsChannel && !savedAttempt?.refused && <motion.div {...revealMotion}><>
-      <AnimatePresence initial={false}>{platformOrder && (
-        <motion.div {...revealMotion} className="pos-glass-form-card mb-3">
-          <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-2">
-            {t('modals.orderCancellation.platformReasonLabel')}
-          </label>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {PLATFORM_CANCELLATION_REASONS.map((code) => {
-              const selected = platformCode === code;
-              return (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => selectPlatformCode(code, selected)}
-                  aria-pressed={selected}
-                  className={`min-h-touch rounded-xl border px-3 py-2 text-left text-sm transition ${
-                    selected
-                      ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) shadow-[var(--pos-s-depth-card)] active:translate-y-px active:shadow-[var(--pos-s-depth-press)]'
-                      : 'pos-glass-field'
-                  }`}
-                >
-                  {t(platformReasonLabelKey(code))}
-                </button>
-              );
-            })}
-          </div>
-          <div className="text-xs liquid-glass-modal-text-muted mt-2">
-            {t('modals.orderCancellation.platformReasonHint')}
-          </div>
-        </motion.div>
-      )}</AnimatePresence>
+        <AnimatePresence initial={false}>
+          {manualReturn && !recovery && (
+            <motion.fieldset {...revealMotion} className="order-action-panel order-return" disabled={submitting}>
+              <legend>
+                <span>{t('modals.orderCancellation.returnChannel')}</span>
+                <strong>
+                  {new Intl.NumberFormat(i18n?.resolvedLanguage || i18n?.language, {
+                    style: 'currency', currency: manualReturn.currency,
+                  }).format(manualReturn.amountCents / 100)}
+                </strong>
+              </legend>
+              <p className="order-action-hint liquid-glass-modal-text-muted">{t('modals.orderCancellation.returnRecorded')}</p>
+              <div className="order-tab-strip order-action-choices">
+                {(['cash_drawer', 'bank'] as const).map((channel) => (
+                  <button
+                    key={channel}
+                    type="button"
+                    className="order-tab"
+                    aria-pressed={returnChannel === channel}
+                    onClick={() => setReturnChannel(channel)}
+                  >
+                    {channel === 'cash_drawer' ? <Banknote aria-hidden="true" /> : <Landmark aria-hidden="true" />}
+                    {t(`modals.orderCancellation.${channel === 'cash_drawer' ? 'cashDrawer' : 'bank'}`)}
+                  </button>
+                ))}
+              </div>
+            </motion.fieldset>
+          )}
+        </AnimatePresence>
 
-      <div className="pos-glass-form-card mb-3">
-        <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-2">
-          {platformOrder
-            ? t('modals.orderCancellation.internalNoteLabel')
-            : t('modals.orderCancellation.reasonLabel')}
-        </label>
-        <textarea
-          ref={reasonInputRef}
-          value={cancelReason}
-          readOnly={Boolean(recovery)}
-          disabled={submitting}
-          onChange={(e) => setCancelReason(e.target.value)}
-          placeholder={t('modals.orderCancellation.reasonPlaceholder')}
-          className="liquid-glass-modal-input pos-glass-field min-h-touch w-full resize-none"
-          rows={platformOrder ? 2 : 4}
-          maxLength={500}
-        />
-        <div className="text-xs liquid-glass-modal-text-muted mt-1">
-          {t('modals.orderCancellation.characterCount', { current: cancelReason.length, max: 500 })}
-        </div>
+        {boxLocalCancellation && (
+          <p role="note" className="order-action-panel order-cancel-notice">
+            {t('boxOrder.localCancellationNotice')}
+          </p>
+        )}
+        <AnimatePresence initial={false}>
+          {!needsChannel && !savedAttempt?.refused && (
+            <motion.div {...revealMotion} className="order-cancel-fields">
+              <AnimatePresence initial={false}>
+                {platformOrder && (
+                  <motion.div
+                    {...revealMotion}
+                    className="order-action-panel order-platform"
+                    role="group"
+                    aria-labelledby={platformLabelId}
+                  >
+                    <h3 id={platformLabelId}>{t('modals.orderCancellation.platformReasonLabel')}</h3>
+                    <div className="order-platform-reasons">
+                      {PLATFORM_CANCELLATION_REASONS.map((code) => {
+                        const selected = platformCode === code;
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => selectPlatformCode(code, selected)}
+                            aria-pressed={selected}
+                          >
+                            {t(platformReasonLabelKey(code))}
+                            {selected && <Check aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="order-action-hint">{t('modals.orderCancellation.platformReasonHint')}</p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              <div className="order-cancel-reason">
+                <label htmlFor={reasonId}>
+                  {platformOrder
+                    ? t('modals.orderCancellation.internalNoteLabel')
+                    : t('modals.orderCancellation.reasonLabel')}
+                </label>
+                <span className="order-action-hint">
+                  {t('modals.orderCancellation.characterCount', { current: cancelReason.length, max: 500 })}
+                </span>
+                <textarea
+                  id={reasonId}
+                  ref={reasonInputRef}
+                  value={cancelReason}
+                  readOnly={Boolean(recovery)}
+                  disabled={submitting}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder={t('modals.orderCancellation.reasonPlaceholder')}
+                  className="liquid-glass-modal-input pos-glass-field min-h-touch w-full resize-none"
+                  rows={platformOrder ? 2 : 4}
+                  maxLength={500}
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
-      </></motion.div>}</AnimatePresence>
     </LiquidGlassModal>
   );
 };

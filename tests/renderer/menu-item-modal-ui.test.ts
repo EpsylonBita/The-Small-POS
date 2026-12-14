@@ -8,6 +8,33 @@ const source = readFileSync(
   'utf8',
 );
 
+test('customizer tints glass cards lightly and reserves a separate row for quantity controls', () => {
+  const styles = readFileSync(
+    path.join(process.cwd(), 'src', 'renderer', 'components', 'menu', 'menu-item-customizer.css'),
+    'utf8',
+  );
+  assert.match(source, /data-ingredients-scroll className="[^"]*overflow-y-auto/);
+  assert.match(source, /className="ingredient-stepper"/);
+  assert.doesNotMatch(source, /hexToVividRgba|surfaceChannels|borderColor:|border-red-400/);
+  assert.match(styles, /\.ingredient-choice\s*\{\s*background: var\(--modal-glass-card\);\s*border: 1px solid var\(--modal-glass-card-border\)/);
+  assert.match(styles, /border: 2px solid var\(--ingredient-color/);
+  assert.match(styles, /color-mix\(in srgb, var\(--ingredient-color\) 7%, var\(--modal-glass-card\)\)/);
+  assert.match(styles, /\[data-ingredients-selection\] ul \{[^}]*overflow-x: hidden;[^}]*scrollbar-width: none/);
+  assert.match(styles, /ul::-webkit-scrollbar \{[^}]*display: none/);
+  assert.match(styles, /\.ingredient-flight-layer \{[^}]*overflow: clip/);
+  assert.match(styles, /\.ingredient-stepper\s*\{\s*grid-column: 1 \/ -1/);
+  assert.match(styles, /\.menu-item-cart-action\s*\{\s*background: var\(--pos-glass-gold\)/);
+});
+
+test('only adding an ingredient or increasing it can animate toward a committed selection', () => {
+  assert.equal(source.match(/rememberIngredient\(e, ingredient\)/g)?.length, 3);
+  assert.match(source, /onClickCapture=\{!isSelected \? e => rememberIngredient/);
+  assert.match(source, /prefers-reduced-motion: reduce/);
+  assert.match(source, /data-ingredient-entry=\{selectedItem\.ingredient\.id\}/);
+  assert.match(source, /className="ingredient-flight-layer" aria-hidden="true"/);
+  assert.match(source, /flight\.oncancel = flight\.onfinish = \(\) => card\.remove\(\)/);
+});
+
 test('quantity stepper decrement icon inherits the theme text color instead of hardcoded white', () => {
   // The hardcoded text-white/95 made the Minus icon invisible on the light-mode
   // glass button, so the control looked like a blank square before adding to cart.
@@ -68,8 +95,9 @@ test('notes overlay is portaled app-level above the modal, not an in-container a
   // so its footer/actions are not clipped by the modal's sticky footer.
   assert.match(source, /import \{ renderModalPortal \} from '\.\.\/\.\.\/utils\/render-modal-portal';/);
   assert.match(source, /\{showNotesOverlay && renderModalPortal\(\s*<div/);
-  // Full-screen, blurred backdrop above the parent modal layer.
-  assert.match(source, /className="fixed inset-0 z-20050(?![\w.-])[^"]*bg-slate-950\/45 backdrop-blur-sm/);
+  // Full-screen scrim above the parent modal layer.
+  assert.match(source, /className="fixed inset-0 pos-glass-scrim z-20050(?![\w.-])/);
+  assert.match(source, /className="pos-dialog-glass rounded-3xl border p-5/);
 
   // The clipped in-container overlay is gone.
   assert.doesNotMatch(source, /\{showNotesOverlay && \(\s*<div/);
@@ -93,9 +121,9 @@ test('notes textarea handles Escape to close only the notes overlay (not the par
   assert.match(source, /onKeyPress=\{\(e\) => e\.stopPropagation\(\)\}/);
   // The old blanket onKeyDown that swallowed Escape with no handling is gone.
   assert.doesNotMatch(source, /onKeyDown=\{\(e\) => e\.stopPropagation\(\)\}/);
-  // The overlay stays portaled with the blurred backdrop (no regression).
+  // The overlay stays portaled with the shared scrim (no regression).
   assert.match(source, /\{showNotesOverlay && renderModalPortal\(/);
-  assert.match(source, /className="fixed inset-0 z-20050(?![\w.-])[^"]*bg-slate-950\/45 backdrop-blur-sm/);
+  assert.match(source, /className="fixed inset-0 pos-glass-scrim z-20050(?![\w.-])/);
 });
 
 test('notes overlay action uses a localized key present in every POS locale', () => {

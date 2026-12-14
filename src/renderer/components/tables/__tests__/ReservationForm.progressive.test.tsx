@@ -181,6 +181,21 @@ describe('ReservationForm day, availability and time (founder 11/11/2026)', () =
     expect(sent.reservationTime).toEqual(new Date('2026-11-12T19:30'));
   });
 
+  it('keeps the capacity warning beside the stepper and blocks an oversized party', () => {
+    render(<ReservationForm {...props()} tableCapacity={2} />);
+    const guests = screen.getByRole('spinbutton');
+    const submit = screen.getByRole('button', { name: 'Create Reservation' });
+    fireEvent.click(screen.getByRole('button', { name: 'Increase guests' }));
+    expect(guests).toHaveValue(3);
+    expect(submit).toBeDisabled();
+    expect(submit.closest('.pos-service-footer')).toContainElement(screen.getByRole('alert'));
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease guests' }));
+    expect(guests).toHaveValue(2);
+    expect(submit).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
   it('keeps the footer outside the scrolling and animated stages in both themes', () => {
     const view = render(<ReservationForm {...props()} />);
     const submit = screen.getByRole('button', { name: 'Create Reservation' });
@@ -189,7 +204,11 @@ describe('ReservationForm day, availability and time (founder 11/11/2026)', () =
     document.documentElement.classList.add('dark');
     view.rerender(<ReservationForm {...props()} />);
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeVisible();
-    expect(submit).toHaveClass('bg-(--pos-s-yellow)');
+    expect(submit).toHaveClass('pos-service-action', 'pos-service-primary');
+    expect(screen.getByRole('button', { name: 'Cancel' })).not.toHaveClass('pos-service-primary');
+    const footer = submit.closest('.pos-service-footer');
+    expect(footer).toContainElement(screen.getByRole('spinbutton'));
+    expect(day('2026-11-11').closest('[data-reservation-days]')).toHaveClass('pos-scroll-row');
     document.documentElement.classList.remove('dark');
   });
 });

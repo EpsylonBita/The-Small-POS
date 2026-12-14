@@ -135,7 +135,7 @@ test('ZReportModal renders the closeout workbench with localized labels', () => 
     'contentClassName={modalContentClassName}',
     'className={modalShellClassName}',
     // founder 11/11/2026: semantic modal text follows both themes without surface pairs.
-    "modalContentClassName = 'z-report-glass-content overflow-hidden! p-4! liquid-glass-modal-text'",
+    "modalContentClassName = 'z-report-glass-content overflow-hidden! liquid-glass-modal-text'",
     "modalShellClassName = 'z-report-glass-shell",
     'pos-glass-form-card',
     'pos-glass-field',
@@ -182,8 +182,8 @@ test('ZReportModal renders the closeout workbench with localized labels', () => 
   );
   // Founder 31/10: the shared modal glass (frost, light rim, the 40px blur), one theme-aware token set;
   // the content layer adds no second frost.
-  assert.match(zReportGlassCss, /background: var\(--modal-glass\) !important;/);
-  assert.match(zReportGlassCss, /backdrop-filter: blur\(40px\) grayscale\(1\) !important;/);
+  assert.match(zReportGlassCss, /background: var\(--modal-glass-sheen\), var\(--modal-glass\) !important;/);
+  assert.match(zReportGlassCss, /backdrop-filter: var\(--modal-glass-filter\) !important;/);
   assert.match(zReportGlassCss, /border-color: var\(--modal-glass-border\);/);
   assert.match(zReportGlassCss, /\.liquid-glass-modal-content\.z-report-glass-content \{[\s\S]*?background: transparent !important;/);
   assert.doesNotMatch(zReportGlassCss, /rgba\(250, 204, 21/);

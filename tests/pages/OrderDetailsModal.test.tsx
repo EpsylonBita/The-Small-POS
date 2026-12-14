@@ -11,6 +11,7 @@ import OrderDetailsModal from '../../src/renderer/components/modals/OrderDetails
 
 const projectRoot = process.cwd();
 const orderDetailsModalPath = path.join(projectRoot, 'src', 'renderer', 'components', 'modals', 'OrderDetailsModal.tsx');
+const orderDetailsCss = readFileSync(path.join(path.dirname(orderDetailsModalPath), 'order-details.css'), 'utf8');
 
 function installOrderDetailsBridgeMock() {
   setBridge({
@@ -83,9 +84,14 @@ test('OrderDetailsModal gives cancelled pickup orders a clear three-card layout'
     assert.match(html, /ORD #00004/);
     assert.doesNotMatch(html, /ORD-11052026-00004/);
     assert.doesNotMatch(html, /bg-gradient-to-br/);
-    assert.match(html, /absolute right-4 top-3/);
-    // Compact restyle: the scroll body uses px-6 pt-16 pb-24 (was px-6 pb-6 pt-16).
-    assert.match(html, /px-6 pt-16 pb-24/);
+    // The close control and footer now have their own rows outside the scrollable cards.
+    const header = html.match(/<header class="order-details-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
+    assert.match(header, /<h2>ORD #00004<\/h2>[\s\S]*Cancelled[\s\S]*<button[^>]*class="liquid-glass-modal-close" aria-label="Close"/);
+    assert.match(html, /<\/header><div class="[^"]*scrollbar-hide[^"]*order-details-scroll[^"]*overflow-y-auto[^"]*"><div class="order-details-body">/);
+    assert.equal(html.match(/<section class="order-details-panel\b/g)?.length, 3);
+    assert.match(html, /order-details-facts[\s\S]*order-details-products[\s\S]*order-details-history[\s\S]*<\/section>[\s\S]*<div class="shrink-0"><div class="order-details-actions">/);
+    assert.match(html, /order-details-quantity">1x<\/div>[\s\S]*order-details-grand-total[\s\S]*text-yellow-700 dark:text-yellow-400">4\.20<\/span>/);
+    assert.match(orderDetailsCss, /\.order-details-body\s*\{[^}]*padding:\s*16px var\(--order-pad\)/);
     assert.doesNotMatch(html, /overflow-hidden p-6 pr-24/);
     assert.match(html, /border-red-600[\s\S]*bg-black[\s\S]*text-center[\s\S]*text-red-400[\s\S]*Cancellation Reason[\s\S]*text-2xl[\s\S]*text-white[\s\S]*deleted/);
   } finally {
@@ -168,7 +174,11 @@ test('OrderDetailsModal never renders platform bookkeeping keys as materials', (
 test('OrderDetailsModal keeps item totals and history labels visually clean', () => {
   const source = readFileSync(orderDetailsModalPath, 'utf8');
 
-  assert.match(source, /min-w-8 shrink-0 pt-0\.5 text-sm font-bold text-orange-600 dark:text-orange-200/);
+  assert.match(source, /className="order-details-quantity">\s*\{item\.quantity \|\| 1\}x/);
+  assert.match(source, /className="order-details-quantity">\s*\{line\.quantity\}x/);
+  assert.match(orderDetailsCss, /\.order-details-quantity\s*\{[^}]*min-width: 36px;[^}]*min-height: 36px;[^}]*font-weight: 700;/);
+  assert.match(orderDetailsCss, /\.order-details-line\[data-paid="true"\] \.order-details-quantity\s*\{[^}]*color: var\(--pos-s-ok\)/);
+  assert.doesNotMatch(orderDetailsCss, /\.order-details-grand-total > :last-child\s*\{[^}]*\bcolor:/);
   assert.doesNotMatch(source, /rounded-2xl border border-orange-300\/60 bg-orange-50/);
   assert.doesNotMatch(source, /@\s*\{formatCurrency\(item\.unit_price \|\| item\.price \|\| 0\)\}/);
   assert.match(source, /tracking-tight \$\{Math\.abs\(total\) < 0\.005 \? 'liquid-glass-modal-text-muted' : 'text-yellow-700 dark:text-yellow-400'\}/);
@@ -200,7 +210,7 @@ test('OrderDetailsModal scroll regions use the hidden touch rail (no custom-scro
 
   assert.doesNotMatch(source, /custom-scrollbar/, 'custom-scrollbar must be replaced by scrollbar-hide');
   // The inner item list keeps overflow-y-auto (scroll preserved) but hides the rail.
-  assert.match(source, /flex-1 overflow-y-auto space-y-3 scrollbar-hide/);
+  assert.match(source, /order-details-lines max-h-\[52dvh\] overflow-y-auto scrollbar-hide/);
 
   const classAttrs = source.match(/className=(?:"[^"]*"|\{`[^`]*`\})/g) ?? [];
   const scrollers = classAttrs.filter((cls) => /\boverflow-y-auto\b/.test(cls));

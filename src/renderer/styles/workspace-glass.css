@@ -1,0 +1,197 @@
+/* The signed-in canvas is plain. Reflected colour comes from the moving lights. */
+.pos-workspace {
+  --panel-gap-y: clamp(14px, 5.25vh, 48px);
+  background: #fff;
+}
+.pos-workspace[data-theme="dark"] { background: #000; }
+
+/* Light falls on the workspace behind the glass. Keep the taller rails'
+   spill narrow so they stay distinct from the main panel on compact tills. */
+.pos-workspace-panel {
+  --pos-backlight: 0 2px 10px -2px rgb(255 196 0 / 33%),
+    0 6px 32px -4px rgb(255 206 0 / 28%);
+  --pos-tabs-light: 0 5px 12px -4px rgb(255 199 0 / 38%);
+}
+.pos-nav-rail, .pos-utility-rail {
+  --pos-backlight: 0 1px 7px -1px rgb(255 197 0 / 31%),
+    0 3px 20px -3px rgb(255 210 0 / 29%);
+}
+.pos-workspace-panel[data-theme="dark"] {
+  --pos-backlight: 0 1px 9px -2px rgb(255 217 44 / 34%),
+    0 5px 30px -4px rgb(255 200 0 / 28%);
+  --pos-tabs-light: 0 5px 13px -5px rgb(255 210 24 / 36%);
+}
+.pos-nav-rail[data-theme="dark"], .pos-utility-rail[data-theme="dark"] {
+  --pos-backlight: 0 1px 7px -1px rgb(255 212 38 / 33%),
+    0 3px 20px -3px rgb(255 197 2 / 29%);
+}
+
+.pos-workspace-inset {
+  --panel-gap-x: clamp(116px, 9.5vw, 124px);
+  --panel-width: 80rem;
+  padding: var(--panel-gap-y) var(--panel-gap-x);
+}
+
+.pos-workspace-panel {
+  max-width: var(--panel-width);
+  border-radius: clamp(26px, 3.25vw, 44px);
+  padding: clamp(12px, 1.75vw, 24px);
+  border: 1px solid rgb(255 255 255 / 84%);
+  background: rgb(255 255 255 / 52%);
+  box-shadow: inset 1px 1px 2px #fff, inset -1px -1px 3px #27272a17,
+    var(--pos-backlight), 0 2px 4px #37281906, 0 16px 42px #27272a0d;
+}
+
+/* Filter the glass only. A filter on the panel would capture viewport-fixed controls. */
+.pos-workspace-panel::before {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+  inset: 0;
+  border-radius: inherit;
+  backdrop-filter: blur(14px) saturate(115%);
+}
+
+.pos-workspace-panel[data-theme="dark"] {
+  background: rgb(0 0 0 / 70%);
+  border-color: #ffffff26;
+  box-shadow: inset 1px 1px 1px #ffffff18, inset -1px -1px 1px #ffffff06,
+    var(--pos-backlight), 0 2px 4px #0001, 0 14px 42px #0003;
+}
+
+.pos-utility-rail { right: 10px; }
+.pos-utility-glass {
+  width: 80px;
+  padding-block: 14px;
+  gap: clamp(6px, 1.85vh, 16px);
+  border-radius: 36px;
+  background: linear-gradient(112deg, #ffffff9e, transparent 32%, #fffcf22e 72%, #ffffff75), #ffffff61;
+  backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid #ffffffd1;
+  box-shadow: inset 1px 1px 1px #ffffffeb, inset -1px -1px 2px #27272a12,
+    var(--pos-backlight), 0 2px 5px #3027130d, 0 10px 28px #30271317;
+}
+
+.pos-utility-rail[data-theme="dark"] .pos-utility-glass {
+  border-color: #ffffff26;
+  background: linear-gradient(114deg, #ffffff1f, transparent 58%, #ffffff09), #202128a3;
+  box-shadow: inset 1px 1px 1px #ffffff21, inset -1px -1px 2px #0003, var(--pos-backlight), 0 12px 28px #0003;
+}
+
+.pos-utility-glass :is([data-utility-rail-expenses], [data-utility-rail-calls], [data-utility-rail-theme]) {
+  color: #171718;
+  border-radius: 16px;
+}
+.pos-utility-rail[data-theme="dark"] :is([data-utility-rail-expenses], [data-utility-rail-calls], [data-utility-rail-theme]) {
+  color: #f5f5f4;
+}
+.pos-utility-glass :is([data-utility-rail-expenses], [data-utility-rail-calls], [data-utility-rail-theme]) > svg {
+  width: 22px;
+  height: 22px;
+}
+.pos-utility-glass button:focus-visible {
+  outline: 2px solid var(--pos-s-yellow);
+  outline-offset: 1px;
+}
+.pos-utility-glass button:active { background-color: #8987831c; }
+
+/* Two pools of light run just behind the outer rim. The feathered mask
+   limits transmission into the glass, so moving light cannot wash over text. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .pos-workspace-light, .pos-nav-rail, .pos-utility-rail, .pos-orders-tab-host {
+    --light-pool: radial-gradient(ellipse closest-side, #ffdf57a6, #ffcc195e 40%, #ffc40023 68%, transparent);
+  }
+
+  .pos-workspace-light {
+    --rim-x: max(var(--panel-gap-x), (100% - var(--panel-width)) / 2);
+    --path-x: calc(var(--rim-x) + 32px);
+    --path-y: calc(var(--panel-gap-y) + 24px);
+    --fade-x: calc(var(--path-x) + clamp(100px, 10vw, 164px));
+    --fade-y: calc(var(--path-y) + clamp(76px, 12vh, 136px));
+    position: absolute;
+    pointer-events: none;
+    inset: 0;
+    overflow: clip;
+
+    /* A short falloff outside the rim and a longer one under the glass.
+       Intersect the outer fades so corners have no rectangular cutoff. */
+    --falloff: transparent calc(var(--rim-x) - 118px), #0002 calc(var(--rim-x) - 72px),
+      #0007 calc(var(--rim-x) - 20px), black var(--path-x);
+    mask-image:
+      linear-gradient(to right, var(--falloff)),
+      linear-gradient(to left, var(--falloff)),
+      linear-gradient(to bottom, transparent, black var(--path-y), black calc(100% - var(--path-y)), transparent),
+      linear-gradient(to right, black var(--path-x), transparent var(--fade-x), transparent calc(100% - var(--fade-x)), black calc(100% - var(--path-x))),
+      linear-gradient(to bottom, black var(--path-y), transparent var(--fade-y), transparent calc(100% - var(--fade-y)), black calc(100% - var(--path-y)));
+    mask-composite: intersect, intersect, intersect, add;
+  }
+
+  .pos-workspace-light::before, .pos-workspace-light::after {
+    content: '';
+    position: absolute;
+    width: clamp(760px, 104vw, 1640px);
+    aspect-ratio: 1.4;
+    background: var(--light-pool);
+    offset-path: inset(var(--path-y) var(--path-x) round 52px);
+    offset-rotate: 0deg;
+    animation: pos-light-orbit 25s linear infinite;
+    animation-delay: -4s;
+  }
+  .pos-workspace-light::after {
+    animation-delay: -16.5s;
+    opacity: .82;
+  }
+
+  .pos-nav-rail::before, .pos-utility-rail::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    inset: -4% -48px;
+    background: var(--light-pool);
+    opacity: .72;
+    animation: pos-light-vertical 7.5s ease-in-out -2s infinite alternate;
+  }
+  .pos-utility-rail::before {
+    /* One continuous pool, fading out just past the rounded ends. */
+    inset-block: 9%;
+    animation-duration: 5s;
+    animation-delay: -6s;
+  }
+
+  .pos-orders-tab-host {
+    position: relative;
+    isolation: isolate;
+  }
+  .pos-orders-tab-host::before {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    z-index: -1;
+    inset: auto 0 -22px;
+    margin-inline: auto;
+    width: 86%;
+    height: 68px;
+    opacity: .74;
+    background: var(--light-pool);
+    animation: pos-light-horizontal 6s ease-in-out -1.5s infinite alternate;
+  }
+}
+
+@keyframes pos-light-orbit {
+  to { offset-distance: 100%; }
+}
+@keyframes pos-light-vertical {
+  from { transform: translateY(-26%); }
+  to { transform: translateY(26%); }
+}
+@keyframes pos-light-horizontal {
+  from { transform: translateX(-11%); }
+  to { transform: translateX(11%); }
+}
+
+@media (max-height: 640px) {
+  .pos-workspace { --panel-gap-y: 14px; }
+  .pos-workspace-panel { padding-block: 12px; }
+  .pos-utility-glass { padding-block: 8px; gap: 5px; }
+}

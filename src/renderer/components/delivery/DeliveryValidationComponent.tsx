@@ -344,8 +344,8 @@ export function DeliveryValidationComponent({
 
       {/* Override Confirmation Modal */}
       {uiState.showOverrideModal && renderModalPortal(
-        <div className="fixed inset-0 z-1200 flex items-center justify-center bg-black/45 backdrop-blur-md">
-          <div className="mx-4 w-full max-w-md rounded-[28px] border border-white/25 bg-white/72 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.28)] backdrop-blur-2xl dark:border-white/12 dark:bg-zinc-950/74">
+        <div className="fixed inset-0 pos-glass-scrim z-1200 flex items-center justify-center">
+          <div className="pos-dialog-glass mx-4 w-full max-w-md rounded-[28px] border border-white/25 p-6 dark:border-white/12">
             <h3 className="text-lg font-semibold mb-4 text-gray-900 dark:text-white">
               Override Delivery Restriction
             </h3>

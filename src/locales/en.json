@@ -677,6 +677,7 @@
       "tablistLabel": "Order status tabs"
     },
     "noOrders": "No orders found",
+    "noActiveOrders": "No active orders",
     "ordersWillAppear": "Orders will appear here when created"
   },
   "forms": {
@@ -1259,7 +1260,8 @@
       "manualDiscount": "Manual discount",
       "removeDiscount": "Remove discount",
       "applyDiscount": "Apply discount",
-      "selectedCount": "{{count}} selected",
+      "selectedCount_one": "{{count}} selected",
+      "selectedCount_other": "{{count}} selected",
       "exitSelection": "Exit selection",
       "clearSelection": "Clear selection",
       "selectAll": "Select all",
@@ -1271,7 +1273,8 @@
       "lineDiscountCleared": "Selected item discounts cleared",
       "lineDiscountBadge": "Line discount",
       "lineDiscountTitle": "Selected Item Discount",
-      "lineDiscountSelectionSummary": "{{count}} items - {{amount}}",
+      "lineDiscountSelectionSummary_one": "{{count}} item · {{amount}}",
+      "lineDiscountSelectionSummary_other": "{{count}} items · {{amount}}",
       "ghostModeBanner": "Ghost order armed. This cart will print only, stay hidden in POS, and be saved as a ghost reference order.",
       "ghostModeHint": "Enter name X and price 1 to arm ghost mode for the current cart only.",
       "manualDeliveryFeePlaceholder": "0.00",
@@ -2398,7 +2401,16 @@
       "unsavedAnyHelp": "Some changes on this screen have not been saved. Discard them?",
       "unsavedAnyTitle": "Unsaved changes",
       "hardwareSavedPlain": "Device settings saved.",
-      "hardwareUnknownPlain": "Device status is unavailable right now."
+      "hardwareUnknownPlain": "Device status is unavailable right now.",
+      "deviceChoosePort": "Choose the port or type its name",
+      "deviceFindPorts": "Search again",
+      "deviceNoPorts": "No ports found. Check the cable and search again.",
+      "deviceNetworkHelp": "Look for the IP address in the network settings on the display.",
+      "deviceScannerHelp": "If scanning already types the code, leave this off. Turn it on for a COM scanner.",
+      "deviceLoyaltyTitle": "Loyalty card reader",
+      "deviceLoyaltyHelp": "For readers that type the card number like a keyboard.",
+      "deviceLoyaltyRunning": "Ready for a card number. The NFC connection is not checked.",
+      "deviceConnectSaves": "Connecting saves all device changes."
     },
     "platforms": {
       "efoodPartner": {
@@ -2486,7 +2498,9 @@
         "daily": "Daily setup",
         "device": "Device",
         "system": "System"
-      }
+      },
+      "find": "Find a setting",
+      "noMatch": "No matching settings. Try another word."
     },
     "waiterDevices": {
       "savedMany": "Waiter phones updated",
@@ -2719,7 +2733,9 @@
       "title": "Payment Terminals",
       "label": "Payment Terminals",
       "helpText": "Machines for card payments at this register",
-      "configureButton": "Configure"
+      "configureButton": "Configure",
+      "tillOnline": "Till online",
+      "tillOffline": "Till offline"
     },
     "printQueue": {
       "emptyFailed": "Every print came out.",
@@ -3005,8 +3021,8 @@
       "quickWizardEncodingRejectedHelp": "If Greek letters or € came out wrong, the printer needs the “image-like receipt” print style. A technician can set it under Settings for technicians.",
       "quickWizardTransportRejectedHelp": "Check that the printer is on, has paper and is connected, then print the test again.",
       "quickWizardTestsPending": "Finish the tests above to continue.",
-      "quickWizardVerifyIntro": "Each test prints a short slip. Look at the paper and tell us how it came out. Nothing is saved until the last step.",
-      "quickWizardManualEntry": "I can’t see my printer: enter it by hand",
+      "quickWizardVerifyIntro": "Print each test, then check the paper.",
+      "quickWizardManualEntry": "Add a printer manually",
       "quickWizardAlreadySetUp": "Already set up",
       "searchAgain": "Search again",
       "typeShort": {
@@ -3063,7 +3079,7 @@
       "discoveredNotPrintable": "Discovered, not yet printable. Run the wizard to verify a working path.",
       "quickWizardAdvanced": "For technicians",
       "quickWizardDetectTitle": "Choose your printer",
-      "quickWizardDetectHint": "Printers connected to this computer or found on the network appear here.",
+      "quickWizardDetectHint": "Match the name on your printer to the list.",
       "quickWizardDraftOnlyHint": "Compatibility-first setup: the wizard tests transport and encoding using an unsaved draft profile. No temporary printer profiles are created.",
       "transportWindowsQueue": "Windows queue",
       "transportRawTcp": "Raw TCP",
@@ -3418,7 +3434,9 @@
         "newTriggersLabel": "New triggers"
       },
       "bodyBoldness": "Body Boldness",
-      "bodyBoldnessHint": "Controls the weight of body text on printed receipts."
+      "bodyBoldnessHint": "Controls the weight of body text on printed receipts.",
+      "otherPrinters": "Other printers",
+      "checkPower": "Turn on the printer, check the cable or Wi-Fi, then search again."
     },
     "display": {
       "efoodMuteHelp": "On the efood page inside the POS",
@@ -3559,7 +3577,7 @@
         "connected": "Connected"
       },
       "title": "Peripherals",
-      "helpText": "Configure external hardware devices",
+      "helpText": "Turn on the device you want to connect.",
       "saved": "Peripheral settings saved",
       "saveFailed": "Failed to save peripheral settings",
       "saveButton": "Save peripherals",
@@ -3593,7 +3611,7 @@
         "disconnect": "Disconnect"
       },
       "scanner": {
-        "title": "Serial Barcode Scanner",
+        "title": "Barcode scanner",
         "port": "COM Port",
         "baudRate": "Baud Rate",
         "start": "Start",
@@ -5619,6 +5637,8 @@
         "details": "Details"
       },
       "shiftsOverview": "Shifts Overview",
+      "openShifts": "Open shifts",
+      "closedShifts": "Closed shifts",
       "totalShifts": "Total Shifts",
       "cashierShifts": "Cashier Shifts",
       "driverShifts": "Driver Shifts",
@@ -5986,15 +6006,15 @@
       "paymentChanged": "The payment changed. Close this window and select Cancel again to review the current amount.",
       "drawerUnavailable": "An open cashier drawer is required to record a cash return.",
       "returnChannel": "How was the money returned?",
-      "returnRecorded": "{{amount}} will be recorded as already returned. No payment will be sent.",
+      "returnRecorded": "The money has already been returned. The till will record the refund without sending a payment.",
       "cashDrawer": "Cash drawer",
       "bank": "Bank",
       "originalReturnRequired": "Order {{orderNumber}} needs its original payment return or verified connection status before cancellation.",
       "mixedCurrencies": "Cancel orders with different currencies separately.",
       "currencyMismatch": "The recorded currencies do not agree. Check the original payment and cashier currency before cancelling.",
       "title": "Cancel Orders",
-      "message_one": "You are about to cancel {{count}} order. Please provide a reason for the cancellation.",
-      "message_other": "You are about to cancel {{count}} orders. Please provide a reason for the cancellation.",
+      "message_one": "{{count}} order selected",
+      "message_other": "{{count}} orders selected",
       "reasonLabel": "Cancellation Reason *",
       "reasonPlaceholder": "Enter reason for cancellation...",
       "characterCount": "{{current}}/{{max}} characters",
@@ -6138,16 +6158,16 @@
     },
     "editOptions": {
       "title": "Edit Options",
-      "message_one": "Choose what you want to edit for {{count}} selected order.",
-      "message_other": "Choose what you want to edit for {{count}} selected orders.",
-      "editCustomerInfo": "Edit Customer Info",
-      "editCustomerInfoDesc": "Update customer name, phone, address",
-      "editOrderItems": "Edit Order Items",
-      "editOrderItemsDesc": "Modify items, quantities, notes",
-      "editPaymentMethod": "Edit Payment Method",
+      "message_one": "{{count}} order selected",
+      "message_other": "{{count}} orders selected",
+      "editCustomerInfo": "Customer details",
+      "editCustomerInfoDesc": "Name, phone number and address",
+      "editOrderItems": "Order items",
+      "editOrderItemsDesc": "Items, quantities and notes",
+      "editPaymentMethod": "Payment method",
       "editPaymentMethodDesc": "Switch between cash and card",
       "changeOrderType": "Change Order Type",
-      "changeOrderTypeDesc": "Reprice the order using pickup, delivery, or dine-in tiers",
+      "changeOrderTypeDesc": "Prices will be recalculated for the new order type.",
       "cancel": "Cancel",
       "changeDriver": "Change driver",
       "changeDriverCurrent": "Current driver: {{name}}",
@@ -6759,12 +6779,15 @@
     "terminalDeleted": "This terminal has been deleted from the admin dashboard. Please reconfigure.",
     "terminalInactive": "This terminal has been disabled in the admin dashboard. Please contact an operator or restore access.",
     "factoryReset": "Factory reset command received from admin dashboard.",
-    "remoteAuthPaused": "Remote sync is paused because the stored terminal identity is out of sync. Refresh terminal settings or reopen connection settings.",
-    "remoteAuthPausedWithIds": "Remote sync is paused because the stored terminal identity is out of sync. Requested {{requestedTerminalId}}, expected {{canonicalTerminalId}}.",
+    "remoteAuthPausedTitle": "Sync paused",
+    "remoteAuthPaused": "Try refreshing the settings. If you changed the key, enter the new code in Connection settings.",
+    "remoteAuthPausedWithIds": "Till {{requestedTerminalId}} doesn’t match {{canonicalTerminalId}}. Check the connection code.",
+    "remoteAuthPausedRefreshing": "Checking connection…",
+    "remoteAuthPausedOffline": "Couldn’t connect. Check your network and try again.",
     "remoteAuthPausedRefresh": "Refresh settings",
     "remoteAuthPausedSettings": "Connection settings",
     "remoteAuthPausedRefreshSuccess": "Terminal settings refreshed. Remote sync can resume.",
-    "remoteAuthPausedRefreshFailed": "Failed to refresh terminal settings. Opening connection settings."
+    "remoteAuthPausedRefreshFailed": "Couldn’t confirm the connection. Check the connection code."
   },
   "orderFlow": {
     "walkInCustomer": "Walk-in Customer",
@@ -7932,6 +7955,8 @@
     "createServiceInAppointments": "Create service bookings from Appointments",
     "createServiceTitle": "Create Service Booking",
     "refresh": "Refresh",
+    "pendingAlert_one": "reservation pending confirmation",
+    "pendingAlert_other": "reservations pending confirmation",
     "pendingAlert": "reservation(s) pending confirmation",
     "loading": "Loading reservations...",
     "walkInCustomer": "Walk-in customer",
@@ -9094,7 +9119,7 @@
     },
     "empty": {
       "title": "No payment terminals",
-      "description": "Add a payment terminal to accept card payments"
+      "description": "Connect the bank terminal if you use a payment plugin. You can record a card payment manually without a terminal connection."
     },
     "discoverTerminals": "Discover Terminals",
     "discovery": {

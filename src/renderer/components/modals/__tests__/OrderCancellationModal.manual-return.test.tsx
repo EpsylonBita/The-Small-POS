@@ -30,6 +30,23 @@ describe('manual paid order cancellation', () => {
     fireEvent.click(screen.getByText(key('confirm')));
     await waitFor(() => expect(confirm).toHaveBeenCalledExactlyOnceWith('Customer changed mind', channel));
   });
+  it('requires a non-blank reason and allows keeping the order without recording a return', () => {
+    const confirm = vi.fn();
+    const close = vi.fn();
+    render(<OrderCancellationModal isOpen orderCount={1} manualReturn={{ amountCents: 600, currency: 'EUR' }}
+      onConfirmCancel={confirm} onClose={close} />);
+    fireEvent.click(screen.getByRole('button', { name: key('cashDrawer') }));
+    const reason = screen.getByRole('textbox');
+    const submit = screen.getByRole('button', { name: key('confirm') });
+    fireEvent.change(reason, { target: { value: '   ' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(reason, { target: { value: 'Wrong item' } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: key('keepOrder') }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it('resumes the original confirmed return without another physical-return prompt', async () => {
     const confirm = vi.fn().mockResolvedValue(undefined);
     render(<OrderCancellationModal isOpen orderCount={1} manualReturn={{ amountCents: 600, currency: 'EUR' }}

@@ -111,6 +111,8 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
+      data-pos-page={externalWindow ? undefined : "customer_display"}
+      data-page-part="canvas"
       className={`h-full min-h-0 overflow-hidden ${
         isDark ? 'text-white' : 'text-slate-950'
       } ${externalWindow ? 'p-0' : 'p-4 md:p-6'}`}
@@ -123,6 +125,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
       >
         <motion.section
           variants={pageMotionItem}
+          data-page-part="panel"
           className={`rounded-2xl border ${
             isDark ? 'border-zinc-800 bg-zinc-950' : 'border-slate-200 bg-white'
           } ${externalWindow ? 'px-8 py-6' : 'px-5 py-4'}`}
@@ -163,6 +166,8 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
                     type="button"
                     onClick={() => void openExternalDisplay()}
                     disabled={isDisplayBusy || !canOpenExternal}
+                    data-depth={externalWindow ? undefined : 'off'}
+                    data-page-part="primary"
                     className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold transition-all active:scale-[0.98] disabled:opacity-60 disabled:active:scale-100 ${
                       isDark
                         ? 'border-(--pos-s-border) bg-(--pos-s-surface-2) text-amber-800 dark:text-amber-200 active:bg-(--pos-s-surface-2)'
@@ -178,6 +183,8 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
                   onClick={() => void handleRefresh()}
                   disabled={isRefreshing}
                   aria-label={t('common.refresh', 'Refresh')}
+                  data-depth={externalWindow ? undefined : 'off'}
+                  data-page-part="control"
                   className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all shadow-xs active:scale-95 ${
                     isDark
                       ? 'border border-white/80 bg-white text-black active:bg-zinc-200'
@@ -199,6 +206,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
                   <motion.div
                     variants={pageMotionItem}
                     key={phase}
+                    data-page-part="phase"
                     className={`rounded-xl border bg-transparent px-4 py-3 ${meta.border}`}
                   >
                     <div className="flex items-center gap-2">
@@ -213,6 +221,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
               })}
               <motion.div
                 variants={pageMotionItem}
+                data-page-part="panel"
                 className={`rounded-xl border px-4 py-3 ${
                   isDark ? 'border-zinc-800 bg-transparent' : 'border-slate-200 bg-transparent'
                 }`}
@@ -236,6 +245,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
         {!externalWindow && (
           <motion.section
             variants={pageMotionItem}
+            data-page-part="panel"
             className={`rounded-2xl border p-4 ${
               isDark ? 'border-zinc-800 bg-zinc-950' : 'border-slate-200 bg-white'
             }`}
@@ -311,6 +321,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
 
         <motion.section
           variants={pageMotionItem}
+          data-page-part="panel"
           className={`min-h-0 flex-1 overflow-y-auto rounded-2xl border p-4 scrollbar-hide ${
             isDark ? 'border-zinc-800 bg-zinc-950' : 'border-slate-200 bg-white'
           } ${externalWindow ? 'p-8' : ''}`}
@@ -318,6 +329,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
           {!isLoading && displayOrders.length === 0 ? (
             <motion.div
               variants={pageMotionItem}
+              data-page-part="inset"
               className={`flex h-full min-h-[360px] items-center justify-center rounded-2xl border border-dashed px-4 text-center text-lg ${
                 isDark ? 'border-white/15' : 'border-slate-300'
               }`}
@@ -330,6 +342,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
           ) : isLoading ? (
             <motion.div
               variants={pageMotionItem}
+              data-page-part="inset"
               className={`flex h-full min-h-[360px] items-center justify-center rounded-2xl border border-dashed px-4 text-center text-lg ${
                 isDark ? 'border-white/15' : 'border-slate-300'
               }`}
@@ -353,6 +366,7 @@ function CustomerDisplayView({ model, externalWindow }: { model: DisplayModel; e
                   <motion.div
                     variants={pageMotionItem}
                     key={order.order_id}
+                    data-page-part="phase"
                     className={`rounded-2xl border px-5 py-4 ${phase.border} ${
                       isDark ? 'bg-black' : 'bg-slate-50'
                     } ${externalWindow ? 'px-7 py-6' : ''}`}

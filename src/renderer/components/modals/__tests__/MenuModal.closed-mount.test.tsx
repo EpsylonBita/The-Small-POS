@@ -363,9 +363,9 @@ describe('MenuModal pickup customer checkout', () => {
   });
 
   const editCustomer = (name: string, phone: string, notes: string) => {
-    fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: name } });
-    fireEvent.change(screen.getByPlaceholderText('Phone'), { target: { value: phone } });
-    fireEvent.change(screen.getByPlaceholderText('Notes'), { target: { value: notes } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } });
+    fireEvent.change(screen.getByLabelText('Phone'), { target: { value: phone } });
+    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: notes } });
     fireEvent.click(screen.getByRole('button', { name: 'Save', hidden: true }));
   };
 
@@ -419,15 +419,15 @@ describe('MenuModal pickup customer checkout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Checkout' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Back to menu', hidden: true }));
     fireEvent.click(await screen.findByRole('button', { name: /Alice.*111/ }));
-    expect(screen.getByPlaceholderText('Notes')).toHaveValue('Call first');
+    expect(screen.getByLabelText('Notes')).toHaveValue('Call first');
     view.rerender(<MenuModal {...baseProps} isOpen={false} selectedCustomer={null} />);
     view.rerender(<MenuModal {...baseProps} isOpen selectedCustomer={null} />);
     await act(async () => {});
-    expect(screen.queryByPlaceholderText('Name')).toBeNull();
+    expect(screen.queryByLabelText('Name')).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: /Alice.*111/ }));
-    expect(screen.getByPlaceholderText('Name')).toHaveValue('Alice');
-    expect(screen.getByPlaceholderText('Phone')).toHaveValue('111');
-    expect(screen.getByPlaceholderText('Notes')).toHaveValue('Call first');
+    expect(screen.getByLabelText('Name')).toHaveValue('Alice');
+    expect(screen.getByLabelText('Phone')).toHaveValue('111');
+    expect(screen.getByLabelText('Notes')).toHaveValue('Call first');
   });
 
   it('resets for customer identity and edit-order changes without clobbering ongoing typing', () => {
@@ -435,17 +435,17 @@ describe('MenuModal pickup customer checkout', () => {
     const props = { ...baseProps, editMode: true, editOrderId: 'order-1', selectedCustomer: customer };
     const view = render(<MenuModal {...props} isOpen />);
     fireEvent.click(screen.getByRole('button', { name: /Alice.*111/ }));
-    fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: 'Typed name' } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Typed name' } });
     view.rerender(<MenuModal {...props} isOpen selectedCustomer={{ ...customer }} />);
-    expect(screen.getByPlaceholderText('Name')).toHaveValue('Typed name');
+    expect(screen.getByLabelText('Name')).toHaveValue('Typed name');
     view.rerender(<MenuModal {...props} isOpen editOrderId="order-2" />);
-    expect(screen.getByPlaceholderText('Name')).toHaveValue('Alice');
+    expect(screen.getByLabelText('Name')).toHaveValue('Alice');
     view.rerender(<MenuModal {...props} isOpen editOrderId="order-2" selectedCustomer={{ id: 'customer-2', name: 'Bob' }} />);
-    expect(screen.getByPlaceholderText('Name')).toHaveValue('Bob');
-    expect(screen.getByPlaceholderText('Phone')).toHaveValue('');
+    expect(screen.getByLabelText('Name')).toHaveValue('Bob');
+    expect(screen.getByLabelText('Phone')).toHaveValue('');
     view.rerender(<MenuModal {...props} isOpen editOrderId="order-2" selectedCustomer={null} />);
-    expect(screen.getByPlaceholderText('Name')).toHaveValue('');
-    expect(screen.getByPlaceholderText('Notes')).toHaveValue('');
+    expect(screen.getByLabelText('Name')).toHaveValue('');
+    expect(screen.getByLabelText('Notes')).toHaveValue('');
   });
 
   it('uses the dark-theme foreground for a phone-only pickup chip', () => {
@@ -504,7 +504,7 @@ describe('MenuModal durable checkout recovery', () => {
     await screen.findByText('Espresso × 3 = 9 []');
     expect(restore).toHaveBeenCalledWith(expect.objectContaining({ checkoutRequestId: 'original-request', orderType: 'pickup' }));
     fireEvent.click(screen.getByRole('button', { name: /Alex.*123/ }));
-    expect(screen.getByPlaceholderText('Notes')).toHaveValue('original note');
+    expect(screen.getByLabelText('Notes')).toHaveValue('original note');
     expect(draftStorage.draft.cartItems).toHaveLength(1);
     expect(draftStorage.draft.checkoutRequestId).toBe('original-request');
   });

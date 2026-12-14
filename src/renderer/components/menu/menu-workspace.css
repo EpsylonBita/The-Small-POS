@@ -1,0 +1,187 @@
+/* Keep the dashboard visible through one glass shell. Inner controls use tints, not another blur. */
+.menu-workspace-header {
+  border-bottom: 1px solid var(--modal-glass-line);
+  padding-block: 14px;
+}
+.menu-toolbar .liquid-glass-modal-title {
+  font-size: clamp(1.15rem, 1.65vw, 1.5rem);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+.menu-search input.pos-glass-field {
+  padding-inline: 44px 48px;
+  border-radius: 17px;
+}
+.menu-search input.pos-glass-field:focus {
+  outline: 2px solid color-mix(in srgb, var(--pos-s-yellow) 42%, transparent);
+  outline-offset: 0;
+}
+@media (min-width: 960px) {
+  .menu-toolbar { grid-template-columns: minmax(0, 1fr) minmax(34%, 42rem) minmax(0, 1fr); }
+  .menu-toolbar .menu-search { grid-area: 1 / 2; }
+  .menu-toolbar .menu-contacts { grid-column: 3; justify-self: end; max-width: 100%; }
+}
+.liquid-glass-modal-content.menu-workspace-body {
+  padding: 8px 14px 12px;
+}
+.menu-workspace { gap: 6px; }
+.menu-products { container-type: inline-size; }
+.menu-filters { padding: 6px; }
+.menu-filters .order-tab-strip.pos-scroll-row {
+  margin-inline: 0;
+  width: 100%;
+  min-width: 0;
+  padding: 5px;
+  gap: 3px;
+  border-radius: 21px;
+}
+.menu-filters .order-tab {
+  min-height: 44px;
+  border-radius: 16px;
+  padding-inline: clamp(12px, 1vw, 18px);
+}
+.menu-filters .order-tab-label { font-size: clamp(14px, 1vw, 16px); }
+.menu-flavors { margin-top: 8px; }
+.menu-flavors .order-tab-strip.pos-scroll-row { width: fit-content; padding: 3px; }
+.menu-flavors .order-tab { padding-inline: 20px; }
+.menu-catalog { padding: 8px 6px 16px; }
+.menu-section-label {
+  color: var(--pos-s-fg);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -.015em;
+}
+.menu-shortcuts { margin-bottom: 8px; }
+.menu-shortcuts .pos-scroll-row {
+  margin-inline: -4px;
+  padding: 7px 4px;
+}
+.menu-shortcut, .menu-product, .menu-cart-action {
+  border: 1px solid var(--modal-glass-card-border);
+  background: var(--modal-glass-sheen), var(--modal-glass-card);
+  box-shadow: inset 0 1px 0 var(--modal-glass-line), 0 2px 4px #1513180a;
+  border-radius: 15px;
+  transition: scale 140ms ease-out, background-color 160ms ease-out;
+}
+.menu-shortcut:active, .menu-cart-action:enabled:active, .menu-product:active {
+  background-color: var(--field-glass);
+  scale: .975;
+}
+.menu-shortcut:focus-visible, .menu-product:focus-visible {
+  outline: 2px solid var(--pos-s-fg);
+  outline-offset: 1px;
+}
+.menu-product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (min-width: 560px) { .menu-product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (min-width: 780px) { .menu-product-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container (min-width: 980px) { .menu-product-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@container (min-width: 1180px) { .menu-product-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.menu-product {
+  padding: clamp(12px, 1vw, 16px);
+  min-height: 128px;
+  border-radius: 20px;
+  overflow-wrap: anywhere;
+}
+/* Use a gold edge and the settings glyph to distinguish a configurable product. */
+.menu-product[data-customizable] {
+  border-color: color-mix(in srgb, var(--pos-s-yellow) 70%, var(--modal-glass-card-border));
+  box-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 12px #facc153d, 0 2px 4px #1513180a;
+}
+.menu-product[data-customizable] .menu-product-action {
+  background: var(--pos-glass-gold);
+  color: var(--pos-s-sel-fg);
+  box-shadow: inset 0 1px 1px #fff9, 0 1px 4px #facc1529;
+}
+.menu-ingredient-bubble {
+  position: absolute;
+  width: max-content;
+  transform: translateX(-50%);
+  transform-origin: bottom center;
+  --list-enter-from: 5px;
+  animation: var(--pos-list-motion);
+  border: 1px solid var(--modal-glass-border);
+  border-radius: 20px;
+  background: var(--pos-list-fill);
+  backdrop-filter: var(--pos-list-filter);
+  -webkit-backdrop-filter: var(--pos-list-filter);
+  box-shadow: var(--pos-list-shadow);
+  color: var(--pos-s-fg);
+  font-size: 1rem;
+  line-height: 1.4;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.menu-ingredient-bubble > div {
+  padding: 11px 16px;
+  overscroll-behavior: contain;
+}
+.menu-ingredient-bubble::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 8px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  background: color-mix(in srgb, var(--pos-s-surface) 65%, var(--modal-glass));
+}
+.menu-product-name {
+  font-size: clamp(1rem, 1.05vw, 1.125rem);
+  line-height: 1.25;
+  letter-spacing: -.015em;
+}
+.menu-product-price {
+  color: #006548;
+  font-size: clamp(1rem, 1.05vw, 1.125rem);
+  font-weight: 750;
+  line-height: 1.2;
+}
+.dark .menu-product-price { color: #6ee7b7; }
+.menu-product-action {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--modal-glass-card);
+  border: 1px solid var(--modal-glass-card-border);
+  box-shadow: inset 0 1px 0 var(--modal-glass-line);
+}
+.menu-cart-pane { width: clamp(292px, 25vw, 384px); padding: 6px; }
+.menu-cart-head {
+  max-height: 32%;
+  border-bottom: 1px solid var(--modal-glass-line);
+}
+.menu-cart-summary {
+  max-height: 45%;
+  border-top: 1px solid var(--modal-glass-card-border);
+}
+.menu-cart-summary, .menu-checkout {
+  background: color-mix(in srgb, var(--pos-s-surface) 45%, transparent);
+}
+.menu-product, .menu-shortcut { color: var(--pos-s-fg); }
+.menu-cart-total { border-top: 1px solid var(--modal-glass-card-border); }
+.menu-checkout button:enabled { background-image: var(--pos-glass-gold); }
+.menu-checkout button:disabled { color: var(--pos-s-muted); }
+@media (max-width: 1100px) {
+  .menu-toolbar { column-gap: 10px; }
+  .menu-contacts { gap: 8px; }
+  .menu-workspace { gap: 0; }
+  .menu-workspace-header { padding: 10px 14px; }
+  .liquid-glass-modal-content.menu-workspace-body { padding: 4px 8px 8px; }
+}
+@media (min-width: 960px) and (max-width: 1480px) {
+  .menu-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr); }
+}
+@media (max-width: 639px) {
+  .menu-workspace { flex: none; }
+  .menu-products { height: 62vh; flex: none; }
+  .menu-cart-pane { width: 100%; height: 65vh; }
+  .menu-contacts { max-width: 52vw; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu-product, .menu-shortcut, .menu-cart-action { transition: none; }
+}

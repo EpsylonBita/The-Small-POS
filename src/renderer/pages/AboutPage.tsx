@@ -49,8 +49,8 @@ const AboutPage: React.FC = () => {
   );
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="flex h-full flex-col items-center justify-center p-8">
-      <motion.div variants={pageMotionItem} className={`w-full max-w-lg rounded-3xl border shadow-xl ${isDark ? 'bg-gray-900/80 border-white/10' : 'bg-white border-gray-200'}`}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="flex h-full flex-col items-center overflow-y-auto scrollbar-hide p-4">
+      <motion.div variants={pageMotionItem} data-page-part="panel" className="pos-card my-auto w-full max-w-lg shrink-0">
         {/* Header */}
         <motion.div variants={pageMotionItem} className="p-6 pb-4 text-center border-b border-white/10">
           <h1 className={`truncate text-3xl font-bold tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
@@ -61,7 +61,7 @@ const AboutPage: React.FC = () => {
               v{about.version}
             </p>
           )}
-          <p className={`text-sm mt-1 ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
+          <p className="text-sm mt-1 text-(--pos-s-muted)">
             Tauri v2 Desktop Application
           </p>
         </motion.div>
@@ -88,11 +88,7 @@ const AboutPage: React.FC = () => {
           <button
             onClick={handleCopy}
             disabled={!about}
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold transition-transform duration-150 active:scale-[0.98] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-yellow-400
-              ${isDark
-                ? 'bg-yellow-400 text-black'
-                : 'bg-black text-white'}
-              disabled:opacity-50`}
+            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
           >
             {copied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
             {copied ? 'Copied!' : 'Copy Info'}

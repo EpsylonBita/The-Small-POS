@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-i18next', async original => ({ ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t: mocks.translate, i18n: { language: 'en' } }) }));
 vi.mock('react-hot-toast', () => ({ default: Object.assign(vi.fn(), { error: mocks.toastError, success: vi.fn() }) }));
 vi.mock('../../../../components/OrderFlow', () => ({ default: ({ salonSale, onSalonClose }: any) => <div data-testid="sale">{salonSale.items.map((line: any) => `${line.service_id}:${line.appointment_id}`)}<button onClick={onSalonClose}>Finish salon sale</button></div> }));
+vi.mock('../../../../contexts/i18n-context', () => ({ useI18n: () => ({ t: mocks.translate }) }));
 vi.mock('../../../../contexts/theme-context', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('../../../../contexts/module-context', () => ({ useModules: () => ({ organizationId: 'org' }) }));
 vi.mock('../../../../../lib', () => ({ getBridge: () => Object.assign(mocks.bridge, { orders: { getAll: mocks.getAll } }), isBrowser: () => false, onEvent: vi.fn(), offEvent: vi.fn() }));

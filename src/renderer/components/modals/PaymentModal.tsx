@@ -31,7 +31,8 @@ import { loadTwintManualConfiguration, storeHasTwint, twintManualMetadata, type 
 import twintLogo from '../../../../../shared/payments/assets/twint-logo.png';
 import { admitTwintCollection, loadPendingTwintReceipts, saveOriginalTwintReceipt, twintAdmissionReason } from '../../services/TwintReceiptRecoveryService';
 import type { UnsavedChargedPaymentSummary } from '../../../lib/ipc-adapter';
-import { ChangingValue } from '../ui/ChangingValue';
+import { MenuAmount } from '../menu/MenuAmount';
+import './payment-glass.css';
 import {
   TipModal,
   type TipRecipientRole,
@@ -211,8 +212,7 @@ export const getPaymentOptionVisualClasses = (
 export const getCashInputVisualClasses = (
   hasEnoughCash: boolean,
 ): Record<string, string> => ({
-  quickAmountsPanel:
-    'pos-glass-form-card space-y-3 p-3!',
+  quickAmountsPanel: 'payment-presets',
   quickAmountsLabel: 'liquid-glass-modal-text-muted',
   quickAmountSelected: 'border-(--pos-s-sel-bg) bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)',
   quickAmountIdle:
@@ -220,7 +220,7 @@ export const getCashInputVisualClasses = (
   cashInput:
     'liquid-glass-modal-input pos-glass-field min-h-touch',
   summary: 'pos-glass-form-card',
-  summaryDivider: 'space-y-2',
+  summaryDivider: 'payment-coins',
   // Founder 31/10: the change keeps its green; a short amount its red.
   changeTone: hasEnoughCash
     ? 'text-emerald-700 dark:text-emerald-300'
@@ -329,6 +329,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [tipSelection, setTipSelection] = useState<TipSelection | null>(null);
   const initialTipSelectionRef = useRef<TipSelection | null>(null);
   initialTipSelectionRef.current = initialTipSelection ?? null;
+  const tipButtonRef = useRef<HTMLButtonElement>(null);
   const cashInputRef = useRef<HTMLInputElement | null>(null);
   // This modal's own existing-order cash/card attempt holds the order's claim.
   const ordinaryAttemptRef = useRef(false);
@@ -851,7 +852,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       onClose={handleClose}
       title={t('modals.payment.title')}
       size="md"
-      className="max-w-lg! [&>.liquid-glass-modal-header]:border-b-0!"
+      className="payment-glass [&>.liquid-glass-modal-header]:border-b-0!"
+      contentClassName="payment-glass-content"
       closeOnBackdrop={false}
       closeOnEscape={!isProcessingPayment}
       closeDisabled={isProcessingPayment}
@@ -859,7 +861,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       onEnterKey={handleModalEnter}
       enterKeyEnabled={!isProcessingPayment && !isFeatureLoading && canSubmitWithEnter}
       footer={pendingTwintReceipts.length ? undefined : currentStep === 'cash_input' ? (
-        <div className="flex gap-3 bg-(--pos-s-surface) px-6 pb-5 pt-2">
+        <div className="payment-glass-footer flex gap-3">
           <button onClick={handleBackToPaymentSelection} disabled={isProcessingPayment}
             className="liquid-glass-modal-button flex-1 font-medium liquid-glass-modal-text">
             {t('common.actions.back', 'Back')}
@@ -870,7 +872,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </button>
         </div>
       ) : currentStep === 'gift' ? (
-        <div className="flex gap-3 bg-(--pos-s-surface) px-6 pb-5 pt-2">
+        <div className="payment-glass-footer flex gap-3">
           <button type="button" onClick={handleBackToPaymentSelection} disabled={isProcessingPayment}
             className="liquid-glass-modal-button flex-1 font-medium liquid-glass-modal-text">
             {t('common.actions.back', 'Back')}
@@ -879,12 +881,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       ) : undefined}
     >
       {/* Content */}
-      <div>
+      <div className="payment-body" data-step={currentStep}>
         {/* Order Total with Discount Breakdown */}
-        <div className="text-center mb-8">
+        <div className="payment-overview">
           <AnimatePresence initial={false}>
             {(discountAmount > 0 || showDeliveryFee || tipAmount > 0) && (
-              <motion.div key="discountamount-0-showdeliveryfee-tipamount-0" {...revealMotion} className="pos-glass-form-card mb-4 space-y-2">
+              <motion.div key="discountamount-0-showdeliveryfee-tipamount-0" {...revealMotion} className="pos-glass-form-card payment-breakdown">
                 <div className="flex justify-between text-sm">
                   <span className="liquid-glass-modal-text-muted">
                     {t('payment.fields.subtotal')}
@@ -932,13 +934,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </motion.div>
             )}
           </AnimatePresence>
-          <p className="text-sm liquid-glass-modal-text-muted mb-2">
-            {discountAmount > 0 ? t('modals.payment.finalAmount') : t('modals.payment.totalAmount')}
-          </p>
-          {/* Founder 31/10: the amount due keeps its green. */}
-          <p className="text-4xl font-bold text-emerald-700 dark:text-emerald-400 tracking-tight tabular-nums">
-            <ChangingValue value={formatCurrency(payableTotal)} />
-          </p>
+          <div className="payment-due">
+            <p className="text-sm font-medium liquid-glass-modal-text-muted">
+              {discountAmount > 0 ? t('modals.payment.finalAmount') : t('modals.payment.totalAmount')}
+            </p>
+            <p className="payment-total-value font-bold text-emerald-700 dark:text-emerald-400">
+              <MenuAmount amount={payableTotal} currency={currency} />
+            </p>
+          </div>
         </div>
 
         {/* Step: Minimum Order Warning */}
@@ -991,299 +994,298 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           )}
         </AnimatePresence>
 
-        <AnimatePresence initial={false}>
-
-          {pendingTwintReceipts.length===0 && currentStep === 'payment_selection' && (
-            <motion.div key="currentstep-payment_selection" {...revealMotion} className="relative">
-              {allowTips && <button
-                type="button"
-                onClick={() => setShowTipModal(true)}
-                disabled={isProcessingPayment}
-                data-depth="off"
-                // Founder 01/11: a glass card with the panel depth, like the payment choices under it; a tip already
-                // added keeps its green edge.
-                className={`payment-tip-row mb-4 flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-colors ${
-                  tipAmount > 0
-                    ? 'border-emerald-600'
-                    : 'border-(--modal-glass-card-border)'
-                } ${isProcessingPayment ? 'cursor-not-allowed opacity-50' : 'active:scale-[0.99]'}`}
-              >
-                <span className="flex items-center gap-3">
-                  <HandCoins className="h-6 w-6 shrink-0 text-emerald-500 dark:text-emerald-300" aria-hidden="true" />
-                  <span>
-                    <span className="block font-bold liquid-glass-modal-text">
-                      {tipAmount > 0
-                        ? t('modals.payment.editTip', 'Edit tip')
-                        : t('modals.payment.addTip', 'Add tip')}
-                    </span>
-                    <span className="block text-xs liquid-glass-modal-text-muted">
-                      {tipSelection
-                        ? tipSelection.recipientRole === 'staff'
-                          ? tipSelection.recipientStaffName || t('salonStaff.tipRecipient', 'Staff member')
-                          : t(`modals.tip.recipients.${tipSelection.recipientRole}`)
-                        : t('modals.payment.tipOptional', 'Optional — added before payment')}
-                    </span>
+        {pendingTwintReceipts.length===0 && currentStep === 'payment_selection' && (
+          <div className="payment-method-step relative">
+            {allowTips && <button
+              type="button"
+              ref={tipButtonRef}
+              onClick={() => setShowTipModal(true)}
+              disabled={isProcessingPayment}
+              data-depth="off"
+              // Founder 01/11: a glass card with the panel depth, like the payment choices under it; a tip already
+              // added keeps its green edge.
+              className={`payment-tip-row flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-colors ${
+                tipAmount > 0
+                  ? 'border-emerald-600'
+                  : 'border-(--modal-glass-card-border)'
+              } ${isProcessingPayment ? 'cursor-not-allowed opacity-50' : 'active:scale-[0.99]'}`}
+            >
+              <span className="flex items-center gap-3">
+                <HandCoins className="h-6 w-6 shrink-0 text-emerald-500 dark:text-emerald-300" aria-hidden="true" />
+                <span>
+                  <span className="block font-bold liquid-glass-modal-text">
+                    {tipAmount > 0
+                      ? t('modals.payment.editTip', 'Edit tip')
+                      : t('modals.payment.addTip', 'Add tip')}
+                  </span>
+                  <span className="block text-xs liquid-glass-modal-text-muted">
+                    {tipSelection
+                      ? tipSelection.recipientRole === 'staff'
+                        ? tipSelection.recipientStaffName || t('salonStaff.tipRecipient', 'Staff member')
+                        : t(`modals.tip.recipients.${tipSelection.recipientRole}`)
+                      : t('modals.payment.tipOptional', 'Optional — added before payment')}
                   </span>
                 </span>
-                {tipAmount > 0 ? (
-                  <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(tipAmount)}</span>
-                ) : (
-                  <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-(--pos-s-border) bg-(--pos-s-surface) text-emerald-700 dark:text-emerald-400">
-                    <Plus className="h-5 w-5" />
-                  </span>
-                )}
-              </button>}
-              <AnimatePresence initial={false}>
-                {isFeatureLoading ? (
-                  <motion.div key="isfeatureloading" {...revealMotion} className="pos-glass-form-card flex items-center gap-3 w-full">
-                    <div className="w-5 h-5 rounded-full border-2 border-(--pos-s-border) border-t-(--pos-s-muted) animate-spin shrink-0" />
-                    <div>
-                      <h3 className="font-semibold liquid-glass-modal-text">
-                        {t('modals.payment.loadingMethods', 'Loading payment methods')}
-                      </h3>
-                      <p className="text-sm liquid-glass-modal-text-muted">
-                        {t('modals.payment.loadingMethodsHint', 'Checking terminal payment configuration...')}
-                      </p>
-                    </div>
-                  </motion.div>
-                ) : !hasAnyPaymentMethod ? (
-                  <motion.div key="payment-view-1" {...revealMotion} className="flex items-center gap-3 p-4 rounded-2xl bg-(--pos-s-warn-bg) border border-(--pos-s-warn) w-full">
-                    <AlertTriangle className="w-6 h-6 text-(--pos-s-warn) shrink-0" />
-                    <div>
-                      <h3 className="font-semibold text-(--pos-s-warn)">
-                        {t('settings.terminal.messages.noPaymentMethods', 'No payment methods available')}
-                      </h3>
-                      <p className="text-sm text-(--pos-s-fg)">
-                        {t('settings.terminal.messages.contactManager', 'Contact your manager for configuration changes.')}
-                      </p>
-                    </div>
-                  </motion.div>
-                ) : (
-                  <motion.div key="payment-view-2" {...revealMotion} className={`grid ${paymentGridGapClass} ${paymentGridClass}`}>
-                    {/* Cash Option */}
-                    <button
-                      onClick={() => canUseCash && handlePaymentMethodSelect('cash')}
-                      disabled={!canUseCash || isProcessingPayment}
-                      className={`group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} rounded-2xl border-2 transition-all duration-300 overflow-hidden
-                        ${cashVisualClasses.option}`}
-                    >
-                      {/* Founder 31/10: his glyphs -- a hand with notes for cash, two cards, a torn receipt. */}
-                      <CashHandIcon
-                        className={`w-14 h-14 mb-3 transition-all duration-300
-                          ${cashVisualClasses.icon}`}
-                      />
-
-                      <span className={`${paymentMethodLabelBaseClass}
-                        ${cashVisualClasses.label}`}
-                      >
-                        {t('modals.payment.cashSimple', 'Cash')}
-                      </span>
-
-                      {isMobileWaiter && !canUseCash && (
-                        <p className="text-xs text-amber-700 dark:text-amber-400 mt-2 text-center">
-                          {t('settings.terminal.messages.cashDrawerMainOnly', 'Cash handled by Main POS')}
-                        </p>
-                      )}
-                    </button>
-
-                    {/* Card Option */}
-                    <button
-                      onClick={() => canUseCard && handlePaymentMethodSelect('card')}
-                      disabled={!canUseCard || isProcessingPayment}
-                      className={`group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} rounded-2xl border-2 transition-all duration-300 overflow-hidden
-                        ${cardVisualClasses.option}`}
-                    >
-                      <CardsIcon
-                        className={`w-14 h-14 mb-3 transition-all duration-300
-                          ${cardVisualClasses.icon}`}
-                      />
-
-                      <span className={`${paymentMethodLabelBaseClass}
-                        ${cardVisualClasses.label}`}
-                      >
-                        {t('modals.payment.cardSimple', 'Card')}
-                      </span>
-
-                      {!canUseCard && (
-                        <p className="text-xs text-amber-700 dark:text-amber-400 mt-2 text-center">
-                          {t('settings.terminal.messages.featureDisabled', 'Feature disabled for this terminal')}
-                        </p>
-                      )}
-                    </button>
-
-                    {canUseTwint && (
-                      <button type="button" disabled={isProcessingPayment || twintAdmitting} aria-busy={twintAdmitting} onClick={() => void handleTwintSelect()}
-                        className={`pos-glass-tap-card min-h-touch flex flex-col items-center justify-center ${paymentOptionPaddingClass}`}>
-                        <img src={twintLogo} alt="" className="h-14 max-w-full mb-3 rounded-lg" />
-                        <span className={paymentMethodLabelBaseClass}>TWINT</span>
-                      </button>
-                    )}
-                    <AnimatePresence initial={false}>
-                      {roomChargeContext && !canChargeFolio(roomChargeContext.currency, getStoreCurrency()) && (
-                        <motion.p key="roomchargecontext-canchargefolio-roomchargecontext-currency-getstorecurrency" {...revealMotion} role="alert" className="col-span-full text-sm text-amber-600">{t(roomChargeContext.currency ? 'guestBilling.errors.currencyMismatch' : 'guestBilling.errors.currencyUnavailable')}</motion.p>
-                      )}
-                    </AnimatePresence>
-                    {canUseRoomCharge && roomChargeContext && (
-                      <button
-                        onClick={() => handlePaymentMethodSelect('room_charge')}
-                        disabled={isProcessingPayment}
-                        className={`pos-glass-tap-card min-h-touch group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} transition-all duration-300 overflow-hidden
-                          ${isProcessingPayment ? 'opacity-50 cursor-not-allowed' : ''}`}
-                      >
-                        <BedDouble
-                          className={`w-14 h-14 mb-3 transition-all duration-300
-                            ${isProcessingPayment ? 'text-gray-400' : 'text-amber-700 dark:text-amber-400'}`}
-                          strokeWidth={1.5}
-                        />
-
-                        <span className={`${paymentMethodLabelBaseClass}
-                          ${isProcessingPayment ? 'text-gray-400' : 'text-amber-700 dark:text-amber-400'}`}
-                        >
-                          {t('modals.payment.roomChargeSimple', 'Room')}
-                        </span>
-                        <p className="mt-2 max-w-36 truncate text-center text-xs liquid-glass-modal-text-muted">
-                          {roomChargeContext.roomNumber
-                            ? t('modals.payment.roomChargeRoom', 'Room {{roomNumber}}', { roomNumber: roomChargeContext.roomNumber })
-                            : t('modals.payment.roomChargeLabel', 'Charge to room')}
-                        </p>
-                      </button>
-                    )}
-
-                    {/* Gift Card Option — existing orders only, for the whole outstanding balance */}
-                    {canUseGiftCard && (
-                      <button
-                        type="button"
-                        onClick={handleGiftCardSelect}
-                        disabled={isProcessingPayment}
-                        className={`pos-glass-tap-card min-h-touch group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} transition-all duration-300 overflow-hidden
-                          ${isProcessingPayment ? 'opacity-50 cursor-not-allowed' : ''}`}
-                      >
-                        <Gift
-                          className={`w-14 h-14 mb-3 transition-all duration-300
-                            ${isProcessingPayment ? 'text-gray-400' : 'text-violet-400'}`}
-                          strokeWidth={1.5}
-                        />
-
-                        <span className={`${paymentMethodLabelBaseClass}
-                          ${isProcessingPayment ? 'text-gray-400' : 'text-violet-400'}`}
-                        >
-                          {t('giftCardCheckout.title', 'Gift card')}
-                        </span>
-                      </button>
-                    )}
-
-                    {/* Split Option — shown only when onSplitPayment callback is provided */}
-                    {onSplitPayment && (
-                      <button
-                        onClick={() => { onSplitPayment(tipSelection); }}
-                        disabled={isProcessingPayment}
-                        className={`group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} rounded-2xl border-2 transition-all duration-300 overflow-hidden
-                          ${splitVisualClasses.option}`}
-                      >
-                        <SplitReceiptIcon
-                          className={`w-14 h-14 mb-3 transition-all duration-300
-                            ${splitVisualClasses.icon}`}
-                        />
-
-                        <span className={`${paymentMethodLabelBaseClass}
-                          ${splitVisualClasses.label}`}
-                        >
-                          {t('modals.payment.splitSimple', 'Split')}
-                        </span>
-                      </button>
-                    )}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {/* An unpaid order taken to payment can still be cancelled (the host's normal cancel): the kit's
-                  raised button with red words. */}
-              {onCancelOrder && (
-                <button
-                  type="button"
-                  data-testid="payment-cancel-order"
-                  onClick={onCancelOrder}
-                  disabled={isProcessingPayment}
-                  className="pos-solid-btn pos-solid-btn--md pos-solid-btn--danger mt-4 w-full"
-                >
-                  {t('modals.payment.cancelOrder', 'Cancel order')}
-                </button>
+              </span>
+              {tipAmount > 0 ? (
+                <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(tipAmount)}</span>
+              ) : (
+                <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border payment-tip-plus text-emerald-700 dark:text-emerald-400">
+                  <Plus className="h-5 w-5" />
+                </span>
               )}
-
-              {/* Processing indicator */}
-              <AnimatePresence initial={false}>
-                {isProcessingPayment && (
-                  <motion.div key="isprocessingpayment" {...revealMotion} className="mt-4 text-center">
-                    <p className="text-sm liquid-glass-modal-text-muted animate-pulse">
-                      {t('modals.payment.processing')}
+            </button>}
+            <AnimatePresence initial={false}>
+              {isFeatureLoading ? (
+                <motion.div key="isfeatureloading" {...revealMotion} className="pos-glass-form-card flex items-center gap-3 w-full">
+                  <div className="w-5 h-5 rounded-full border-2 border-(--pos-s-border) border-t-(--pos-s-muted) animate-spin shrink-0" />
+                  <div>
+                    <h3 className="font-semibold liquid-glass-modal-text">
+                      {t('modals.payment.loadingMethods', 'Loading payment methods')}
+                    </h3>
+                    <p className="text-sm liquid-glass-modal-text-muted">
+                      {t('modals.payment.loadingMethodsHint', 'Checking terminal payment configuration...')}
                     </p>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              <AnimatePresence initial={false}>
-
-                {roomChargeFallback && !isProcessingPayment && (
-                  <motion.div key="roomchargefallback-isprocessingpayment" {...revealMotion} className="mt-4 flex items-center gap-3 rounded-2xl bg-(--pos-s-warn-bg) border border-(--pos-s-warn) p-4">
-                    <AlertTriangle className="h-5 w-5 shrink-0 text-(--pos-s-warn)" />
+                  </div>
+                </motion.div>
+              ) : !hasAnyPaymentMethod ? (
+                <motion.div key="payment-view-1" {...revealMotion} className="flex items-center gap-3 p-4 rounded-2xl bg-(--pos-s-warn-bg) border border-(--pos-s-warn) w-full">
+                  <AlertTriangle className="w-6 h-6 text-(--pos-s-warn) shrink-0" />
+                  <div>
+                    <h3 className="font-semibold text-(--pos-s-warn)">
+                      {t('settings.terminal.messages.noPaymentMethods', 'No payment methods available')}
+                    </h3>
                     <p className="text-sm text-(--pos-s-fg)">
-                      {t(
-                        'modals.payment.roomChargeFallback',
-                        'Room charge was not applied. Collect cash or card payment for this order.',
-                      )}
+                      {t('settings.terminal.messages.contactManager', 'Contact your manager for configuration changes.')}
                     </p>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </motion.div>
-          )}
-        </AnimatePresence>
+                  </div>
+                </motion.div>
+              ) : (
+                <motion.div key="payment-view-2" {...revealMotion} className={`payment-methods grid ${paymentGridGapClass} ${paymentGridClass}`}>
+                  {/* Cash Option */}
+                  <button
+                    onClick={() => canUseCash && handlePaymentMethodSelect('cash')}
+                    disabled={!canUseCash || isProcessingPayment}
+                    className={`group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} rounded-2xl border-2 transition-all duration-300 overflow-hidden
+                      ${cashVisualClasses.option}`}
+                  >
+                    {/* Founder 31/10: his glyphs -- a hand with notes for cash, two cards, a torn receipt. */}
+                    <CashHandIcon
+                      className={`w-14 h-14 mb-3 transition-all duration-300
+                        ${cashVisualClasses.icon}`}
+                    />
 
-        {/* Step: Cash Input (only for pickup/in-store) */}
+                    <span className={`${paymentMethodLabelBaseClass}
+                      ${cashVisualClasses.label}`}
+                    >
+                      {t('modals.payment.cashSimple', 'Cash')}
+                    </span>
+
+                    {isMobileWaiter && !canUseCash && (
+                      <p className="text-xs text-amber-700 dark:text-amber-400 mt-2 text-center">
+                        {t('settings.terminal.messages.cashDrawerMainOnly', 'Cash handled by Main POS')}
+                      </p>
+                    )}
+                  </button>
+
+                  {/* Card Option */}
+                  <button
+                    onClick={() => canUseCard && handlePaymentMethodSelect('card')}
+                    disabled={!canUseCard || isProcessingPayment}
+                    className={`group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} rounded-2xl border-2 transition-all duration-300 overflow-hidden
+                      ${cardVisualClasses.option}`}
+                  >
+                    <CardsIcon
+                      className={`w-14 h-14 mb-3 transition-all duration-300
+                        ${cardVisualClasses.icon}`}
+                    />
+
+                    <span className={`${paymentMethodLabelBaseClass}
+                      ${cardVisualClasses.label}`}
+                    >
+                      {t('modals.payment.cardSimple', 'Card')}
+                    </span>
+
+                    {!canUseCard && (
+                      <p className="text-xs text-amber-700 dark:text-amber-400 mt-2 text-center">
+                        {t('settings.terminal.messages.featureDisabled', 'Feature disabled for this terminal')}
+                      </p>
+                    )}
+                  </button>
+
+                  {canUseTwint && (
+                    <button type="button" disabled={isProcessingPayment || twintAdmitting} aria-busy={twintAdmitting} onClick={() => void handleTwintSelect()}
+                      className={`pos-glass-tap-card min-h-touch flex flex-col items-center justify-center ${paymentOptionPaddingClass}`}>
+                      <img src={twintLogo} alt="" className="h-14 max-w-full mb-3 rounded-lg" />
+                      <span className={paymentMethodLabelBaseClass}>TWINT</span>
+                    </button>
+                  )}
+                  <AnimatePresence initial={false}>
+                    {roomChargeContext && !canChargeFolio(roomChargeContext.currency, getStoreCurrency()) && (
+                      <motion.p key="roomchargecontext-canchargefolio-roomchargecontext-currency-getstorecurrency" {...revealMotion} role="alert" className="col-span-full text-sm text-amber-600">{t(roomChargeContext.currency ? 'guestBilling.errors.currencyMismatch' : 'guestBilling.errors.currencyUnavailable')}</motion.p>
+                    )}
+                  </AnimatePresence>
+                  {canUseRoomCharge && roomChargeContext && (
+                    <button
+                      onClick={() => handlePaymentMethodSelect('room_charge')}
+                      disabled={isProcessingPayment}
+                      className={`pos-glass-tap-card min-h-touch group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} transition-all duration-300 overflow-hidden
+                        ${isProcessingPayment ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      <BedDouble
+                        className={`w-14 h-14 mb-3 transition-all duration-300
+                          ${isProcessingPayment ? 'text-gray-400' : 'text-amber-700 dark:text-amber-400'}`}
+                        strokeWidth={1.5}
+                      />
+
+                      <span className={`${paymentMethodLabelBaseClass}
+                        ${isProcessingPayment ? 'text-gray-400' : 'text-amber-700 dark:text-amber-400'}`}
+                      >
+                        {t('modals.payment.roomChargeSimple', 'Room')}
+                      </span>
+                      <p className="mt-2 max-w-36 truncate text-center text-xs liquid-glass-modal-text-muted">
+                        {roomChargeContext.roomNumber
+                          ? t('modals.payment.roomChargeRoom', 'Room {{roomNumber}}', { roomNumber: roomChargeContext.roomNumber })
+                          : t('modals.payment.roomChargeLabel', 'Charge to room')}
+                      </p>
+                    </button>
+                  )}
+
+                  {/* Gift Card Option — existing orders only, for the whole outstanding balance */}
+                  {canUseGiftCard && (
+                    <button
+                      type="button"
+                      onClick={handleGiftCardSelect}
+                      disabled={isProcessingPayment}
+                      className={`pos-glass-tap-card min-h-touch group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} transition-all duration-300 overflow-hidden
+                        ${isProcessingPayment ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      <Gift
+                        className={`w-14 h-14 mb-3 transition-all duration-300
+                          ${isProcessingPayment ? 'text-gray-400' : 'text-violet-400'}`}
+                        strokeWidth={1.5}
+                      />
+
+                      <span className={`${paymentMethodLabelBaseClass}
+                        ${isProcessingPayment ? 'text-gray-400' : 'text-violet-400'}`}
+                      >
+                        {t('giftCardCheckout.title', 'Gift card')}
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Split Option — shown only when onSplitPayment callback is provided */}
+                  {onSplitPayment && (
+                    <button
+                      onClick={() => { onSplitPayment(tipSelection); }}
+                      disabled={isProcessingPayment}
+                      className={`group relative flex flex-col items-center justify-center ${paymentOptionPaddingClass} rounded-2xl border-2 transition-all duration-300 overflow-hidden
+                        ${splitVisualClasses.option}`}
+                    >
+                      <SplitReceiptIcon
+                        className={`w-14 h-14 mb-3 transition-all duration-300
+                          ${splitVisualClasses.icon}`}
+                      />
+
+                      <span className={`${paymentMethodLabelBaseClass}
+                        ${splitVisualClasses.label}`}
+                      >
+                        {t('modals.payment.splitSimple', 'Split')}
+                      </span>
+                    </button>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* An unpaid order taken to payment can still be cancelled (the host's normal cancel): the kit's
+                raised button with red words. */}
+            {onCancelOrder && (
+              <button
+                type="button"
+                data-testid="payment-cancel-order"
+                onClick={onCancelOrder}
+                disabled={isProcessingPayment}
+                className="pos-solid-btn pos-solid-btn--md pos-solid-btn--danger mt-4 w-full"
+              >
+                {t('modals.payment.cancelOrder', 'Cancel order')}
+              </button>
+            )}
+
+            {/* Processing indicator */}
+            <AnimatePresence initial={false}>
+              {isProcessingPayment && (
+                <motion.div key="isprocessingpayment" {...revealMotion} className="mt-4 text-center">
+                  <p className="text-sm liquid-glass-modal-text-muted animate-pulse">
+                    {t('modals.payment.processing')}
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <AnimatePresence initial={false}>
+
+              {roomChargeFallback && !isProcessingPayment && (
+                <motion.div key="roomchargefallback-isprocessingpayment" {...revealMotion} className="mt-4 flex items-center gap-3 rounded-2xl bg-(--pos-s-warn-bg) border border-(--pos-s-warn) p-4">
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-(--pos-s-warn)" />
+                  <p className="text-sm text-(--pos-s-fg)">
+                    {t(
+                      'modals.payment.roomChargeFallback',
+                      'Room charge was not applied. Collect cash or card payment for this order.',
+                    )}
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+
         {pendingTwintReceipts.length===0 && currentStep === 'twint' && twintConfiguration && (
           <TwintManualQrTender configuration={twintConfiguration} amount={twintPaymentRef.current?.amount ?? payableTotal}
             idempotencyKey={twintPaymentRef.current?.idempotencyKey}
             externalEnabled={hasModule('customer_display')} onConfirm={handleTwintConfirm}
             onCancel={handleTwintCancel} />
         )}
-        <AnimatePresence initial={false}>
-          {pendingTwintReceipts.length===0 && currentStep === 'cash_input' && (
-            <motion.div key="currentstep-cash_input" {...revealMotion} className="space-y-3">
-              <AnimatePresence initial={false}>
-                {quickCashAmounts.length > 0 && (
-                  <motion.div key="quickcashamounts-length-0" {...revealMotion} className={cashInputVisualClasses.quickAmountsPanel}>
-                    <p className={`text-sm font-semibold ${cashInputVisualClasses.quickAmountsLabel}`}>
-                      {t('modals.payment.quickAmounts', 'Quick Amounts')}
-                    </p>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      {quickCashAmounts.map((amount) => {
-                        const isSelected = hasMoneyAmount([cashAmount], amount);
+        {/* Step: Cash Input (only for pickup/in-store) */}
+        {pendingTwintReceipts.length===0 && currentStep === 'cash_input' && (
+          <div className="payment-cash-step">
+            <AnimatePresence initial={false}>
+              {quickCashAmounts.length > 0 && (
+                <motion.div key="quickcashamounts-length-0" {...revealMotion} className={cashInputVisualClasses.quickAmountsPanel}>
+                  <p className={`text-sm font-semibold ${cashInputVisualClasses.quickAmountsLabel}`}>
+                    {t('modals.payment.quickAmounts', 'Quick Amounts')}
+                  </p>
+                  <div className="payment-cash-grid grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {quickCashAmounts.map((amount) => {
+                      const isSelected = hasMoneyAmount([cashAmount], amount);
 
-                        return (
-                          <button
-                            key={amount}
-                            type="button"
-                            onClick={() => handleQuickCashSelect(amount)}
-                            disabled={isProcessingPayment}
-                            className={`min-h-11 rounded-xl px-3 py-2 text-sm font-bold transition-all ${
-                              isSelected
-                                ? cashInputVisualClasses.quickAmountSelected
-                                : cashInputVisualClasses.quickAmountIdle
-                            } ${isProcessingPayment ? 'cursor-not-allowed opacity-50' : ''}`}
-                          >
-                            {formatCurrency(amount)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                      return (
+                        <button
+                          key={amount}
+                          type="button"
+                          onClick={() => handleQuickCashSelect(amount)}
+                          disabled={isProcessingPayment}
+                          aria-pressed={isSelected}
+                          className={`payment-cash-preset min-h-11 rounded-xl px-3 py-2 text-sm font-bold transition-all ${
+                            isSelected
+                              ? cashInputVisualClasses.quickAmountSelected
+                              : cashInputVisualClasses.quickAmountIdle
+                          } ${isProcessingPayment ? 'cursor-not-allowed opacity-50' : ''}`}
+                        >
+                          {formatCurrency(amount)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-              <div className="pos-glass-form-card text-center">
-                <p className="text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+            <div className={`payment-cash-summary ${cashInputVisualClasses.summary}`}>
+              <label className="payment-money-row">
+                <span className="text-sm font-semibold liquid-glass-modal-text">
                   {t('modals.payment.enterCashReceived', 'Cash Received')}
-                </p>
+                </span>
                 <CentsMoneyInput
                   ref={cashInputRef}
                   aria-label={t('modals.payment.enterCashReceived', 'Cash Received')}
@@ -1291,32 +1293,31 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   onValueChange={setCashReceived}
                   placeholder="0,00"
                   autoFocus
-                  className={`w-full p-4 text-center text-3xl font-bold outline-hidden transition-colors ${cashInputVisualClasses.cashInput}`}
+                  className={`payment-money-field ${cashInputVisualClasses.cashInput}`}
                 />
-              </div>
+              </label>
 
               <AnimatePresence initial={false}>
-
                 {cashReceived && (
-                  <motion.div key="cashreceived" {...revealMotion} className={`transition-colors ${cashInputVisualClasses.summary}`}>
+                  <motion.div key="cashreceived" {...revealMotion} className="payment-cash-result" role="status">
                     {/* Founder 31/10: only what is new -- the total is at the top, the received amount in the field. */}
-                    <div className="flex justify-between items-center">
+                    <div className="payment-balance">
                       <span className={`font-semibold ${cashInputVisualClasses.changeTone}`}>
                         {hasEnoughCash
                           ? t('modals.payment.change', 'Change')
                           : t('modals.payment.amountShort', 'Amount Short')}
                       </span>
-                      <span className={`text-2xl font-bold ${cashInputVisualClasses.changeTone}`}>
-                        <ChangingValue value={hasEnoughCash ? formatCurrency(changeAmount) : formatCurrency(amountShort)} />
+                      <span className={`payment-change-value font-bold ${cashInputVisualClasses.changeTone}`}>
+                        <MenuAmount amount={hasEnoughCash ? changeAmount : amountShort} currency={currency} />
                       </span>
                     </div>
                     <AnimatePresence initial={false}>
                       {hasEnoughCash && changeAmount > 0 && changeBreakdown.length > 0 && (
-                        <motion.div key="hasenoughcash-changeamount-0-changebreakdown-length-0" {...revealMotion} className={`mt-3 pt-3 ${cashInputVisualClasses.summaryDivider}`}>
-                          <p className="mb-2 text-xs font-semibold tracking-normal liquid-glass-modal-text-muted">
+                        <motion.div key="hasenoughcash-changeamount-0-changebreakdown-length-0" {...revealMotion} className={cashInputVisualClasses.summaryDivider}>
+                          <p className="text-xs font-semibold tracking-normal liquid-glass-modal-text-muted">
                             {t('modals.payment.suggestedChange', 'Suggested change')}
                           </p>
-                          <div className="flex flex-wrap gap-2">
+                          <div className="flex flex-wrap justify-end gap-1.5">
                             {changeBreakdown.map((item) => (
                               <CashChangeChip
                                 key={item.value}
@@ -1331,10 +1332,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </motion.div>
                 )}
               </AnimatePresence>
-
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
+          </div>
+        )}
 
         {/* Step: Gift card (existing order). The Tender owns the debit and its
             receipt action; it stays mounted after a payment until the user or
@@ -1354,8 +1354,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     </LiquidGlassModal>
     <TipModal
       isOpen={allowTips && isOpen && showTipModal}
-      onClose={() => setShowTipModal(false)}
+      onClose={() => {
+        setShowTipModal(false);
+        tipButtonRef.current?.focus({ preventScroll: true });
+      }}
       baseAmount={tipBaseAmount}
+      currency={currency}
       orderType={orderType}
       selection={tipSelection}
       onApply={setTipSelection}

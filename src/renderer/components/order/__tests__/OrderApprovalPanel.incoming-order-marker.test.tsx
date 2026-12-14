@@ -63,6 +63,8 @@ describe('OrderApprovalPanel incoming-order marker', () => {
       />,
     )
 
+    expect(screen.getByRole('img', { name: 'efood' })).toBeVisible()
+    expect(screen.getByText('EF-1')).toBeVisible()
     expect(markers().length).toBeGreaterThan(0)
     expect(markers().every((marker) => marker.getAttribute(INCOMING_ORDER_APPROVAL_MARKER_ATTR) === 'ef-1')).toBe(true)
   })
@@ -82,6 +84,19 @@ describe('OrderApprovalPanel incoming-order marker', () => {
     fireEvent.click(screen.getByRole('button', { name: /decline/i }))
 
     expect(markers().length).toBe(before + 1)
+    expect(screen.getAllByAltText('efood')).toHaveLength(2)
+  })
+
+  it('keeps kiosk glass neutral when the next order replaces a platform order', () => {
+    const actions = { onApprove: vi.fn(), onDecline: vi.fn(), onClose: vi.fn() }
+    const { rerender } = render(<OrderApprovalPanel order={order} {...actions} />)
+    expect(screen.getByAltText('efood')).toBeVisible()
+    rerender(<OrderApprovalPanel order={{
+      ...order, id: 'checkout', plugin: 'kiosk', external_plugin_order_id: null, order_number: 'KIOSK-0012',
+    }} {...actions} />)
+    expect(document.querySelector('.order-platform-mark')).toBeNull()
+    expect(screen.queryByText('EF-1')).toBeNull()
+    expect(screen.getByTestId('order-approval-prep-20')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('a view-only panel carries no marker', () => {

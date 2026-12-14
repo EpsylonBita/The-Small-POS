@@ -189,10 +189,11 @@ const serveReport = (report: unknown) => {
 
 const renderModal = (props: Partial<React.ComponentProps<typeof ZReportModal>> = {}) =>
   render(<ZReportModal isOpen onClose={vi.fn()} branchId="branch-1" {...props} />);
+const primaryAction = () => within(document.querySelector<HTMLElement>('[data-z-report-primary-action]')!);
 const commitButton = () =>
-  screen.getByRole('button', { name: 'modals.zReport.commitZReport' }) as HTMLButtonElement;
+  primaryAction().getByRole('button', { name: 'modals.zReport.commitZReport' }) as HTMLButtonElement;
 const resolveButton = () =>
-  screen.getByRole('button', { name: 'modals.zReport.resolveBlockers' });
+  primaryAction().getByRole('button', { name: 'modals.zReport.resolveBlockers' });
 const phoneShiftLines = () =>
   Array.from(document.querySelectorAll('[data-z-report-checklist-details="phone-shifts"] li'))
     .map((line) => line.textContent ?? '');
@@ -423,10 +424,12 @@ describe('ZReportModal phone shifts', () => {
     renderModal();
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
 
-    pickKitDate(screen.getByLabelText('modals.zReport.selectBusinessDay'), '2020-01-01');
+    const now = new Date();
+    const previousMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+    pickKitDate(screen.getByLabelText('modals.zReport.selectBusinessDay'), previousMonth);
     await waitFor(() => expect(mocks.bridge.reports.generateZReport).toHaveBeenLastCalledWith({
       branchId: 'branch-1',
-      date: '2020-01-01',
+      date: previousMonth,
     }));
     await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
     expect(resolveButton()).toBeEnabled();

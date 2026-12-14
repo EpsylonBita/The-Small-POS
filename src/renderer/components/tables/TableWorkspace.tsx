@@ -1,8 +1,10 @@
 import React, { memo, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Clock3, LayoutGrid, Map, ReceiptText, Search, UserCheck, Users } from 'lucide-react';
+import { attachScrollFade } from '../../utils/attachScrollFade';
 import { useI18n } from '../../contexts/i18n-context';
 import type { TableStatus } from '../../types/tables';
 import './table-workspace.css';
+import './order-workspace-grid.css';
 
 // Founder 31/10 («ναι πάμε»): Tables, Rooms and Services share one workspace pattern -- a title with
 // plain figures and the actions on one row, status chips with the kit's yellow, the app's own dropdown
@@ -48,7 +50,7 @@ export function WorkspaceChips<K extends string>({ items, value, onChange, label
   return (
     <div className="table-workspace-status-filters" role="group" aria-label={label}>
       {items.map((item) => (
-        <button key={item.key} type="button" aria-pressed={value === item.key} onClick={() => onChange(item.key)}>
+        <button key={item.key} data-filter={item.key} type="button" aria-pressed={value === item.key} onClick={() => onChange(item.key)}>
           {item.label}
           {item.count !== undefined && <>{' '}<span>{item.count}</span></>}
         </button>
@@ -109,12 +111,15 @@ export const WorkspaceSearch = ({ value, onChange, placeholder }: {
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
-}) => (
-  <label className="table-workspace-search">
-    <Search aria-hidden="true" />
-    <input type="text" value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-label={placeholder} />
-  </label>
-);
+}) => {
+  const { t } = useI18n();
+  return (
+    <label className="table-workspace-search" data-short-label={t('common.actions.search', 'Search')}>
+      <Search aria-hidden="true" />
+      <input type="text" value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-label={placeholder} />
+    </label>
+  );
+};
 
 export const WorkspaceIconButton = ({ label, onClick, children }: {
   label: string;
@@ -131,6 +136,20 @@ export const WorkspaceGroup = ({ heading, count, children }: { heading: string; 
     {children}
   </section>
 );
+
+export function WorkspaceOccupancy({ rate }: { rate: number }) {
+  return (
+    <>
+      <i className="table-occupancy-ring" aria-hidden="true"
+        style={{ '--occupancy': `${rate}%` } as React.CSSProperties} />
+      {rate}%
+    </>
+  );
+}
+
+export function attachWorkspaceListFade(list: HTMLDivElement | null) {
+  if (list?.parentElement) return attachScrollFade(list.parentElement, list, '--workspace-fade');
+}
 
 export interface TableWorkspaceStats {
   total: number;
@@ -169,9 +188,23 @@ export const TableWorkspaceToolbar = memo(({
         stats={[
           { key: 'occupied', label: t('tablesDashboard.occupied', 'Occupied'), value: stats.occupied, sub: `/${stats.total}` },
           { key: 'due', label: t('tablesDashboard.openDue', 'Open due'), value: formatCurrency(stats.due) },
-          { key: 'rate', label: t('tablesDashboard.rate', 'Rate'), value: `${stats.occupancyRate}%` },
+          { key: 'rate', label: t('tablesDashboard.rate', 'Rate'), value: <WorkspaceOccupancy rate={stats.occupancyRate} /> },
         ]}
-      />
+      >
+        {/* One floor needs no picker; with more, the app's dropdown replaces the row of floor chips. */}
+        {floors.length > 1 && (
+          <WorkspaceSelect
+            label={t('tablesDashboard.floor', 'Floor')}
+            value={floorFilter}
+            onChange={onFloorFilter}
+            options={['all', ...floors].map((floor) => ({ value: floor, label: floorLabel(floor) }))}
+          />
+        )}
+        <div className="table-workspace-view-mode">
+          <button type="button" aria-pressed={!floorPlanOpen} onClick={onList}><LayoutGrid aria-hidden="true" />{t('tablesDashboard.viewMode.list', 'List')}</button>
+          <button type="button" aria-pressed={floorPlanOpen} onClick={onFloorPlan}><Map aria-hidden="true" />{t('tablesDashboard.viewMode.floorPlan', '2D')}</button>
+        </div>
+      </WorkspaceHeader>
       <div className="table-workspace-toolbar">
         <WorkspaceChips<TableStatus | 'all'>
           label={t('tables.title', 'Tables')}
@@ -183,20 +216,6 @@ export const TableWorkspaceToolbar = memo(({
             count: status === 'all' ? stats.total : stats[status],
           }))}
         />
-        <span className="table-workspace-spacer" aria-hidden="true" />
-        {/* One floor needs no picker; with more, the app's dropdown replaces the row of floor chips. */}
-        {floors.length > 1 && (
-          <WorkspaceSelect
-            label={t('tablesDashboard.floor', 'Floor')}
-            value={floorFilter}
-            onChange={onFloorFilter}
-            options={['all', ...floors].map((floor) => ({ value: floor, label: floorLabel(floor) }))}
-          />
-        )}
-        <div className="table-workspace-view-mode">
-          <button type="button" aria-pressed={!floorPlanOpen} onClick={onList}><LayoutGrid />{t('tablesDashboard.viewMode.list', 'List')}</button>
-          <button type="button" aria-pressed={floorPlanOpen} onClick={onFloorPlan}><Map />{t('tablesDashboard.viewMode.floorPlan', '2D')}</button>
-        </div>
       </div>
     </div>
   );
@@ -223,13 +242,18 @@ const GlowGlyph = ({ outline, className = 'table-workspace-shape' }: { outline: 
   </svg>
 );
 
+/** A small overhead plan. The seat count is displayed separately, beside the table number. */
 export const TableShapeIcon = ({ shape }: { shape?: string | null }) => {
   const round = shape === 'circle' || shape === 'round' || shape === 'oval';
-  const radius = shape === 'oval' ? 15 : 13;
-  const outline = `${round
-    ? `M${24 + radius} 20a${radius} 13 0 1 1-${radius * 2} 0a${radius} 13 0 1 1 ${radius * 2} 0`
-    : 'M15 8h18a3 3 0 0 1 3 3v18a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V11a3 3 0 0 1 3-3z'} M17 3h14 M17 37h14 M6 13v14 M42 13v14`;
-  return <GlowGlyph outline={outline} />;
+  const tall = shape !== 'oval' && shape !== 'rectangle';
+  return (
+    <svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true" className="table-workspace-shape">
+      <rect x="9" y={tall ? 9 : 12} width="30" height={tall ? 30 : 24}
+        rx={round ? 15 : 6} fillOpacity=".13" stroke="currentColor" strokeWidth="1.9" />
+      <path d="M16 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v.8H16zM16 43a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-.8H16z" />
+      <path d="M5 16a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h.8V16zM43 16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-.8V16z" />
+    </svg>
+  );
 };
 
 // Founder 31/10: a room is a double bed with sparkles, glowing in its status colour like a table.
@@ -248,13 +272,20 @@ export const TableWorkspaceCard = memo(({
   needsAttention, attentionLabel, balance, paidPercent, occupiedSince, orderNumber, formatCurrency, onPrimary,
 }: CardProps) => {
   const { t } = useI18n();
+  const capacityId = useId();
+  const capacity = hasOpenCheck ? covers : t('tables.seats', { count: Number(covers), defaultValue: '{{count}} seats' });
   return <button type="button" className="table-workspace-card" data-status={status} data-table-id={id}
+    aria-describedby={capacityId} title={needsAttention ? attentionLabel : undefined}
     aria-label={number + ' · ' + statusLabel + (needsAttention ? ' · ' + attentionLabel : '')} onClick={onPrimary}>
     <span className="table-workspace-tile">
       <TableShapeIcon shape={shape} />
       <span className="table-workspace-tile-info">
         <strong className="table-workspace-number">{number}</strong>
-        <span className="table-workspace-meta"><Users aria-hidden="true" />{hasOpenCheck ? covers : t('tables.seats', { count: Number(covers), defaultValue: '{{count}} seats' })}</span>
+        <span className="table-workspace-meta" title={capacity}>
+          <Users aria-hidden="true" />
+          <span id={capacityId} className={hasOpenCheck ? undefined : 'sr-only'}>{capacity}</span>
+          {!hasOpenCheck && <span aria-hidden="true">{covers}</span>}
+        </span>
         <span className="table-workspace-status"><i aria-hidden="true" />{statusLabel}</span>
       </span>
     </span>

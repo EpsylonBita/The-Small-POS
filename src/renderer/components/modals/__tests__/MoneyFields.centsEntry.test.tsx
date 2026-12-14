@@ -95,6 +95,45 @@ describe('ExpenseModal amount', () => {
     });
   });
 
+  it('keeps a draft when changing dashboard tabs and handles list navigation without closing the drawer', async () => {
+    const close = vi.fn();
+    render(<ExpenseModal isOpen onClose={close} />);
+    const amount = await screen.findByRole('textbox', { name: 'Amount' });
+    await waitFor(() => expect(amount).toBeEnabled());
+    fireEvent.change(amount, { target: { value: '1250' } });
+
+    const type = screen.getByLabelText('Expense type');
+    fireEvent.click(type);
+    const rows = screen.getAllByRole('option');
+    expect(rows).toHaveLength(5);
+    expect(rows[4]).toHaveAttribute('aria-selected', 'true');
+    expect(rows[4]).toHaveFocus();
+    fireEvent.keyDown(rows[4], { key: 'Home' });
+    expect(rows[0]).toHaveFocus();
+    fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
+    expect(rows[1]).toHaveFocus();
+    fireEvent.keyDown(rows[1], { key: 'End' });
+    expect(rows[4]).toHaveFocus();
+    fireEvent.keyDown(rows[4], { key: 'ArrowUp' });
+    expect(rows[3]).toHaveFocus();
+    fireEvent.keyDown(rows[3], { key: 'Escape' });
+    expect(type).toHaveFocus();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+
+    const tabs = screen.getAllByRole('tab');
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Staff Payments');
+    fireEvent.click(screen.getByLabelText('Payment type'));
+    expect(screen.getByRole('listbox')).toHaveClass('pos-option-list');
+    fireEvent.click(screen.getAllByRole('option')[1]);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    fireEvent.click(tabs[0]);
+    expect(screen.getByRole('textbox', { name: 'Amount' })).toHaveValue('12,50');
+    expect(h.bridge.shifts.recordExpense).not.toHaveBeenCalled();
+  });
+
   it('shows 100000 as 1.000,00 and records the expense as 1000', async () => {
     render(<ExpenseModal isOpen onClose={vi.fn()} />);
     const amount = await screen.findByRole('textbox', { name: 'Amount' });

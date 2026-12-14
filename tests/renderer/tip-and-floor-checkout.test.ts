@@ -148,11 +148,10 @@ test('tip controls have raised touch depth and role-colored icons in both themes
       `${role} icon should have a dark-theme color`,
     );
   }
-  assert.match(
-    tipModal,
-    /className="liquid-glass-modal-button[^"]*shadow-\[0_10px_24px_rgba\(0,0,0,0\.12\)\][^"]*active:translate-y-px/,
-    'footer actions should not remain visually flat',
-  );
+  const css = readSource('src', 'renderer', 'components', 'modals', 'payment-glass.css');
+  assert.match(tipModal, /footer=\{\([\s\S]*?className="tip-totals"[\s\S]*?className="payment-glass-footer/);
+  assert.match(css, /\.payment-glass-footer button \{[^}]*box-shadow: var\(--pay-edge\)/);
+  assert.match(css, /\.tip-recipient\[aria-pressed="true"\] \{ border-color: var\(--pos-s-yellow\)/);
   assert.doesNotMatch(tipModal, /<span className="rounded-xl bg-white\/10 p-2">/);
 });
 

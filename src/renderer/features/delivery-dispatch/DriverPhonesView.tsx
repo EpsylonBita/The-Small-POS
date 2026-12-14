@@ -125,7 +125,7 @@ function DispatchDialog({ title, onCancel, children }: {
   }, []);
 
   return (
-    <dialog ref={ref} className="driver-phones-dialog" aria-labelledby={titleId}
+    <dialog ref={ref} className="driver-phones-dialog pos-dialog-glass" aria-labelledby={titleId}
       onCancel={event => { event.preventDefault(); onCancel(); }}>
       <h2 id={titleId}>{title}</h2>
       <div className="driver-phones-dialog__actions">

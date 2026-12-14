@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
-import { useTheme } from '../../contexts/theme-context';
 import { useI18n } from '../../contexts/i18n-context';
 import { menuService, MenuItem, Ingredient } from '../../services/MenuService';
 import { Ban, Check, MessageSquare, Minus, Plus, Search, ShoppingCart, X } from 'lucide-react';
@@ -8,7 +7,9 @@ import { motion } from 'framer-motion';
 import { formatCurrency } from '../../utils/format';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { renderModalPortal } from '../../utils/render-modal-portal';
+import { MenuAmount } from './MenuAmount';
 import './menu-item-cart-action.css';
+import './menu-item-customizer.css';
 
 interface SelectedIngredient {
   ingredient: Ingredient;
@@ -44,7 +45,6 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
   isEditMode = false
 }) => {
   const { t, language } = useI18n();
-  const { resolvedTheme } = useTheme();
   const [selectedIngredients, setSelectedIngredients] = useState<SelectedIngredient[]>([]);
   const [availableIngredients, setAvailableIngredients] = useState<Ingredient[]>([]);
   const [quantity, setQuantity] = useState(1);
@@ -57,6 +57,88 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
   const [isWithoutMode, setIsWithoutMode] = useState(false); // New: "without" mode for removing ingredients
   const [ingredientSearch, setIngredientSearch] = useState('');
   const ingredientSearchRef = useRef<HTMLInputElement>(null);
+
+  // Capture the visible card before a click clears search or the new row resizes the list.
+  // Button clicks also cover keyboard activation. Loading defaults and removing items never fly.
+  const pendingFlight = useRef<{ id: string; origin: DOMRect; card: HTMLElement | null } | null>(null);
+  const flightLayer = useRef<HTMLDivElement>(null);
+  const rememberIngredient = (event: React.MouseEvent<HTMLButtonElement>, ingredient: Ingredient) => {
+    const card = event.currentTarget.closest<HTMLElement>('.ingredient-choice');
+    if (!card) return;
+    // Snapshot before React replaces the add button with the quantity stepper.
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    pendingFlight.current = {
+      id: ingredient.id,
+      origin: card.getBoundingClientRect(),
+      card: reduced ? null : card.cloneNode(true) as HTMLElement,
+    };
+  };
+
+  React.useLayoutEffect(() => {
+    const layer = flightLayer.current;
+    const pending = pendingFlight.current;
+    pendingFlight.current = null;
+    if (!layer) return;
+    // An immediate undo should also dismiss any ghost still on its way to that row.
+    for (const ghost of layer.querySelectorAll<HTMLElement>('.ingredient-flight')) {
+      if (!selectedIngredients.some(item => item.ingredient.id === ghost.dataset.flightId)) {
+        ghost.remove();
+      }
+    }
+    if (!pending) return;
+    const entries = layer.parentElement?.querySelectorAll<HTMLElement>('[data-ingredient-entry]');
+    const row = Array.from(entries ?? []).find(el => el.dataset.ingredientEntry === pending.id);
+    if (!row) return;
+
+    // Only exceptionally long selections overflow. Reveal the destination without moving the modal.
+    const list = row.parentElement;
+    if (list && list.scrollHeight > list.clientHeight) {
+      const bounds = list.getBoundingClientRect();
+      const entry = row.getBoundingClientRect();
+      if (entry.bottom > bounds.bottom) list.scrollTop += entry.bottom - bounds.bottom;
+      else if (entry.top < bounds.top) list.scrollTop += entry.top - bounds.top;
+    }
+    const { origin, card } = pending;
+    if (!card || !layer.animate) return;
+    const frame = layer.getBoundingClientRect();
+    const target = row.getBoundingClientRect();
+    const drop = Math.max(origin.height * .75, target.top + target.height / 2 - origin.top - origin.height / 2);
+    const direction = origin.left + origin.width / 2 < frame.left + frame.width / 2 ? -1 : 1;
+
+    card.classList.add('ingredient-flight');
+    card.removeAttribute('data-ingredient-id');
+    card.dataset.flightId = pending.id;
+    card.inert = true;
+    Object.assign(card.style, {
+      left: `${origin.left - frame.left}px`,
+      top: `${origin.top - frame.top}px`,
+      width: `${origin.width}px`,
+      height: `${origin.height}px`,
+      transformOrigin: direction > 0 ? '4% 4%' : '96% 4%',
+    });
+    layer.append(card);
+
+    // Hang from the inside corner, swing back, then accelerate straight down.
+    // The real selection stays still so a moving edge never expands the list.
+    const duration = 780 + Math.min(230, Math.sqrt(drop) * 9);
+    const flight = card.animate([
+      { transform: 'translateY(0) rotate(0deg)', opacity: 1, easing: 'ease-in-out' },
+      { transform: `translateY(0) rotate(${direction * 8}deg)`, offset: .22, easing: 'ease-in-out' },
+      { transform: `translateY(0) rotate(${direction * 5}deg)`, offset: .36, easing: 'cubic-bezier(.4, 0, .75, .52)' },
+      { opacity: 1, offset: .68, easing: 'ease-in' },
+      { transform: `translateY(${drop}px) rotate(${direction * 14}deg)`, opacity: 0 },
+    ], { duration, fill: 'forwards' });
+    flight.oncancel = flight.onfinish = () => card.remove();
+  }, [selectedIngredients]);
+
+  React.useLayoutEffect(() => {
+    const layer = flightLayer.current;
+    return () => {
+      pendingFlight.current = null;
+      layer?.getAnimations?.({ subtree: true }).forEach(animation => animation.cancel());
+      layer?.replaceChildren();
+    };
+  }, [isOpen, menuItem?.id]);
 
   // Auto-focus search input after modal renders
   useEffect(() => {
@@ -349,7 +431,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
               : t('menu.itemModal.extrasTitle') || 'Extras & Modifications'}
           </h3>
           {menuItem.is_customizable && selectedIngredients.length > 0 && (
-            <span data-ingredients-count className="shrink-0 rounded-full bg-(--pos-s-ok-bg) px-2.5 py-0.5 text-xs font-semibold text-(--pos-s-ok)">
+            <span data-ingredients-count className="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold">
               {t('menu.itemModal.selectedCount', { count: selectedIngredients.length, defaultValue: '{{count}} ingredients' })}
             </span>
           )}
@@ -370,7 +452,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 liquid-glass-modal-text-muted pointer-events-none" />
           <input
             ref={ingredientSearchRef}
             type="text"
@@ -378,12 +460,12 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
             value={ingredientSearch}
             onChange={(e) => setIngredientSearch(e.target.value)}
             placeholder={t('menu.itemModal.searchIngredients', 'Search ingredients...')}
-            className="liquid-glass-modal-input w-full h-11 pl-9 pr-8 rounded-xl text-sm focus:ring-1 focus:ring-amber-400"
+            className="liquid-glass-modal-input w-full h-11 pl-9 pr-8 rounded-xl pos-glass-field"
           />
           {ingredientSearch && (
             <button
               onClick={() => setIngredientSearch('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 liquid-glass-modal-text-muted active:opacity-70"
+              className="absolute right-0 inline-flex h-11 w-11 items-center justify-center rounded-full top-1/2 -translate-y-1/2 liquid-glass-modal-text-muted active:opacity-70"
               aria-label={t('common.actions.clear', { defaultValue: 'Clear' })}
             >
               <X className="w-4 h-4" />
@@ -438,7 +520,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
   );
 
   const modalFooter = (
-    <div className="liquid-glass-modal-footer shrink-0 border-t px-5 py-2 space-y-2 relative z-10">
+    <div className="liquid-glass-modal-footer shrink-0 border-t px-5 py-2 customizer-footer relative z-10">
       {selectedIngredients.length > 0 && (
         // Founder 01/11/2026 («πολυ μεγαλα ... δεν φαινονται ολα ... δεν ειναι βολικο να τα σερνεις», «δε χρειαζεται
         // απαραιτητα να ειναι pill shaped»): the choice as plain small rows in a grid that wraps, every one in view,
@@ -467,7 +549,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
               </span>
             )}
           </div>
-          <ul className="mt-1 grid grid-cols-2 gap-x-4 sm:grid-cols-3 lg:grid-cols-4">
+          <ul className="mt-1 grid gap-x-4 overflow-y-auto scrollbar-hide">
             {selectedExtras.map((selectedItem) => {
               const ingredientName = getIngredientName(selectedItem.ingredient);
               const priceImpact = getIngredientUnitPrice(selectedItem.ingredient) * selectedItem.quantity;
@@ -475,6 +557,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
               return (
                 <li
                   key={`selected-${selectedItem.ingredient.id}`}
+                  data-ingredient-entry={selectedItem.ingredient.id}
                   className="flex h-8 min-w-0 items-center gap-1.5 border-b border-(--pos-s-border)/60 text-xs antialiased liquid-glass-modal-text"
                 >
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: selectedItem.ingredient.item_color || '#6B7280' }} aria-hidden="true" />
@@ -486,8 +569,8 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
                     <span className="shrink-0 liquid-glass-modal-text-muted">({t('menu.itemModal.little')})</span>
                   )}
                   {priceImpact > 0 && (
-                    <span className="shrink-0 font-semibold text-green-700 dark:text-green-400">
-                      +{formatCurrency(priceImpact)}
+                    <span className="shrink-0 font-semibold tabular-nums">
+                      +<MenuAmount amount={priceImpact} />
                     </span>
                   )}
                   <button
@@ -506,6 +589,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
             {selectedWithoutItems.map((selectedItem) => (
               <li
                 key={`without-${selectedItem.ingredient.id}`}
+                data-ingredient-entry={selectedItem.ingredient.id}
                 className="flex h-8 min-w-0 items-center gap-1.5 border-b border-(--pos-s-border)/60 text-xs antialiased text-red-700 dark:text-red-400"
               >
                 <Ban className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -527,7 +611,7 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="customizer-controls">
         <div className="flex items-center gap-2">
           <button
             onClick={() => setQuantity(Math.max(1, quantity - 1))}
@@ -550,17 +634,19 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
 
         <button
           onClick={() => setShowNotesOverlay(true)}
-          className="liquid-glass-modal-button px-3 py-1.5 rounded-lg text-xs sm:text-sm flex items-center gap-2"
+          className="liquid-glass-modal-button customizer-notes px-3 py-1.5 rounded-lg text-xs sm:text-sm flex items-center gap-2"
         >
-          <MessageSquare className="w-4 h-4" />
-          {notes
-            ? (t('menu.itemModal.editNotes', { defaultValue: 'Edit Notes' }))
-            : (t('menu.itemModal.addNotes', { defaultValue: 'Add Notes' }))}
+          <MessageSquare className="w-4 h-4" aria-hidden="true" />
+          <span className="customizer-notes-label">
+            {notes
+              ? (t('menu.itemModal.editNotes', { defaultValue: 'Edit Notes' }))
+              : (t('menu.itemModal.addNotes', { defaultValue: 'Add Notes' }))}
+          </span>
           {notes && <span className="w-2 h-2 rounded-full bg-green-500 shrink-0" />}
         </button>
 
-        <span className="text-xl font-bold text-green-500">
-          {formatCurrency(totalPrice)}
+        <span className="text-xl font-bold customizer-total">
+          <MenuAmount amount={totalPrice} />
         </span>
       </div>
 
@@ -587,7 +673,12 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
     <LiquidGlassModal
       isOpen={isOpen}
       onClose={onClose}
-      header={modalHeader}
+      header={
+        <>
+          {modalHeader}
+          <div ref={flightLayer} className="ingredient-flight-layer" aria-hidden="true" />
+        </>
+      }
       footer={modalFooter}
       size="lg"
       className="menu-item-customizer-modal max-w-5xl max-h-[98vh]"
@@ -598,8 +689,8 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
       ariaLabel={menuItem.name}
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={ingredientsScrollRef} data-ingredients-scroll className="flex-1 overflow-y-auto overflow-x-hidden px-5 pb-2 min-h-0 pos-scrollbar-glass">
-          <div className="space-y-4">
+        <div ref={ingredientsScrollRef} data-ingredients-scroll className="flex-1 overflow-y-auto overflow-x-hidden px-5 pb-2 min-h-0 scrollbar-hide">
+          <div className="space-y-3">
                   {Object.keys(filteredByColor).length === 0 ? (
                     <div className="text-center py-8 liquid-glass-modal-text-muted">
                       <p>{t('menu.itemModal.noIngredientsForFilter', { defaultValue: 'No ingredients available for this filter.' })}</p>
@@ -613,14 +704,14 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
                       <div key={color} ref={(el) => { categorySectionRefs.current[color] = el; }} className="scroll-mt-2">
                         {/* The category: its colour dot and its name. */}
                         <div className="flex items-center gap-2 mb-2">
-                          <span className="h-3 w-3 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
+                          <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
                           <span className="text-sm font-semibold liquid-glass-modal-text">
                             {categoryName}
                           </span>
                         </div>
 
                         {/* Ingredients Grid */}
-                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2">
+                        <div className="ingredient-grid">
                           {ingredients.map((ingredient) => {
                             const isSelected = isIngredientSelected(ingredient);
                             const selectedItem = selectedIngredients.find(si => si.ingredient.id === ingredient.id);
@@ -628,114 +719,64 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
                             const isLittle = selectedItem?.isLittle || false;
                             const isWithout = selectedItem?.isWithout || false;
 
-                            // Keep configured category colors on borders; use a neutral readable card.
-                            const hexToVividRgba = (hex: string, alpha: number) => {
-                              const r = parseInt(hex.slice(1, 3), 16);
-                              const g = parseInt(hex.slice(3, 5), 16);
-                              const b = parseInt(hex.slice(5, 7), 16);
-                              return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-                            };
-                            const surfaceColor = isWithout ? '#EF4444' : color;
-                            const neutral = resolvedTheme === 'dark' ? [15, 23, 42] : [255, 255, 255];
-                            // Every ingredient keeps its category colours (founder 01/11/2026); a chosen one deepens them.
-                            const tint = isWithout ? 0.12 : isSelected ? 0.22 : 0.07;
-                            const surfaceChannels = [1, 3, 5].map((offset, index) => {
-                              const channel = parseInt(surfaceColor.slice(offset, offset + 2), 16);
-                              return Math.round((Number.isFinite(channel) ? channel : neutral[index]) * tint + neutral[index] * (1 - tint));
-                            });
-
                             return (
                               <div
                                 key={ingredient.id}
                                 data-ingredient-selected={isSelected ? (isWithout ? 'without' : 'yes') : undefined}
-                                className={`relative p-3 rounded-xl border-2 transition-colors duration-200 text-left ${isSelected
-                                    ? isWithout
-                                      ? 'border-red-400'
-                                      : ''
-                                    : 'active:translate-y-px'
-                                  }`}
-                                style={{
-                                  backgroundColor: `rgb(${surfaceChannels.join(', ')})`,
-                                  borderColor: isSelected && !isWithout
-                                    ? hexToVividRgba(color, 1)
-                                    : hexToVividRgba(color, 0.6),
-                                  boxShadow: isSelected && !isWithout
-                                    ? `0 0 0 2px ${hexToVividRgba(color, 0.35)}, var(--pos-s-depth)`
-                                    : undefined,
-                                }}
+                                className="ingredient-choice"
+                                style={{ '--ingredient-color': color } as React.CSSProperties}
+                                data-ingredient-id={ingredient.id}
                               >
                                 {/* Main clickable area for toggle */}
                                 <button
+                                  onClickCapture={!isSelected ? e => rememberIngredient(e, ingredient) : undefined}
                                   onClick={() => handleIngredientToggle(ingredient, !isSelected)}
                                   aria-pressed={isSelected}
-                                  className="w-full min-h-11 text-left"
+                                  className="ingredient-toggle"
                                 >
-                                  <div className="flex flex-col gap-1 pr-8">
-                                    <span
-                                      className={`ingredient-text-crisp font-semibold text-sm line-clamp-2 ${isWithout ? 'line-through text-red-400' : ''}`}
-                                      style={{
-                                        color: isWithout ? (resolvedTheme === 'dark' ? '#FCA5A5' : '#991B1B') : (resolvedTheme === 'dark' ? '#f1f5f9' : '#1e293b'),
-                                        textRendering: 'geometricPrecision',
-                                        WebkitFontSmoothing: 'subpixel-antialiased'
-                                      }}
-                                    >
-                                      {isWithout && <Ban className="w-3 h-3 inline-block mr-1 text-red-400" aria-hidden="true" />}
-                                      {getIngredientName(ingredient)}
-                                      {isLittle && isSelected && !isWithout && (
-                                        <span className="ml-1 text-xs font-medium" style={{ color: resolvedTheme === 'dark' ? '#FACC15' : '#18181B' }}>({t('menu.itemModal.little')})</span>
-                                      )}
+                                  <span className="ingredient-name">
+                                    {isWithout ? <Ban aria-hidden="true" /> : isSelected && <Check aria-hidden="true" />}
+                                    <span>{getIngredientName(ingredient)}</span>
+                                    {isLittle && isSelected && !isWithout && (
+                                      <small>({t('menu.itemModal.little')})</small>
+                                    )}
+                                  </span>
+                                  {getIngredientUnitPrice(ingredient) > 0 && !isWithout && (
+                                    <span className="ingredient-price">
+                                      +{formatCurrency(getIngredientUnitPrice(ingredient))}
                                     </span>
-                                    {getIngredientUnitPrice(ingredient) > 0 && !isWithout && (
-                                      <span
-                                        className="text-xs font-bold"
-                                        style={{
-                                          color: resolvedTheme === 'dark' ? '#f1f5f9' : '#1e293b',
-                                        }}
-                                      >
-                                        +{formatCurrency(getIngredientUnitPrice(ingredient))}
-                                      </span>
-                                    )}
-                                    {isWithout && (
-                                      <span className="text-xs font-medium" style={{ color: resolvedTheme === 'dark' ? '#FCA5A5' : '#991B1B' }}>
-                                        {t('menu.itemModal.withoutLabel') || 'Without'}
-                                      </span>
-                                    )}
-                                  </div>
+                                  )}
+                                  {isWithout && (
+                                    <span className="ingredient-price">{t('menu.itemModal.withoutLabel') || 'Without'}</span>
+                                  )}
                                 </button>
 
                                 {/* Quantity controls - show when selected and NOT "without" */}
                                 {isSelected && !isWithout ? (
-                                  <div className="absolute top-1/2 right-2 -translate-y-1/2 flex items-center gap-1">
+                                  <div className="ingredient-stepper">
                                     {/* Decrease button */}
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         handleIngredientQuantityChange(ingredient.id, currentQuantity - 1);
                                       }}
-                                      className="pos-raised w-8 h-8 rounded-full flex items-center justify-center text-(--pos-s-fg)"
+                                      className="pos-raised ingredient-control"
                                       aria-label={t('common.actions.decrease')}
                                     >
                                       <Minus className="w-4 h-4" strokeWidth={3} aria-hidden="true" />
                                     </button>
 
                                     {/* Quantity display */}
-                                    <span
-                                      className="min-w-[28px] text-center text-sm"
-                                      style={{
-                                        color: resolvedTheme === 'dark' ? '#ffffff' : '#1e293b',
-                                        fontWeight: 800,
-                                      }}
-                                    >
-                                      {currentQuantity}
-                                    </span>
+                                    <span>{currentQuantity}</span>
 
                                     {/* Increase button */}
                                     <button
+                                      onClickCapture={e => rememberIngredient(e, ingredient)}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         handleIngredientQuantityChange(ingredient.id, currentQuantity + 1);
                                       }}
-                                      className="pos-raised w-8 h-8 rounded-full flex items-center justify-center text-(--pos-s-fg)"
+                                      className="pos-raised ingredient-control"
                                       aria-label={t('common.actions.increase')}
                                     >
                                       <Plus className="w-4 h-4" strokeWidth={3} aria-hidden="true" />
@@ -748,20 +789,20 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
                                       e.stopPropagation();
                                       handleIngredientToggle(ingredient, false);
                                     }}
-                                    className="absolute top-1/2 right-2 -translate-y-1/2 w-8 h-8 rounded-full bg-(--pos-s-surface-2) active:bg-red-700 flex items-center justify-center transition-all"
+                                    className="pos-raised ingredient-control"
                                     aria-label={t('common.actions.remove')}
                                   >
-                                    <X className="w-4 h-4 text-white" />
+                                    <X className="w-4 h-4" aria-hidden="true" />
                                   </button>
                                 ) : (
                                   /* Plus button when not selected - tap to add */
                                   <button
+                                    onClickCapture={e => rememberIngredient(e, ingredient)}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       handleIngredientToggle(ingredient, true);
                                     }}
-                                    className="absolute top-1/2 right-2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center touch-feedback active:opacity-70"
-                                    style={{ color: hexToVividRgba(color, 1) }}
+                                    className="pos-raised ingredient-control"
                                     aria-label={t('common.actions.add')}
                                   >
                                     <Plus className="w-5 h-5" strokeWidth={3} aria-hidden="true" />
@@ -780,8 +821,8 @@ export const MenuItemModal: React.FC<MenuItemModalProps> = ({
 
         {/* Notes overlay */}
         {showNotesOverlay && renderModalPortal(
-          <div className="fixed inset-0 z-20050 flex items-center justify-center bg-slate-950/45 backdrop-blur-sm p-4">
-            <div className="liquid-glass-modal-inset rounded-3xl p-5 mx-6 max-w-md w-full shadow-2xl backdrop-blur-2xl">
+          <div className="fixed inset-0 pos-glass-scrim z-20050 flex items-center justify-center p-4">
+            <div className="pos-dialog-glass rounded-3xl border p-5 mx-6 max-w-md w-full">
               <h3 className="text-sm font-semibold liquid-glass-modal-text mb-3">
                 {t('menu.itemModal.specialInstructions')}
               </h3>

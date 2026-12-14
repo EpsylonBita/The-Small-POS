@@ -7,6 +7,8 @@
     "capacity": "Po grumbullohen ndryshime. Hapni gjendjen e arkës.",
     "closeoutHint": "Mbylleni ditën në përfundim të shërbimit.",
     "progress": "Ecuria",
+    "balanceDue": "Mbetja",
+    "orderTotal": "Totali",
     "states": {
       "ok": {
         "title": "Gjithçka funksionon normalisht",
@@ -17,6 +19,7 @@
       },
       "issue": {
         "title": "Një çështje kërkon vëmendjen tuaj",
+        "title_other": "{{count}} çështje kërkojnë vëmendjen tuaj",
         "detail": "Shihni më poshtë çfarë kërkon vëmendje dhe çfarë mund të bëni."
       },
       "working": {
@@ -285,6 +288,14 @@
       "shiftClosed": {
         "title": "Turni u mbyll në një arkë tjetër",
         "detail": "Kërkojini përgjegjësit të kontrollojë shumat. Mos përsëritni pagesë apo rimbursim."
+      },
+      "shiftAlreadyActive": {
+        "title": "Ka tashmë një turn të hapur",
+        "detail": "Kontrolloni turnin e mëparshëm të të njëjtit punonjës. Mos hapni një turn tjetër."
+      },
+      "shiftSyncWaiting": {
+        "title": "Sinkronizimi pret fillimin e turnit",
+        "detail": "Regjistrimet në pritje mbeten në këtë arkë derisa të konfirmohet fillimi i turnit."
       },
       "oldOrderCorrection": {
         "title": "Një korrigjim i mëparshëm i porosisë nuk përfundoi",

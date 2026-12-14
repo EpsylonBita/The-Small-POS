@@ -56,7 +56,7 @@ test('DeliveryZonesPage uses text-only status and colored zone-card icons', () =
   const page = source();
 
   assert.match(page, /className=\{`text-xs font-semibold \$\{/);
-  assert.match(page, /\? 'text-green-500'\s*: isDark \? 'text-zinc-500' : 'text-gray-500'/);
+  assert.match(page, /\? 'text-\(--pos-s-ok\)'\s*: isDark \? 'text-zinc-500' : 'text-gray-500'/);
   assert.doesNotMatch(page, /px-2\.5 py-1 text-xs rounded-lg/);
   assert.match(page, /<DollarSign className="w-4 h-4 text-green-500" \/>/);
   assert.match(page, /<Activity className="w-4 h-4 text-yellow-400" \/>/);

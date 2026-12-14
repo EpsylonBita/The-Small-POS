@@ -1,7 +1,7 @@
 /* No outer card: the lists are the cards (a card inside a card reads as clutter). */
 .driver-phones {
   container-type: inline-size;
-  margin: 24px 32px;
+  margin: clamp(10px, 1.12vw, 16px);
   color: var(--pos-s-fg);
 }
 
@@ -21,13 +21,14 @@
 .driver-phones__header {
   justify-content: space-between;
   padding-bottom: 16px;
-  border-bottom: 1px solid var(--pos-s-border);
+  border-bottom: 1px solid var(--pos-glass-rule);
 }
 
 .driver-phones__header h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 800;
+  font-size: clamp(22px, 2vw, 28px);
+  font-weight: 700;
+  letter-spacing: -.026em;
 }
 
 .driver-phones__muted {
@@ -93,14 +94,16 @@ html.dark .driver-phones .driver-phones__revoke { color: #fb7185; }
   gap: 16px;
   padding: 18px;
   border-radius: 20px;
-  background: var(--pos-s-surface-2);
+  background: var(--modal-glass-sheen), var(--modal-glass-card);
+  border: 1px solid var(--modal-glass-card-border);
+  box-shadow: var(--pos-glass-rim);
 }
 
 .driver-phones__chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.driver-phones__chips button[aria-pressed='true'] {
-  background: var(--pos-s-sel-bg);
+.driver-phones .driver-phones__chips button[aria-pressed='true'] {
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
   color: var(--pos-s-sel-fg);
-  box-shadow: var(--pos-s-depth-yellow);
+  box-shadow: var(--pos-glass-gold-depth);
 }
 
 .driver-phones__qr { display: block; border-radius: 14px; box-shadow: var(--pos-s-depth-card); }
@@ -124,14 +127,11 @@ html.dark .driver-phones .driver-phones__revoke { color: #fb7185; }
   max-height: calc(100% - 32px);
   margin: auto;
   padding: 24px;
-  border: 0;
-  border-radius: 20px;
-  background: var(--pos-s-surface);
+  border: 1px solid var(--modal-glass-border);
   color: var(--pos-s-fg);
-  box-shadow: var(--pos-s-depth-card);
 }
 
-.driver-phones-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+.driver-phones-dialog::backdrop { background: var(--modal-backdrop, rgb(0 0 0 / 26%)); }
 .driver-phones-dialog h2 { margin: 0 0 16px; font-size: 18px; font-weight: 700; }
 .driver-phones-dialog__actions { display: flex; flex-wrap: wrap; gap: 12px; }
 

@@ -677,6 +677,7 @@
       "tablistLabel": "Bestellstatus-Tabs"
     },
     "noOrders": "Keine Bestellungen gefunden",
+    "noActiveOrders": "Keine aktiven Bestellungen",
     "ordersWillAppear": "Bestellungen erscheinen hier, sobald sie erstellt werden"
   },
   "forms": {
@@ -1259,7 +1260,8 @@
       "manualDiscount": "Manueller Rabatt",
       "removeDiscount": "Rabatt entfernen",
       "applyDiscount": "Rabatt anwenden",
-      "selectedCount": "{{count}} ausgewählt",
+      "selectedCount_one": "{{count}} ausgewählt",
+      "selectedCount_other": "{{count}} ausgewählt",
       "exitSelection": "Auswahl verlassen",
       "clearSelection": "Auswahl löschen",
       "selectAll": "Alle auswählen",
@@ -1271,7 +1273,8 @@
       "lineDiscountCleared": "Rabatte ausgewählter Artikel gelöscht",
       "lineDiscountBadge": "Positionsrabatt",
       "lineDiscountTitle": "Rabatt für ausgewählte Artikel",
-      "lineDiscountSelectionSummary": "{{count}} Artikel - {{amount}}",
+      "lineDiscountSelectionSummary_one": "{{count}} Artikel · {{amount}}",
+      "lineDiscountSelectionSummary_other": "{{count}} Artikel · {{amount}}",
       "ghostModeBanner": "Ghost-Bestellung aktiviert. Dieser Warenkorb wird nur gedruckt, bleibt im POS verborgen und wird als Ghost-Referenzbestellung gespeichert.",
       "ghostModeHint": "Name X und Preis 1 eingeben, um den Ghost-Modus nur für den aktuellen Warenkorb zu aktivieren.",
       "manualDeliveryFeePlaceholder": "0,00",
@@ -2398,7 +2401,16 @@
       "unsavedAnyHelp": "Einige Änderungen auf diesem Bildschirm wurden nicht gespeichert. Verwerfen?",
       "unsavedAnyTitle": "Nicht gespeicherte Änderungen",
       "hardwareSavedPlain": "Geräteeinstellungen gespeichert.",
-      "hardwareUnknownPlain": "Der Gerätestatus ist gerade nicht verfügbar."
+      "hardwareUnknownPlain": "Der Gerätestatus ist gerade nicht verfügbar.",
+      "deviceChoosePort": "Anschluss wählen oder Namen eingeben",
+      "deviceFindPorts": "Erneut suchen",
+      "deviceNoPorts": "Keine Anschlüsse gefunden. Prüfen Sie das Kabel und suchen Sie erneut.",
+      "deviceNetworkHelp": "Die IP-Adresse finden Sie in den Netzwerkeinstellungen des Displays.",
+      "deviceScannerHelp": "Wenn der Code beim Scannen schon erscheint, lassen Sie diese Option aus. Nur für Scanner am COM-Anschluss einschalten.",
+      "deviceLoyaltyTitle": "Kundenkartenleser",
+      "deviceLoyaltyHelp": "Für Lesegeräte, die die Kartennummer wie eine Tastatur eingeben.",
+      "deviceLoyaltyRunning": "Bereit für die Kartennummer. Die NFC-Verbindung wird nicht geprüft.",
+      "deviceConnectSaves": "Beim Verbinden werden alle Änderungen an den Geräten gespeichert."
     },
     "platforms": {
       "efoodPartner": {
@@ -2486,7 +2498,9 @@
         "daily": "Tägliche Einrichtung",
         "device": "Gerät",
         "system": "System"
-      }
+      },
+      "find": "Einstellung suchen",
+      "noMatch": "Keine passende Einstellung. Versuchen Sie ein anderes Wort."
     },
     "waiterDevices": {
       "savedMany": "Kellner-Handys aktualisiert",
@@ -2719,7 +2733,9 @@
       "title": "Zahlungsterminals",
       "label": "Zahlungsterminals",
       "helpText": "Geräte für Kartenzahlungen an dieser Kasse",
-      "configureButton": "Konfigurieren"
+      "configureButton": "Konfigurieren",
+      "tillOnline": "Kasse online",
+      "tillOffline": "Kasse offline"
     },
     "printQueue": {
       "emptyFailed": "Alle Aufträge wurden gedruckt.",
@@ -3005,8 +3021,8 @@
       "quickWizardEncodingRejectedHelp": "Wenn Sonderzeichen oder € falsch gedruckt wurden, braucht der Drucker den Druckstil „Beleg als Bild“. Ein Techniker stellt ihn unter „Einstellungen für Techniker“ ein.",
       "quickWizardTransportRejectedHelp": "Prüfen Sie, ob der Drucker eingeschaltet ist, Papier hat und verbunden ist, und drucken Sie den Test erneut.",
       "quickWizardTestsPending": "Schließen Sie die Tests oben ab, um fortzufahren.",
-      "quickWizardVerifyIntro": "Jeder Test druckt einen kurzen Zettel. Sehen Sie ihn an und sagen Sie uns, wie er aussieht. Gespeichert wird erst im letzten Schritt.",
-      "quickWizardManualEntry": "Mein Drucker fehlt: manuell eingeben",
+      "quickWizardVerifyIntro": "Drucken Sie jeden Test und prüfen Sie den Ausdruck.",
+      "quickWizardManualEntry": "Drucker manuell hinzufügen",
       "quickWizardAlreadySetUp": "Bereits eingerichtet",
       "searchAgain": "Erneut suchen",
       "typeShort": {
@@ -3063,7 +3079,7 @@
       "discoveredNotPrintable": "Erkannt, aber noch nicht druckbereit. Führen Sie den Assistenten aus, um einen funktionierenden Pfad zu verifizieren.",
       "quickWizardAdvanced": "Für Techniker",
       "quickWizardDetectTitle": "Wählen Sie Ihren Drucker",
-      "quickWizardDetectHint": "Hier erscheinen Drucker, die mit diesem Computer verbunden sind oder im Netzwerk gefunden wurden.",
+      "quickWizardDetectHint": "Suchen Sie den Namen Ihres Druckers in der Liste.",
       "quickWizardDraftOnlyHint": "Kompatibilitätsorientierte Einrichtung: Der Assistent testet Übertragung und Kodierung mit einem nicht gespeicherten Entwurfsprofil. Es werden keine temporären Druckerprofile erstellt.",
       "transportWindowsQueue": "Windows-Warteschlange",
       "transportRawTcp": "Raw TCP",
@@ -3418,7 +3434,9 @@
         "newTriggersLabel": "Neue Auslöser"
       },
       "bodyBoldness": "Schriftstärke Fließtext",
-      "bodyBoldnessHint": "Legt fest, wie kräftig der Fließtext auf gedruckten Belegen erscheint."
+      "bodyBoldnessHint": "Legt fest, wie kräftig der Fließtext auf gedruckten Belegen erscheint.",
+      "otherPrinters": "Weitere Drucker",
+      "checkPower": "Schalten Sie den Drucker ein, prüfen Sie das Kabel oder WLAN und suchen Sie erneut."
     },
     "display": {
       "efoodMuteHelp": "Auf der efood-Seite im POS",
@@ -3559,7 +3577,7 @@
         "connected": "Verbunden"
       },
       "title": "Peripheriegeräte",
-      "helpText": "Externe Hardwaregeräte konfigurieren",
+      "helpText": "Schalten Sie das Gerät ein, das Sie verbinden möchten.",
       "saved": "Peripherie-Einstellungen gespeichert",
       "saveFailed": "Peripherie-Einstellungen konnten nicht gespeichert werden",
       "saveButton": "Peripheriegeräte speichern",
@@ -3593,7 +3611,7 @@
         "disconnect": "Trennen"
       },
       "scanner": {
-        "title": "Serieller Barcode-Scanner",
+        "title": "Barcode-Scanner",
         "port": "COM-Port",
         "baudRate": "Baudrate",
         "start": "Starten",
@@ -5614,6 +5632,8 @@
         "details": "Details"
       },
       "shiftsOverview": "Schichtübersicht",
+      "openShifts": "Offene Schichten",
+      "closedShifts": "Beendete Schichten",
       "totalShifts": "Schichten gesamt",
       "cashierShifts": "Kassierer-Schichten",
       "driverShifts": "Fahrer-Schichten",
@@ -5986,15 +6006,15 @@
       "paymentChanged": "Die Zahlung hat sich geändert. Schließen Sie das Fenster und wählen Sie erneut Stornieren, um den aktuellen Betrag zu prüfen.",
       "drawerUnavailable": "Für eine Bargeldrückgabe muss eine Kasse geöffnet sein.",
       "returnChannel": "Wie wurde das Geld zurückgegeben?",
-      "returnRecorded": "{{amount}} werden als bereits zurückgegeben erfasst. Es wird keine Zahlung ausgelöst.",
+      "returnRecorded": "Das Geld wurde bereits zurückgegeben. Die Kasse erfasst die Rückgabe, ohne eine Zahlung auszulösen.",
       "cashDrawer": "Kasse",
       "bank": "Bank",
       "originalReturnRequired": "Bestellung {{orderNumber}} benötigt vor der Stornierung die ursprüngliche Rückzahlung oder einen bestätigten Verbindungsstatus.",
       "mixedCurrencies": "Bestellungen mit verschiedenen Währungen bitte einzeln stornieren.",
       "currencyMismatch": "Die erfassten Währungen stimmen nicht überein. Prüfen Sie vor der Stornierung die ursprüngliche Zahlung und die Kassenwährung.",
       "title": "Bestellungen stornieren",
-      "message_one": "Sie sind dabei, {{count}} Bestellung zu stornieren. Bitte geben Sie einen Grund für die Stornierung an.",
-      "message_other": "Sie sind dabei, {{count}} Bestellungen zu stornieren. Bitte geben Sie einen Grund für die Stornierung an.",
+      "message_one": "{{count}} Bestellung ausgewählt",
+      "message_other": "{{count}} Bestellungen ausgewählt",
       "reasonLabel": "Stornierungsgrund *",
       "reasonPlaceholder": "Grund für die Stornierung eingeben...",
       "characterCount": "{{current}}/{{max}} Zeichen",
@@ -6138,16 +6158,16 @@
     },
     "editOptions": {
       "title": "Bearbeitungsoptionen",
-      "message_one": "Wählen Sie, was Sie für {{count}} ausgewählte Bestellung bearbeiten möchten.",
-      "message_other": "Wählen Sie, was Sie für {{count}} ausgewählte Bestellungen bearbeiten möchten.",
-      "editCustomerInfo": "Kundeninformationen bearbeiten",
-      "editCustomerInfoDesc": "Kundenname, Telefon, Adresse aktualisieren",
-      "editOrderItems": "Bestellartikel bearbeiten",
-      "editOrderItemsDesc": "Artikel, Mengen, Anmerkungen ändern",
-      "editPaymentMethod": "Zahlungsmethode bearbeiten",
+      "message_one": "{{count}} Bestellung ausgewählt",
+      "message_other": "{{count}} Bestellungen ausgewählt",
+      "editCustomerInfo": "Kundendaten",
+      "editCustomerInfoDesc": "Name, Telefonnummer und Adresse",
+      "editOrderItems": "Bestellpositionen",
+      "editOrderItemsDesc": "Artikel, Mengen und Notizen",
+      "editPaymentMethod": "Zahlungsart",
       "editPaymentMethodDesc": "Zwischen Bar und Karte wechseln",
       "changeOrderType": "Bestelltyp ändern",
-      "changeOrderTypeDesc": "Bestellung neu berechnen mit Abhol-, Liefer- oder Vor-Ort-Tarif",
+      "changeOrderTypeDesc": "Die Preise werden für die neue Bestellart neu berechnet.",
       "cancel": "Abbrechen",
       "changeDriver": "Fahrer ändern",
       "changeDriverCurrent": "Aktueller Fahrer: {{name}}",
@@ -6759,12 +6779,15 @@
     "terminalDeleted": "Dieses Terminal wurde vom Admin-Dashboard gelöscht. Bitte neu konfigurieren.",
     "terminalInactive": "Dieses Terminal wurde im Admin-Dashboard deaktiviert. Bitte wenden Sie sich an einen Betreiber oder stellen Sie den Zugriff wieder her.",
     "factoryReset": "Werksreset-Befehl vom Admin-Dashboard empfangen.",
-    "remoteAuthPaused": "Die Remote-Synchronisierung ist pausiert, weil die gespeicherte Terminal-Identität nicht mehr übereinstimmt. Aktualisieren Sie die Terminaleinstellungen oder öffnen Sie die Verbindungseinstellungen erneut.",
-    "remoteAuthPausedWithIds": "Die Remote-Synchronisierung ist pausiert, weil die gespeicherte Terminal-Identität nicht mehr übereinstimmt. Angefordert wurde {{requestedTerminalId}}, erwartet wird {{canonicalTerminalId}}.",
+    "remoteAuthPausedTitle": "Synchronisierung pausiert",
+    "remoteAuthPaused": "Aktualisieren Sie die Einstellungen. Falls Sie den Schlüssel geändert haben, geben Sie den neuen Code in den Verbindungseinstellungen ein.",
+    "remoteAuthPausedWithIds": "Kasse {{requestedTerminalId}} stimmt nicht mit {{canonicalTerminalId}} überein. Prüfen Sie den Verbindungscode.",
+    "remoteAuthPausedRefreshing": "Verbindung wird geprüft…",
+    "remoteAuthPausedOffline": "Keine Verbindung. Prüfen Sie das Netzwerk und versuchen Sie es erneut.",
     "remoteAuthPausedRefresh": "Einstellungen aktualisieren",
     "remoteAuthPausedSettings": "Verbindungseinstellungen",
     "remoteAuthPausedRefreshSuccess": "Terminaleinstellungen wurden aktualisiert. Die Remote-Synchronisierung kann fortgesetzt werden.",
-    "remoteAuthPausedRefreshFailed": "Terminaleinstellungen konnten nicht aktualisiert werden. Die Verbindungseinstellungen werden geöffnet."
+    "remoteAuthPausedRefreshFailed": "Die Verbindung konnte nicht bestätigt werden. Prüfen Sie den Verbindungscode."
   },
   "orderFlow": {
     "walkInCustomer": "Laufkunde",
@@ -7932,6 +7955,8 @@
     "createServiceInAppointments": "Dienstbuchungen über Termine erstellen",
     "createServiceTitle": "Servicebuchung erstellen",
     "refresh": "Aktualisieren",
+    "pendingAlert_one": "Reservierung noch nicht bestätigt",
+    "pendingAlert_other": "Reservierungen noch nicht bestätigt",
     "pendingAlert": "Reservierung(en) noch nicht bestätigt",
     "loading": "Reservierungen werden geladen...",
     "walkInCustomer": "Laufkundschaft",
@@ -9094,7 +9119,7 @@
     },
     "empty": {
       "title": "Keine Zahlungsterminals",
-      "description": "Fügen Sie ein Zahlungsterminal hinzu, um Kartenzahlungen zu akzeptieren"
+      "description": "Verbinden Sie das Kartenterminal, wenn Sie ein Zahlungs-Plugin nutzen. Für die manuelle Erfassung von Kartenzahlungen ist keine Verbindung erforderlich."
     },
     "discoverTerminals": "Terminals suchen",
     "discovery": {

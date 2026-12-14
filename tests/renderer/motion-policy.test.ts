@@ -97,10 +97,17 @@ test('wave 5 motion on the sale path is CSS or a layout slide, with no timer and
   assert.match(changing, /<span key=\{String\(value\)\} className=/);
   assert.doesNotMatch(changing, /useEffect|setTimeout|requestAnimationFrame|useState/);
   const payment = read('components', 'modals', 'PaymentModal.tsx');
-  assert.match(payment, /<ChangingValue value=\{formatCurrency\(payableTotal\)\} \/>/);
-  assert.match(payment, /<ChangingValue value=\{hasEnoughCash \? formatCurrency\(changeAmount\) : formatCurrency\(amountShort\)\} \/>/);
+  assert.match(payment, /<MenuAmount amount=\{payableTotal\} currency=\{currency\} \/>/);
+  assert.match(payment, /<MenuAmount amount=\{hasEnoughCash \? changeAmount : amountShort\} currency=\{currency\} \/>/);
+  const tip = read('components', 'modals', 'TipModal.tsx');
+  assert.match(tip, /<MenuAmount amount=\{tipAmount\} currency=\{currency\}/);
+  assert.match(tip, /<MenuAmount amount=\{totalWithTip\} currency=\{currency\}/);
   const cart = read('components', 'menu', 'MenuCart.tsx');
-  assert.match(cart, /value=\{formatCurrency\(totalWithDeliveryFee\)\}/);
+  assert.match(cart, /<MenuAmount[\s\S]*?amount=\{totalWithDeliveryFee\}/);
+  const amount = read('components', 'menu', 'MenuAmount.tsx');
+  assert.match(amount, /value = formatCurrency\(amount, currency\)/);
+  assert.match(amount, /prefers-reduced-motion: reduce/);
+  assert.doesNotMatch(amount, /setTimeout|requestAnimationFrame/);
   // founder 11/11/2026: quantity taps keep lines still; conditional blocks reveal with reduced-motion support.
   assert.match(cart, /className=\{`p-3 rounded-xl border transition-colors/);
   assert.doesNotMatch(cart, /className=\{`pos-enter p-3|<motion\.div[^>]*key=\{item\.id\}/);
@@ -110,8 +117,8 @@ test('wave 5 motion on the sale path is CSS or a layout slide, with no timer and
   // Order tabs: the selected background slides with a layoutId; the tab still changes on the press.
   const tabs = read('components', 'OrderTabsBar.tsx');
   assert.match(tabs, /layoutId="order-tabs-indicator"/);
-  assert.match(tabs, /transition=\{\{ duration: 0\.18, ease: \[0\.2, 0\.8, 0\.2, 1\] \}\}/);
-  assert.match(tabs, /onClick=\{\(\) => handleTabChange\(tab\.id\)\}/);
+  assert.match(tabs, /transition=\{\{ duration: 0\.32, ease: \[0\.22, 0\.85, 0\.22, 1\] \}\}/);
+  assert.match(tabs, /onClick=\{\(\) => onTabChange\(tab\.id\)\}/);
 
   // New order cards fade in through a wrapper; the card's own click is untouched.
   const grid = read('components', 'OrderGrid.tsx');
@@ -232,8 +239,8 @@ test('page changes use the same short timings and swap at once under reduce moti
 test('settings sections, printer views and wizard steps use the shared enter motion', () => {
   assert.match(read('components', 'modals', 'ConnectionSettingsModal.tsx'), /key=\{activeSettingsSection\} className="pos-enter /);
   const printer = read('components', 'modals', 'PrinterSettingsModal.tsx');
-  assert.match(printer, /<div key=\{viewMode\} className="pos-enter p-6">/);
+  assert.match(printer, /<div key=\{viewMode\} className=\{isWizard \? 'printer-setup-frame' : 'pos-enter p-6'\}>/);
   assert.match(printer, /className="pos-enter-stagger"/);
-  assert.match(read('components', 'modals', 'PrinterSetupWizard.tsx'), /<div key=\{currentStep\} className="pos-enter">/);
+  assert.match(read('components', 'modals', 'PrinterSetupWizard.tsx'), /key=\{currentStep\} className="printer-step pos-enter [^"]*overflow-y-auto[^"]*"/);
   assert.match(read('components', 'ui', 'pos-glass-components.tsx'), /duration-200 ease-\[cubic-bezier\(0\.2,0\.8,0\.2,1\)\]/);
 });

@@ -9951,6 +9951,33 @@ fn remote_order_already_z_closed(remote_order: &Value) -> bool {
     }
 }
 
+/// Orders-page recovery reads /api/pos/orders, whose projection can omit both
+/// Z fields. Only explicit closure of this exact server order is proof here:
+/// a local cutoff in the payment-parent cache alone is not a server closure.
+pub(crate) fn remote_order_import_z_closed(
+    conn: &Connection,
+    remote_id: &str,
+    order: &Value,
+) -> bool {
+    if remote_order_already_z_closed(order) {
+        return true;
+    }
+    if order.get("is_closed").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    let Some(proof) = db::get_setting(conn, "sync", &format!("payments_closed_parent:{remote_id}"))
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    else {
+        return false;
+    };
+    proof.get("id").and_then(Value::as_str) == Some(remote_id)
+        && (proof.get("is_closed").and_then(Value::as_bool) == Some(true)
+            || proof
+                .get("z_report_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty()))
+}
+
 const CLOSED_PAYMENT_PARENT_CACHE_LIMIT: i64 = 256;
 
 /// The branch history must not accumulate one setting per closed order. Keep
@@ -32648,6 +32675,36 @@ mod tests {
             vec!["ord-00001", "ord-00002", "ord-00003"],
             "every order of the running evening must survive a refetch"
         );
+    }
+
+    #[test]
+    fn remote_order_import_requires_matching_explicit_cached_closure() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::run_migrations_for_test(&conn);
+        let sparse = serde_json::json!({"id":"target"});
+        for proof in [
+            "not json",
+            r#"{"id":"different","is_closed":true}"#,
+            r#"{"id":"target","local_z_cutoff":"2026-11-01T00:00:00Z"}"#,
+            r#"{"id":"target","z_report_id":"  "}"#,
+            r#"{"id":"target","z_report_id":false}"#,
+        ] {
+            db::set_setting(&conn, "sync", "payments_closed_parent:target", proof).unwrap();
+            assert!(!remote_order_import_z_closed(&conn, "target", &sparse));
+        }
+        db::set_setting(
+            &conn,
+            "sync",
+            "payments_closed_parent:target",
+            r#"{"id":"target","z_report_id":"previous-z"}"#,
+        )
+        .unwrap();
+        assert!(remote_order_import_z_closed(&conn, "target", &sparse));
+        assert!(!remote_order_import_z_closed(
+            &conn,
+            "target",
+            &serde_json::json!({"id":"target","is_closed":false})
+        ));
     }
 
     #[test]

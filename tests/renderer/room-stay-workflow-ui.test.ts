@@ -118,7 +118,7 @@ test('Round 350: selector room cards use formatted currency and a translated roo
   assert.match(modals, /formatCurrency\(room\.ratePerNight \|\| 0\)/);
 });
 
-test('Round 350: New Reservation form has selected-room chip, required guest name, red cancel, disabled green create', () => {
+test('Round 350: New Reservation form has selected-room chip, required guest name, cancel and gated primary action', () => {
   const start = modals.indexOf('export const RoomReservationModal');
   assert.notEqual(start, -1, 'RoomReservationModal must exist');
   const form = modals.slice(start);
@@ -130,16 +130,16 @@ test('Round 350: New Reservation form has selected-room chip, required guest nam
   // Guest name and phone are required; departure must follow arrival.
   assert.match(form, /label=\{t\('roomsView\.guestName'[\s\S]*?\n\s*required/);
 
-  // Cancel = red destructive glass; Create = emerald, DISABLED until a name is entered (no submit on empty).
-  assert.match(form, /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\)[\s\S]*?text-\(--pos-s-fg\)/);
-  assert.match(form, /disabled=\{!name\.trim\(\) \|\| [^\n]+submitting[^\n]*\}\s*\n\s*className="pos-raised pos-raised--yellow flex-1 rounded-xl border border-\(--pos-s-yellow\) bg-\(--pos-s-yellow\)/);
+  // The footer stays outside the scroll area. Only the primary action submits.
+  assert.match(form, /footer=\{\s*<div className="pos-service-footer">[\s\S]*?onClick=\{onClose\}\s*disabled=\{submitting\}\s*className="pos-service-action"/);
+  assert.match(form, /onClick=\{handleReservation\}\s*disabled=\{!name\.trim\(\) \|\| !phone\.trim\(\) \|\| !nights \|\| submitting\}\s*className="pos-service-action pos-service-primary"/);
   assert.match(form, /t\('roomsView\.createReservation'/);
   // The submit handler also fails closed on an empty name.
   assert.match(form, /if \(!name\.trim\(\) \|\| !phone\.trim\(\)\)/);
   assert.match(form, /if \(!nights\)/);
 });
 
-test('Round 350: New Check-in form mirrors the required-name + red-cancel/green-create contract', () => {
+test('Round 350: New Check-in form mirrors the required name and gated primary action', () => {
   const start = modals.indexOf('export const RoomCheckinModal');
   assert.notEqual(start, -1, 'RoomCheckinModal must exist');
   const end = modals.indexOf('export const RoomReservationModal', start);
@@ -148,8 +148,8 @@ test('Round 350: New Check-in form mirrors the required-name + red-cancel/green-
   assert.match(form, /title=\{t\('roomsView\.newCheckin'/);
   assert.match(form, /<RoomChip room=\{(?:selectedRoom|room)\}/);
   assert.match(form, /label=\{t\('roomsView\.guestName'[\s\S]*?\n\s*required/);
-  assert.match(form, /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\)[\s\S]*?text-\(--pos-s-fg\)/);
-  assert.match(form, /disabled=\{!name\.trim\(\) \|\| [^\n]+submitting[^\n]*\}\s*\n\s*className="pos-raised pos-raised--yellow flex-1 rounded-xl border border-\(--pos-s-yellow\) bg-\(--pos-s-yellow\)/);
+  assert.match(form, /footer=\{\s*<div className="pos-service-footer">[\s\S]*?onClick=\{onClose\}\s*disabled=\{submitting\}\s*className="pos-service-action"/);
+  assert.match(form, /onClick=\{handleCheckin\}\s*disabled=\{!name\.trim\(\) \|\| \(requiresPhone && !phone\.trim\(\)\) \|\| submitting \|\| loadingBooking\}\s*className="pos-service-action pos-service-primary"/);
   assert.match(form, /t\('roomsView\.completeCheckin'/);
 });
 

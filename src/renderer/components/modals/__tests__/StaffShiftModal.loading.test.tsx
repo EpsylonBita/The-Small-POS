@@ -83,6 +83,45 @@ describe('StaffShiftModal staff loading', { timeout: SLOW_RUNNER_TEST_TIMEOUT_MS
   });
   afterEach(cleanup);
 
+  it('retries a changing store once without displaying the retired schedule', async () => {
+    bridge.settings.get.mockResolvedValue('');
+    bridge.staffAuth.refreshDirectory.mockRejectedValueOnce(new Error('SHARED_GROUP_CHANGED'))
+      .mockResolvedValueOnce({ success: true, branchId: 'branch-a', currentTerminalId: 'terminal-a',
+        staff: [member('new', 'Current Staff')] });
+    bridge.staffSchedule.list.mockResolvedValue(schedule([member('old', 'Stale Staff')]));
+    render(<StaffShiftModal {...props} />);
+    await screen.findByText('Current Staff');
+    expect(bridge.staffAuth.refreshDirectory).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Stale Staff')).toBeNull();
+    expect(screen.queryByText(/SHARED_GROUP/)).toBeNull();
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('shows retry after a persistent mismatch and only reports empty after successful recovery', async () => {
+    bridge.staffAuth.refreshDirectory.mockResolvedValue({ success: true, branchId: 'branch-b', staff: [] });
+    render(<StaffShiftModal {...props} />);
+    const retry = await screen.findByText('common.retry');
+    expect(bridge.staffAuth.refreshDirectory).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('modals.staffShift.noStaffAvailable')).toBeNull();
+    expect(screen.queryByText('Cached Alice')).toBeNull();
+    bridge.staffAuth.refreshDirectory.mockResolvedValue({ success: true, branchId: 'branch-a', staff: [] });
+    fireEvent.click(retry);
+    await screen.findByText('modals.staffShift.noStaffAvailable');
+    expect(bridge.staffAuth.refreshDirectory).toHaveBeenCalledTimes(3);
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('does not turn a failed directory and an empty schedule into a no-staff result', async () => {
+    bridge.settings.get.mockResolvedValue('');
+    bridge.staffAuth.refreshDirectory.mockRejectedValue(new Error('unreachable'));
+    bridge.staffSchedule.list.mockResolvedValue(schedule([]));
+    render(<StaffShiftModal {...props} />);
+    await screen.findByText('common.retry');
+    expect(screen.queryByText('modals.staffShift.noStaffAvailable')).toBeNull();
+    expect(screen.queryByText('unreachable')).toBeNull();
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
   it('renders offline cache immediately and shares one active-shift snapshot with the network refresh', async () => {
     const refresh = deferred();
     bridge.staffSchedule.list.mockReturnValue(refresh.promise);

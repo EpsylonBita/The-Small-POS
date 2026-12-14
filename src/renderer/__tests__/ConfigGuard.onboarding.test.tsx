@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => {
   return {
     listeners,
     bridge: {
+      sync: { getStatus: vi.fn() },
       settings: { isConfigured: vi.fn(), updateTerminalCredentials: vi.fn() },
       terminalConfig: { syncFromAdmin: vi.fn(), getSettings: vi.fn(), getFullConfig: vi.fn() },
     },
@@ -83,6 +84,8 @@ beforeEach(() => {
   localStorage.clear();
   clearTerminalCredentialCache();
   mocks.listeners.clear();
+  mocks.bridge.sync.getStatus.mockReset();
+  vi.clearAllMocks();
   mocks.bridge.settings.isConfigured.mockReset().mockResolvedValue({ configured: false });
   mocks.bridge.settings.updateTerminalCredentials.mockReset().mockImplementation(async () => {
     emit('terminal-credentials-updated', identity);
@@ -96,6 +99,112 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(cleanup);
+
+async function mountAuthNotice() {
+  mocks.bridge.settings.isConfigured.mockResolvedValue({ configured: true });
+  render(<ConfigGuard><div>Operational POS</div></ConfigGuard>);
+  await screen.findByText('Operational POS');
+  act(() => emit('terminal-auth-paused', { errorCode: 'terminal_auth_paused' }));
+  const [notice, options] = mocks.toast.custom.mock.lastCall!;
+  expect(options).toMatchObject({ id: 'terminal-auth-paused', duration: Infinity });
+  mocks.bridge.terminalConfig.syncFromAdmin.mockClear();
+  const route = vi.fn();
+  window.addEventListener('pos:recovery-route', route);
+  const view = render(notice({ id: options.id, visible: true }));
+  return {
+    route,
+    refresh: screen.getByRole('button', { name: 'system.remoteAuthPausedRefresh' }),
+    settings: screen.getByRole('button', { name: 'system.remoteAuthPausedSettings' }),
+    unmount() {
+      window.removeEventListener('pos:recovery-route', route);
+      view.unmount();
+    },
+  };
+}
+
+const expectedRoute = { screen: 'connectionSettings', params: { section: 'connection' } };
+
+it.each([
+  [{ success: true }, { remoteAuthPaused: false }],
+  [{ data: { success: true } }, { data: { remoteAuthPaused: false } }],
+])('confirms a resumed terminal before announcing success for %j', async (reply, status) => {
+  const notice = await mountAuthNotice();
+  mocks.bridge.terminalConfig.syncFromAdmin.mockResolvedValue(reply);
+  let resolve!: (answer: unknown) => void;
+  mocks.bridge.sync.getStatus.mockReturnValue(new Promise(done => { resolve = done; }));
+  fireEvent.click(notice.refresh);
+  fireEvent.click(notice.refresh);
+  expect(notice.refresh).toBeDisabled();
+  expect(notice.settings).toBeEnabled();
+  await waitFor(() => expect(mocks.bridge.sync.getStatus).toHaveBeenCalledTimes(1));
+  expect(mocks.bridge.terminalConfig.syncFromAdmin).toHaveBeenCalledTimes(1);
+  expect(mocks.toast.success).not.toHaveBeenCalled();
+  await act(async () => resolve(status));
+  expect(mocks.toast.success).toHaveBeenCalledWith('system.remoteAuthPausedRefreshSuccess');
+  expect(mocks.toast.dismiss).toHaveBeenCalledWith('terminal-auth-paused');
+  expect(notice.route).not.toHaveBeenCalled();
+  notice.unmount();
+});
+
+it.each([
+  [undefined, undefined],
+  [{ success: false, data: { success: true } }, undefined],
+  [{ success: true, data: { success: false } }, undefined],
+  [{ success: true }, {}],
+  [{ success: true }, { remoteAuthPaused: true }],
+  [{ success: true }, { success: false, remoteAuthPaused: false }],
+])('routes an unconfirmed refresh to the code field for %j and %j', async (reply, status) => {
+  const notice = await mountAuthNotice();
+  mocks.bridge.terminalConfig.syncFromAdmin.mockResolvedValue(reply);
+  mocks.bridge.sync.getStatus.mockResolvedValue(status);
+  fireEvent.click(notice.refresh);
+  await waitFor(() => expect(notice.route).toHaveBeenCalledTimes(1));
+  expect(notice.route.mock.calls[0][0].detail).toEqual(expectedRoute);
+  expect(mocks.toast.error).toHaveBeenCalledWith('system.remoteAuthPausedRefreshFailed');
+  expect(mocks.toast.success).not.toHaveBeenCalled();
+  notice.unmount();
+});
+
+it('leaves the notice actionable after a network error and opens settings without retrying', async () => {
+  const notice = await mountAuthNotice();
+  mocks.bridge.terminalConfig.syncFromAdmin.mockRejectedValueOnce(new Error('network offline'));
+  fireEvent.click(notice.refresh);
+  await screen.findByText('system.remoteAuthPausedOffline');
+  expect(notice.refresh).toBeEnabled();
+  expect(notice.route).not.toHaveBeenCalled();
+  fireEvent.click(notice.settings);
+  expect(notice.route.mock.calls[0][0].detail).toEqual(expectedRoute);
+  expect(mocks.bridge.terminalConfig.syncFromAdmin).toHaveBeenCalledTimes(1);
+  notice.unmount();
+});
+
+it.each(['settings', 'close', 'terminal-credentials-updated', 'app:reset'])(
+  'ignores late refresh replies after %s', async action => {
+    const notice = await mountAuthNotice();
+    let resolve!: (answer: unknown) => void;
+    mocks.bridge.terminalConfig.syncFromAdmin.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    fireEvent.click(notice.refresh);
+    if (action === 'settings') fireEvent.click(notice.settings);
+    else if (action === 'close') fireEvent.click(screen.getByRole('button', { name: 'common.actions.close' }));
+    else act(() => emit(action, identity));
+    await act(async () => resolve({ success: false }));
+    expect(mocks.toast.dismiss).toHaveBeenCalledWith('terminal-auth-paused');
+    expect(notice.route).toHaveBeenCalledTimes(action === 'settings' ? 1 : 0);
+    expect(mocks.toast.error).not.toHaveBeenCalledWith('system.remoteAuthPausedRefreshFailed');
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+    notice.unmount();
+  },
+);
+
+it('dismisses on confirmed background recovery and detaches its listeners', async () => {
+  const notice = await mountAuthNotice();
+  act(() => emit('sync:status', { isOnline: true }));
+  expect(mocks.toast.dismiss).not.toHaveBeenCalled();
+  act(() => emit('sync:status', { remoteAuthPaused: false }));
+  expect(mocks.toast.dismiss).toHaveBeenCalledWith('terminal-auth-paused');
+  notice.unmount();
+  expect(mocks.listeners.get('sync:status')?.size).toBe(0);
+});
 
 async function openOnboarding() {
   render(<ConfigGuard><div>Operational POS</div></ConfigGuard>);

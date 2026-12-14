@@ -122,6 +122,7 @@ const ReportsPage: React.FC = () => {
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.4, delay }}
+      data-page-part="panel"
       className={`p-6 rounded-2xl ${
         isDark ? 'bg-gray-800/50 backdrop-blur-md' : 'bg-white/80 backdrop-blur-md'
       } shadow-lg border ${isDark ? 'border-gray-700/50' : 'border-gray-200/50'}`}
@@ -145,7 +146,7 @@ const ReportsPage: React.FC = () => {
 
   if (loading) {
     return (
-      <div className={`min-h-screen p-6 ${isDark ? 'bg-gray-900' : 'bg-[#fdfcf5]'}`}>
+      <div data-page-part="canvas" className={`min-h-screen p-6 ${isDark ? 'bg-gray-900' : 'bg-[#fdfcf5]'}`}>
         <div className="max-w-7xl mx-auto">
           <div className="flex items-center justify-center h-96">
             <div className="text-center">
@@ -161,7 +162,7 @@ const ReportsPage: React.FC = () => {
   }
 
   return (
-    <div className={`h-screen overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-gray-900 text-white' : 'bg-[#fdfcf5] text-gray-900'}`}>
+    <div data-page-part="canvas" className={`h-screen overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-gray-900 text-white' : 'bg-[#fdfcf5] text-gray-900'}`}>
       <div className="max-w-7xl mx-auto pb-8">
         {/* Header */}
         <motion.div
@@ -186,6 +187,7 @@ const ReportsPage: React.FC = () => {
           className="mb-8 flex flex-wrap items-center justify-between gap-4"
         >
           <p
+            data-page-part="inset"
             className={`px-6 py-3 rounded-xl border ${
               isDark
                 ? 'bg-gray-800/50 border-gray-700 text-white backdrop-blur-md'
@@ -206,6 +208,7 @@ const ReportsPage: React.FC = () => {
                 }];
                 exportArrayToCSV(data, 'sales-report.csv');
               }}
+              data-depth="off" data-page-part="control"
               className={`px-6 py-3 rounded-xl border ${
                 isDark
                   ? 'border-gray-700 bg-gray-800/50 text-gray-100 backdrop-blur-md'
@@ -217,6 +220,7 @@ const ReportsPage: React.FC = () => {
             </button>
             <button
               onClick={() => setShowZReport(true)}
+              data-depth="off" data-page-part="primary"
               className={`px-6 py-3 rounded-xl transition-transform duration-150 active:scale-[0.98] shadow-lg flex items-center gap-2 font-semibold focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-yellow-400 ${
                 isDark ? 'bg-yellow-400 text-black' : 'bg-black text-white'
               }`}
@@ -228,7 +232,7 @@ const ReportsPage: React.FC = () => {
         </motion.div>
 
         {/* Key Metrics */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+        <div data-page-part="stats" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
           <MetricCard
             icon={ShoppingCart}
             title={t('reports.metrics.totalOrders')}
@@ -304,7 +308,7 @@ const ReportsPage: React.FC = () => {
           </div>
 
           {Boolean(paymentBreakdown?.twint?.count || paymentBreakdown?.twint?.total) && (
-            <div data-payment-method="twint" className={`p-6 rounded-xl border ${isDark ? 'bg-gray-800/50 border-gray-700/50 text-white' : 'bg-white/80 border-gray-200/50 text-gray-900'}`}>
+            <div data-payment-method="twint" data-page-part="panel" className={`p-6 rounded-xl border ${isDark ? 'bg-gray-800/50 border-gray-700/50 text-white' : 'bg-white/80 border-gray-200/50 text-gray-900'}`}>
               <img src={twintLogo} alt="TWINT" className="h-8 mb-4 rounded-sm" />
               <p className="text-3xl font-bold mb-2">{formatMoney(paymentBreakdown?.twint?.total ?? 0)}</p>
               <p className="text-sm">{paymentBreakdown?.twint?.count ?? 0} {t('reports.payments.transactions')}</p>
@@ -317,6 +321,7 @@ const ReportsPage: React.FC = () => {
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.6 }}
+              data-page-part="panel"
               className={`p-6 rounded-xl ${
                 isDark ? 'bg-gray-800/50 backdrop-blur-md' : 'bg-white/80 backdrop-blur-md'
               } shadow-lg border ${isDark ? 'border-gray-700/50' : 'border-gray-200/50'}`}
@@ -341,6 +346,7 @@ const ReportsPage: React.FC = () => {
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.65 }}
+              data-page-part="panel"
               className={`p-6 rounded-xl ${
                 isDark ? 'bg-gray-800/50 backdrop-blur-md' : 'bg-white/80 backdrop-blur-md'
               } shadow-lg border ${isDark ? 'border-gray-700/50' : 'border-gray-200/50'}`}
@@ -365,6 +371,7 @@ const ReportsPage: React.FC = () => {
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.7 }}
+              data-page-part="panel"
               className={`p-6 rounded-xl ${
                 isDark ? 'bg-gray-800/50 backdrop-blur-md' : 'bg-white/80 backdrop-blur-md'
               } shadow-lg border ${isDark ? 'border-gray-700/50' : 'border-gray-200/50'}`}

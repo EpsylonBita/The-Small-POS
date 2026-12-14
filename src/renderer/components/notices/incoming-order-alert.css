@@ -1,0 +1,44 @@
+/* Reuse the shared sheet for blur and entry motion. Inner surfaces only tint it. */
+.incoming-alert {
+  color: var(--pos-s-fg);
+  overflow-wrap: anywhere;
+}
+
+.incoming-alert__body {
+  padding: var(--pos-glass-gutter);
+  scrollbar-width: none;
+}
+
+.incoming-alert__mark { flex: none; }
+.incoming-alert__mark + * { position: relative; }
+.incoming-alert__bell {
+  width: 50px;
+  height: 50px;
+  padding: 12px;
+  border: 1px solid var(--modal-glass-card-border);
+  border-radius: 16px;
+  background: var(--pos-glass-control);
+  box-shadow: var(--pos-glass-rim);
+}
+
+.incoming-alert__order {
+  margin-top: 18px;
+  padding: 12px 14px;
+  background: var(--modal-glass-card);
+  border: 1px solid var(--modal-glass-card-border);
+  border-radius: 16px;
+  box-shadow: var(--pos-glass-rim);
+}
+
+.incoming-alert__delay {
+  padding: 10px 12px;
+  border-radius: 12px;
+  color: var(--pos-s-warn-ink);
+  background: color-mix(in srgb, var(--pos-s-yellow) 16%, var(--pos-glass-track));
+}
+
+.incoming-alert__actions {
+  padding: var(--pos-glass-pad-y) var(--pos-glass-gutter);
+  border-top: 1px solid var(--pos-glass-rule);
+  background: var(--pos-glass-track);
+}

@@ -1,3 +1,4 @@
+import './operations-glass.css';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotionProps } from 'framer-motion';
@@ -99,7 +100,7 @@ const ZReportExportDialog: React.FC<ZReportExportDialogProps> = ({ isOpen, onClo
   const bridge = getBridge();
   const { t, i18n } = useTranslation();
   const language = i18n?.language;
-  const shellClassName = 'z-report-glass-shell [&_.liquid-glass-modal-header]:border-b-0! border-(--pos-s-border) liquid-glass-modal-text shadow-2xl shadow-slate-950/20 dark:shadow-black/40';
+  const shellClassName = 'z-export z-report-glass-shell [&_.liquid-glass-modal-header]:border-b-0! border-(--pos-s-border) liquid-glass-modal-text shadow-2xl shadow-slate-950/20 dark:shadow-black/40';
   const contentClassName = 'z-report-glass-content p-4! liquid-glass-modal-text';
   // founder 11/11/2026: frosted panels and deep tappable rows, solid export actions.
   const insetClass = 'pos-glass-form-card';
@@ -109,7 +110,7 @@ const ZReportExportDialog: React.FC<ZReportExportDialogProps> = ({ isOpen, onClo
   const softText = 'liquid-glass-modal-text-muted';
   const secondaryButton = 'border-(--pos-s-border) bg-(--pos-s-raised) text-(--pos-s-fg) shadow-(--pos-s-depth) active:bg-(--pos-s-raised-press) active:scale-[0.99]';
   const primaryButton = 'border-(--pos-s-border) bg-yellow-400 text-black shadow-lg active:bg-yellow-300';
-  const buttonBase = 'inline-flex min-h-touch items-center justify-center gap-2 rounded-xl border px-4 text-sm font-black transition disabled:cursor-not-allowed disabled:opacity-50';
+  const buttonBase = 'z-export-action inline-flex min-h-touch items-center justify-center gap-2 rounded-xl border px-4 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-50';
   const reduceMotion = useReducedMotion();
   const revealMotion = {
     initial: reduceMotion ? false as const : { opacity: 0, height: 0, y: 12, overflow: 'hidden' },

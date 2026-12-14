@@ -21,8 +21,8 @@ export const appointmentCanCancel = (appointment: Pick<Appointment, 'status'>) =
   ['scheduled', 'confirmed'].includes(appointment.status);
 
 const surface = (isDark: boolean) => isDark
-  ? 'bg-zinc-950 text-zinc-100 border border-white/10'
-  : 'bg-white text-gray-900 border border-black/10';
+  ? 'text-zinc-100 border border-white/10'
+  : 'text-gray-900 border border-black/10';
 const secondaryButton = (isDark: boolean) => `min-h-11 rounded-xl px-4 font-semibold ${isDark ? 'bg-zinc-800 text-zinc-100' : 'bg-gray-100 text-gray-900'}`;
 const primaryButton = 'min-h-11 rounded-xl px-4 font-semibold bg-[#facc15] text-zinc-950 disabled:opacity-50';
 
@@ -123,9 +123,9 @@ export function AppointmentRescheduleModal({ appointment, timeZone, isDark, onCl
   };
 
   return renderModalPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true"
+    <div className="fixed inset-0 pos-glass-scrim z-[1000] flex items-center justify-center p-4" role="dialog" aria-modal="true"
       aria-label={t('appointments.workflow.rescheduleTitle', 'Move booking')} data-testid="appointment-reschedule">
-      <div className={`w-full max-w-2xl rounded-3xl p-6 ${surface(isDark)}`}>
+      <div className={`pos-dialog-glass w-full max-w-2xl rounded-3xl p-6 ${surface(isDark)}`}>
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
             <h2 className="flex items-center gap-2 text-xl font-bold"><CalendarClock className="h-5 w-5" />{t('appointments.workflow.rescheduleTitle', 'Move booking')}</h2>
@@ -208,9 +208,9 @@ export function AppointmentCancelModal({ appointment, isDark, onClose, onConfirm
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   return renderModalPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 p-4" role="alertdialog" aria-modal="true"
+    <div className="fixed inset-0 pos-glass-scrim z-[1000] flex items-center justify-center p-4" role="alertdialog" aria-modal="true"
       aria-label={t('appointments.workflow.cancelTitle', 'Cancel this booking?')} data-testid="appointment-cancel">
-      <div className={`w-full max-w-md rounded-3xl p-6 ${surface(isDark)}`}>
+      <div className={`pos-dialog-glass w-full max-w-md rounded-3xl p-6 ${surface(isDark)}`}>
         <h2 className="text-xl font-bold">{t('appointments.workflow.cancelTitle', 'Cancel this booking?')}</h2>
         <p className={`mt-1 text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
           {[appointment.customerName, appointment.serviceName, appointment.staffName].filter(Boolean).join(' · ')}

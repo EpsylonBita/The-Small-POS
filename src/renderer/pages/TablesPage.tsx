@@ -311,9 +311,7 @@ const FilterDropdown = memo<FilterDropdownProps>(({ filter, onFilterChange, isDa
 
   return (
     <div
-      className={`absolute top-full right-0 mt-2 w-64 rounded-xl shadow-2xl border z-50 ${
-        isDark ? 'bg-black/80 backdrop-blur-xl border-white/10' : 'bg-white border-gray-200'
-      }`}
+      className="pos-option-list absolute top-full right-0 mt-2 w-64 z-50"
     >
       <div className="p-4">
         <div className="flex items-center justify-between mb-4">
@@ -451,7 +449,7 @@ const StatusChangeModal = memo<StatusChangeModalProps>(({
     // backdrop/blur covers the full app shell, not just the table page/grid container.
     <div {...cashierPortalProps} className="fixed inset-0 z-1200 flex items-center justify-center">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 pos-glass-scrim" onClick={onClose} />
 
       {/* Modal */}
       <div
@@ -845,7 +843,7 @@ const TablesPage: React.FC = () => {
   // Loading state
   if (isLoading && tables.length === 0) {
     return (
-      <div className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
+      <div data-page-part="canvas" className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
         <div className="text-center">
           <div className="animate-spin w-12 h-12 border-4 border-yellow-400 border-t-transparent rounded-full mx-auto mb-4" />
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -861,6 +859,7 @@ const TablesPage: React.FC = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
+      data-page-part="canvas"
       className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}
     >
       {/* Header */}
@@ -884,7 +883,7 @@ const TablesPage: React.FC = () => {
         {/* Actions */}
         <div className="flex items-center gap-3">
           {/* Search */}
-          <div className={`relative ${isDark ? 'bg-white/10' : 'bg-white'} rounded-xl border ${isDark ? 'border-white/10' : 'border-gray-200'}`}>
+          <div data-page-part="field" className={`relative ${isDark ? 'bg-white/10' : 'bg-white'} rounded-xl border ${isDark ? 'border-white/10' : 'border-gray-200'}`}>
             <Search className={`absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 ${isDark ? 'text-gray-400' : 'text-gray-400'}`} />
             <input
               type="text"
@@ -905,6 +904,7 @@ const TablesPage: React.FC = () => {
                 ? t('tables.layout.switchToFloorPlan', 'Switch to floor plan view')
                 : t('tables.layout.switchToGrid', 'Switch to grid view')
             }
+            data-depth="off" data-page-part="control"
             className={`p-2.5 rounded-xl ${isDark ? 'bg-white/10 active:bg-white/20' : 'bg-white active:bg-gray-50'} border ${
               isDark ? 'border-white/10' : 'border-gray-200'
             } transition-colors`}
@@ -921,6 +921,7 @@ const TablesPage: React.FC = () => {
             <button
               onClick={() => setShowFilterDropdown(!showFilterDropdown)}
               aria-label={t('tables.filters.title', 'Filter Tables')}
+              data-depth="off" data-page-part="choice"
               className={`p-2.5 rounded-xl ${
                 hasActiveFilters ? 'bg-yellow-400 text-black' : isDark ? 'bg-white/10 active:bg-white/20' : 'bg-white active:bg-gray-50'
               } border ${hasActiveFilters ? 'border-yellow-500' : isDark ? 'border-white/10' : 'border-gray-200'} transition-colors`}
@@ -943,6 +944,7 @@ const TablesPage: React.FC = () => {
             onClick={handleRefresh}
             disabled={isRefreshing}
             aria-label={t('common.refresh', 'Refresh')}
+            data-depth="off" data-page-part="control"
             className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all shadow-xs ${
               isDark
                 ? 'border border-white/80 bg-white text-black active:bg-zinc-200'
@@ -1004,6 +1006,7 @@ const TablesPage: React.FC = () => {
               type="button"
               onClick={() => setFloorFilter('all')}
               aria-pressed={floorFilter === 'all'}
+              data-depth="off" data-page-part="choice"
               className={`inline-flex min-h-touch items-center justify-center rounded-xl border px-4 text-sm font-medium transition active:scale-95 ${
                 floorFilter === 'all'
                   ? 'border-yellow-500 bg-yellow-400 text-black'
@@ -1020,6 +1023,7 @@ const TablesPage: React.FC = () => {
                 type="button"
                 onClick={() => setFloorFilter(floor)}
                 aria-pressed={floorFilter === floor}
+                data-depth="off" data-page-part="choice"
                 className={`inline-flex min-h-touch items-center justify-center rounded-xl border px-4 text-sm font-medium transition active:scale-95 ${
                   floorFilter === floor
                     ? 'border-yellow-500 bg-yellow-400 text-black'
@@ -1058,7 +1062,7 @@ const TablesPage: React.FC = () => {
             ))}
           </motion.div>
         ) : (
-          <motion.div variants={pageMotionItem} className={`h-full min-h-[360px] rounded-2xl border ${isDark ? 'bg-white/5 backdrop-blur-xl border-white/10' : 'bg-white border-gray-200'}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`h-full min-h-[360px] rounded-2xl border ${isDark ? 'bg-white/5 backdrop-blur-xl border-white/10' : 'bg-white border-gray-200'}`}>
             <div className={`floor-plan-scrollbar ${isDark ? 'floor-plan-scrollbar-dark' : 'floor-plan-scrollbar-light'} relative h-full min-h-[360px] w-full overflow-auto rounded-2xl`}>
               {filteredTables.map(table => (
                 <FloorPlanTable

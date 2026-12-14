@@ -75,8 +75,8 @@ test('update dialog keeps update states on the POS palette without hover-only co
   assert.match(source, /h-full bg-amber-400/);
   assert.match(source, /bg-\(--pos-s-yellow\)/);
   assert.match(source, /active:bg-yellow-500/);
-  assert.match(source, /bg-gray-600/);
-  assert.match(source, /active:bg-gray-700/);
+  assert.match(source, /onClick=\{handleClose\}\s+className="pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap/);
+  assert.doesNotMatch(source, /bg-gray-600|active:bg-gray-700/);
   assert.match(source, /rounded-2xl/);
   assert.match(source, /focus-visible:ring-\(--pos-s-fg\)/);
 });

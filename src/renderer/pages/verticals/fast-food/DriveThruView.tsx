@@ -157,23 +157,23 @@ export const DriveThruView: React.FC = memo(() => {
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="h-full flex flex-col p-4">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="h-full flex flex-col p-4">
       {/* Header Stats */}
       <motion.div variants={pageMotionItem} className="flex items-center justify-between mb-6">
         <motion.div variants={pageMotionContainer} className="flex gap-6">
-          <motion.div variants={pageMotionItem} className={`rounded-2xl px-4 py-2 ${panelSurface}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl px-4 py-2 ${panelSurface}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>{t('driveThru.activeOrders', 'Active Orders')}</div>
             <div className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>
               {stats.ordersInQueue}
             </div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`rounded-2xl px-4 py-2 ${panelSurface}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl px-4 py-2 ${panelSurface}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>{t('driveThru.avgWaitTime', 'Avg Wait Time')}</div>
             <div className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>
               {Math.round(stats.averageWaitTimeSeconds / 60)} {t('common.time.min', 'min')}
             </div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`rounded-2xl px-4 py-2 ${panelSurface}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl px-4 py-2 ${panelSurface}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>{t('driveThru.activeLanes', 'Active Lanes')}</div>
             <div className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>
               {stats.activeLanes}/{stats.totalLanes}
@@ -185,6 +185,7 @@ export const DriveThruView: React.FC = memo(() => {
             type="button"
             onClick={() => refetch()}
             aria-label={t('common.actions.refresh', 'Refresh')}
+            data-depth="off" data-page-part="control"
             className={`rounded-2xl p-3 transition-transform active:scale-95 ${secondaryButtonSurface}`}
           >
             <RefreshCw className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -192,6 +193,7 @@ export const DriveThruView: React.FC = memo(() => {
           <button
             type="button"
             onClick={() => setSoundEnabled(!soundEnabled)}
+            data-depth="off" data-page-part="control"
             className={`rounded-2xl p-3 transition-transform active:scale-95 ${secondaryButtonSurface}`}
             aria-label={
               soundEnabled
@@ -227,7 +229,7 @@ export const DriveThruView: React.FC = memo(() => {
             return (
               <motion.div key={stage} variants={pageMotionItem} className="flex flex-col min-h-0">
                 {/* Stage Header */}
-                <div className={`flex items-center gap-2 mb-3 rounded-2xl px-3 py-2 ${panelSurface}`}>
+                <div data-page-part="panel" className={`flex items-center gap-2 mb-3 rounded-2xl px-3 py-2 ${panelSurface}`}>
                   <Icon className={`w-5 h-5 ${config.iconClass}`} />
                   <span className={`font-medium ${isDark ? 'text-white' : 'text-gray-900'}`}>
                     {t(`driveThru.stage.${stage}`, config.label)}
@@ -245,6 +247,7 @@ export const DriveThruView: React.FC = memo(() => {
                     <motion.div
                       variants={pageMotionItem}
                       key={order.id}
+                      data-page-part="inset"
                       className={`rounded-2xl p-3 transition-transform active:scale-[0.99] ${subtleSurface}`}
                     >
                       <div className="flex items-center justify-between mb-2">
@@ -269,6 +272,7 @@ export const DriveThruView: React.FC = memo(() => {
                             type="button"
                             onClick={() => handleCancel(order)}
                             aria-label={t('driveThru.cancelOrder', 'Cancel order')}
+                            data-depth="off" data-page-part="control"
                             className={`flex flex-1 items-center justify-center gap-1 rounded-2xl py-1.5 text-xs font-semibold transition-transform active:scale-95 ${secondaryButtonSurface}`}
                           >
                             {t('common.actions.cancel', 'Cancel')}
@@ -278,6 +282,7 @@ export const DriveThruView: React.FC = memo(() => {
                           <button
                             type="button"
                             onClick={() => handleMovePrev(order)}
+                            data-depth="off" data-page-part="control"
                             className={`flex flex-1 items-center justify-center gap-1 rounded-2xl py-1.5 text-xs font-semibold transition-transform active:scale-95 ${secondaryButtonSurface}`}
                           >
                             <ChevronLeft className="h-3.5 w-3.5" />
@@ -287,6 +292,7 @@ export const DriveThruView: React.FC = memo(() => {
                         <button
                           type="button"
                           onClick={() => handleMoveNext(order)}
+                          data-depth="off" data-page-part="primary"
                           className={`flex flex-1 items-center justify-center gap-1 rounded-2xl py-1.5 text-xs font-semibold transition-transform active:scale-95 ${primaryButtonSurface}`}
                         >
                           {stage === 'ready' ? t('common.actions.complete', 'Complete') : t('common.actions.next', 'Next')}
@@ -308,7 +314,7 @@ export const DriveThruView: React.FC = memo(() => {
 
           {/* Completed Column */}
           <motion.div variants={pageMotionItem} className="flex flex-col min-h-0">
-            <div className={`flex items-center gap-2 mb-3 rounded-2xl px-3 py-2 ${panelSurface}`}>
+            <div data-page-part="panel" className={`flex items-center gap-2 mb-3 rounded-2xl px-3 py-2 ${panelSurface}`}>
               <CheckCircle className="w-5 h-5 text-gray-500" />
               <span className={`font-medium ${isDark ? 'text-white' : 'text-gray-900'}`}>
                 {t('driveThru.stage.served', 'Picked Up')}

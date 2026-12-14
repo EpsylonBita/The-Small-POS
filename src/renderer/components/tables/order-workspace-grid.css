@@ -1,0 +1,429 @@
+/* The Orders panel already provides the glass and clips the scrolling grid.
+   Only the embedded Tables, Rooms and Services tabs share this layout. */
+.table-workspace[data-order-grid] {
+  container: order-grid / inline-size;
+  background: none;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  --tile-face: linear-gradient(145deg, #ffffffdb, #ffffff6b);
+  --tile-light: #fff;
+  --tile-shadow: #27272a17;
+  --tile-edge: #27272a15;
+  --table-soft: #3c35400b;
+  --table-green: #057656;
+  --table-amber: #18181b;
+  --table-blue: #265fbf;
+  --table-violet: #754caa;
+}
+.table-workspace[data-order-grid][data-theme='dark'] {
+  --tile-face: linear-gradient(140deg, #ffffff11, #ffffff05), #28283170;
+  --tile-light: #ffffff26;
+  --tile-shadow: #0003;
+  --tile-edge: #ffffff1a;
+  --table-soft: #ffffff0c;
+  --table-green: #60e0b0;
+  --table-amber: #facc15;
+  --table-blue: #8ebdff;
+  --table-violet: #cfacff;
+}
+[data-order-grid] .table-workspace-heading {
+  padding: 2px 5px;
+  flex-wrap: wrap;
+  gap: 10px clamp(14px, 3cqi, 36px);
+}
+[data-order-grid] .table-workspace-heading h2 { font-size: 25px; letter-spacing: -.025em; }
+[data-order-grid] .table-workspace-summary {
+  flex: 1 1 auto;
+  gap: 0;
+  width: auto;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+[data-order-grid] .table-workspace-summary > div {
+  border-color: var(--tile-edge);
+  padding-inline: clamp(10px, 2.4cqi, 28px);
+}
+[data-order-grid] .table-workspace-summary > div:first-child { padding-left: 0; }
+[data-order-grid] .table-workspace-summary dt { font-weight: 550; }
+[data-order-grid] .table-workspace-summary dd {
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+  font-size: 20px;
+  line-height: 1.2;
+}
+[data-order-grid] .table-workspace-summary dd > span { margin: 3px 0 0 2px; }
+.table-occupancy-ring {
+  width: 18px;
+  height: 18px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: conic-gradient(var(--pos-s-yellow) var(--occupancy), var(--table-border) 0);
+  mask: radial-gradient(closest-side, transparent 58%, black 66%);
+}
+[data-order-grid] .table-workspace-actions { width: auto; margin-left: auto; }
+[data-order-grid] .table-workspace-view-mode {
+  background: var(--table-soft);
+  border-radius: 999px;
+  padding: 3px;
+  margin: 0;
+  box-shadow: inset 0 1px 3px var(--tile-shadow), 0 1px 1px var(--tile-light);
+}
+[data-order-grid] .table-workspace-view-mode button {
+  border-radius: 999px;
+  padding-inline: 16px;
+  font-size: 14px;
+}
+[data-order-grid] .table-workspace-toolbar {
+  margin-top: 10px;
+  padding: 3px 5px;
+  border: 0;
+  flex-wrap: nowrap;
+}
+[data-order-grid] .table-workspace-status-filters {
+  order: 0;
+  width: auto;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+[data-order-grid] .table-workspace-status-filters button,
+[data-order-grid] .table-workspace-select > button,
+[data-order-grid] button.table-workspace-card {
+  background: var(--tile-face);
+  border: 1px solid var(--tile-edge);
+  box-shadow: inset 0 1px 1px var(--tile-light), 0 2px 3px -2px var(--tile-shadow),
+    0 6px 14px -5px var(--tile-shadow);
+}
+[data-order-grid] .table-workspace-status-filters button {
+  gap: 7px;
+  padding: 5px 10px 5px 14px;
+}
+[data-order-grid] .table-workspace-status-filters button span {
+  border-radius: 99px;
+  min-width: 21px;
+  line-height: 21px;
+  padding-inline: 5px;
+  font-variant-numeric: tabular-nums;
+  background: var(--table-soft);
+}
+[data-order-grid] :is(.table-workspace-status-filters, .table-workspace-view-mode) button[aria-pressed='true'] {
+  background: linear-gradient(165deg, #fff2a0, #ffdc4a 39%, #ffca19 91%);
+  box-shadow: inset 0 1px 1px #fffddc, inset 0 -1px 2px #facc155e, 0 3px 9px #facc152c;
+  border-color: #eeba212b;
+}
+[data-order-grid] .table-workspace-status-filters button[aria-pressed='true'] span {
+  background: #27272a19;
+}
+[data-order-grid] .table-workspace-select { max-width: clamp(115px, 23cqi, 210px); }
+[data-order-grid] .table-workspace-select > button { max-width: 100%; border-radius: 99px; }
+[data-order-grid] .table-workspace-select > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-order-grid] .table-workspace-select [role='listbox'] { max-height: min(220px, 32vh); }
+
+[data-order-grid] :is(.table-workspace-scroll, [data-appointment-scroll]) {
+  --fade-start: var(--workspace-fade-top, 0px);
+  --fade-end: var(--workspace-fade-bottom, 0px);
+  padding: 0 5px 20px;
+  scroll-padding-block: 44px;
+  mask-image: linear-gradient(to bottom,
+    transparent 0,
+    #0003 calc(.25 * var(--fade-start)),
+    #000d calc(.75 * var(--fade-start)),
+    black var(--fade-start),
+    black calc(100% - var(--fade-end)),
+    #000d calc(100% - .75 * var(--fade-end)),
+    #0003 calc(100% - .25 * var(--fade-end)),
+    transparent 100%
+  );
+}
+@media (forced-colors: active) {
+  [data-order-grid] :is(.table-workspace-scroll, [data-appointment-scroll]) { mask-image: none; }
+}
+[data-order-grid] .table-workspace-group h3 { align-items: center; margin: 1px 2px 9px; font-size: 14px; }
+[data-order-grid] .table-workspace-group h3::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  margin-left: 8px;
+  background: var(--tile-edge);
+}
+[data-order-grid] .table-workspace-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 174px), 1fr));
+  gap: 12px;
+}
+[data-order-grid] :is([data-status='available'], [data-filter='available']) { --state: var(--table-green); }
+[data-order-grid] :is([data-status='occupied'], [data-filter='occupied']) { --state: var(--table-amber); }
+[data-order-grid] :is([data-status='reserved'], [data-filter='reserved']) { --state: var(--table-blue); }
+[data-order-grid] :is([data-status='cleaning'], [data-filter='cleaning']) { --state: var(--table-violet); }
+[data-order-grid]:where(:not([data-order-grid='services'])) [data-filter]:not([data-filter='all'])::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--state);
+}
+[data-order-grid] [data-filter][aria-pressed='true']::before { background: currentColor; }
+[data-order-grid] button.table-workspace-card {
+  min-height: 88px;
+  border-radius: 21px;
+  padding: 13px;
+  justify-content: flex-start;
+}
+/* A live check gets space for amounts without stretching every neighbour. */
+[data-order-grid='tables'] button.table-workspace-card:has(.table-workspace-check) { grid-row: span 2; }
+[data-order-grid] button.table-workspace-card:not([data-status='available']) {
+  background: linear-gradient(120deg, color-mix(in srgb, var(--state, var(--table-muted)) 11%, transparent), transparent), var(--tile-face);
+  border-color: color-mix(in srgb, var(--state, var(--table-muted)) 26%, transparent);
+}
+[data-order-grid] .table-workspace-tile { flex: 1; gap: 11px; }
+[data-order-grid] .table-workspace-shape { width: 39px; height: 39px; color: var(--state, var(--table-muted)); }
+[data-order-grid] .table-workspace-tile-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 4px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+[data-order-grid] .table-workspace-number { font-size: 18px; letter-spacing: -.02em; }
+[data-order-grid] .table-workspace-meta { font-weight: 550; gap: 4px; }
+[data-order-grid] .table-workspace-card .table-workspace-status {
+  grid-column: 1 / -1;
+  color: var(--state, var(--table-muted));
+  font-size: 13px;
+}
+[data-order-grid] .table-workspace-status i { display: none; }
+[data-order-grid] .table-workspace-check { border-color: var(--tile-edge); }
+[data-order-grid] .table-workspace-balance > span:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+[data-order-grid] .table-workspace-check-meta > span { width: auto; }
+[data-order-grid] .table-workspace-attention {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  padding: 0;
+  margin: 0;
+}
+@container order-grid (max-width: 850px) {
+  [data-order-grid] .table-workspace-heading h2 { display: none; }
+  [data-order-grid] .table-workspace-summary dd { font-size: 18px; }
+  [data-order-grid] .table-workspace-view-mode button { padding-inline: 11px; }
+  [data-order-grid] .table-workspace-status-filters button { padding-inline: 10px; font-size: 13px; gap: 6px; }
+  [data-order-grid] .table-workspace-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 152px), 1fr));
+    gap: 10px;
+  }
+  [data-order-grid] button.table-workspace-card { min-height: 76px; padding: 10px; border-radius: 17px; }
+  [data-order-grid] .table-workspace-tile { gap: 8px; }
+  [data-order-grid] .table-workspace-shape { width: 32px; height: 32px; }
+  [data-order-grid] .table-workspace-number { font-size: 16px; }
+}
+@container order-grid (max-width: 685px) {
+  [data-order-grid] .table-workspace-status-filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 5px;
+    margin: -5px;
+  }
+  [data-order-grid] .table-workspace-summary > div { padding-inline: 9px; }
+}
+@media (max-height: 650px) {
+  [data-order-grid] .table-workspace-toolbar { margin-top: 4px; }
+  [data-order-grid] .table-workspace-group h3 { margin-bottom: 6px; }
+  [data-order-grid] button.table-workspace-card { min-height: 68px; padding-block: 8px; }
+  [data-order-grid] .table-workspace-grid { row-gap: 8px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-order-grid] button.table-workspace-card { transition: scale 160ms, box-shadow 160ms; }
+  [data-order-grid] button.table-workspace-card:is(:active, [data-pressed]) { scale: .975; }
+}
+
+/* Rooms have a search field and six statuses. Reserve space for the
+   figures, then let the search field grow into the remaining width. */
+[data-order-grid='rooms'] .table-workspace-heading { gap: 10px clamp(10px, 1.5cqi, 22px); }
+[data-order-grid='rooms'] .table-workspace-actions {
+  min-width: 0;
+  flex: 1 1 340px;
+  max-width: 525px;
+  justify-content: flex-end;
+}
+[data-order-grid='rooms'] .table-workspace-summary { flex: 0 1 auto; }
+[data-order-grid='rooms'] .table-workspace-summary > div { padding-inline: clamp(8px, 1.4cqi, 18px); }
+[data-order-grid='rooms'] .table-workspace-summary > div:first-child { padding-left: 0; }
+[data-order-grid] .table-workspace-search {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 14px;
+  border-radius: 99px;
+  background: var(--table-soft);
+  border-color: var(--tile-edge);
+  box-shadow: inset 0 1px 3px var(--tile-shadow), 0 1px 1px var(--tile-light);
+}
+[data-order-grid] .table-workspace-search:focus-within {
+  border-color: var(--pos-s-yellow);
+  box-shadow: 0 0 0 2px #ffcb242e;
+}
+[data-order-grid] .table-workspace-search input { text-overflow: ellipsis; }
+[data-order-grid] button.table-workspace-icon-button {
+  flex: none;
+  border-radius: 50%;
+  color: var(--table-text);
+  background: var(--tile-face);
+  border-color: var(--tile-edge);
+  box-shadow: inset 0 1px 1px var(--tile-light), 0 3px 7px var(--tile-shadow);
+}
+[data-order-grid='rooms'] .table-workspace-tile-info { display: flex; gap: 2px; align-items: flex-start; }
+[data-order-grid='rooms'] .table-workspace-meta { white-space: normal; font-size: 12px; }
+[data-order-grid='rooms'] .table-workspace-number { font-size: 19px; }
+[data-order-grid='rooms'] .table-workspace-shape { width: 41px; }
+[data-order-grid='rooms'] .table-workspace-check-meta { justify-content: space-between; }
+[data-order-grid='rooms'] :is([data-status='maintenance'], [data-filter='maintenance']) { --state: #ac4833; }
+[data-order-grid='rooms'][data-theme='dark'] :is([data-status='maintenance'], [data-filter='maintenance']) { --state: #ffa695; }
+@container order-grid (max-width: 970px) {
+  [data-order-grid='rooms'] .table-workspace-heading h2 { display: none; }
+  [data-order-grid='rooms'] .table-workspace-summary > div { padding-inline: 8px; }
+  [data-order-grid='rooms'] .table-workspace-status-filters { gap: 5px; }
+  [data-order-grid='rooms'] .table-workspace-status-filters button { padding-inline: 9px; font-size: 13px; gap: 5px; }
+}
+@container order-grid (max-width: 770px) {
+  [data-order-grid='rooms'] .table-workspace-actions { flex-basis: 280px; gap: 6px; }
+  [data-order-grid='rooms'] .table-workspace-search input { font-size: 13px; }
+  [data-order-grid='rooms'] .table-workspace-select { max-width: 137px; }
+  [data-order-grid='rooms'] .table-workspace-select > button { font-size: 13px; padding-inline: 10px; gap: 5px; }
+  [data-order-grid='rooms'] .table-workspace-search { padding-inline: 10px; gap: 6px; }
+  [data-order-grid='rooms'] .table-workspace-status-filters button { padding-inline: 7px; }
+  [data-order-grid='rooms'] .table-workspace-status-filters button::before { display: none; }
+  [data-order-grid='rooms'] .table-workspace-shape { width: 35px; }
+}
+@container order-grid (max-width: 630px) {
+  [data-order-grid='rooms'] .table-workspace-actions { max-width: none; flex-basis: 100%; }
+  [data-order-grid='rooms'] .table-workspace-summary { flex: 1 1 100%; justify-content: space-between; }
+}
+
+/* Time range, calendar and staff stay fixed while the schedule scrolls. */
+[data-order-grid='services'] .table-workspace-heading { gap: 10px 15px; }
+[data-order-grid='services'] .table-workspace-summary { flex: 1 1 max-content; gap: 6px 0; }
+[data-order-grid='services'] .table-workspace-summary > div { padding-inline: clamp(7px, 1cqi, 14px); }
+[data-order-grid='services'] .table-workspace-summary > div:first-child { padding-left: 0; }
+[data-order-grid='services'] .table-workspace-actions {
+  flex: 1 1 185px;
+  min-width: 0;
+  max-width: 345px;
+  flex-wrap: nowrap;
+}
+[data-order-grid='services'] .table-workspace-toolbar { flex-wrap: wrap; gap: 8px; }
+[data-order-grid='services'] .table-workspace-status-filters {
+  flex-wrap: nowrap;
+  overflow: visible;
+  padding: 0;
+  margin: 0;
+}
+[data-order-grid='services'] .table-workspace-status-filters button { padding-inline: 15px; }
+[data-order-grid='services'] .table-workspace-date { margin-left: 0; }
+[data-order-grid='services'] .table-workspace-date [data-kit-date-field] {
+  background: var(--tile-face);
+  border: 1px solid var(--tile-edge);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 1px var(--tile-light), 0 2px 6px var(--tile-shadow);
+  font-variant-numeric: tabular-nums;
+  padding-inline: 9px;
+  white-space: nowrap;
+}
+[data-order-grid='services'] .table-workspace-select { flex-shrink: 1; min-width: 110px; }
+[data-order-grid='services'] .table-workspace-spacer { min-width: 0; }
+[data-order-grid='services'] .table-workspace-view-mode button { padding-inline: 12px; }
+[data-order-grid='services'] [data-appointment-scroll] { padding: 3px 5px 16px; }
+[data-order-grid='services'] .table-workspace-hour-label,
+[data-order-grid='services'] .table-workspace-hour {
+  border-color: var(--tile-edge);
+  font-variant-numeric: tabular-nums;
+}
+[data-order-grid='services'] [data-appointment-card] {
+  background: var(--tile-face);
+  box-shadow: inset 0 1px 1px var(--tile-light), 0 3px 9px var(--tile-shadow);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+[data-order-grid='services'] .table-workspace-empty {
+  inset: 0;
+  width: min(80%, 415px);
+  height: fit-content;
+  max-height: 100%;
+  margin: auto;
+  padding: clamp(12px, 2.4vh, 25px) 18px;
+  border: 1px solid var(--tile-edge);
+  border-radius: 24px;
+  background: var(--tile-face), color-mix(in srgb, var(--table-surface) 94%, transparent);
+  box-shadow: inset 0 1px 1px var(--tile-light), 0 5px 18px var(--tile-shadow);
+  pointer-events: none;
+}
+[data-order-grid='services'] .table-workspace-empty svg {
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  margin-bottom: 4px;
+  color: #18181b;
+  border-radius: 15px;
+  background: linear-gradient(160deg, #fff4ad, #ffca20);
+  box-shadow: inset 0 1px 1px #fffdd2, 0 3px 9px #facc1529;
+}
+@container order-grid (max-width: 1080px) {
+  [data-order-grid='services'] .table-workspace-heading h2 { display: none; }
+  [data-order-grid='services'] .table-workspace-status-filters button { padding-inline: 10px; }
+  [data-order-grid='services'] .table-workspace-view-mode button { padding-inline: 8px; }
+}
+@container order-grid (max-width: 930px) {
+  [data-order-grid='services'] .table-workspace-view-mode button { padding: 0; }
+  [data-order-grid='services'] .table-workspace-view-mode button span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  [data-order-grid='services'] .table-workspace-view-mode svg { width: 19px; height: 19px; }
+  [data-order-grid='services'] .table-workspace-heading { column-gap: 7px; }
+  [data-order-grid='services'] .table-workspace-summary > div { padding-inline: 6px; }
+  [data-order-grid='services'] .table-workspace-actions { gap: 6px; flex-basis: 165px; }
+  [data-order-grid='services'] .table-workspace-search { padding-inline: 7px; gap: 5px; }
+}
+@container order-grid (max-width: 790px) {
+  [data-order-grid='services'] .table-workspace-summary dt { font-size: 11.5px; }
+  [data-order-grid='services'] .table-workspace-summary > div { padding-inline: 5px; }
+  [data-order-grid='services'] .table-workspace-toolbar { gap: 5px; justify-content: space-between; }
+  [data-order-grid='services'] .table-workspace-spacer { display: none; }
+  [data-order-grid='services'] .table-workspace-status-filters { gap: 4px; }
+  [data-order-grid='services'] .table-workspace-status-filters button { padding-inline: 6px; }
+  [data-order-grid='services'] .table-workspace-select { flex: 1 1 110px; max-width: 180px; }
+  [data-order-grid='services'] .table-workspace-select > button { width: 100%; font-size: 13px; gap: 5px; padding-inline: 7px; }
+}
+@container order-grid (max-width: 610px) {
+  [data-order-grid='services'] .table-workspace-actions { max-width: none; }
+  [data-order-grid='services'] .table-workspace-summary { justify-content: space-between; }
+  [data-order-grid='services'] .table-workspace-select { max-width: none; }
+}
+@container order-grid (max-width: 880px) {
+  [data-order-grid='rooms'] .table-workspace-search { position: relative; }
+  [data-order-grid='rooms'] .table-workspace-search input::placeholder { color: transparent; }
+  [data-order-grid='rooms'] .table-workspace-search:has(:placeholder-shown)::after {
+    content: attr(data-short-label);
+    position: absolute;
+    inset-inline: 33px 8px;
+    color: var(--table-muted);
+    font-size: 13px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    pointer-events: none;
+  }
+}

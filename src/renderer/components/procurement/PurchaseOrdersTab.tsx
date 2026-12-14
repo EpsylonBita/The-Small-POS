@@ -690,13 +690,13 @@ const PurchaseOrdersTab: React.FC = () => {
       return null;
     }
     return renderModalPortal(
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="fixed inset-0 pos-glass-scrim z-50 flex items-center justify-center p-4">
         <div
           ref={receiveDialogRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby={receiveTitleId}
-          className={`flex max-h-[90vh] w-full max-w-2xl flex-col gap-3 overflow-hidden rounded-2xl border p-4 ${panelClass}`}
+          className={`pos-dialog-glass flex max-h-[90vh] w-full max-w-2xl flex-col gap-3 overflow-hidden rounded-2xl border p-4 ${isDark ? 'text-white' : 'text-gray-950'}`}
         >
           <div className="flex items-center justify-between gap-3">
             <h3 id={receiveTitleId} className="text-lg font-bold">

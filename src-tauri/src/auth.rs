@@ -1091,6 +1091,30 @@ fn persist_staff_auth_cache_with_scope(
     .map_err(|e| format!("persist staff auth cache: {e}"))
 }
 
+// The server resolves the branch from the terminal credential. During a move
+// that identity can change before the local settings notification arrives.
+fn verify_directory_scope(
+    response: &Value,
+    scope: &crate::group_scope::SharedScope,
+    branch_id: &str,
+) -> Result<(), String> {
+    if response.get("branchId").and_then(Value::as_str) != Some(branch_id) {
+        return Err("STAFF_DIRECTORY_STORE_MISMATCH".into());
+    }
+    let group = match response.get("group_id") {
+        Some(Value::String(group)) if !group.is_empty() => group,
+        Some(Value::Null) | None => &scope.organization,
+        _ => return Err("SHARED_GROUP_CHANGED".into()),
+    };
+    if group != &scope.group {
+        return Err("SHARED_GROUP_CHANGED".into());
+    }
+    if !response["staff"].is_array() {
+        return Err("STAFF_DIRECTORY_UNAVAILABLE".into());
+    }
+    Ok(())
+}
+
 /// Fetch the staff directory (including `currentShift` data for cross-
 /// terminal busy state) from the admin dashboard and persist it to the
 /// local staff auth cache. Safe to call on any poll interval or event
@@ -1148,10 +1172,8 @@ pub async fn refresh_staff_auth_directory(
         return Err(reason.to_string());
     }
 
-    let staff_entries = response
-        .get("staff")
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
+    verify_directory_scope(&response, &shared_scope, branch_id)?;
+    let staff_entries = response["staff"].clone();
     let staff_count = staff_entries.as_array().map(|arr| arr.len()).unwrap_or(0);
 
     persist_staff_auth_cache_with_scope(db, branch_id, &staff_entries, &shared_scope)?;
@@ -6200,6 +6222,24 @@ pub(crate) mod tests {
             "result={result:?}"
         );
         offline_check_in::complete("staff-camel-1");
+    }
+
+    #[test]
+    fn directory_rejects_stale_branch_group_and_incomplete_success() {
+        let scope = crate::group_scope::SharedScope {
+            organization: "org".into(),
+            group: "group".into(),
+            branch: "branch".into(),
+            terminal: "main".into(),
+        };
+        let mut data = serde_json::json!({"branchId":"branch","group_id":"group","staff":[]});
+        assert!(super::verify_directory_scope(&data, &scope, "branch").is_ok());
+        assert!(super::verify_directory_scope(&data, &scope, "other").is_err());
+        data["group_id"] = serde_json::json!("other");
+        assert!(super::verify_directory_scope(&data, &scope, "branch").is_err());
+        data["group_id"] = serde_json::json!("group");
+        data["staff"] = serde_json::Value::Null;
+        assert!(super::verify_directory_scope(&data, &scope, "branch").is_err());
     }
 
     #[test]

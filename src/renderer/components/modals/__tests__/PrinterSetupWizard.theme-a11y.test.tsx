@@ -109,6 +109,58 @@ describe('PrinterSetupWizard accessibility and theme consumption', () => {
 
   afterEach(() => cleanup())
 
+  const renderQueues = (names: string[]) => {
+    mocks.scanNetwork.mockResolvedValue(names.map(name => ({ name, address: name, type: 'system', source: 'windows' })))
+    const onOpenExpert = vi.fn()
+    render(<PrinterSetupWizard
+      existingPrinters={[]}
+      onCancel={vi.fn()}
+      onSaved={vi.fn()}
+      onOpenExpert={onOpenExpert}
+      logoSettingsLoaded
+      logoConfigured={false}
+      onOpenLogoSettings={vi.fn()}
+    />)
+    return onOpenExpert
+  }
+
+  it('prioritizes receipt printers and preserves an explicit selection across a rescan', async () => {
+    renderQueues(['HP Office', 'HP (Fax)', 'Microsoft Print to PDF', 'POS-80C', 'POS-80C (Copy 1)'])
+    const receipt = await screen.findByRole('button', { name: /POS-80C/ })
+    expect(receipt).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText('HP (Fax)')).toBeNull()
+    const other = screen.getByRole('button', { name: 'Other printers (3)' })
+    fireEvent.click(other)
+    expect(other).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('HP (Fax)')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /HP Office/ }))
+    const rescan = screen.getByRole('button', { name: 'Search again' })
+    fireEvent.click(rescan)
+    await waitFor(() => expect(rescan).toBeEnabled())
+    expect(screen.getByRole('button', { name: /HP Office/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(mocks.scanNetwork).toHaveBeenCalledTimes(2)
+  })
+
+  it('never selects a fax by default when there are no other queues', async () => {
+    renderQueues(['HP (Fax)'])
+    const fax = await screen.findByRole('button', { name: /HP \(Fax\)/ })
+    const next = screen.getByRole('button', { name: 'Next' })
+    expect(fax).toHaveAttribute('aria-pressed', 'false')
+    expect(next).toBeDisabled()
+    fireEvent.click(fax)
+    expect(next).toBeEnabled()
+  })
+
+  it('offers recovery and a single manual entry point if no printer is found', async () => {
+    const manual = renderQueues([])
+    await screen.findByText('No printers found')
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(screen.getByText(/check the cable or Wi-Fi/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a printer manually' }))
+    expect(manual).toHaveBeenCalledTimes(1)
+  })
+
+
   it('uses an ordered step list, current step, pressed candidate state, and 44px controls', async () => {
     render(<PrinterSetupWizard
       existingPrinters={[]}

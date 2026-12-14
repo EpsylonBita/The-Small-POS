@@ -1,0 +1,206 @@
+/* The shell filters the dashboard once. Panels and controls share that glass. */
+.liquid-glass-modal-shell.payment-glass {
+  --pay-inset: clamp(16px, 4vw, 22px);
+  --pay-pane: var(--modal-glass-sheen), var(--modal-glass-card);
+  --pay-edge: inset 0 1px 0 var(--modal-glass-line), 0 2px 5px #14141b0a, 0 8px 18px -10px #14141b29;
+  max-width: 552px;
+  padding: 0;
+}
+.payment-glass .liquid-glass-modal-header {
+  padding: 14px var(--pay-inset) 10px;
+  gap: 12px;
+  border-bottom: 0;
+}
+.payment-glass .liquid-glass-modal-title { font-size: 22px; line-height: 1.25; }
+.payment-glass .payment-glass-content {
+  padding: 6px var(--pay-inset) 20px;
+  overscroll-behavior: contain;
+}
+.payment-glass:has(.payment-glass-footer) .payment-glass-content { padding-bottom: 14px; }
+.payment-body, .tip-options { flex-shrink: 0; }
+.payment-overview { margin-bottom: 18px; }
+.payment-glass .payment-breakdown { margin-bottom: 10px; padding: 10px 14px; }
+.payment-due { text-align: center; }
+.payment-total-value {
+  font-size: clamp(30px, 7vw, 40px);
+  letter-spacing: -.025em;
+  line-height: 1.25;
+  margin-top: 2px;
+}
+.payment-glass .payment-methods { gap: 12px; }
+.payment-glass .payment-methods > button,
+.payment-glass button.payment-tip-row,
+.payment-glass .payment-presets button,
+.payment-glass .tip-recipients button,
+.payment-glass .payment-glass-footer button {
+  background: var(--pay-pane) !important;
+  border: 1px solid var(--modal-glass-card-border);
+  border-radius: 15px;
+  box-shadow: var(--pay-edge);
+  min-width: 0;
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out, background-color 150ms ease-out;
+}
+.payment-glass button.payment-tip-row {
+  margin-bottom: 12px;
+  border-radius: 19px;
+  padding: 12px 16px;
+}
+.payment-glass button.payment-tip-row.border-emerald-600 { border-color: var(--color-emerald-600); }
+.payment-tip-plus {
+  border-color: var(--modal-glass-card-border);
+  background: var(--pay-pane);
+  box-shadow: var(--pay-edge);
+}
+.payment-glass .payment-methods > button {
+  padding: 17px 6px 15px;
+  min-height: 120px;
+  border-radius: 21px;
+}
+.payment-methods > button:enabled > svg,
+.payment-tip-row > span > svg, .tip-recipient > svg {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, currentColor 24%, transparent));
+}
+.payment-methods > button:disabled { opacity: .55; }
+.payment-glass .payment-presets > p { margin-bottom: 8px; color: var(--pos-s-fg); }
+.payment-glass .payment-presets button {
+  padding: 7px 4px;
+  min-height: 48px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pos-s-fg);
+}
+.payment-glass .payment-cash-summary {
+  margin-top: 16px;
+  border-radius: 20px;
+  padding: 14px 16px;
+  background: var(--pay-pane);
+  box-shadow: var(--pay-edge);
+}
+.payment-money-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
+  gap: 12px;
+}
+.payment-glass input.payment-money-field {
+  width: 100%;
+  min-width: 0;
+  height: 50px;
+  padding: 0 14px;
+  background: var(--field-glass);
+  border: 1px solid var(--field-glass-border);
+  border-radius: 15px;
+  text-align: right;
+  color: var(--field-glass-fg);
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 700;
+}
+.payment-glass input.payment-money-field:focus {
+  border-color: var(--pos-s-yellow);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pos-s-yellow) 30%, transparent);
+  outline: none;
+}
+.payment-balance, .payment-coins {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.payment-cash-result .payment-balance {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--modal-glass-line);
+}
+.payment-change-value { font-size: 25px; line-height: 1.25; }
+.payment-coins { margin-top: 8px; }
+.payment-coins > div { margin-left: auto; }
+.payment-glass .payment-coins span.pos-glass-form-card { box-shadow: none; }
+.payment-glass-footer {
+  padding: 6px var(--pay-inset) 20px;
+}
+.payment-glass .payment-glass-footer button {
+  min-height: 50px;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 9px 10px;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.payment-glass .payment-glass-footer button:disabled {
+  background: color-mix(in srgb, var(--pos-s-fg) 7%, transparent) !important;
+  color: var(--pos-s-muted);
+  box-shadow: none;
+  opacity: .68;
+}
+.payment-glass .payment-presets button[aria-pressed="true"],
+.payment-glass .tip-staff-choices button[aria-pressed="true"],
+.payment-glass .payment-glass-footer button.pos-modal-primary:enabled {
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg) !important;
+  color: var(--pos-s-sel-fg);
+  border-color: transparent;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 #fff8, 0 3px 8px #27272a1a;
+}
+.payment-glass :is(.payment-presets, .payment-methods, .payment-glass-footer, .tip-recipients) button:active:enabled {
+  transform: scale(.975);
+  box-shadow: var(--pos-s-depth-press);
+}
+
+/* A selected recipient keeps a small check even when there is only one option. */
+.tip-options { display: grid; gap: 16px; }
+.payment-glass .tip-recipients .tip-recipient { padding: 12px 14px; border-radius: 18px; }
+.payment-glass .tip-recipient[aria-pressed="true"] { border-color: var(--pos-s-yellow); }
+.tip-recipient-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  border-radius: 50%;
+  color: var(--pos-s-sel-fg);
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+}
+.tip-totals {
+  margin: 0 var(--pay-inset) 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--modal-glass-line);
+  display: grid;
+  gap: 4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .payment-method-step { animation: payment-step-in 190ms ease-out; }
+  .payment-cash-step { --step-offset: 12px; animation: payment-step-in 190ms ease-out; }
+}
+@keyframes payment-step-in {
+  from { opacity: 0; transform: translateX(var(--step-offset, -12px)); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .payment-glass button, .payment-glass input { transition: none; }
+}
+@media (min-width: 480px) {
+  .payment-cash-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 479px) {
+  .payment-glass .payment-methods { grid-template-columns: 1fr; gap: 8px; }
+  .payment-glass .payment-methods > button { min-height: 64px; flex-direction: row; gap: 14px; padding: 10px 16px; }
+  .payment-glass .payment-methods > button > svg { width: 40px; height: 40px; margin: 0; }
+  .payment-glass .payment-methods > button > span { text-align: left; }
+  .payment-money-row { grid-template-columns: 1fr; gap: 6px; }
+}
+@media (max-height: 680px) {
+  .payment-glass .liquid-glass-modal-header { padding-block: 8px 4px; }
+  .payment-glass .payment-glass-content { padding-top: 4px; }
+  .payment-glass .payment-overview { margin-bottom: 10px; }
+  .payment-due { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  .payment-total-value { font-size: 30px; margin-top: 0; }
+  .payment-glass .payment-cash-summary { margin-top: 12px; padding-block: 10px; }
+  .payment-glass .payment-methods > button { min-height: 96px; padding-block: 10px; }
+  .payment-glass .payment-presets button { min-height: 44px; }
+  .payment-glass .payment-glass-footer { padding-block: 2px 12px; }
+  .tip-options { gap: 12px; }
+  .tip-totals { padding-top: 8px; }
+}

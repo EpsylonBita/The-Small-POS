@@ -1,0 +1,13 @@
+/* Preserve the live shell and keep falling cards inside its content well. */
+:root[data-order-switch],
+:root[data-order-switch] .pos-theme-orb { view-transition-name: none; }
+:root[data-order-switch]::view-transition {
+  clip-path: var(--order-switch-clip);
+  pointer-events: none;
+}
+:root[data-order-switch]::view-transition-group(*),
+:root[data-order-switch]::view-transition-old(*) {
+  animation: none;
+  mix-blend-mode: normal;
+  pointer-events: none;
+}

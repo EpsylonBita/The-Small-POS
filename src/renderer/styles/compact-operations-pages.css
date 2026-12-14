@@ -1,0 +1,143 @@
+/* A segmented control has its own rim. It needs no negative gutter from
+   the generic scrolling strip, which would intrude into the search field. */
+[data-pos-page="reservations"] [data-page-part="segments"] {
+  margin-inline: 0;
+}
+
+[data-pos-page="reservations"] [data-page-part="lookup"] > .relative {
+  flex: 1 1 auto;
+  max-width: 20rem;
+}
+
+[data-pos-page="reservations"] [data-page-part="lookup"] > [data-page-part="segments"] {
+  flex-shrink: 0;
+}
+
+/* Keep the time distinct from the role, even when they share a line. */
+[data-pos-page="staff_schedule"] [data-page-part="day"] .capitalize {
+  margin-inline-end: 10px;
+}
+
+/* At till heights a fixed summary can leave a few pixels for the list.
+   Use one route-local scroller so a new page always starts at the top. */
+@media (max-height: 740px), (max-width: 1279px) {
+  :is([data-pos-page="reservations"], [data-pos-page="staff_schedule"], [data-pos-page="housekeeping"]) {
+    height: 100%;
+    min-height: 0;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="schedule"] {
+    height: auto;
+    overflow: visible;
+  }
+
+  :is([data-pos-page="reservations"], [data-pos-page="staff_schedule"], [data-pos-page="housekeeping"]) .pos-scroll-room {
+    flex: none;
+    overflow: visible;
+    padding-bottom: 14px;
+  }
+
+  :is([data-vertical-hero="housekeeping"], [data-vertical-hero="reservations"]),
+  [data-pos-page="staff_schedule"] [data-page-part="panel"] {
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+
+  :is([data-pos-page="reservations"], [data-pos-page="staff_schedule"]) [data-page-part="stats"] {
+    gap: 8px;
+    margin-block: 8px 0;
+  }
+
+  :is([data-pos-page="reservations"], [data-pos-page="staff_schedule"]) [data-page-part="stats"] > [data-page-part="inset"] {
+    padding: 7px 9px;
+    border-radius: 12px;
+  }
+
+  :is([data-pos-page="reservations"], [data-pos-page="staff_schedule"]) [data-page-part="stats"] p:first-child {
+    font-size: 13px;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  :is([data-pos-page="reservations"], [data-pos-page="staff_schedule"]) [data-page-part="stats"] p + p {
+    font-size: 19px;
+    line-height: 1.2;
+  }
+
+  [data-pos-page="reservations"] :is([data-page-part="lookup"], [data-page-part="calendar"]) {
+    margin-top: 8px;
+    gap: 6px;
+  }
+
+  [data-pos-page="reservations"] [data-page-part="segments"] .pos-choice {
+    padding-inline: 6px;
+    font-size: 14px;
+    gap: 5px;
+  }
+
+  [data-pos-page="reservations"] [data-page-part="calendar"] > .flex { gap: 3px; }
+  [data-pos-page="reservations"] [data-page-part="calendar"] [data-page-part="segments"] {
+    padding: 3px;
+    gap: 2px;
+  }
+  [data-pos-page="reservations"] [data-page-part="calendar"] [data-kit-date-field] {
+    width: 132px;
+    padding-inline: 9px;
+  }
+
+  [data-pos-page="reservations"] .pos-scroll-room .pos-card {
+    padding: 12px;
+    gap: 8px;
+  }
+  [data-pos-page="reservations"] .pos-scroll-room .gap-x-4 { column-gap: 8px; }
+
+  [data-pos-page="reservations"] .pos-notice {
+    margin-bottom: 10px;
+    padding-block: 8px;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="schedule"] {
+    padding: 10px 14px;
+    gap: 0;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="week-actions"] {
+    flex-wrap: wrap;
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="week-actions"] .pos-solid-btn {
+    padding-inline: 10px;
+    font-size: 14px;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="week-role"] {
+    margin-top: 8px;
+    min-width: 0;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="week-role"] select { max-width: 100%; }
+  [data-pos-page="staff_schedule"] [data-page-part="day"] > div { padding: 8px; }
+  [data-vertical-hero="housekeeping"] > .mb-4 { margin-bottom: 8px; }
+}
+
+@media (min-width: 990px) {
+  [data-pos-page="reservations"] [data-page-part="stats"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  [data-pos-page="staff_schedule"] [data-page-part="stats"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+  [data-pos-page="staff_schedule"] [data-page-week-header] {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+  }
+
+  [data-pos-page="staff_schedule"] [data-page-part="week-actions"] { display: contents; }
+  [data-pos-page="staff_schedule"] [data-page-part="week-role"] { grid-area: 1 / 2; margin: 0; }
+
+  [data-pos-page="staff_schedule"] :is([data-page-part="week-actions"] > .flex, [data-page-part="stats"], [data-page-week-header] > p) {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+}

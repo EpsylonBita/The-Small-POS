@@ -3,12 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// Round 289 (Director task, live QA Greek/light): PaymentTerminalsPage.tsx -- the standalone + embedded
-// "Card machines" page, distinct from the already-cleaned PaymentTerminalsSection settings embed (Round
-// 229) -- still carried pre-palette chrome: blue Discover/Test controls, a black/white inverted Refresh,
-// native DOM title= tooltips, hover-only effects, and flat grey/white cards. This guards the touch-first
-// palette cleanup: no title=, no hover, amber-glass Discover+Refresh, semantic-green Add, neutral Test,
-// and rounded translucent glass panels. IPC/data behaviour is unchanged.
+// Shared glass controls keep the register’s touch targets, disabled reasons and status colours.
 
 const projectRoot = process.cwd();
 const source = readFileSync(
@@ -46,14 +41,14 @@ test('Round 289: blue controls are re-themed to the POS palette (no blue/indigo/
   assert.match(source, /Loader2[\s\S]*?text-amber-400[\s\S]*?text-amber-500/);
 });
 
-test('Round 289: Refresh is an amber-glass icon button with an accessible name + active feedback', () => {
+test('Refresh uses the shared icon button with an accessible name and press feedback', () => {
   const btn = sliceButton(source, 'onClick={handleRefresh}');
-  // The shared amber-glass icon-button pattern (both themes), 44-48px, active press, neutral loading.
-  assert.match(btn, /h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all/);
-  // Wave ΣΤ4: a neutral secondary in both themes (was amber glass).
-  assert.match(btn, /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\) text-\(--pos-s-fg\) active:bg-\(--pos-s-border\)/);
+  assert.match(btn, /className="pos-icon-btn disabled:opacity-60"/);
+  const kit = readFileSync(path.join(projectRoot, 'src/renderer/styles/glassmorphism.css'), 'utf8');
+  assert.match(kit, /\.pos-icon-btn \{[^}]+width: 44px; height: 44px;/);
+  assert.match(kit, /\.pos-icon-btn:is\(:active, \[data-pressed\]\)/);
   assert.match(btn, /aria-label=\{t\('common\.refresh', 'Refresh'\)\}/);
-  assert.match(btn, /\$\{isRefreshing \? 'opacity-60 cursor-not-allowed' : 'active:scale-95'\}/);
+  assert.match(btn, /isRefreshing \? 'animate-spin'/);
   // The old black/white inversion (and its shadow) are gone.
   assert.doesNotMatch(btn, /bg-white text-black|bg-black text-white|shadow-sm/);
   // Handler + disabled gating + spinner icon preserved.
@@ -61,10 +56,9 @@ test('Round 289: Refresh is an amber-glass icon button with an accessible name +
   assert.match(btn, /<RefreshCw/);
 });
 
-test('Round 289: Discover (header + empty state) is amber glass; disabled-reason folds into aria-label', () => {
+test('Discover uses neutral glass and includes the disabled reason in its accessible name', () => {
   const header = sliceButton(source, "{t('ecr.discover', 'Discover')}");
-  assert.match(header, /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\) text-\(--pos-s-fg\) active:bg-\(--pos-s-border\)/);
-  assert.match(header, /active:scale-95/);
+  assert.match(header, /className="pos-solid-btn pos-solid-btn--md"/);
   // Disabled-reason exposed as an aria-label only when actually disabled (no native title tooltip).
   assert.match(
     header,
@@ -73,14 +67,14 @@ test('Round 289: Discover (header + empty state) is amber glass; disabled-reason
   assert.match(header, /disabled=\{discoverAction\.disabled\}/);
 
   const empty = sliceButton(source, "{t('ecr.discoverTerminals', 'Discover Terminals')}");
-  assert.match(empty, /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\) text-\(--pos-s-fg\) active:bg-\(--pos-s-border\)/);
+  assert.match(empty, /className="pos-solid-btn pos-solid-btn--md"/);
   assert.match(
     empty,
     /aria-label=\{discoverAction\.disabled && discoverAction\.message \? discoverAction\.message : undefined\}/,
   );
 });
 
-test('Round 289: Add Terminal is semantic green primary; Test is neutral glass (palette is not all-yellow)', () => {
+test('Add Terminal uses gold and Test uses a neutral glass surface', () => {
   const add = sliceButton(source, "{t('ecr.addManual', 'Add Terminal')}");
   assert.match(add, /border border-\(--pos-s-yellow\) bg-\(--pos-s-yellow\) active:bg-yellow-500/);
   assert.match(add, /text-black/);
@@ -91,9 +85,8 @@ test('Round 289: Add Terminal is semantic green primary; Test is neutral glass (
   assert.doesNotMatch(add, /bg-(?:green|emerald)-/);
 
   const testBtn = sliceButton(source, "{t('ecr.testPayment.button'");
-  // Neutral zinc glass (secondary per-device utility) -- amber stays reserved for discover/refresh.
-  assert.match(testBtn, /border border-white\/10 bg-white\/5 text-zinc-200 active:bg-white\/10/);
-  assert.match(testBtn, /border border-black\/10 bg-white\/70 text-zinc-700 active:bg-black\/5/);
+  assert.match(testBtn, /className="pos-solid-btn pos-solid-btn--sm"/);
+  assert.doesNotMatch(testBtn, /pos-solid-btn--primary/);
   // Connected-only + offline gating preserved.
   assert.match(
     testBtn,
@@ -103,14 +96,11 @@ test('Round 289: Add Terminal is semantic green primary; Test is neutral glass (
 });
 
 test('Round 289: stats cards, empty state, and test-payment panel are rounded translucent glass (not flat grey boxes)', () => {
-  // StatsCard + Test Payment panel: rounded-2xl translucent glass with subtle border + backdrop blur.
-  const glass2xl = source.match(/rounded-2xl border backdrop-blur-sm/g) || [];
-  assert.ok(glass2xl.length >= 2, 'StatsCard + test-payment panel should both use rounded-2xl glass');
-  // Empty state: even smoother rounded-3xl glass.
-  assert.match(source, /rounded-3xl border backdrop-blur-sm/);
-  // Theme-safe translucent surfaces (no flat bg-white / bg-gray-800/50 admin boxes on these panels).
-  assert.match(source, /border-white\/10 bg-white\/5/);
-  assert.match(source, /border-black\/5 bg-white\/70/);
+  assert.equal(source.match(/data-page-part="panel" className="pos-card /g)?.length, 3);
+  assert.match(source, /data-page-part="panel" className="pos-card text-center py-12"/);
+  const surfaces = readFileSync(path.join(projectRoot, 'src/renderer/styles/page-surfaces.css'), 'utf8');
+  assert.match(surfaces, /\[data-page-part="panel"\][^{}]+\{[^}]*border-radius: var\(--page-edge\);[^}]*background: var\(--page-fill\);/);
+  assert.doesNotMatch(source, /bg-white\/95|bg-gray-900\/95/);
   // The old flat panel backgrounds are gone from this file.
   assert.doesNotMatch(source, /rounded-xl \$\{isDark \? 'bg-gray-800\/50' : 'bg-white'\}/);
   // The stat icon wrapper is rounded-xl (smoother than the old rounded-lg).

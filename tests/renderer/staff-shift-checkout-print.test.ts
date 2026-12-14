@@ -145,7 +145,7 @@ test('StaffShiftModal gates staff QR check-in behind an acquired and active ERGA
   assert.match(modal, /posApiGet<\{ integrations\?: PosIntegrationPayload\[\] \}>\(\s*`\/pos\/integrations\?provider=\$\{ERGANI_PLUGIN_ID\}`/);
   assert.match(modal, /integration\.is_purchased === true &&\s*integration\.is_enabled === true &&\s*integration\.is_active === true/);
   // founder 11/11/2026: keep the ERGANI gate; its panel now reveals as glass.
-  assert.match(modal, /\{hasActiveErganiPlugin && \(\s*<motion\.div key="reveal-\d+" \{\.\.\.revealMotion\} className="pos-glass-form-card p-4!">[\s\S]*staffQrBadge/);
+  assert.match(modal, /\{hasActiveErganiPlugin && !loading && !directoryFailed && \(\s*<motion\.div key="reveal-\d+" \{\.\.\.revealMotion\} className="pos-glass-form-card p-4!">[\s\S]*staffQrBadge/);
   assert.match(modal, /if \(!hasActiveErganiPlugin\) \{[\s\S]*qrRequiresErgani/);
 });
 
@@ -339,11 +339,10 @@ test('Greek staff-shift/staff-payment closeout copy uses Greek, not the English 
 
 // Round 338 (live POS QA, 1280x800 Greek/dark): the cashier checkout opened with the expected-amount summary
 // and the print + complete action rail below the fold, forcing a long scroll to reach the footer. The footer is
-// now FLOATS -- it lives OUTSIDE the scrollable reconciliation body and overlays the cards while they continue
-// behind it. This guards the layout (relative shell + shrinkable padded scroll body + absolute sibling footer) and proves
-// the footer placement stays intact. Payment-state behavior is covered by the mounted checkout tests.
+// outside the scrollable reconciliation body. Cashiers have a dedicated action row. Other roles keep the overlay.
+// Payment-state behavior is covered by the mounted checkout tests.
 // Touch-first: no hover, no native title on the footer.
-test('Round 338: the checkout action footer floats over the scrollable reconciliation body', () => {
+test('Round 338: the checkout action footer stays outside the scrollable reconciliation body', () => {
   const modal = source(staffShiftModalPath);
 
   // The checkout pane fills the modal content box so the body can scroll while the footer floats. Check-in keeps
@@ -359,8 +358,7 @@ test('Round 338: the checkout action footer floats over the scrollable reconcili
     /data-testid=\{effectiveMode === 'checkout' \? 'staff-checkout-shell' : 'staff-checkin-shell'\}/,
   );
 
-  // The reconciliation body is the single scroller, extends beneath the floating footer, and keeps
-  // enough internal bottom space that its final controls remain reachable above the overlay.
+  // The reconciliation body is the only scroller. Only the overlay needs extra padding.
   const scrollAnchor = 'data-testid="staff-shift-scroll-body"';
   const scrollIdx = modal.indexOf(scrollAnchor);
   assert.notEqual(scrollIdx, -1, 'the scrollable reconciliation body marker must exist');
@@ -379,8 +377,8 @@ test('Round 338: the checkout action footer floats over the scrollable reconcili
   const footerOpenTag = modal.slice(modal.lastIndexOf('<div', footerIdx), modal.indexOf('>', footerIdx) + 1);
   assert.match(
     footerOpenTag,
-    /absolute inset-x-0 bottom-0 z-20/,
-    'the expected-amount/action bar must overlay the reconciliation page instead of reserving a grey row',
+    /cashierClose \? 'shrink-0' : 'absolute inset-x-0 bottom-0 z-20'/,
+    'reserve a separate cashier action row and retain the floating rail for other checkouts',
   );
   assert.doesNotMatch(
     footerOpenTag,

@@ -20,13 +20,18 @@ test('shared Health state and section tones use light and dark kit values', () =
   }
 });
 
-test('Till health uses the shared frost and scrim, with opaque neutral interior cards', () => {
+test('Till health preserves backdrop colour inside the window and leaves the surrounding till sharp', () => {
   assert.match(view, /liquid-glass-modal-shell till-health-window/);
   assert.match(view, /liquid-glass-modal-backdrop/);
   assert.doesNotMatch(view, /liquid-glass-modal-shell[^"]*bg-/);
   assert.match(styles, /color: var\(--pos-s-fg\)/);
-  assert.match(styles, /\.till-health-card,\s*\.till-health-now,\s*\.till-health-help,\s*\.till-health-support\s*\{[^}]*background: var\(--pos-s-surface\)/);
-  assert.match(glass, /\.dark \.liquid-glass-modal-shell\s*\{/);
+  assert.match(glass, /\.liquid-glass-modal-backdrop\s*\{[^}]*backdrop-filter: none/);
+  assert.match(glass, /\.liquid-glass-modal-shell\s*\{[^}]*backdrop-filter: var\(--modal-glass-filter\)/);
+  assert.match(glass, /--modal-glass-filter: blur\(18px\) saturate\(155%\)/);
+  assert.doesNotMatch(styles, /backdrop-filter:|grayscale\(/);
+  assert.match(styles, /\.till-health-issues,\s*\.till-health-now,\s*\.till-health-help,\s*\.till-health-support\s*\{[^}]*background:[^;]*var\(--modal-glass-card\)/);
+  assert.doesNotMatch(styles, /\.till-health-card\s*\{[^}]*background: var\(--pos-s-surface\)/);
+  assert.match(glass, /\.dark\s*\{[^}]*--modal-glass-sheen:/);
 });
 
 test('Till health keeps raised buttons and the shared close control readable in both themes', () => {

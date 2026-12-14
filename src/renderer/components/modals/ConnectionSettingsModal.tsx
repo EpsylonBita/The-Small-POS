@@ -1,16 +1,21 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { motion, useReducedMotion } from 'framer-motion'
+import '../OrderTabsBar.css'
+import './operations-glass.css'
+import './settings-glass.css'
 import { toast } from 'react-hot-toast'
 import { posApiGet } from '../../utils/api-helpers'
 import { useTheme } from '../../contexts/theme-context'
 import { useI18n } from '../../contexts/i18n-context'
 import type { SupportedLanguage } from '../../contexts/i18n-state'
-import { Wifi, Lock, Sun, Moon, Monitor, Database, Printer, Eye, EyeOff, Clipboard, CreditCard, Cable, Copy, Check, AlertTriangle, ChevronDown, RefreshCw, Smartphone, Store, Bike } from 'lucide-react'
+import { IdCard, ScanBarcode, Weight, Wifi, Lock, Sun, Moon, Monitor, Database, Printer, Eye, EyeOff, Clipboard, CreditCard, Cable, Copy, Check, AlertTriangle, ChevronDown, RefreshCw, Smartphone, Store, Bike, Search, X } from 'lucide-react'
 import { inputBase, liquidGlassModalButton } from '../../styles/designSystem';
 import { LiquidGlassModal, POSGlassSwitch } from '../ui/pos-glass-components';
 import PrinterSettingsModal from './PrinterSettingsModal';
 import CashRegisterSection, { type CashRegisterSetupIntent } from '../peripherals/CashRegisterSection';
 import CallerIdSection from '../peripherals/CallerIdSection';
+import './hardware-setup.css'
 import { PaymentTerminalsSection } from '../ecr/PaymentTerminalsSection';
 import { CafeLanSettings } from '../settings/CafeLanSettings';
 import { WaiterDevicesSection } from '../settings/WaiterDevicesSection';
@@ -63,6 +68,7 @@ interface Props {
   isOpen: boolean
   onClose: () => void
   initialSection?: SettingsDeepLink
+  connectionRequest?: number
   onCheckForUpdates?: () => void
   /** The health headline: the state, or `loading` until the first check has answered. */
   tillHealthState?: TillHealthHeadline
@@ -111,7 +117,10 @@ const getNestedSetting = (
   return source?.[`${category}.${key}`]
 }
 
-const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSection = null, onCheckForUpdates, tillHealthState, onOpenTillHealth }) => {
+// Search the localized labels that the user sees. Ignore accents and Greek final sigma.
+const foldSearch = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\u03c2/g, '\u03c3')
+
+const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSection = null, connectionRequest = 0, onCheckForUpdates, tillHealthState, onOpenTillHealth }) => {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
   const { language: currentLanguage, setLanguage } = useI18n()
@@ -154,6 +163,16 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const [hardwareBaseline, setHardwareBaseline] = useState<string | null>(null)
   const [showDiscardChanges, setShowDiscardChanges] = useState(false)
   const [savingLanguage, setSavingLanguage] = useState(false)
+  const railHighlight = React.useId()
+  // The portal mounts after the settings host. Reveal deep links when the row itself attaches.
+  const revealRailButton = useCallback((node: HTMLButtonElement | null) => {
+    node?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [])
+  const reduceMotion = useReducedMotion()
+  const [sectionSearch, setSectionSearch] = useState('')
+  useEffect(() => {
+    if (!isOpen) setSectionSearch('')
+  }, [isOpen])
   const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>('status')
   // A register setup request is for this visit to Cards & cash register only; coming back later must
   // not reopen the register form by itself (the register remounts with the section).
@@ -165,6 +184,8 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   // the previous section's scroll offset. useLayoutEffect runs before paint so
   // there is no visible flash of the old scroll position.
   const detailScrollRef = useRef<HTMLDivElement>(null)
+  const connectionInputRef = useRef<HTMLTextAreaElement>(null)
+  const focusConnection = useRef(false)
 
   const [aboutData, setAboutData] = useState<DiagnosticsAboutInfo | null>(null)
   const [aboutCopied, setAboutCopied] = useState(false)
@@ -254,21 +275,50 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     }
   }
 
-  // Detected serial ports, offered as suggestions next to every "Port" field.
-  const [serialPorts, setSerialPorts] = useState<string[]>([])
+  // The bridge stores a single display target. Keep the other input local to this edit
+  // so that a cable name never becomes a network address when the operator switches.
+  const alternateDisplayTarget = useRef('')
+  useEffect(() => {
+    if (!isOpen) alternateDisplayTarget.current = ''
+  }, [isOpen])
+  const chooseDisplayConnection = (next: string) => {
+    if (displayConnectionType === next) return
+    setDisplayPort(alternateDisplayTarget.current)
+    alternateDisplayTarget.current = displayPort
+    setDisplayConnectionType(next)
+  }
+
+  // Hardware discovery offers choices only. Never replace a saved or typed port on a rescan.
+  const [serialPorts, setSerialPorts] = useState<Array<{ name: string, description: string }>>([])
+  const [portSearch, setPortSearch] = useState(0)
+  const [findingPorts, setFindingPorts] = useState(false)
   useEffect(() => {
     if (!isOpen || activeSettingsSection !== 'hardware') return
     let cancelled = false
-    void Promise.resolve(bridge.hardware?.listSerialPorts?.())
-      .then((result: unknown) => {
-        const list = Array.isArray(result) ? result : (result as { ports?: unknown })?.ports
-        if (!cancelled && Array.isArray(list)) {
-          setSerialPorts(list.map((port: any) => String(port?.name ?? port)).filter(Boolean))
+    setFindingPorts(true)
+    const findPorts = async () => {
+      try {
+        const result = await bridge.hardware?.listSerialPorts?.()
+        const list = Array.isArray(result) ? result : result?.ports
+        const ports = new Map<string, string>()
+        for (const item of list ?? []) {
+          // Native USB descriptors are optional. Older adapters return just the port name.
+          const port = item as { name?: string, product?: string, manufacturer?: string } | string
+          const name = (typeof port === 'string' ? port : port?.name)?.trim()
+          if (!name || ports.has(name)) continue
+          const description = typeof port === 'string' ? '' : port.product?.trim() || port.manufacturer?.trim() || ''
+          ports.set(name, description)
         }
-      })
-      .catch(() => { /* suggestions only; typing a port still works */ })
+        if (!cancelled) setSerialPorts(Array.from(ports, ([name, description]) => ({ name, description })))
+      } catch {
+        if (!cancelled) setSerialPorts([])
+      } finally {
+        if (!cancelled) setFindingPorts(false)
+      }
+    }
+    void findPorts()
     return () => { cancelled = true }
-  }, [activeSettingsSection, bridge, isOpen])
+  }, [activeSettingsSection, bridge, isOpen, portSearch])
 
   const saveHardwareSettings = async (options?: { quiet?: boolean }): Promise<boolean> => {
     if (hardwareAction) return false
@@ -337,6 +387,8 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
 
   // One plain status line per device (wave 7Δ2), not a tinted chip.
   const deviceStatusLine = (connected: boolean, enabled: boolean) => {
+    if (hardwareError) return <StatusLine tone="warn">{t('settings.workflow.connectionUnverified', 'Connection unverified')}</StatusLine>
+    if (hardwareLoading && !hardwareStatus) return <StatusLine tone="idle">{t('common.loading', 'Loading...')}</StatusLine>
     const [tone, label] = connected
       ? ['ok', t('settings.peripherals.state.connected', 'Connected')] as const
       : enabled
@@ -349,6 +401,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const restoreHardwareDraft = () => {
     if (!hardwareBaseline) return
     const saved = JSON.parse(hardwareBaseline) as Record<string, any>
+    alternateDisplayTarget.current = ''
     setScaleEnabled(saved.scaleEnabled); setScalePort(saved.scalePort); setScaleBaudRate(saved.scaleBaudRate); setScaleProtocol(saved.scaleProtocol)
     setDisplayEnabled(saved.displayEnabled); setDisplayConnectionType(saved.displayConnectionType); setDisplayPort(saved.displayPort)
     setDisplayBaudRate(saved.displayBaudRate); setDisplayTcpPort(saved.displayTcpPort)
@@ -356,16 +409,51 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     setCardReaderEnabled(saved.cardReaderEnabled); setLoyaltyEnabled(saved.loyaltyEnabled)
   }
 
-  const renderPortField = (id: string, label: string, value: string, onChange: (next: string) => void, placeholder: string) => (
-    <div>
-      <label htmlFor={id} className="block text-sm font-medium mb-1 liquid-glass-modal-text">{label}</label>
-      <input id={id} list="settings-serial-port-options" value={value} onChange={e => onChange(e.target.value)} className="liquid-glass-modal-input w-full max-w-sm" placeholder={placeholder} />
-      <p className="mt-1 text-xs liquid-glass-modal-text-muted">
-        {serialPorts.length
-          ? t('settings.peripherals.portsFound', { defaultValue: 'Found on this computer: {{ports}}', ports: serialPorts.join(', ') })
-          : t('settings.peripherals.portsNoneFound', { defaultValue: 'No ports found. Check the cable, then reopen this page.' })}
-      </p>
-    </div>
+  const renderPortField = (id: string, value: string, onChange: (next: string) => void, placeholder: string) => (
+    <>
+      <label htmlFor={id} className="hardware-field-label">
+        {t('settings.workflow.deviceChoosePort', 'Choose the port or type its name')}
+      </label>
+      <div className="hardware-ports">
+        {serialPorts.map(({ name, description }) => (
+          <button
+            type="button"
+            key={name}
+            className={'pos-choice' + (name === value ? ' is-selected' : '')}
+            aria-pressed={name === value}
+            disabled={findingPorts || Boolean(hardwareAction)}
+            onClick={() => onChange(name)}
+          >
+            {name === value && <Check size={16} aria-hidden="true" />}
+            <span>{name}{description && <small>{description}</small>}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          className={solidButton('secondary', 'sm')}
+          onClick={() => setPortSearch(count => count + 1)}
+          disabled={findingPorts || Boolean(hardwareAction)}
+          aria-busy={findingPorts}
+        >
+          <RefreshCw size={16} aria-hidden="true" />
+          {findingPorts ? t('common.loading', 'Loading...') : t('settings.workflow.deviceFindPorts', 'Search again')}
+        </button>
+      </div>
+      <span id={id + '-hint'} role="status" className={serialPorts.length || findingPorts ? 'sr-only' : 'pos-row__help'}>
+        {!findingPorts && (serialPorts.length
+          ? t('settings.peripherals.portsFound', { defaultValue: 'Found on this computer: {{ports}}', ports: serialPorts.map(port => port.name).join(', ') })
+          : t('settings.workflow.deviceNoPorts', 'No ports found. Check the cable and search again.'))}
+      </span>
+      <input
+        id={id}
+        aria-describedby={id + '-hint'}
+        list="settings-serial-port-options"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        className="liquid-glass-modal-input"
+        placeholder={placeholder}
+      />
+    </>
   )
 
   const renderConnectButton = (
@@ -375,15 +463,22 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     disconnectLabel: string,
     connect: () => Promise<unknown>,
     disconnect: () => Promise<unknown>,
+    missingTarget = false,
   ) => (
-    <button
-      type="button"
-      disabled={Boolean(hardwareAction) || hardwareLoading || !settingsLoaded}
-      onClick={() => void (connected ? runHardwareAction(action, disconnect) : connectWithSave(action, connect))}
-      className={solidButton(connected ? 'danger' : 'primary', 'md') + ' self-start'}
-    >
-      {connected ? disconnectLabel : connectLabel}
-    </button>
+    <>
+      <button
+        type="button"
+        disabled={Boolean(hardwareAction) || hardwareLoading || !settingsLoaded || (!connected && missingTarget)}
+        aria-busy={hardwareAction === action}
+        onClick={() => void (connected ? runHardwareAction(action, disconnect) : connectWithSave(action, connect))}
+        className={solidButton(connected ? 'danger' : 'primary', 'md') + ' self-start'}
+      >
+        {connected ? disconnectLabel : connectLabel}
+      </button>
+      {!connected && hardwareDirty && (
+        <span className="pos-row__help">{t('settings.workflow.deviceConnectSaves', 'Connecting saves all device changes.')}</span>
+      )}
+    </>
   )
 
   const handleLanguageChange = async (language: 'en' | 'el' | 'de' | 'fr' | 'it' | 'sq') => {
@@ -541,13 +636,28 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     return () => { cancelled = true }
   }, [isOpen, settingsLoadAttempt])
 
+  // Navigation: the left rail selects which section is shown. Each section now
+  // renders its content directly (no inner accordion), so selecting is all we do.
+  const openSection = (section: SettingsSectionId) => {
+    setSectionSearch('')
+    // Drafts that live inside a section (waiter permissions, efood hours) are lost when it
+    // closes, so leaving that section asks first.
+    if (section !== activeSettingsSection && dirtyRegistry.anyDirty) {
+      setPendingSection(section)
+      setShowDiscardChanges(true)
+      return
+    }
+    setActiveSettingsSection(section)
+  }
+
   useEffect(() => {
     if (!isOpen) return
     // Health > recovery opens Backups & recovery; Health > "Check the printer" opens Printers &
     // receipts; the old Connection / Info / This register names open Status & connection.
     const target = resolveSettingsDeepLink(initialSection)
-    if (target) setActiveSettingsSection(target)
-  }, [initialSection, isOpen])
+    focusConnection.current = initialSection === 'connection'
+    if (target) openSection(target)
+  }, [initialSection, isOpen, connectionRequest])
 
   // Whenever the shown section changes (left-rail openSection, the recovery deep
   // link above, or a programmatic jump into hardware), scroll the right detail
@@ -555,6 +665,19 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   useLayoutEffect(() => {
     detailScrollRef.current?.scrollTo({ top: 0 })
   }, [activeSettingsSection, isOpen])
+
+  // Auth recovery targets the code itself, below the status rows. Let the
+  // modal's initial focus and the detail pane's scroll reset finish first.
+  useEffect(() => {
+    if (!isOpen || !focusConnection.current || activeSettingsSection !== 'status') return
+    const frame = requestAnimationFrame(() => {
+      focusConnection.current = false
+      const input = connectionInputRef.current
+      input?.focus({ preventScroll: true })
+      input?.scrollIntoView?.({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [isOpen, initialSection, connectionRequest, activeSettingsSection])
 
   // NOTE: Opening Settings must NOT auto-open the printer wizard. Printer setup
   // is reached deliberately from the Printer section's "Configure Printer"
@@ -591,19 +714,6 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
       setAboutCopied(true)
       setTimeout(() => setAboutCopied(false), 2000)
     } catch { toast.error(t('settings.workflow.copyFailed', { defaultValue: 'Could not copy device information. Please try again.' })) }
-  }
-
-  // Navigation: the left rail selects which section is shown. Each section now
-  // renders its content directly (no inner accordion), so selecting is all we do.
-  const openSection = (section: SettingsSectionId) => {
-    // Drafts that live inside a section (waiter permissions, efood hours) are lost when it
-    // closes, so leaving that section asks first.
-    if (section !== activeSettingsSection && dirtyRegistry.anyDirty) {
-      setPendingSection(section)
-      setShowDiscardChanges(true)
-      return
-    }
-    setActiveSettingsSection(section)
   }
 
   // A short pulse on a Save button that just succeeded (CSS .pos-saved; off under reduce motion).
@@ -998,7 +1108,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const sectionIntros: Partial<Record<SettingsSectionId, string>> = {
     status: t('settings.settingsHub.intro.status', 'What this till does and whether it is connected.'),
     terminal: t('settings.settingsHub.intro.terminal', 'Changes here apply immediately.'),
-    hardware: t('settings.peripherals.helpText', 'Configure external hardware devices'),
+    hardware: t('settings.peripherals.helpText', 'Turn on the device you want to connect.'),
     printing: t('settings.settingsHub.intro.printing', 'The printers of this till and how receipts print.'),
     payments: t('settings.settingsHub.intro.payments', 'The card machines (bank POS) and the cash register of this till.'),
     driver_phones: t('deliveryDispatch.settingsEntryDescription', "Turn the function on or off and connect your drivers' phones"),
@@ -1009,7 +1119,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     appearance: t('settings.settingsHub.navGroups.appearance', 'Appearance & security'),
   }
 
-  // Neutral line icons: the open row's fill and bar are the only accent in the rail.
+  // The rail highlights only the selected section.
   const settingsNav: Array<{ id: SettingsSectionId; icon: React.ReactNode }> = [
     { id: 'status', icon: <Wifi className="pos-rail-item__icon" aria-hidden="true" /> },
     { id: 'platforms', icon: <Store className="pos-rail-item__icon" aria-hidden="true" /> },
@@ -1028,6 +1138,27 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const isMainTerminal = terminalType === 'main'
   const showDriverPhones = isMainTerminal && hasDeliveryDispatch
   const settingsNavGroups = buildSettingsNavGroups(isMainTerminal, hasDeliveryDispatch)
+  const words = foldSearch(sectionSearch).trim().split(/\s+/).filter(Boolean)
+  const topics: Partial<Record<SettingsSectionId, string[]>> = {
+    status: [t('onboarding.connectionString'), t('tillHealth.title'), t('sync.syncNow'), t('settings.status.deviceDetails')],
+    hardware: [t('settings.peripherals.callerId.title'), t('settings.peripherals.scanner.title'), t('settings.workflow.deviceLoyaltyTitle'), 'USB Bluetooth COM SIP barcode NFC'],
+    terminal: [t('modals.connectionSettings.language'), t('modals.connectionSettings.theme'), t('modals.connectionSettings.light'), t('modals.connectionSettings.dark')],
+    database: [t('settings.database.repairToolsTitle'), t('settings.database.dangerFactoryResetButton'), t('settings.database.clearAllOrdersLabel')],
+    printing: [t('settings.printer.addPrinter'), t('settings.printer.receiptLookTitle'), 'USB Bluetooth Wi-Fi'],
+    payments: [t('settings.paymentTerminals.cardMachines'), t('settings.peripherals.cashRegister.title'), 'POS ECR'],
+    waiter_devices: [t('settings.waiterDevices.title'), 'QR LAN'],
+    driver_phones: [t('deliveryDispatch.drivers'), 'QR GPS'],
+    security: [t('modals.connectionSettings.pinSetup'), t('settings.workflow.sessionTitle')],
+    platforms: ['efood'],
+  }
+  const visibleGroups = words.length ? settingsNavGroups.map(group => ({
+    ...group,
+    items: group.items.filter(id => {
+      const text = foldSearch([navGroupLabels[group.id], sectionLabels[id], sectionIntros[id], ...(topics[id] ?? [])].join(' '))
+      return words.every(word => text.includes(word))
+    }),
+  })).filter(group => group.items.length) : settingsNavGroups
+  const searchLabel = t('settings.settingsHub.find', 'Find a setting')
   // The store lost the module (or this till stopped being the main one) while the section was open.
   useEffect(() => {
     if (activeSettingsSection === 'driver_phones' && !showDriverPhones) setActiveSettingsSection('status')
@@ -1048,12 +1179,36 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
       closeDisabled={Boolean(hardwareAction) || savingLanguage}
       ariaLabel={t('modals.connectionSettings.title')}
       header={
-        <div className="liquid-glass-modal-header">
+        <div className="liquid-glass-modal-header settings-top">
           <div className="min-w-0">
             <h2 className="liquid-glass-modal-title">{t('modals.connectionSettings.title')}</h2>
-            <p className="mt-0.5 text-sm liquid-glass-modal-text-muted">
-              {t('settings.settingsHub.subtitle', 'Set up and manage this register')}
-            </p>
+          </div>
+          <div className="settings-find">
+            <Search size={18} aria-hidden="true" />
+            <input
+              type="search"
+              value={sectionSearch}
+              aria-label={searchLabel}
+              placeholder={searchLabel}
+              autoComplete="off"
+              onChange={event => setSectionSearch(event.target.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || !sectionSearch) return
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setSectionSearch('')
+                } else if (event.key === 'Enter' && visibleGroups[0]?.items.length) {
+                  event.preventDefault()
+                  openSection(visibleGroups[0].items[0])
+                }
+              }}
+            />
+            {sectionSearch && (
+              <button type="button" aria-label={t('common.actions.clear', 'Clear')} onClick={() => setSectionSearch('')}>
+                <X size={16} aria-hidden="true" />
+              </button>
+            )}
           </div>
           <button
             onClick={handleClose}
@@ -1068,7 +1223,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
         </div>
       }
       size="full"
-      className="max-w-[min(1180px,96vw)]! max-h-[min(900px,94vh)]!"
+      className="register-settings max-w-[min(1180px,96vw)]! max-h-[min(900px,94vh)]!"
       contentClassName="overflow-hidden! p-4! sm:p-5!"
       closeOnBackdrop={true}
       closeOnEscape={true}
@@ -1077,14 +1232,17 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
         data-settings-hub
         className="settings-hub flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-[minmax(0,300px)_minmax(0,1fr)]">
+        <div className="settings-columns grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(0,300px)_minmax(0,1fr)]">
           {/* Left column — the settings navigation list. One row per area; the
               active row carries the single yellow accent. */}
-          <nav
+          <motion.nav layoutScroll
             aria-label={t('modals.connectionSettings.title')}
-            className="min-h-0 space-y-3 overflow-y-auto overflow-x-hidden pr-1 scrollbar-thin lg:pr-2"
+            className="settings-rail min-h-0 space-y-3 overflow-y-auto overflow-x-hidden scrollbar-hide"
           >
-            {settingsNavGroups.map((group) => (
+            {!visibleGroups.length && (
+              <p className="settings-no-result" role="status">{t('settings.settingsHub.noMatch', 'No matching settings. Try another word.')}</p>
+            )}
+            {visibleGroups.map((group) => (
               <div key={group.id} className="space-y-1">
                 <div className="pos-rail-group">{navGroupLabels[group.id]}</div>
                 {group.items.map((id) => {
@@ -1094,10 +1252,19 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                     <button
                       key={id}
                       type="button"
+                      ref={isActive ? revealRailButton : undefined}
                       onClick={() => openSection(id)}
                       aria-current={isActive ? 'page' : undefined}
                       className={'pos-rail-item' + (isActive ? ' is-active' : '')}
                     >
+                      {isActive && (
+                        <motion.span
+                          aria-hidden="true"
+                          className="order-tab-gold absolute inset-0"
+                          layoutId={reduceMotion ? undefined : railHighlight}
+                          transition={{ duration: 0.32, ease: [0.22, 0.85, 0.22, 1] }}
+                        />
+                      )}
                       {navItem?.icon}
                       <span className="pos-rail-item__label">{sectionLabels[id]}</span>
                     </button>
@@ -1105,10 +1272,10 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                 })}
               </div>
             ))}
-          </nav>
+          </motion.nav>
 
           {/* Right column — the active section body. */}
-          <div ref={detailScrollRef} key={activeSettingsSection} className="pos-enter pos-scroll-room min-h-0 space-y-3 overflow-y-auto overflow-x-hidden pb-4 scrollbar-thin">
+          <div ref={detailScrollRef} key={activeSettingsSection} className="pos-enter settings-detail min-h-0 space-y-3 overflow-y-auto overflow-x-hidden pb-4 scrollbar-hide">
           <header className="pos-pane-head">
             <h3 className="pos-pane-title">{sectionLabels[activeSettingsSection]}</h3>
             {sectionIntros[activeSettingsSection] && <p className="pos-pane-intro">{sectionIntros[activeSettingsSection]}</p>}
@@ -1134,9 +1301,15 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
             />}
             <div data-register-status-card className="pos-row">
               <div className="pos-row__label">
-                <span className="pos-row__title">{syncStatusTitle}</span>
-                <span className="pos-row__help">{syncStatusHelp}</span>
-                <StatusLine tone={syncStatusTone}>{syncHealthLabel}</StatusLine>
+                {isSyncHealthy ? (
+                  <StatusLine tone={syncStatusTone}><span className="pos-row__title">{syncStatusTitle}</span></StatusLine>
+                ) : (
+                  <>
+                    <span className="pos-row__title">{syncStatusTitle}</span>
+                    <StatusLine tone={syncStatusTone}>{syncHealthLabel}</StatusLine>
+                    <span className="pos-row__help">{syncStatusHelp}</span>
+                  </>
+                )}
               </div>
               <div className="pos-row__control">
                 <button
@@ -1155,7 +1328,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
               title={t('settings.status.staffPin', 'Staff PIN')}
               help={pinResetRequired
                 ? t('settings.deviceSetup.pinResetRequired', 'A new PIN is required at next sign-in.')
-                : t('settings.deviceSetup.pinResetClear', 'No PIN reset pending.')}
+                : undefined}
               control={(
                 <StatusLine tone={pinResetRequired ? 'warn' : 'ok'}>
                   {pinResetRequired
@@ -1177,6 +1350,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
               </span>
               <textarea
                 id="settings-connection-code"
+                ref={connectionInputRef}
                 aria-label={t('onboarding.connectionString', { defaultValue: 'Connection Code' })}
                 value={connectionCode}
                 onChange={e => setConnectionCode(e.target.value)}
@@ -1651,7 +1825,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
         {/* Hardware Settings: one card per device with a plain state. "Connect" saves the
             card's details first, so a cashier never needs a separate Save step. */}
         {activeSettingsSection === 'hardware' && (
-        <div id="settings-section-hardware" className="space-y-4">
+        <div id="settings-section-hardware" className="hardware-setup space-y-4">
           {hardwareError && (
             <div role="alert" className="pos-notice pos-notice--bad pos-notice--row">
               <span className="text-sm">{t('settings.workflow.hardwareUnknownPlain', { defaultValue: 'Device status is unavailable right now.' })}</span>
@@ -1662,12 +1836,13 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
           )}
           {hardwareActionError && <p role="alert" className="pos-notice pos-notice--bad text-sm">{hardwareActionError}</p>}
           <datalist id="settings-serial-port-options">
-            {serialPorts.map(port => <option key={port} value={port} />)}
+            {serialPorts.map(({ name }) => <option key={name} value={name} />)}
           </datalist>
 
           {/* --- Weighing Scale --- */}
           <section data-device-card="scale" className="pos-group">
             <div className="pos-row">
+              <Weight className="hardware-icon" aria-hidden="true" />
               <div className="pos-row__label">
                 <span id="peripheral-scale-label" className="pos-row__title">{t('settings.peripherals.scale.title', 'Weighing Scale')}</span>
                 {deviceStatusLine(Boolean(hardwareStatus?.scale?.connected), scaleEnabled)}
@@ -1678,8 +1853,8 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
             </div>
             {(scaleEnabled || hardwareStatus?.scale?.connected) && (
               <>
-                <div className="pos-row pos-row--stack">
-                  {renderPortField('peripheral-scale-port', t('settings.peripherals.scale.portPlain', 'Port (where the cable is plugged in)'), scalePort, setScalePort, 'COM3')}
+                <div className="pos-row hardware-setup-body">
+                  {renderPortField('peripheral-scale-port', scalePort, setScalePort, 'COM3')}
                   {renderConnectButton(
                     'scale',
                     Boolean(hardwareStatus?.scale?.connected),
@@ -1717,6 +1892,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
           {/* --- Customer Display --- */}
           <section data-device-card="display" className="pos-group">
             <div className="pos-row">
+              <Monitor className="hardware-icon" aria-hidden="true" />
               <div className="pos-row__label">
                 <span id="peripheral-display-label" className="pos-row__title">{t('settings.peripherals.display.title', 'Customer Display')}</span>
                 {deviceStatusLine(Boolean(hardwareStatus?.customerDisplay?.connected), displayEnabled)}
@@ -1727,13 +1903,13 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
             </div>
             {(displayEnabled || hardwareStatus?.customerDisplay?.connected) && (
               <>
-                <div className="pos-row pos-row--stack">
+                <div className="pos-row hardware-setup-body">
                   <div>
                     <div id="peripheral-display-connection-label" className="mb-1.5 text-sm font-medium liquid-glass-modal-text">{t('settings.peripherals.display.connectionPlain', 'How it is connected')}</div>
                     <SegmentedControl
                       ariaLabel={t('settings.peripherals.display.connectionPlain', 'How it is connected')}
                       value={displayConnectionType}
-                      onChange={(value) => setDisplayConnectionType(value)}
+                      onChange={chooseDisplayConnection}
                       options={[
                         { value: 'serial', label: t('settings.peripherals.display.serialPlain', 'Cable (COM port)') },
                         { value: 'network', label: t('settings.peripherals.display.networkPlain', 'Network (IP address)') },
@@ -1741,12 +1917,20 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                     />
                   </div>
                   {displayConnectionType === 'serial'
-                    ? renderPortField('peripheral-display-port', t('settings.peripherals.scale.portPlain', 'Port (where the cable is plugged in)'), displayPort, setDisplayPort, 'COM4')
+                    ? renderPortField('peripheral-display-port', displayPort, setDisplayPort, 'COM4')
                     : (
-                      <div>
-                        <label htmlFor="peripheral-display-ip" className="block text-sm font-medium mb-1 liquid-glass-modal-text">{t('settings.peripherals.display.ipPlain', 'IP address of the display')}</label>
-                        <input id="peripheral-display-ip" value={displayPort} onChange={e => setDisplayPort(e.target.value)} className="liquid-glass-modal-input w-full max-w-sm" placeholder="192.168.1.100" />
-                      </div>
+                      <>
+                        <label htmlFor="peripheral-display-ip" className="hardware-field-label">{t('settings.peripherals.display.ipPlain', 'IP address of the display')}</label>
+                        <span id="peripheral-display-ip-hint" className="pos-row__help">{t('settings.workflow.deviceNetworkHelp', 'Look for the IP address in the network settings on the display.')}</span>
+                        <input
+                          id="peripheral-display-ip"
+                          aria-describedby="peripheral-display-ip-hint"
+                          value={displayPort}
+                          onChange={e => setDisplayPort(e.target.value)}
+                          className="liquid-glass-modal-input"
+                          placeholder="192.168.1.100"
+                        />
+                      </>
                     )}
                   {renderConnectButton(
                     'display',
@@ -1755,6 +1939,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                     t('settings.peripherals.scale.disconnect', 'Disconnect'),
                     () => bridge.hardware.displayConnect({ connectionType: displayConnectionType, target: displayPort, portNumber: displayConnectionType === 'network' ? Number(displayTcpPort) : undefined, baudRate: displayConnectionType === 'serial' ? Number(displayBaudRate) : undefined }),
                     () => bridge.hardware.displayDisconnect(),
+                    !displayPort.trim(),
                   )}
                 </div>
                 <TechDisclosure title={t('settings.printer.forTechnicians', 'Settings for technicians')}>
@@ -1782,9 +1967,10 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
           {/* --- Serial Barcode Scanner --- */}
           <section data-device-card="scanner" className="pos-group">
             <div className="pos-row">
+              <ScanBarcode className="hardware-icon" aria-hidden="true" />
               <div className="pos-row__label">
                 <span id="peripheral-scanner-label" className="pos-row__title">{t('settings.peripherals.scanner.title', 'Serial Barcode Scanner')}</span>
-                <span className="pos-row__help">{t('settings.peripherals.scanner.keyboardNote', 'Keyboard-wedge scanners work automatically — no configuration needed')}</span>
+                <span className="pos-row__help">{t('settings.workflow.deviceScannerHelp', 'If scanning already types the code, leave this off. Turn it on for a COM scanner.')}</span>
                 {deviceStatusLine(Boolean(hardwareStatus?.serialScanner?.connected), scannerEnabled)}
               </div>
               <div className="pos-row__control">
@@ -1793,8 +1979,8 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
             </div>
             {(scannerEnabled || hardwareStatus?.serialScanner?.connected) && (
               <>
-                <div className="pos-row pos-row--stack">
-                  {renderPortField('peripheral-scanner-port', t('settings.peripherals.scale.portPlain', 'Port (where the cable is plugged in)'), scannerPort, setScannerPort, 'COM2')}
+                <div className="pos-row hardware-setup-body">
+                  {renderPortField('peripheral-scanner-port', scannerPort, setScannerPort, 'COM2')}
                   {renderConnectButton(
                     'scanner',
                     Boolean(hardwareStatus?.serialScanner?.connected),
@@ -1822,11 +2008,16 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
           {/* --- Loyalty / NFC Reader --- */}
           <section data-device-card="loyalty" className="pos-group">
             <div className="pos-row">
+              <IdCard className="hardware-icon" aria-hidden="true" />
               <div className="pos-row__label">
-                <span id="peripheral-loyalty-reader-label" className="pos-row__title">{t('settings.workflow.loyaltyInput', { defaultValue: 'Loyalty card keyboard input' })}</span>
-                <span className="pos-row__help">{t('settings.workflow.loyaltyInputHelp', { defaultValue: 'For readers that type the card number like a keyboard. Running means the input listener is active; it does not confirm that an NFC device is connected.' })}</span>
-                {hardwareStatus?.loyaltyReader?.connected && (
-                  <StatusLine tone="ok">{t('settings.peripherals.scanner.running', 'Running')}</StatusLine>
+                <span id="peripheral-loyalty-reader-label" className="pos-row__title">{t('settings.workflow.deviceLoyaltyTitle', 'Loyalty card reader')}</span>
+                <span className="pos-row__help">{t('settings.workflow.deviceLoyaltyHelp', 'For readers that type the card number like a keyboard.')}</span>
+                {hardwareStatus?.loyaltyReader?.connected && !hardwareError ? (
+                  <StatusLine tone="ok">{t('settings.workflow.deviceLoyaltyRunning', 'Ready for a card number. The NFC connection is not checked.')}</StatusLine>
+                ) : (
+                  <StatusLine tone={loyaltyEnabled ? 'warn' : 'idle'}>
+                    {hardwareError ? t('settings.workflow.unavailable', 'Unavailable') : t('common.status.inactive', 'Inactive')}
+                  </StatusLine>
                 )}
               </div>
               <div className="pos-row__control">
@@ -1925,7 +2116,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
 
     <ConfirmDialog
       isOpen={showDiscardChanges}
-      onClose={() => { setShowDiscardChanges(false); setPendingSection(null); openHealthAfterDiscard.current = false }}
+      onClose={() => { setShowDiscardChanges(false); setPendingSection(null); openHealthAfterDiscard.current = false; focusConnection.current = false }}
       onConfirm={() => {
         setShowDiscardChanges(false)
         if (pendingSection) {

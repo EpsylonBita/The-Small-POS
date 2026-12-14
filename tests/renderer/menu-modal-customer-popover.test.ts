@@ -48,38 +48,41 @@ test('MenuModal reserves its full working height before async delivery data arri
   );
 });
 
-test('pickup customer popover is portaled app-level above the LiquidGlassModal viewport (z-index 20000)', () => {
-  // The parent MenuModal is a LiquidGlassModal whose viewport is z-index 20000, so a
-  // z-[1200] in-modal layer was mounted underneath it and stayed invisible.
-  assert.match(source, /import \{ renderModalPortal \} from '\.\.\/\.\.\/utils\/render-modal-portal';/);
-  assert.match(source, /\{showCustomerPopover && renderModalPortal\(\s*<div/);
-  assert.match(source, /className="fixed inset-0 z-20050 flex items-center justify-center"/);
-  // Full-screen blurred backdrop.
-  assert.match(source, /absolute inset-0 bg-black\/50 backdrop-blur-md/);
+const glassSource = readFileSync(
+  path.join(process.cwd(), 'src', 'renderer', 'components', 'ui', 'pos-glass-components.tsx'),
+  'utf8',
+);
+const customerDialog = source.slice(source.indexOf('{showCustomerPopover && ('), source.indexOf('</LiquidGlassModal>', source.indexOf('{showCustomerPopover && (')));
 
-  // The old in-modal layer that hid behind the modal is gone.
-  assert.doesNotMatch(source, /\{showCustomerPopover && \(\s*<div/);
-  assert.doesNotMatch(source, /z-1200(?![\w.-])/);
+test('pickup customer details use the shared portaled dialog above the menu', () => {
+  assert.match(customerDialog, /<LiquidGlassModal\s+isOpen=\{showCustomerPopover\}/);
+  assert.match(glassSource, /ReactDOM\.createPortal\([\s\S]*?modalContent[\s\S]*?document\.body\)/);
+  assert.match(glassSource, /role="dialog"\s+aria-modal="true"/);
+  assert.match(glassSource, /'liquid-glass-modal-backdrop'/);
+  assert.doesNotMatch(customerDialog, /z-1200|340px/);
 });
 
-// Regression contract for the unnamed popover close control (2026-06-21 live QA): the
-// customer popover X was an icon-only <button> with no accessible name, so the nested
-// dialog exposed a blank "button" in the a11y tree.
-test('pickup customer popover close button exposes a localized accessible name', () => {
-  // founder 11/11/2026: aria-label names the touch control; no native tooltip.
-  // The icon-only X close control carries aria-label from the same close key
-  // the parent MenuModal close uses (common.actions.close -> "Κλείσιμο" in Greek).
-  assert.match(
-    source,
-    /onClick=\{\(\) => setShowCustomerPopover\(false\)\}\s*aria-label=\{t\('common\.actions\.close', \{ defaultValue: 'Close' \}\)\}\s*className="liquid-glass-modal-close/,
-    'the popover close button must have a localized aria-label',
-  );
-  // The original unlabeled icon-only close button (blank "button" in the a11y tree) is gone.
-  assert.doesNotMatch(
-    source,
-    /<button onClick=\{\(\) => setShowCustomerPopover\(false\)\} className="liquid-glass-modal-close/,
-    'the popover close button must not be an unlabeled icon-only control',
-  );
+test('pickup customer details use the localized title, named close button and gold save action', () => {
+  const css = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'components', 'menu', 'menu-customer.css'), 'utf8');
+  assert.match(customerDialog, /title=\{t\('modals\.menu\.customerInfo'/);
+  assert.doesNotMatch(customerDialog, /\bheader=|titleAccessory=/);
+  assert.match(glassSource, /className="liquid-glass-modal-close[^"]*"\s+aria-label=\{t\('common\.actions\.close'\)\}/);
+  assert.match(customerDialog, /className="menu-customer"/);
+  assert.match(css, /max-width: 480px/);
+  assert.match(css, /\.liquid-glass-modal-title\s*\{[^}]*font-size: 20px/);
+  assert.match(css, /\.pos-modal-primary\s*\{[^}]*var\(--pos-glass-gold\)/);
+  assert.match(customerDialog, /onClick=\{\(\) => setShowCustomerPopover\(false\)\}[\s\S]*?common\.actions\.save/);
+});
+
+test('pickup inputs stay labelled, write the current draft and keep the saved-customer action', () => {
+  assert.match(customerDialog, /initialFocusRef=\{pickupCustomerNameRef\}/);
+  for (const field of ['Name', 'Phone', 'Notes']) {
+    const label = customerDialog.split('<label>').find(block => block.trimStart().startsWith("{t('modals.menu.customer" + field));
+    assert.ok(label?.includes('value={pickupCustomer' + field + '}'));
+    assert.ok(label?.includes('pickupCustomerEditedRef.current = true; setPickupCustomerDraft('));
+    assert.ok(label?.includes(field.toLowerCase() + ': e.target.value'));
+  }
+  assert.match(customerDialog, /onPickSavedCustomer && [\s\S]*?setShowCustomerPopover\(false\); onPickSavedCustomer\(\);/);
 });
 
 test('pickup customer popover close key is translated in every POS locale', () => {
@@ -165,18 +168,10 @@ test('MenuModal header cannot horizontally clip the full/edit modal off the view
   assert.match(source, /flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden/);
 });
 
-test('Escape closes the pickup customer popover only, leaving the parent MenuModal open', () => {
-  // The popover renders role="dialog" above the MenuModal, so MenuModal's own
-  // LiquidGlassModal Escape handler self-suppresses (isTopMostDialog). Previously the
-  // popover had NO Escape handler, so Escape did nothing. This adds the missing close.
-  assert.match(source, /role="dialog"/, 'popover must declare role="dialog" to be the topmost dialog');
-  assert.match(
-    source,
-    /if \(!showCustomerPopover\) \{\s*return;\s*\}\s*const onEscape = \(event: KeyboardEvent\) => \{\s*if \(event\.key === 'Escape'\) \{\s*setShowCustomerPopover\(false\);/,
-    'Escape must close the customer popover',
-  );
-  assert.match(source, /window\.addEventListener\('keydown', onEscape\)/);
-  assert.match(source, /window\.removeEventListener\('keydown', onEscape\)/);
+test('Escape closes only the nested customer dialog through its own close callback', () => {
+  assert.match(customerDialog, /onClose=\{\(\) => setShowCustomerPopover\(false\)\}/);
+  assert.doesNotMatch(customerDialog, /closeOnEscape=\{false\}|requestClose|handleMenuSurfaceClose/);
+  assert.doesNotMatch(source, /window\.addEventListener\('keydown', onEscape\)/);
 });
 
 test('LiquidGlassModal Escape is gated on isTopMostDialog so only the topmost overlay closes', () => {

@@ -372,7 +372,7 @@ export const TerminalDiscoveryModal: React.FC<Props> = ({
               isSupported: true,
             })
           }
-            className="w-full py-3 rounded-lg bg-slate-100 text-slate-800 active:bg-slate-200 dark:bg-gray-700 dark:text-gray-300 dark:active:bg-gray-700 transition-colors"
+            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap w-full"
           >
             {t('ecr.discovery.addManually', 'Add Terminal Manually')}
           </button>

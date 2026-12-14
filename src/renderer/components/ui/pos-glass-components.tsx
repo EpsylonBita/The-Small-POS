@@ -3,8 +3,6 @@
 import { X } from 'lucide-react';
 import React from 'react'
 import {
-  applyModalOrigin,
-  installModalOriginTracking,
   registerOpenGlassModal,
   takeOverBackdrop,
   type OpenGlassModal,
@@ -246,15 +244,16 @@ export const POSGlassButton = React.forwardRef<HTMLButtonElement, POSGlassButton
     ref
   ) => {
     const baseClasses = 'liquid-glass-modal-button'
-    const variantClass = variant !== 'primary' ? `liquid-glass-modal-${variant}` : ''
+    const variantClass = variant === 'primary' ? 'pos-modal-primary' : `liquid-glass-modal-${variant}`
     const sizeClasses = {
-      default: 'liquid-glass-modal-button',
+      default: '',
       large: 'liquid-glass-modal-button-large',
       xl: 'liquid-glass-modal-button-xl'
     }
     const widthClass = fullWidth ? 'w-full' : ''
 
     const combinedClasses = cn(
+      baseClasses,
       sizeClasses[size],
       variantClass,
       widthClass,
@@ -483,7 +482,7 @@ export const POSGlassModal: React.FC<POSGlassModalProps> = ({
       >
         {title && (
           <div className="flex items-center justify-between mb-4">
-            <h2 id={titleId} className="text-2xl font-bold pos-glass-text-primary">
+            <h2 id={titleId} className="liquid-glass-modal-title">
               {title}
             </h2>
             <button
@@ -609,6 +608,8 @@ interface LiquidGlassModalProps {
    * @optional
    */
   title?: string;
+  /** Optional progress or status between the dialog title and its close button. */
+  titleAccessory?: React.ReactNode;
 
   /**
    * Modal content
@@ -736,9 +737,6 @@ const getFocusableElements = (container: HTMLElement): HTMLElement[] => {
   ) as HTMLElement[]
 }
 
-// Presses are tracked from start-up, so the first window opened already knows its origin.
-installModalOriginTracking()
-
 // Exit animation (liquidModalExit) is 180 ms; this is the latest a close may settle.
 const MODAL_EXIT_FALLBACK_MS = 260
 
@@ -749,6 +747,7 @@ export const LiquidGlassModal: React.FC<LiquidGlassModalProps> = ({
   blur = true,
   onClose,
   title,
+  titleAccessory,
   children,
   header,
   footer,
@@ -797,7 +796,7 @@ export const LiquidGlassModal: React.FC<LiquidGlassModalProps> = ({
   const [isClosing, setIsClosing] = React.useState(false)
   const [mounted, setMounted] = React.useState(isServerRender ? isOpen : false)
   // True when this window replaced one that was closing: its backdrop skips the fade-in so the
-  // dim and blur stay constant across the two (founder 11/11/2026, see modal-origin.ts).
+  // dimming stays constant across the two.
   const [backdropContinued, setBackdropContinued] = React.useState(false)
   const isOpenRef = React.useRef(isOpen)
   isOpenRef.current = isOpen
@@ -899,16 +898,13 @@ export const LiquidGlassModal: React.FC<LiquidGlassModalProps> = ({
     return registerOpenGlassModal(openEntry)
   }, [mounted, isServerRender, openEntry])
 
-  // Before the first paint: grow out of the control that was pressed, and take over the backdrop
-  // of a window this one replaces.
+  // Take over a closing window's backdrop before the first paint.
   React.useLayoutEffect(() => {
     if (isServerRender) return
     if (!mounted) {
       setBackdropContinued(false)
       return
     }
-    installModalOriginTracking()
-    if (containerRef.current) applyModalOrigin(containerRef.current)
     if (takeOverBackdrop(openEntry)) setBackdropContinued(true)
   }, [mounted, isServerRender, openEntry])
 
@@ -1174,7 +1170,6 @@ export const LiquidGlassModal: React.FC<LiquidGlassModalProps> = ({
         onAnimationEnd={handleAnimationEnd}
       >
         {/* Title section - fixed at top */}
-        {/* Title section - fixed at top */}
         {showDefaultHeader && (
           <div className="liquid-glass-modal-header">
             <h2
@@ -1183,6 +1178,7 @@ export const LiquidGlassModal: React.FC<LiquidGlassModalProps> = ({
             >
               {title}
             </h2>
+            {titleAccessory}
             <button
               onClick={handleClose}
               disabled={closeDisabled}

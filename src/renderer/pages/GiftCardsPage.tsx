@@ -444,12 +444,13 @@ const GiftCardsPage: React.FC = () => {
 
   return (
     <div
+      data-page-part="canvas"
       className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${
         isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'
       }`}
     >
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
-        <header className="flex items-start justify-between gap-3">
+        <header data-page-part="header" className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-yellow-400 text-black">
               <Gift className="h-6 w-6" aria-hidden="true" />
@@ -465,6 +466,7 @@ const GiftCardsPage: React.FC = () => {
             disabled={!moduleActive || busy}
             aria-label={t('giftCards.refresh')}
             title={t('giftCards.refresh')}
+            data-depth="off" data-page-part="control"
             className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border transition-colors disabled:opacity-50 ${
               isDark
                 ? 'border-zinc-800 bg-zinc-900 text-zinc-100 active:bg-zinc-800'

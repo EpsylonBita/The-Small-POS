@@ -1,0 +1,98 @@
+/* Use the sheet's existing glass in both themes. Caller ID owns its own layout. */
+.hardware-setup {
+  container: hardware-setup / inline-size;
+}
+.hardware-setup > .pos-group:has(.hardware-icon) {
+  border-color: var(--ops-rim);
+  background: var(--ops-pane);
+  box-shadow: var(--ops-depth);
+  overflow-wrap: anywhere;
+}
+.hardware-setup .pos-row:has(> .hardware-icon) {
+  gap: 12px;
+  padding: 12px var(--ops-space);
+}
+.hardware-icon {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  stroke-width: 1.8;
+}
+.hardware-icon + .pos-row__label {
+  flex: 1;
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+.hardware-icon + .pos-row__label .pos-row__title {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+.hardware-icon + .pos-row__label .pos-status {
+  margin-top: 0;
+}
+.hardware-icon + .pos-row__label .pos-row__help {
+  order: 1;
+  flex-basis: 100%;
+  line-height: 1.4;
+}
+.hardware-setup .hardware-setup-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px var(--ops-space);
+  background: var(--ops-inset);
+}
+.hardware-setup-body > :is(div, label, span) {
+  grid-column: 1 / -1;
+}
+.hardware-field-label {
+  font-size: .94rem;
+  font-weight: 600;
+}
+.hardware-setup-body .pos-seg__opt {
+  flex: 1 1 145px;
+  white-space: normal;
+  padding-block: 6px;
+}
+.hardware-ports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hardware-ports .pos-choice,
+.hardware-setup-body .pos-solid-btn {
+  max-width: 100%;
+  white-space: normal;
+  padding-block: 5px;
+}
+.hardware-ports small {
+  display: block;
+  font-size: .84rem;
+  font-weight: 500;
+}
+.hardware-ports .pos-solid-btn {
+  margin-inline-start: auto;
+}
+.hardware-setup .hardware-setup-body > input,
+.hardware-setup-body + .pos-disclosure :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  min-height: 48px;
+}
+.hardware-setup-body + .pos-disclosure .pos-disclosure__toggle {
+  min-height: 48px;
+  padding-inline: var(--ops-space);
+  font-size: .9rem;
+  color: var(--pos-s-muted);
+}
+@container hardware-setup (width < 420px) {
+  .hardware-icon { display: none; }
+  .hardware-setup .hardware-setup-body,
+  .hardware-setup-body + .pos-disclosure .grid { grid-template-columns: minmax(0, 1fr); }
+  .hardware-ports .pos-solid-btn { margin-inline-start: 0; }
+  .hardware-setup > .pos-dirty-foot { flex-wrap: wrap; padding: 10px; }
+  .hardware-setup > .pos-dirty-foot .pos-solid-btn { white-space: normal; }
+}

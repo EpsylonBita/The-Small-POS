@@ -40,7 +40,6 @@ function DeferredLoading({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
       isOpen={isOpen}
       onClose={onClose}
       title={t('common.loading')}
-      blur={false}
       closeMode="request"
     >
       <div role="status" className="flex items-center gap-3 text-sm liquid-glass-modal-text">

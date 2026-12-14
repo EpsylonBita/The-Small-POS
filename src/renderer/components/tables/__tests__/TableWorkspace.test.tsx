@@ -1,7 +1,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TableWorkspaceCard, TableWorkspaceToolbar } from '../TableWorkspace';
+import { attachWorkspaceListFade, TableWorkspaceCard, TableWorkspaceToolbar } from '../TableWorkspace';
 vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ t: (key: string, fallback: string | Record<string, unknown>) => {
   const text = typeof fallback === 'string' ? fallback : String(fallback?.defaultValue ?? key);
   return typeof fallback === 'object' ? text.replace('{{count}}', String(fallback.count)) : text;
@@ -12,7 +12,8 @@ const base = { id: 't1', number: '#TB01', status: 'available' as const, statusLa
 describe('compact table workspace', () => {
   it('makes the whole tile one selection target with capacity and status', () => {
     const select = vi.fn(); render(<TableWorkspaceCard {...base} onPrimary={select} />);
-    expect(screen.getByText('4 seats')).toBeTruthy();
+    expect(screen.getByRole('button')).toHaveAccessibleDescription('4 seats');
+    expect(screen.getByText('4')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getAllByRole('button')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '#TB01 · Available' }));
     expect(select).toHaveBeenCalledOnce();
@@ -29,6 +30,30 @@ describe('compact table workspace', () => {
     expect(screen.getByText('2/4')).toBeTruthy();
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '31');
     expect(screen.getByText('Unassigned')).toBeTruthy();
+  });
+  it('fades only overflowing edges and clears both after filtering', () => {
+    const viewport = document.createElement('div');
+    const content = viewport.appendChild(document.createElement('div'));
+    let height = 640;
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 240 },
+      scrollHeight: { get: () => height },
+    });
+    const edges = () => ['top', 'bottom'].map(side => viewport.style.getPropertyValue('--workspace-fade-' + side));
+    const scroll = (top: number) => {
+      viewport.scrollTop = top;
+      viewport.dispatchEvent(new Event('scroll'));
+      return edges();
+    };
+    const detach = attachWorkspaceListFade(content);
+    expect(edges()).toEqual(['0px', '40px']);
+    expect(scroll(10)).toEqual(['10px', '40px']);
+    expect(scroll(200)).toEqual(['40px', '40px']);
+    expect(scroll(400)).toEqual(['40px', '0px']);
+    height = 120;
+    expect(scroll(0)).toEqual(['0px', '0px']);
+    detach?.();
+    expect(edges()).toEqual(['', '']);
   });
   it('toolbar keeps controlled filters and List/2D actions', () => {
     const status = vi.fn(), floor = vi.fn(), map = vi.fn();

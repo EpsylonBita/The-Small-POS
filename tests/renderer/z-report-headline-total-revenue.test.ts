@@ -51,15 +51,18 @@ test('Z modal headline is the money collected in the whole day (store + platform
   // repeated it beside the headline is gone.
   // Founder 01/11: the takings read green, like the check-out and expenses windows.
   // Founder 26/11: a zero amount reads grey on both tills, so the green goes through amountTone.
-  assert.match(source, /sm:text-5xl \$\{amountTone\(collectedTotal, moneyInTone\)\}`\}>\s*\{formatMoney\(collectedTotal\)\}/);
-  assert.match(source, /data-z-report-earned-source[\s\S]*?\{t\('modals\.zReport\.orders', \{ defaultValue: 'Orders' \}\)\}: \{totalOrders\}/);
+  assert.match(source, /z-review-amount[^>]* \$\{amountTone\(collectedTotal, moneyInTone\)\}`\}>\s*\{formatMoney\(collectedTotal\)\}/);
+  const counts = source.slice(source.indexOf('data-z-report-earned-source'), source.indexOf('className="z-review-totals"'));
+  assert.match(counts, /\[t\('modals\.zReport\.orders', \{ defaultValue: 'Orders' \}\), totalOrders\]/);
+  assert.match(counts, /\[t\('modals\.zReport\.openShifts'\), activeShiftCount\]/);
+  assert.match(counts, /\[t\('modals\.zReport\.closedShifts'\), closedShiftCount\]/);
   assert.doesNotMatch(source, /key: 'earned',/);
   // The old staff-subset override is gone for good, and the headline never
   // falls back to the order-level gross.
   assert.doesNotMatch(source, /storeEarnedSoFar/);
   assert.doesNotMatch(source, /hasStaffEarnedSoFar/);
   assert.doesNotMatch(source, /staffEarnedSoFar/);
-  assert.doesNotMatch(source, /sm:text-5xl[^>]*>\s*\{formatMoney\(totalSales\)\}/);
+  assert.doesNotMatch(source, /z-review-amount[^>]*>\s*\{formatMoney\(totalSales\)\}/);
   // No clamped residual pretending to be a tender: «other» is the real bucket.
   assert.doesNotMatch(source, /Math\.max\(\s*0,\s*totalSales - cashCollected/);
   assert.match(source, /const otherCollected = otherTenderCollected;/);

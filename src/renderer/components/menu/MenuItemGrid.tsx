@@ -6,8 +6,7 @@ import { useTheme } from '../../contexts/theme-context';
 import { MenuItemCard } from './MenuItemCard';
 import { ComboCard } from './ComboCard';
 import type { MenuItem } from '../../services/MenuService';
-import { AlertTriangle, Layers, LayoutGrid, Utensils, X } from 'lucide-react';
-import { formatCurrency } from '../../utils/format';
+import { AlertTriangle, Layers, LayoutGrid, Utensils } from 'lucide-react';
 import type { MenuCombo } from '@shared/types/combo';
 import { resolveMenuItemPrice } from '../../utils/order-type-pricing';
 import { getPosMenuImageUrl } from '../../utils/menuImages';
@@ -41,22 +40,11 @@ interface MenuItemGridProps {
   onComboSelect?: (combo: MenuCombo) => void;
 }
 
-interface MenuItemPreview {
-  id: string;
-  name: string;
-  description: string;
-  price: number;
-  category: string;
-  preparationTime: number;
-  image?: string;
-  is_customizable?: boolean;
-  ingredients?: string[] | null;
-  customizations?: MenuItem['customizations'];
-}
-
 interface MenuItemPreviewState {
-  item: MenuItemPreview;
-  anchorRect: DOMRect;
+  id: string;
+  ingredients: string;
+  center: number;
+  top: number;
 }
 
 export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
@@ -85,41 +73,50 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
   const cashierPortalProps = useCashierPortalProps();
   const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase();
 
-  const previewPosition = useMemo(() => {
-    if (!preview) return null;
+  const previewId = React.useId();
+  const showIngredients = (item: MenuItem, card: HTMLElement) => {
+    // Some catalogs supply the recipe as a single description instead of individual names.
+    const recipe = item.ingredientDisplayNames ?? item.ingredients;
+    const names = Array.isArray(recipe)
+      ? recipe.flatMap(name => typeof name === 'string' && name.trim() ? [name.trim()] : [])
+      : [];
+    const ingredients = names.join(', ') || item.description?.trim();
+    if (!ingredients) return;
 
-    const width = Math.min(360, Math.max(280, window.innerWidth - 32));
-    const heightEstimate = 280;
-    const gap = 12;
-    const centeredLeft = preview.anchorRect.left + (preview.anchorRect.width / 2) - (width / 2);
-    const left = Math.min(Math.max(16, centeredLeft), Math.max(16, window.innerWidth - width - 16));
-    const preferredTop = preview.anchorRect.top - heightEstimate - gap;
-    const fallbackTop = preview.anchorRect.bottom + gap;
-    const top = preferredTop >= 16
-      ? preferredTop
-      : Math.min(Math.max(16, fallbackTop), Math.max(16, window.innerHeight - heightEstimate - 16));
-
-    return { left, top, width };
-  }, [preview]);
+    const bounds = card.getBoundingClientRect();
+    const viewportTop = card.closest('.menu-catalog')?.getBoundingClientRect().top ?? 0;
+    setPreview({
+      id: item.id,
+      ingredients,
+      center: bounds.left + bounds.width / 2,
+      top: Math.max(bounds.top, viewportTop),
+    });
+  };
 
   useEffect(() => {
     if (!preview || cashierPortalProps.inert) return;
-
-    const closeOnEscape = (event: KeyboardEvent) => {
+    const dismiss = () => setPreview(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Escape belongs to the bubble before the containing order dialog.
       if (event.key === 'Escape') {
-        setPreview(null);
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      } else if (event.key === 'Tab') {
+        dismiss();
       }
     };
-    const closeOnViewportChange = () => setPreview(null);
-
-    window.addEventListener('keydown', closeOnEscape);
-    window.addEventListener('resize', closeOnViewportChange);
-    window.addEventListener('scroll', closeOnViewportChange, true);
-
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('[role="tooltip"]')) return;
+      dismiss();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
-      window.removeEventListener('keydown', closeOnEscape);
-      window.removeEventListener('resize', closeOnViewportChange);
-      window.removeEventListener('scroll', closeOnViewportChange, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [preview, cashierPortalProps.inert]);
 
@@ -220,8 +217,8 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
     }
 
     return (
-      <div className="flex-1 p-2 sm:p-3 overflow-y-auto touch-scroll scrollbar-hide">
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3">
+      <div className="menu-catalog flex-1 min-h-0 overflow-y-auto touch-scroll scrollbar-hide">
+        <div className="menu-product-grid grid gap-2.5 sm:gap-3">
           {combos.map((combo) => (
             <ComboCard
               key={combo.id}
@@ -237,8 +234,8 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
 
   if (loading) {
     return (
-      <div className="flex-1 p-2 sm:p-3 overflow-y-auto scrollbar-hide">
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3">
+      <div className="menu-catalog flex-1 min-h-0 overflow-y-auto scrollbar-hide">
+        <div className="menu-product-grid grid gap-2.5 sm:gap-3">
           {[1, 2, 3, 4, 5, 6, 7, 8].map(i => (
             <div
               key={i}
@@ -323,82 +320,22 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
   }
 
   return (
-    <div className="flex-1 p-2 sm:p-3 overflow-y-auto touch-scroll scrollbar-hide">
-      {preview && previewPosition && createPortal(
+    <div className="menu-catalog flex-1 min-h-0 overflow-y-auto touch-scroll scrollbar-hide">
+      {preview && !cashierPortalProps.inert && createPortal(
         <div {...cashierPortalProps} className="fixed inset-0 z-2147483001" onPointerDown={() => setPreview(null)}>
           <div
-            className={`absolute max-h-[min(70vh,22rem)] overflow-hidden rounded-2xl border p-4 shadow-2xl backdrop-blur-2xl ${
-              resolvedTheme === 'dark'
-                ? 'border-white/15 bg-zinc-950/85 text-white shadow-black/50'
-                : 'border-white/70 bg-white/90 text-gray-950 shadow-gray-900/20'
-            }`}
+            role="tooltip"
+            id={previewId}
+            className="menu-ingredient-bubble"
             style={{
-              left: previewPosition.left,
-              top: previewPosition.top,
-              width: previewPosition.width,
+              left: preview.center,
+              bottom: `calc(100% - ${preview.top}px + 11px)`,
+              maxWidth: Math.min(328, 2 * (Math.min(preview.center, window.innerWidth - preview.center) - 10)),
             }}
-            onPointerDown={(event) => event.stopPropagation()}
-            role="dialog"
-            aria-modal="false"
-            aria-label={preview.item.name}
+            onPointerDown={event => event.stopPropagation()}
           >
-            <div className="mb-3 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h4 className="line-clamp-2 text-xl font-bold leading-tight">
-                  {preview.item.name}
-                </h4>
-                <span className={`mt-1 block text-lg font-bold ${
-                  resolvedTheme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'
-                }`}>
-                  {preview.item.is_customizable ? t('menu.item.from') : ''}{formatCurrency(preview.item.price)}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreview(null)}
-                className="liquid-glass-modal-close shrink-0"
-                aria-label={t('common.actions.close')}
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="max-h-56 overflow-y-auto pr-1 scrollbar-hide">
-              {preview.item.description ? (
-                <p className={`text-base font-semibold leading-relaxed ${
-                  'text-(--pos-s-muted)'
-                }`}>
-                  {preview.item.description}
-                </p>
-              ) : (
-                <p className={resolvedTheme === 'dark' ? 'text-zinc-400' : 'text-gray-500'}>
-                  {t('menu.item.noDescription', 'No description available')}
-                </p>
-              )}
-
-              {(preview.item.ingredients?.filter(Boolean).length ?? 0) > 0 && (
-                <div className="mt-4">
-                  <div className={`mb-2 text-xs font-semibold uppercase tracking-wide ${
-                    resolvedTheme === 'dark' ? 'text-zinc-400' : 'text-gray-500'
-                  }`}>
-                    {t('menu.cart.ingredients')}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {preview.item.ingredients!.filter(Boolean).map((ingredient, index) => (
-                      <span
-                        key={`${preview.item.id}-glance-ingredient-${index}`}
-                        className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                          resolvedTheme === 'dark'
-                            ? 'bg-(--pos-s-surface-2) text-yellow-800 dark:text-yellow-200'
-                            : 'bg-(--pos-s-surface-2) text-yellow-800'
-                        }`}
-                      >
-                        {ingredient}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
+            <div className="overflow-y-auto scrollbar-hide" style={{ maxHeight: Math.max(44, preview.top - 24) }}>
+              {preview.ingredients}
             </div>
           </div>
         </div>,
@@ -409,23 +346,15 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
         && onShortcutNavigate
         && featuredNavigationShortcuts.length > 0 && (
           <section
-            className={`mb-3 rounded-2xl border p-3 shadow-xs backdrop-blur-md ${
-              resolvedTheme === 'dark'
-                ? 'border-white/10 bg-white/4 shadow-black/20'
-                : 'border-white/80 bg-white/65 shadow-gray-900/5'
-            }`}
+            className="menu-shortcuts"
             aria-label={t('menu.featuredShortcuts.quickAccess')}
             data-testid="featured-menu-shortcuts"
           >
-            <div className="mb-2 flex items-baseline justify-between gap-3 px-0.5">
-              <h3 className={`text-sm font-bold ${
-                resolvedTheme === 'dark' ? 'text-zinc-100' : 'text-gray-900'
-              }`}>
+            <div className="flex items-baseline justify-between gap-3">
+              <h3 className="menu-section-label">
                 {t('menu.featuredShortcuts.quickAccess')}
               </h3>
-              <span className={`text-xs ${
-                resolvedTheme === 'dark' ? 'text-zinc-400' : 'text-gray-500'
-              }`}>
+              <span className="hidden text-xs text-(--pos-s-muted) lg:inline">
                 {t('menu.featuredShortcuts.hint')}
               </span>
             </div>
@@ -443,11 +372,7 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
                     key={shortcut.id}
                     type="button"
                     onClick={() => onShortcutNavigate(shortcut.categoryId, shortcut.subcategoryId)}
-                    className={`flex min-h-[42px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-[13px] font-semibold antialiased shadow-xs transition-all duration-150 active:scale-[0.98] ${
-                      resolvedTheme === 'dark'
-                        ? 'border-white/12 bg-white/8 text-zinc-100 shadow-black/20 active:border-(--pos-s-border) active:bg-yellow-400 active:text-black'
-                        : 'border-white/80 bg-white/90 text-gray-800 shadow-gray-900/5 active:border-yellow-500 active:bg-yellow-400 active:text-black'
-                    }`}
+                    className="menu-shortcut flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap px-3 text-sm font-semibold"
                     aria-label={
                       shortcut.kind === 'category'
                         ? t('menu.featuredShortcuts.openCategory', { category: shortcut.categoryName })
@@ -457,21 +382,9 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
                           })
                     }
                   >
-                    {shortcut.kind === 'category' ? (
-                      <LayoutGrid
-                        aria-hidden="true"
-                        className={`h-4 w-4 shrink-0 ${
-                          resolvedTheme === 'dark' ? 'text-yellow-300' : 'text-(--pos-s-fg)'
-                        }`}
-                      />
-                    ) : (
-                      <Layers
-                        aria-hidden="true"
-                        className={`h-4 w-4 shrink-0 ${
-                          resolvedTheme === 'dark' ? 'text-yellow-300' : 'text-(--pos-s-fg)'
-                        }`}
-                      />
-                    )}
+                    {shortcut.kind === 'category'
+                      ? <LayoutGrid size={16} aria-hidden="true" />
+                      : <Layers size={16} aria-hidden="true" />}
                     <span>{label}</span>
                   </button>
                 );
@@ -481,15 +394,13 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
         )}
       {selectedCategory === 'featured' && !normalizedSearchQuery && (
         <h3
-          className={`mb-2 px-0.5 text-sm font-bold ${
-            resolvedTheme === 'dark' ? 'text-zinc-200' : 'text-gray-800'
-          }`}
+          className="menu-section-label mb-2"
           data-testid="featured-menu-items-heading"
         >
           {t('menu.featuredShortcuts.frequentItems')}
         </h3>
       )}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3">
+      <div className="menu-product-grid grid gap-2.5 sm:gap-3">
         {visibleMenuItems.map((item) => {
           // Tier-price resolution lives in a shared util so cart-repricing
           // in MenuModal (when order type changes mid-edit) uses exactly
@@ -514,7 +425,8 @@ export const MenuItemGrid: React.FC<MenuItemGridProps> = ({
               orderType={orderType}
               onSelect={() => onItemSelect(item)}
               onQuickAdd={onQuickAdd ? (_cardItem, quantity) => onQuickAdd(item, quantity) : undefined}
-              onPreview={(previewItem, anchorRect) => setPreview({ item: previewItem, anchorRect })}
+              previewId={preview?.id === item.id ? previewId : undefined}
+              onPreview={card => showIngredients(item, card)}
             />
           );
         })}

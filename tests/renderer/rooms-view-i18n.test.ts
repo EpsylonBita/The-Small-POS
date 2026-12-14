@@ -421,10 +421,7 @@ test('RoomsView detail quick-status buttons compare against getRoomEffectiveStat
 
   // founder 11/11/2026: frosted choices keep the effective-status selection and disabled gate.
   assert.match(viewSource, /disabled=\{getRoomEffectiveStatus\(actionRoom\) === status\}/);
-  assert.match(
-    viewSource,
-    /className=\{`min-h-11 py-2 px-2 rounded-2xl text-xs font-medium \$\{\s*getRoomEffectiveStatus\(actionRoom\) === status/,
-  );
+  assert.match(viewSource, /aria-pressed=\{getRoomEffectiveStatus\(actionRoom\) === status\}\s*className="room-status-segment"/);
   // The old raw-status quick-status comparisons are gone.
   assert.doesNotMatch(viewSource, /disabled=\{actionRoom\.status === status\}/);
   assert.doesNotMatch(viewSource, /\{actionRoom\.status === status/);
@@ -434,8 +431,11 @@ test('RoomsView detail quick-status buttons compare against getRoomEffectiveStat
 test('Round 429: Rooms reservation controls stay on the yellow/amber system with smoother touch controls', () => {
   assert.match(viewSource, /reserved: \{ color: 'text-yellow-700 dark:text-yellow-400', bgClass: 'bg-\(--pos-s-surface-2\) border-\(--pos-s-border\)'/);
   assert.match(viewSource, /label=\{t\('roomsView\.newReservation'[\s\S]*?color="amber"/);
-  assert.match(viewSource, /label=\{t\('roomsView\.actions\.reserve'[\s\S]*?color="amber"/);
-  assert.match(workflowSource, /bg-\(--pos-s-yellow\)[\s\S]*?active:scale-95[\s\S]*?disabled:cursor-not-allowed/);
+  assert.match(viewSource, /label=\{t\('roomsView\.actions\.checkin'[^\n]*primary onClick=\{\(\) => openCheckinModal\(actionRoom\)\}/);
+  assert.match(viewSource, /hasReservations && \(\s*<RoomAction[^\n]*roomsView\.actions\.reserve'[^\n]*onClick=\{\(\) => openReservationModal\(actionRoom\)\}/);
+  assert.match(workflowSource, /className="pos-service-action pos-service-primary"/);
+  const css = readFileSync(path.join(process.cwd(), 'src/renderer/components/modals/room-service-windows.css'), 'utf8');
+  assert.match(css, /\.room-status-segment\[aria-pressed="true"\]:disabled\s*\{[^}]*var\(--pos-glass-gold\)/);
   // Founder 31/10: status chips and the floor picker are the shared workspace controls.
   assert.match(viewSource, /<WorkspaceChips<RoomStatus \| 'all'>/);
   assert.match(viewSource, /<WorkspaceSelect/);

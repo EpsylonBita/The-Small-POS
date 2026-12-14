@@ -7,6 +7,8 @@
     "capacity": "Des changements s’accumulent. Ouvrez l’état de la caisse.",
     "closeoutHint": "Faites la clôture en fin de service.",
     "progress": "Avancement",
+    "balanceDue": "Reste à payer",
+    "orderTotal": "Total",
     "states": {
       "ok": {
         "title": "Tout fonctionne normalement",
@@ -17,6 +19,7 @@
       },
       "issue": {
         "title": "Un point demande votre attention",
+        "title_other": "{{count}} points demandent votre attention",
         "detail": "Voyez ci-dessous ce qui demande votre attention et comment agir."
       },
       "working": {
@@ -285,6 +288,14 @@
       "shiftClosed": {
         "title": "Le service a été clôturé sur une autre caisse",
         "detail": "Faites vérifier les montants par le responsable. Ne répétez aucun encaissement ni remboursement."
+      },
+      "shiftAlreadyActive": {
+        "title": "Un service est déjà ouvert",
+        "detail": "Vérifiez le service précédent de ce même employé. N’ouvrez pas d’autre service."
+      },
+      "shiftSyncWaiting": {
+        "title": "La synchronisation attend le début du service",
+        "detail": "Les enregistrements en attente restent sur cette caisse jusqu’à la confirmation du début du service."
       },
       "oldOrderCorrection": {
         "title": "Une ancienne correction de commande n’a pas abouti",

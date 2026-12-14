@@ -1,115 +1,153 @@
-.till-health-viewport {
-  inset: 0;
-  isolation: isolate;
-}
-
-.till-health-viewport > .liquid-glass-modal-backdrop,
-.till-health-viewport > .till-health-window {
-  animation: none;
-}
-
 .till-health-window {
-  max-width: 48rem;
+  --health-pad: clamp(1rem, 2.6vw, 1.5rem);
+  --health-rim: inset 0 1px 0 var(--modal-glass-line), 0 2px 8px rgb(0 0 0 / 6%);
+  --health-control: rgb(255 255 255 / 48%);
+  --health-edge: var(--modal-glass-card-border);
+  --health-divider: color-mix(in srgb, var(--pos-s-fg) 13%, transparent);
+  max-width: 49rem;
   color: var(--pos-s-fg);
   font-size: 1rem;
-  line-height: 1.5;
+  line-height: 1.4;
   hyphens: none;
+  overflow-wrap: anywhere;
 }
 
-.till-health-window h2,
-.till-health-window h3,
-.till-health-window h4 {
+.dark .till-health-window { --health-control: rgb(62 62 68 / 52%); }
+
+.till-health-window :is(h2, h3, h4) {
   font-weight: 750;
-  line-height: 1.2;
+  line-height: 1.22;
 }
 
-.till-health-window h2 { font-size: 1.5rem; }
-.till-health-window h3 { font-size: 1.2rem; }
-.till-health-window p { max-inline-size: 60ch; }
+.till-health-window h2 { font-size: 1.35rem; letter-spacing: -0.02em; }
+.till-health-window h3 { font-size: 1.05rem; }
 
 .till-health-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 0.15rem 0.75rem;
-  padding: 0.6rem clamp(1rem, 3vw, 1.5rem) 0.75rem;
-  border-bottom: 1px solid var(--modal-glass-line);
+  flex: none;
+  gap: 0.75rem;
+  padding: 1.1rem var(--health-pad);
+  border-bottom: 1px solid var(--health-divider);
 }
 
-.till-health-header p {
-  grid-column: 1 / -1;
+.till-health-heart,
+.till-health-symbol {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  background: var(--health-control);
+  box-shadow: var(--health-rim);
+}
+
+.till-health-heart {
+  width: 3rem;
+  height: 3rem;
+  color: var(--pos-s-fg);
+  border: 1px solid var(--health-edge);
+}
+
+.till-health-heart svg { width: 1.6rem; height: 1.6rem; }
+.till-health-symbol svg { width: 1.25rem; height: 1.25rem; stroke-width: 1.8; }
+
+.till-health-header p,
+.till-health-kicker,
+.till-health-amount span,
+.till-health-now li p,
+.till-health-support-toggle small {
   color: var(--pos-s-muted);
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
 }
-
-.till-health-header .liquid-glass-modal-close { flex-shrink: 0; }
+.till-health-header p { margin-top: 0.15rem; }
 
 .till-health-body {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: 2rem;
+  mask-image: linear-gradient(to bottom, transparent, black var(--health-fade-top, 0px),
+    black calc(100% - var(--health-fade-bottom, 0px)), transparent);
+}
+
+.till-health-content {
   display: grid;
-  gap: 1.25rem;
-  padding: 1rem clamp(1rem, 3vw, 1.5rem) 1.5rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1.1rem var(--health-pad) var(--health-pad);
 }
-
-.till-health-headline,
-.till-health-help {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem 1rem;
-}
-
-.till-health-headline > div,
-.till-health-help > div { flex: 1 1 20rem; min-width: 0; }
 
 .till-health-headline h3 {
   display: flex;
-  align-items: start;
-  gap: 0.5em;
-  font-size: 1.85rem;
-  font-weight: 800;
+  align-items: center;
+  gap: 0.48em;
+  font-size: 1.25rem;
   letter-spacing: -0.015em;
 }
 
-.till-health-headline h3 svg {
-  flex: none;
-  width: 1em;
-  height: 1em;
-  margin-top: 0.11em;
-}
+.till-health-headline h3 svg { flex: none; width: 1.18em; height: 1.18em; }
+.till-health-headline p { margin-top: 0.3rem; font-size: 0.95rem; }
 
-.till-health-headline p,
-.till-health-help p { margin-top: 0.35rem; }
-
-.till-health-card,
+.till-health-issues,
 .till-health-now,
 .till-health-help,
 .till-health-support {
   min-width: 0;
-  background: var(--pos-s-surface);
-  border-radius: 0.8rem;
-  box-shadow: var(--pos-s-depth-card);
-  padding: 0.9rem;
+  background: linear-gradient(125deg, var(--modal-glass-line), transparent 58%), var(--modal-glass-card);
+  border: 1px solid var(--health-edge);
+  border-radius: 1.25rem;
+  box-shadow: var(--health-rim);
+}
+
+.till-health-now,
+.till-health-help { padding: 1rem; }
+
+.till-health-header .liquid-glass-modal-close,
+.till-health-window .till-health-button:not(.pos-raised--yellow) {
+  background: var(--health-control);
+  border: 1px solid var(--health-edge);
+  box-shadow: inset 0 1px 0 var(--modal-glass-line), 0 3px 8px rgb(0 0 0 / 12%);
+}
+.till-health-window :is(.liquid-glass-modal-close, .till-health-button):active:not(:disabled) {
+  box-shadow: var(--pos-s-depth-press);
 }
 
 .till-health-card {
   display: grid;
-  justify-items: start;
-  gap: 0.45rem;
+  grid-template-columns: minmax(0, 1fr) fit-content(38%);
+  gap: 0.65rem 1.4rem;
+  align-items: center;
+  min-width: 0;
+  padding: 0.8rem 1rem;
 }
+.till-health-card:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.till-health-card:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.till-health-card + .till-health-card { border-top: 1px solid var(--health-divider); }
+.till-health-card > * { grid-column: 1 / -1; min-width: 0; }
+.till-health-summary { display: flex; align-items: center; gap: 0.8rem; }
+.till-health-symbol { flex: none; }
+.till-health-copy { min-width: 0; }
+.till-health-copy > p { font-size: 0.9rem; color: var(--pos-s-muted); }
+.till-health-copy > * + * { margin-top: 0.18rem; }
+.till-health-copy > .till-health-kicker { font-size: 0.83rem; font-weight: 600; }
 
-.till-health-kicker {
-  font-weight: 650;
-  color: var(--pos-s-muted);
+.till-health-amount {
+  display: grid;
+  flex: none;
+  text-align: end;
+  margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
 }
+.till-health-amount strong { font-size: 1.14rem; font-weight: 750; }
 
 .till-health-card-action,
-.till-health-other { display: grid; justify-items: start; gap: 0.45rem; margin-top: 0.3rem; }
+.till-health-other { display: grid; justify-items: start; gap: 0.5rem; }
+.till-health-card:has(> .till-health-card-action > :only-child) .till-health-summary { grid-column: 1; }
+.till-health-card-action:has(> :only-child) { grid-column: 2; grid-row: 1; }
+.till-health-card-action:has(> :only-child) .till-health-button { width: 100%; }
 
 .till-health-button {
   display: inline-flex;
@@ -120,14 +158,16 @@
   white-space: normal;
   max-width: 100%;
   min-height: 44px;
-  border-radius: 0.75rem;
-  padding: 0.45em 0.9em;
+  border-radius: 0.95rem;
+  padding: 0.55em 1em;
+  font-size: 0.95rem;
   font-weight: 700;
   line-height: 1.25;
 }
 
 .till-health-button.pos-raised--yellow { min-height: 56px; }
-.till-health-button svg { width: 1.15em; height: 1.15em; flex: none; }
+.till-health-button.till-health-refresh { min-height: 44px; border-radius: 999px; }
+.till-health-window .till-health-button svg { width: 1.15em; height: 1.15em; flex: none; }
 .till-health-window button:focus-visible { outline: 2px solid var(--pos-s-yellow); outline-offset: 3px; }
 .till-health-window:focus { outline: none; }
 
@@ -137,29 +177,37 @@
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
-
 .till-health-quiet:active { translate: 0 1px; }
 
 .till-health-steps { display: flex; flex-wrap: wrap; gap: 0.25em 1.25em; color: var(--pos-s-muted); }
 .till-health-steps [aria-current] { color: var(--pos-s-warn-ink); font-weight: 700; }
 
-.till-health-now ul { margin-top: 0.45rem; }
-.till-health-now li {
-  padding: 0.42em 0;
-  border-bottom: 1px solid var(--pos-s-border);
+.till-health-now ul {
+  margin-top: 0.7rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 2rem;
 }
-.till-health-now li:last-child { border-bottom: 0; padding-bottom: 0; }
-.till-health-now li p { color: var(--pos-s-muted); margin-top: 0.25em; }
-
+.till-health-now li { padding: 0.64rem 0; border-top: 1px solid var(--health-divider); }
+.till-health-now li p { margin-top: 0.2rem; }
 .till-health-row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 0.15em 0.75em;
+  gap: 0.18em 0.75em;
+  font-size: 0.93rem;
 }
-.till-health-row > * { flex: 0 1 auto; max-width: 100%; }
-.till-health-row strong { font-weight: 700; }
+.till-health-row > * { min-width: 0; }
+.till-health-row strong { font-weight: 650; }
+.till-health-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+.till-health-help > div { flex: 1 1 20rem; min-width: 0; }
+.till-health-help p { margin-top: 0.35rem; font-size: 0.93rem; }
 
 .till-health-window [data-health-tone='ok'] { color: var(--pos-s-ok); }
 .till-health-window [data-health-tone='warn'] { color: var(--pos-s-warn-ink); }
@@ -191,7 +239,58 @@ button.till-health-launcher:active { background: var(--pos-s-raised-press); tran
 .till-health-support-toggle small { display: block; color: var(--pos-s-muted); font-size: 0.875em; }
 .till-health-support-toggle svg { flex: none; width: 1.15em; height: 1.15em; }
 .till-health-support-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
-.till-health-support-content { padding: 0.9rem; border-top: 1px solid var(--pos-s-border); }
+.till-health-support-content { padding: 0.9rem; border-top: 1px solid var(--health-divider); }
 .till-health-support-content[hidden] { display: none; }
 .till-health-support-content code,
 .till-health-support-content pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 680px) {
+  .till-health-header { grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.5rem; }
+  .till-health-refresh span, .till-health-heart { display: none; }
+  .till-health-header .till-health-refresh { width: 44px; padding-inline: 0; }
+  .till-health-now ul { grid-template-columns: minmax(0, 1fr); }
+  .till-health-card { grid-template-columns: minmax(0, 1fr); }
+  .till-health-card .till-health-card-action:has(> :only-child) { grid-column: 1; grid-row: auto; }
+  .till-health-summary { flex-wrap: wrap; gap: 0.6rem; }
+  .till-health-copy { flex: 1 1 9rem; }
+  .till-health-amount { max-width: 100%; }
+}
+
+@media (max-height: 650px) {
+  .till-health-viewport { padding-block: 8px; }
+  .till-health-header { padding-block: 0.65rem; }
+  .till-health-content { gap: 0.75rem; padding-block: 0.75rem; }
+  .till-health-card { padding-block: 0.52rem; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .till-health-viewport > .till-health-window {
+    animation: health-glass-in 340ms cubic-bezier(.2,.84,.23,1);
+  }
+  .till-health-card:nth-child(-n+6) {
+    animation: health-row-in 280ms cubic-bezier(.2,.8,.2,1) backwards;
+  }
+  .till-health-card:nth-child(2) { animation-delay: 28ms; }
+  .till-health-card:nth-child(3) { animation-delay: 56ms; }
+  .till-health-card:nth-child(4) { animation-delay: 84ms; }
+  .till-health-card:nth-child(5) { animation-delay: 112ms; }
+  .till-health-card:nth-child(6) { animation-delay: 140ms; }
+  .till-health-support-toggle svg { transition: transform 180ms ease-out; }
+  .till-health-refresh[aria-busy="true"] svg { animation: health-recheck 1s linear infinite; }
+}
+
+@keyframes health-glass-in {
+  from { opacity: 0; transform: translateY(12px) scale(.96); }
+  68% { opacity: 1; transform: translateY(-1px) scale(1.003); }
+  to { transform: none; }
+}
+@keyframes health-row-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes health-recheck { to { transform: rotate(1turn); } }
+
+@media (forced-colors: active) {
+  .till-health-body { mask-image: none; }
+  .till-health-card + .till-health-card { border-color: CanvasText; }
+}

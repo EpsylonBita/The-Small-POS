@@ -1091,7 +1091,7 @@ export const StaffScheduleView: React.FC = memo(() => {
   };
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full min-h-0 overflow-hidden ${isDark ? 'text-zinc-100' : 'text-slate-950'}`}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className={`h-full min-h-0 overflow-y-auto scrollbar-hide ${isDark ? 'text-zinc-100' : 'text-slate-950'}`}>
       <input
         ref={importFileInputRef}
         type="file"
@@ -1104,11 +1104,11 @@ export const StaffScheduleView: React.FC = memo(() => {
           }
         }}
       />
-      <motion.div variants={pageMotionContainer} className="mx-auto flex h-full w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 md:p-5 xl:p-6">
-        <motion.section variants={pageMotionItem} className={`rounded-2xl border p-4 md:p-5 ${panelClass}`}>
-          <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+      <motion.div variants={pageMotionContainer} data-page-part="schedule" className="mx-auto flex h-full w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 md:p-5 xl:p-6">
+        <motion.section variants={pageMotionItem} data-page-part="panel" data-page-week-header className={`rounded-2xl border p-4 md:p-5 ${panelClass}`}>
+          <div data-page-part="week-actions" className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
             <div className="space-y-1">
-              <h2 className="text-2xl font-bold md:text-3xl">
+              <h2 data-page-part="title" className="text-2xl font-bold md:text-3xl">
                 {t('staffSchedule.weeklyProgram', 'Weekly Staff Program')}
               </h2>
               <p className={`text-sm ${mutedTextClass}`}>
@@ -1126,7 +1126,7 @@ export const StaffScheduleView: React.FC = memo(() => {
                 <ChevronLeft className="h-5 w-5" />
               </button>
               {/* The week is a readout, not a button: it sits in the kit well between the raised arrows. */}
-              <div className="inline-flex h-11 items-center gap-2 rounded-xl bg-(--pos-s-surface-2) px-4 text-sm font-semibold text-(--pos-s-fg) shadow-(--pos-s-well)">
+              <div data-page-part="inset" className="inline-flex h-11 items-center gap-2 rounded-xl bg-(--pos-s-surface-2) px-4 text-sm font-semibold text-(--pos-s-fg) shadow-(--pos-s-well)">
                 <Calendar className="h-4 w-4 text-(--pos-s-muted)" aria-hidden="true" />
                 {weekLabel}
               </div>
@@ -1187,29 +1187,29 @@ export const StaffScheduleView: React.FC = memo(() => {
             </p>
           ) : null}
 
-          <motion.div variants={pageMotionContainer} className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <motion.div variants={pageMotionItem} className={`rounded-2xl border p-3 ${softPanelClass}`}>
+          <motion.div variants={pageMotionContainer} data-page-part="stats" className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <motion.div variants={pageMotionItem} data-page-part="inset" className={`rounded-2xl border p-3 ${softPanelClass}`}>
               <p className={`text-sm ${mutedTextClass}`}>{t('staffSchedule.stats.totalStaff', 'Total Staff')}</p>
               <p className="mt-1 inline-flex items-center gap-2 text-2xl font-bold">
                 <Users className="h-5 w-5 text-(--pos-s-muted)" aria-hidden="true" />
                 {filteredStaff.length}
               </p>
             </motion.div>
-            <motion.div variants={pageMotionItem} className={`rounded-2xl border p-3 ${softPanelClass}`}>
+            <motion.div variants={pageMotionItem} data-page-part="inset" className={`rounded-2xl border p-3 ${softPanelClass}`}>
               <p className={`text-sm ${mutedTextClass}`}>{t('staffSchedule.stats.scheduledThisWeek', 'Scheduled This Week')}</p>
               <p className={`mt-1 inline-flex items-center gap-2 text-2xl font-bold ${scheduledStaffCount > 0 ? 'text-(--pos-s-ok)' : ''}`}>
                 <UserCheck className="h-5 w-5 text-(--pos-s-muted)" aria-hidden="true" />
                 {scheduledStaffCount}
               </p>
             </motion.div>
-            <motion.div variants={pageMotionItem} className={`rounded-2xl border p-3 ${softPanelClass}`}>
+            <motion.div variants={pageMotionItem} data-page-part="inset" className={`rounded-2xl border p-3 ${softPanelClass}`}>
               <p className={`text-sm ${mutedTextClass}`}>{t('staffSchedule.stats.todayShifts', 'Today Shifts')}</p>
               <p className="mt-1 inline-flex items-center gap-2 text-2xl font-bold">
                 <Clock className="h-5 w-5 text-(--pos-s-muted)" aria-hidden="true" />
                 {todayShiftsCount}
               </p>
             </motion.div>
-            <motion.div variants={pageMotionItem} className={`rounded-2xl border p-3 ${softPanelClass}`}>
+            <motion.div variants={pageMotionItem} data-page-part="inset" className={`rounded-2xl border p-3 ${softPanelClass}`}>
               <p className={`text-sm ${mutedTextClass}`}>{t('staffSchedule.stats.unscheduled', 'Unscheduled')}</p>
               <p className={`mt-1 inline-flex items-center gap-2 text-2xl font-bold ${unscheduledStaff.length > 0 ? 'text-(--pos-s-warn)' : ''}`}>
                 <Briefcase className="h-5 w-5 text-(--pos-s-muted)" aria-hidden="true" />
@@ -1219,7 +1219,7 @@ export const StaffScheduleView: React.FC = memo(() => {
           </motion.div>
 
           {/* Founder 01/11: one dropdown instead of a wall of role buttons (each role label still i18n). */}
-          <motion.div variants={pageMotionItem} className="mt-4 flex items-center gap-2">
+          <motion.div variants={pageMotionItem} data-page-part="week-role" className="mt-4 flex items-center gap-2">
             <label htmlFor={roleFilterId} className={`text-sm font-semibold ${mutedTextClass}`}>
               {t('staffSchedule.filters.role', 'Role')}
             </label>
@@ -1239,7 +1239,7 @@ export const StaffScheduleView: React.FC = memo(() => {
 
         <motion.div variants={pageMotionItem} className="pos-scroll-room min-h-0 flex-1 overflow-y-auto scrollbar-hide pb-6">
           <motion.div variants={pageMotionContainer} className="flex flex-col gap-4 pb-1">
-            <motion.section variants={pageMotionItem} className={`rounded-2xl border p-3 md:p-4 ${panelClass}`}>
+            <motion.section variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl border p-3 md:p-4 ${panelClass}`}>
               <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                 <div>
                   <h3 className="text-lg font-semibold">{t('staffSchedule.scheduleTitle', 'This week')}</h3>
@@ -1257,6 +1257,8 @@ export const StaffScheduleView: React.FC = memo(() => {
                     <motion.article
                       variants={pageMotionItem}
                       key={dayKey}
+                      data-page-part="day"
+                      aria-current={today ? 'date' : undefined}
                       className={`flex min-h-64 overflow-hidden flex-col rounded-2xl border transition-colors ${
                         today ? 'border-2 border-(--pos-s-sel-bg) bg-(--pos-s-surface)' : softPanelClass
                       }`}
@@ -1308,7 +1310,7 @@ export const StaffScheduleView: React.FC = memo(() => {
                             <motion.div
                               variants={pageMotionItem}
                               key={shift.id}
-                              className="rounded-xl border border-l-4 border-(--pos-s-border) bg-(--pos-s-surface) px-3 py-2"
+                              data-page-part="inset" className="rounded-xl border border-l-4 border-(--pos-s-border) bg-(--pos-s-surface) px-3 py-2"
                               style={{ borderLeftColor: shift.roleColor }}
                             >
                               <p className="text-sm font-semibold leading-tight">{shift.staffName}</p>
@@ -1335,7 +1337,7 @@ export const StaffScheduleView: React.FC = memo(() => {
               </motion.div>
             </motion.section>
 
-            <motion.section variants={pageMotionItem} className={`rounded-2xl border p-4 ${panelClass}`}>
+            <motion.section variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl border p-4 ${panelClass}`}>
               <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <h3 className="text-base font-semibold">
@@ -1372,7 +1374,7 @@ export const StaffScheduleView: React.FC = memo(() => {
           <button
             type="button"
             aria-label={t('staffSchedule.actions.close', 'Close')}
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            className="absolute inset-0 pos-glass-scrim"
             onClick={() => setPreviewWeekOpen(false)}
           />
           <div
@@ -1488,11 +1490,11 @@ export const StaffScheduleView: React.FC = memo(() => {
       )}
 
       {createModalOpen && createModalDate && renderModalPortal(
-        <div {...cashierPortalProps} className="fixed inset-0 z-50 flex items-center justify-center px-4 pb-4 pt-10">
+        <div {...cashierPortalProps} className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <button
             type="button"
             aria-label={t('staffSchedule.actions.close', 'Close')}
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            className="absolute inset-0 pos-glass-scrim"
             onClick={closeCreateModal}
           />
           <div

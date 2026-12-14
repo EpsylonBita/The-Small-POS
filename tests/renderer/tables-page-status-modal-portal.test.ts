@@ -18,9 +18,10 @@ test('TablesPage StatusChangeModal mounts through an app-level portal', () => {
   assert.match(pageSource, /const modalContent = \(/);
   assert.match(pageSource, /return createPortal\(modalContent, document\.body\);/);
 
-  // The full-viewport fixed backdrop with blur is preserved.
+  // The full-viewport fixed scrim is preserved.
   assert.match(pageSource, /className="fixed inset-0 z-1200(?![\w.-])/);
-  assert.match(pageSource, /bg-black\/50 backdrop-blur-sm/);
+  assert.match(pageSource, /\bpos-glass-scrim\b/);
+  assert.match(pageSource, /\bliquid-glass-modal-shell\b/);
 
   // A no-document guard falls back to an inline render instead of throwing.
   assert.match(pageSource, /typeof document === 'undefined' \|\| !document\.body/);

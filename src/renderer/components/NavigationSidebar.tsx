@@ -60,6 +60,7 @@ import { DELIVERY_NAV_ICON, moduleNavIconName } from '../../../../shared/pos/mod
 import UpgradePromptModal from './modals/UpgradePromptModal';
 import { useEfoodPartner } from '../hooks/useEfoodPartner';
 import { EFOOD_PARTNER_VIEW } from '../services/efoodPartner';
+import './NavigationSidebar.glass.css';
 
 export const NavigationModuleIcon: React.FC<{ iconName: string }> = ({ iconName }) => {
   if (iconName === 'Wrench') {
@@ -72,9 +73,7 @@ const NAVIGATION_DRAG_HOLD_MS = 280;
 const NAVIGATION_DRAG_SCROLL_CANCEL_THRESHOLD_PX = 8;
 // Round 302: base focus reset shared by every sidebar icon button -- the native focus rectangle is ALWAYS
 // removed (it lingered after a pointer/touch tap and read like a selected state on this touchscreen POS).
-// The yellow keyboard ring is appended IN-COMPONENT only while keyboard modality is active (see
-// sidebarFocusRing below); `rounded-xl` just shapes that ring (the icon buttons have no background, so the
-// inactive/active icon appearance is unchanged). No hover.
+// The keyboard ring is appended only in keyboard modality (see sidebarFocusRing below).
 const SIDEBAR_FOCUS_BASE = 'rounded-xl focus:outline-hidden';
 const SIDEBAR_FOCUS_RING_KEYBOARD = `${SIDEBAR_FOCUS_BASE} focus-visible:ring-2 focus-visible:ring-(--pos-s-fg)`;
 
@@ -310,7 +309,7 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
   // Keep the active module fully inside the rounded rail. After logging out and
   // back in, the scroll container can preserve a previous scrollTop, leaving the
   // selected icon clipped/floating at the top edge. When the current view
-  // changes or the module list/order settles (e.g. after login), nudge the rail
+  // changes, the rail resizes, or the module list settles, nudge the rail
   // by the minimum amount so the active button is fully visible. This only moves
   // the rail's own scrollTop (never the page) and never runs while dragging, so
   // it does not disturb drag/reorder.
@@ -331,7 +330,7 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
     } else if (buttonRect.bottom > containerRect.bottom - margin) {
       container.scrollTop += buttonRect.bottom - (containerRect.bottom - margin);
     }
-  }, [currentView, orderedNavigationModules, draggingModuleId]);
+  }, [currentView, orderedNavigationModules, draggingModuleId, availableHeight]);
 
   useEffect(() => {
     const rail = railRef.current;
@@ -503,48 +502,6 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
         return <Package className={iconClass} strokeWidth={2} />;
     }
   };
-
-  // EXCEPTION to the white/black/grey/yellow palette: navigation icons keep a
-  // distinct per-module neon identity (supervisor-approved). Stable per module id
-  // so colors don't shift when modules are added/removed.
-  const getModuleColor = (moduleId: string, category: string): string => {
-    const moduleColorMap: Record<string, string> = {
-      dashboard: 'blue',
-      orders: 'blue',
-      menu: 'green',
-      users: 'orange',
-      subscription: 'purple',
-      settings: 'green',
-      tables: 'orange',
-      reservations: 'purple',
-      rooms: 'blue',
-      housekeeping: 'green',
-      guest_billing: 'purple',
-      appointments: 'purple',
-      staff_schedule: 'orange',
-      service_catalog: 'green',
-      drive_through: 'orange',
-      [EFOOD_PARTNER_VIEW]: 'orange',
-      kiosk: 'green',
-      delivery_zones: 'purple',
-      analytics: 'purple',
-      reports: 'blue',
-      customer_web: 'green',
-      customer_app: 'blue',
-      loyalty: 'purple',
-      plugin_integrations: 'green',
-      kitchen_display: 'orange',
-    };
-
-    if (moduleColorMap[moduleId]) {
-      return moduleColorMap[moduleId];
-    }
-    if (category === 'core') return 'blue';
-    if (category === 'vertical') return 'orange';
-    return 'purple'; // addon
-  };
-
-
 
   // Founder rule R6 (13/10/2026): Z always opens the Z window, whose readiness
   // names what still blocks the close, never the check-in. At Tomikro the Z at
@@ -781,43 +738,10 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
     suppressClickRef.current = false;
   };
 
-
-
-  // Active nav icon shows its distinct neon color (palette exception). Arbitrary hex
-  // is used for blue/orange/purple so the global Tailwind palette remap (which folds
-  // those families to grey/amber) does not neutralise the neon identity. Inactive
-  // stays neutral — no hover dependency, tap/active feedback handled on the button.
-  // Inactive icons are neutral: black in light theme, a dark-safe neutral zinc/grey in
-  // dark theme. ONLY the active/selected route shows its distinct neon color + glow.
-  // Arbitrary hex is used for blue/orange/purple so the global palette remap (blue→grey,
-  // orange→amber, purple→grey) cannot neutralize the active neon; inactive stays
-  // black/grey. No hover dependency — tap/active feedback is on the button (`active:scale-95`).
-  const getNeonClass = (color: string, isActive: boolean, theme: string) => {
-    if (!isActive) {
-      // Inactive unlocked icons are quiet neutral: black in light, a dark-safe neutral grey in dark
-      // (NOT white-neon, and NOT literal black which is invisible on the black rail). Only the
-      // active/current route gets the per-module neon color + glow below.
-      return theme === 'dark' ? 'text-zinc-400' : 'text-black';
-    }
-    switch (color) {
-      case 'green':
-        return 'text-green-500';
-      case 'purple':
-        return 'text-[#a855f7]';
-      case 'orange':
-        return 'text-yellow-400';
-      case 'yellow':
-        return 'text-yellow-500';
-      case 'blue':
-      default:
-        return 'text-[#3b82f6]';
-    }
-  };
-
   // Window-level modality tracking (capture phase): a keydown means keyboard navigation (show the ring); a
   // pointerdown anywhere -- including a tap on a modal's close X -- means pointer/touch (hide the ring), and
   // capture runs before the modal's onClose returns focus to the opener button, so the ring class is gone
-  // before focus lands. The yellow ring is therefore attached only in keyboard modality; the native outline
+  // before focus lands. The ring is therefore attached only in keyboard modality; the native outline
   // reset stays on always.
   useEffect(() => {
     const onKeyDown = () => setKeyboardMode(true);
@@ -831,42 +755,34 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
   }, []);
   const sidebarFocusRing = keyboardMode ? SIDEBAR_FOCUS_RING_KEYBOARD : SIDEBAR_FOCUS_BASE;
 
-
   return (
     <div
       ref={railRef}
-      className="pointer-events-none absolute left-0 top-4 z-50 h-[calc(100%-2rem)] transition-all duration-300 sm:top-6 sm:h-[calc(100%-3rem)] md:top-8 md:h-[calc(100%-4rem)] lg:top-12 lg:h-[calc(100%-6rem)]"
+      className="pos-nav-rail pointer-events-none absolute z-50"
+      data-theme={resolvedTheme}
     >
       {/* Theme-aware Sidebar */}
       <div
-        className="pointer-events-auto relative max-h-full"
-        style={{ maxHeight: availableHeight ?? undefined, touchAction: 'pan-y' }}
+        className="pointer-events-auto relative h-full"
+        style={{ touchAction: 'pan-y' }}
         onClickCapture={handleClickCapture}
       >
-        <div className={`${resolvedTheme === 'dark'
-          ? 'bg-black backdrop-blur-xl rounded-r-3xl p-4 border-r border-(--pos-s-border)'
-          : 'bg-white/90 backdrop-blur-xl rounded-r-3xl p-4 border-r border-(--pos-s-border)'} pos-shell-glow-nav flex max-h-full flex-col overflow-hidden`}
-          style={{
-            maxHeight: availableHeight ?? undefined,
-          }}>
-          <nav className="flex min-h-0 flex-1 select-none flex-col gap-4">
+        <div className="pos-nav-glass flex h-full flex-col overflow-hidden">
+          <nav className="flex min-h-0 flex-1 select-none flex-col">
             {/* Top persistent action area: Check In stays reachable without scrolling the module list. */}
-            <div data-navigation-top-actions className="flex shrink-0 flex-col gap-4">
-              {/* Divider */}
-              <div className="w-8 h-px mx-auto bg-(--pos-s-border)"></div>
-
+            <div data-navigation-top-actions className="flex shrink-0 flex-col items-center">
               {/* Check In Button - Always shows staff list */}
               <button
                 onClick={onStartShift}
                 data-testid="check-in-btn"
-                className={`w-12 h-12 flex items-center justify-center transition-transform active:scale-95 ${sidebarFocusRing} ${getNeonClass('yellow', false, resolvedTheme)}`}
+                className={`pos-nav-control ${sidebarFocusRing}`}
                 aria-label={t('navigation.checkIn')}
               >
-                <Clock className="w-5 h-5" strokeWidth={2} />
+                <Clock className="shift-dial w-5 h-5" strokeWidth={2} />
               </button>
 
               {/* Divider */}
-              <div className="w-8 h-px mx-auto bg-(--pos-s-border)"></div>
+              <div aria-hidden="true" className="pos-nav-divider" />
             </div>
 
             {/* Module scroll region: ONLY the module list scrolls/drags; the utility actions below stay
@@ -887,7 +803,7 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
             <div
               data-navigation-module-scroll
               ref={scrollContainerRef}
-              className="flex min-h-0 flex-1 select-none flex-col gap-4 overflow-y-auto overflow-x-hidden touch-pan-y scrollbar-hide"
+              className="flex min-h-0 flex-1 select-none flex-col items-center overflow-y-auto overflow-x-hidden touch-pan-y scrollbar-hide"
               style={{
                 scrollbarWidth: 'none',
                 msOverflowStyle: 'none',
@@ -901,7 +817,7 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
               {[1, 2, 3, 4].map((i) => (
                 <div
                   key={i}
-                  className="w-12 h-12 rounded-xl bg-gray-700/30 animate-pulse"
+                  className="pos-nav-skeleton"
                 />
               ))}
             </>
@@ -909,12 +825,10 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
             <>
               {/* Navigation modules from context - precomputed, filtered, and sorted */}
               {orderedNavigationModules.map((navModule) => {
-                const { module, isEnabled, isLocked, requiredPlan } = navModule;
+                const { module, isLocked, requiredPlan } = navModule;
                 const isActive = currentView === module.id;
-                const color = getModuleColor(module.id, module.category || 'other');
                 const isComingSoon = isModuleComingSoon(module.id);
                 const isDraggingThisModule = draggingModuleId === module.id;
-                const isDraggingAnotherModule = Boolean(draggingModuleId) && !isDraggingThisModule;
                 const moduleLabel = resolveNavigationLabel(t, module.id, module.name);
 
                 // Accessible label for locked, coming soon, or unlocked modules. Used as aria-label
@@ -974,19 +888,13 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
                     draggable={false}
                     aria-grabbed={isDraggingThisModule}
                     disabled={isComingSoon}
-                    className={`relative w-12 h-12 flex items-center justify-center transition-transform duration-150 ease-out active:scale-95 ${sidebarFocusRing} ${isComingSoon
-                        ? `opacity-40 cursor-not-allowed ${resolvedTheme === 'dark' ? 'text-gray-600' : 'text-gray-300'}`
-                        : isLocked
-                          ? `opacity-60 ${resolvedTheme === 'dark' ? 'text-gray-500' : 'text-gray-400'}`
-                          : getNeonClass(color, isActive, resolvedTheme)
-                      } ${isComingSoon
-                        ? ''
-                        : isDraggingThisModule
-                          ? resolvedTheme === 'dark'
-                            ? 'cursor-grabbing rounded-2xl bg-(--pos-s-surface-2) opacity-25'
-                            : 'cursor-grabbing rounded-2xl bg-(--pos-s-surface-2) opacity-25'
-                          : 'cursor-grab active:cursor-grabbing'
-                      } ${isDraggingAnotherModule ? 'duration-150 ease-out' : ''}`}
+                    className={`pos-nav-control ${sidebarFocusRing} ${isComingSoon
+                      ? 'cursor-not-allowed'
+                      : isDraggingThisModule
+                        ? 'cursor-grabbing'
+                        : 'cursor-grab active:cursor-grabbing'
+                    }`}
+                    data-locked={isLocked || undefined}
                     style={{ touchAction: isComingSoon ? 'pan-y' : 'none' }}
                     aria-label={accessibleLabel}
                     aria-current={isActive ? 'page' : undefined}
@@ -1027,57 +935,54 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
 
             {/* Bottom persistent utility cluster: Z Report (global close-day/report utility), Settings,
                 and Logout stay reachable without scrolling the module list. */}
-            <div data-navigation-utility-actions className="flex shrink-0 flex-col gap-4">
-          {/* Z Report Button */}
-          <button
-            onClick={handleOpenZ}
-            className={`relative w-12 h-12 flex items-center justify-center transition-transform active:scale-95 ${sidebarFocusRing} ${getNeonClass('yellow', !!isZReportOpen, resolvedTheme)}`}
-            aria-label={t('navigation.zReport')}
-          >
-            <span className="font-bold text-base">Z</span>
-            {hasPendingLocalSubmit && (
-              <span className="absolute -top-1 -right-1 h-3 w-3 rounded-full bg-amber-400 " />
-            )}
-          </button>
+            <div data-navigation-utility-actions className="flex shrink-0 flex-col items-center">
+              {/* Z Report Button */}
+              <button
+                onClick={handleOpenZ}
+                className={`pos-nav-control ${sidebarFocusRing}`}
+                aria-expanded={!!isZReportOpen}
+                aria-label={t('navigation.zReport')}
+              >
+                <span className="pos-nav-z">Z</span>
+                {hasPendingLocalSubmit && (
+                  <span className="absolute -top-1 -right-1 h-3 w-3 rounded-full bg-amber-400" />
+                )}
+              </button>
 
-          {/* Settings Button */}
-          <button
-            onClick={handleOpenSettings}
-            className={`w-12 h-12 flex items-center justify-center transition-transform active:scale-95 ${sidebarFocusRing} ${getNeonClass('yellow', false, resolvedTheme)}`}
-            aria-label={t('navigation.settings')}
-          >
-            <Settings className="w-5 h-5" />
-          </button>
+              {/* Settings Button */}
+              <button
+                onClick={handleOpenSettings}
+                className={`pos-nav-control ${sidebarFocusRing}`}
+                aria-label={t('navigation.settings')}
+              >
+                <Settings className="w-5 h-5" />
+              </button>
 
-          {/* Divider */}
-          <div className="w-8 h-px mx-auto bg-(--pos-s-border)"></div>
+              <div aria-hidden="true" className="pos-nav-divider" />
 
-          {/* Logout Button */}
-          <button
-            onClick={onLogout}
-            className={`w-12 h-12 flex items-center justify-center border border-red-600 bg-transparent text-red-500 transition-transform active:scale-95 ${sidebarFocusRing}`}
-            aria-label={t('navigation.logout')}>
-            <LogOut className="w-5 h-5 text-red-500" strokeWidth={2} />
-          </button>
+              {/* Logout Button */}
+              <button
+                onClick={onLogout}
+                className={`pos-nav-control pos-nav-logout ${sidebarFocusRing}`}
+                aria-label={t('navigation.logout')}
+              >
+                <LogOut className="w-5 h-5" strokeWidth={2} />
+              </button>
             </div>
-
           </nav>
         </div>
       </div>
 
       {draggingModuleId && dragPosition && draggedNavigationModule && (() => {
         const { module, isLocked } = draggedNavigationModule;
-        const color = getModuleColor(module.id, module.category || 'other');
         const isActive = currentView === module.id;
         const isComingSoon = isModuleComingSoon(module.id);
 
         return (
           <div
             aria-hidden="true"
-            className={`navigation-dragging-icon pointer-events-none fixed z-2147483000 flex h-12 w-12 items-center justify-center rounded-2xl border transition-none ${getNeonClass(color, isActive, resolvedTheme)} ${resolvedTheme === 'dark'
-              ? 'border-(--pos-s-border) bg-black/95'
-              : 'border-(--pos-s-border) bg-white/95'
-            }`}
+            className="navigation-dragging-icon pos-nav-preview pointer-events-none fixed z-2147483000 flex items-center justify-center"
+            data-selected={isActive || undefined}
             style={{
               left: dragPosition.x,
               top: dragPosition.y,

@@ -46,10 +46,54 @@ const baseProps = {
 
 // Founder request (Tomikro 26/10/2026): "Edit" on a delivered delivery order
 // offers "Change driver" and shows who the driver is now.
-describe('EditOptionsModal change driver', () => {
+describe('EditOptionsModal actions', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ['editCustomerInfo', baseProps.onEditInfo],
+    ['editOrderItems', baseProps.onEditOrder],
+    ['editPaymentMethod', baseProps.onEditPayment],
+  ] as const)('opens the requested editor for %s', (label, callback) => {
+    render(<EditOptionsModal {...baseProps} />);
+    const button = screen.getByRole('button', { name: name => name.includes('modals.editOptions.' + label) });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(baseProps.onChangeOrderType).not.toHaveBeenCalled();
+  });
+
+  it('explains a disabled payment action and only allows it once enabled', () => {
+    const { rerender } = render(<EditOptionsModal {...baseProps} canEditPayment={false} />);
+    const payment = () => screen.getByRole('button', { name: /modals\.editOptions\.editPaymentMethod/ });
+    expect(payment()).toBeDisabled();
+    expect(payment()).toHaveTextContent('orderDashboard.paymentMethodEditUnavailable');
+
+    rerender(<EditOptionsModal {...baseProps} canEditPayment={false} paymentEditHint="Select one order" />);
+    expect(payment()).toBeDisabled();
+    expect(payment()).toHaveTextContent('Select one order');
+    fireEvent.click(payment());
+    expect(baseProps.onEditPayment).not.toHaveBeenCalled();
+
+    rerender(<EditOptionsModal {...baseProps} paymentEditHint="Select one order" />);
+    expect(payment()).toBeEnabled();
+    expect(payment()).toHaveTextContent('modals.editOptions.editPaymentMethodDesc');
+    expect(screen.queryByText('Select one order')).toBeNull();
+  });
+
+  it('marks the current order type and only requests a different type', () => {
+    render(<EditOptionsModal {...baseProps} currentOrderType="delivery" />);
+    const current = screen.getByRole('button', { name: 'orders.type.delivery', pressed: true });
+    expect(current).toBeDisabled();
+    fireEvent.click(current);
+    expect(baseProps.onChangeOrderType).not.toHaveBeenCalled();
+
+    const other = screen.getByRole('button', { name: 'orders.type.dineIn', pressed: false });
+    expect(other).toBeEnabled();
+    fireEvent.click(other);
+    expect(baseProps.onChangeOrderType).toHaveBeenCalledExactlyOnceWith('dine-in');
   });
 
   it('offers the change for a delivered delivery order and shows the current driver', () => {

@@ -132,7 +132,7 @@ test('cash input keeps the light-theme surface neutral and reserves color for hi
   const shortCash = getCashInputVisualClasses!(false);
 
   // founder 11/11/2026: neutral panels and fields use the shared frost, preserving payment state colours.
-  assert.equal(enoughCash.quickAmountsPanel, 'pos-glass-form-card space-y-3 p-3!');
+  assert.equal(enoughCash.quickAmountsPanel, 'payment-presets');
   assert.equal(enoughCash.quickAmountIdle, 'pos-glass-field');
   assert.doesNotMatch(enoughCash.quickAmountsPanel, /green|emerald/);
 
@@ -144,7 +144,7 @@ test('cash input keeps the light-theme surface neutral and reserves color for hi
   assert.doesNotMatch(enoughCash.cashInput, /border-green|bg-green/);
 
   assert.equal(enoughCash.summary, 'pos-glass-form-card');
-  assert.equal(enoughCash.summaryDivider, 'space-y-2');
+  assert.equal(enoughCash.summaryDivider, 'payment-coins');
   assert.doesNotMatch(enoughCash.summary, /bg-green|bg-emerald/);
   // Founder 31/10 («δε μου αρέσει που έβγαλες τα χρώματα»): the change keeps its green.
   assert.match(enoughCash.changeTone, /text-emerald-700/);
@@ -191,8 +191,11 @@ test('suggested-change chips keep one visual contract for English, Greek, and ev
 });
 
 // founder 11/11/2026: retain the payment-card kit and semantic colours while frosting the remaining content.
-test('payment frost preserves solid checkout actions and immediate tender lifecycles', () => {
-  assert.match(source, /bg-\(--pos-s-surface\) px-6 pb-5 pt-2/);
+test('payment frost keeps checkout actions visible and tender lifecycles immediate', () => {
+  assert.equal(source.match(/className="payment-glass-footer flex gap-3"/g)?.length, 2);
+  const styles = readFileSync(path.join(process.cwd(), 'src/renderer/components/modals/payment-glass.css'), 'utf8');
+  assert.match(styles, /\.payment-glass-footer button\.pos-modal-primary:enabled\s*\{[^}]*var\(--pos-glass-gold\)/);
+  assert.match(styles, /prefers-reduced-motion: no-preference/);
   assert.match(source, /\[&>\.liquid-glass-modal-header\]:border-b-0!/);
   assert.match(source, /pos-glass-tap-card min-h-touch flex flex-col items-center justify-center/);
   assert.match(source, /duration: reduceMotion \? 0 : 0\.24, ease: \[0\.2, 0\.8, 0\.2, 1\]/);

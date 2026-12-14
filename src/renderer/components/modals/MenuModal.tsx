@@ -8,6 +8,8 @@ import {
 import { SalonCatalogPicker } from '../../pages/verticals/salon/SalonCatalogPicker';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import '../menu/menu-workspace.css';
+import '../menu/menu-customer.css';
 import { MenuCategoryTabs } from '../menu/MenuCategoryTabs';
 import { MenuItemGrid } from '../menu/MenuItemGrid';
 import { MenuCart } from '../menu/MenuCart';
@@ -40,7 +42,6 @@ import { useKdsLiveDraftSync } from '../../hooks/useKdsLiveDraftSync';
 import { useShift } from '../../contexts/shift-context';
 import { useTheme } from '../../contexts/theme-context';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
-import { renderModalPortal } from '../../utils/render-modal-portal';
 import toast from 'react-hot-toast';
 import { menuService, type Ingredient, type MenuCategory, type MenuItem } from '../../services/MenuService';
 import { resolveCartLineUnitPrice, reconcileHydratedUnitPrice } from '../../utils/edit-order-pricing';
@@ -732,6 +733,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
   // Customer popover state (for pickup orders)
   const [showCustomerPopover, setShowCustomerPopover] = useState(false);
+  const pickupCustomerNameRef = useRef<HTMLInputElement>(null);
   const closingDraft = useRef(false);
   // A close asked for while the saved draft is still loading waits for it.
   const [closeRequested, setCloseRequested] = useState(false);
@@ -762,25 +764,6 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     ? buildPickupOrderDetails(selectedCustomer, pickupCustomerDraft)
     : { customer: selectedCustomer, notes: '' },
   [orderType, selectedCustomer, pickupCustomerDraft]);
-
-  // Escape closes ONLY the customer details popover. The popover renders with
-  // role="dialog" above the MenuModal, so MenuModal's own Escape handler already
-  // self-suppresses (isTopMostDialog). This just supplies the missing close so the
-  // topmost overlay collapses while the parent order-entry modal stays open.
-  useEffect(() => {
-    if (!showCustomerPopover) {
-      return;
-    }
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setShowCustomerPopover(false);
-      }
-    };
-    window.addEventListener('keydown', onEscape);
-    return () => {
-      window.removeEventListener('keydown', onEscape);
-    };
-  }, [showCustomerPopover]);
 
   // Editing corrections leave the new-order slot; pending money keeps recovery.
   // A close during loading waits until the saved draft has been classified.
@@ -3670,7 +3653,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       const original = editOriginalOrderRef.current;
       return `${t('modals.menu.editOrder') || 'Edit Order'} ${formatCompactOrderNumberForDisplay(editOrderNumber, original?.created_at || original?.createdAt)} - ${typeLabel}`;
     }
-    return `${typeLabel} ${t('modals.menu.order')}`;
+    return `${t('modals.menu.order')} · ${typeLabel}`;
   };
 
   // Closed-state early return (same pattern as OrderDetailsModal).
@@ -3696,9 +3679,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         onClose={handleMenuSurfaceClose}
         ariaLabel={getModalTitle()}
         header={
-          <div className="flex flex-col gap-1 px-5 py-2.5 shrink-0 min-w-0">
-            {/* Main row: Title + Customer + Close */}
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 w-full min-w-0">
+          <div className="menu-workspace-header flex flex-col gap-1 px-5 py-2.5 shrink-0 min-w-0">
+            <div className="menu-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 w-full min-w-0">
               <h2
                 className="liquid-glass-modal-title text-xl flex flex-wrap items-center gap-2 min-w-0"
               >
@@ -3711,21 +3693,23 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 )}
               </h2>
 
-              <div className="relative min-w-0 col-span-2 row-start-2">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <div className="menu-search relative min-w-0 col-span-2 row-start-2">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-5 w-5 text-(--pos-s-muted)" />
                 <input
                   ref={menuSearchRef}
                   type="text"
                   autoFocus
                   value={menuSearchQuery}
                   onChange={(e) => setMenuSearchQuery(e.target.value)}
+                  aria-label={salonMode ? t('salonSale.search') : t('menu.search', { defaultValue: 'Search menu items...' })}
                   placeholder={salonMode ? t('salonSale.search') : t('menu.search', { defaultValue: 'Search menu items...' })}
-                  className="liquid-glass-modal-input pos-glass-field min-h-11 h-11 w-full rounded-xl pl-9 pr-16 text-sm focus:border-(--pos-s-yellow) focus:outline-hidden focus:ring-1 focus:ring-yellow-400"
+                  className="liquid-glass-modal-input pos-glass-field min-h-11 h-11 w-full rounded-xl pl-11 pr-12 text-base focus:border-(--pos-s-yellow) focus:outline-hidden focus:ring-1 focus:ring-yellow-400"
                 />
                 {menuSearchQuery && (
                   <button
-                    onClick={() => setMenuSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 pos-glass-field flex h-11 w-11 items-center justify-center transition-colors"
+                    type="button"
+                    onClick={() => { setMenuSearchQuery(''); menuSearchRef.current?.focus(); }}
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full text-(--pos-s-muted) active:scale-95"
                     aria-label={t('common.actions.clear', 'Clear')}
                   >
                     <X className="w-4 h-4" />
@@ -3733,7 +3717,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-3 min-w-0 shrink-0 col-start-2 row-start-1">
+              <div className="menu-contacts flex items-center gap-3 min-w-0 shrink-0 col-start-2 row-start-1">
                 {/* Customer info chip or Add Customer button */}
                 <div className="min-w-0">
                   {orderType === 'delivery' && selectedCustomer ? (
@@ -3750,9 +3734,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   ) : (
                     <button
                       onClick={() => setShowCustomerPopover(true)}
-                      className="inline-flex min-h-11 items-center gap-2 px-3 py-1.5 text-sm pos-glass-field transition-colors"
+                    className="menu-shortcut inline-flex min-h-11 items-center justify-center gap-2 px-3 text-sm font-semibold"
                     >
-                      <UserPlus className="w-3.5 h-3.5" />
+                    <UserPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
                       {t('modals.menu.addCustomer', { defaultValue: 'Add Customer' })}
                     </button>
                   )}
@@ -3771,7 +3755,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
             {/* Delivery address subtitle */}
             {orderType === 'delivery' && selectedAddress && (
-              <div className="flex items-center gap-3 text-xs liquid-glass-modal-text-muted">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs liquid-glass-modal-text-muted">
                 <span>{selectedAddress.street_address || selectedAddress.street}, {selectedAddress.postal_code || selectedAddress.city}</span>
                 {effectiveDeliveryZoneInfo?.zone && (
                   <>
@@ -3790,6 +3774,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         }
         size="full"
         className="h-[92vh]"
+        contentClassName="menu-workspace-body"
         closeOnBackdrop={false}
         closeOnEscape={true}
       >
@@ -3883,9 +3868,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
             </div>
           </div></motion.div>
         )}</AnimatePresence>
-        <div className="flex flex-col sm:flex-row flex-1 overflow-hidden min-h-0" style={draftPersistence.status !== 'ready' || draftPersistence.isPending() ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
+        <div className="menu-workspace flex flex-col sm:flex-row flex-1 overflow-hidden min-h-0" style={draftPersistence.status !== 'ready' || draftPersistence.isPending() ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
           {/* Left Panel - Menu */}
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          <div className="menu-products flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
             {salonMode ? <SalonCatalogPicker branchId={staff?.branchId || ''} organizationId={getCachedTerminalCredentials()?.organizationId || ''}
               search={menuSearchQuery} menuItems={menuItemsForCategoryTabs} cartItems={cartItems}
               onAdd={line => setCartItems(previous => [...previous, line])} /> : <>
@@ -3920,7 +3905,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           </div>
 
           {/* Right Panel - Cart - Flex layout for proper height inheritance */}
-          <div className="w-72 md:w-76 shrink-0 min-h-0 bg-transparent py-2 pl-3 pr-2">
+          <div className="menu-cart-pane shrink-0 min-h-0 bg-transparent">
             <div className="flex h-full min-h-0 flex-col overflow-visible bg-transparent">
               <MenuCart
               cartItems={cartItems}
@@ -4083,82 +4068,68 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
       {/* SplitPaymentModal now rendered in OrderDashboard */}
 
-      {/* Customer Info Modal - compact centered overlay */}
-      {showCustomerPopover && renderModalPortal(
-        <div className="fixed inset-0 z-20050 flex items-center justify-center" onClick={() => setShowCustomerPopover(false)}>
-          {/* Heavy blur backdrop */}
-          <div className="absolute inset-0 bg-black/50 backdrop-blur-md" />
-
-          {/* Compact glass card */}
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="relative w-[340px] rounded-2xl overflow-hidden liquid-glass-modal-shell fixed! top-1/2! left-1/2! -translate-x-1/2! -translate-y-1/2! max-w-[340px]! max-h-fit! animate-none!"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="liquid-glass-modal-header pos-glass-header--plain py-4! px-5!">
-              <h3 className="liquid-glass-modal-title text-lg!">
-                {t('modals.menu.customerInfo', { defaultValue: 'Customer Info (Optional)' })}
-              </h3>
+      {showCustomerPopover && (
+        <LiquidGlassModal
+          isOpen={showCustomerPopover}
+          onClose={() => setShowCustomerPopover(false)}
+          title={t('modals.menu.customerInfo', { defaultValue: 'Customer Info (Optional)' })}
+          size="sm"
+          className="menu-customer"
+          contentClassName="menu-customer-fields overflow-y-auto"
+          initialFocusRef={pickupCustomerNameRef}
+          footer={
+            <div className="menu-customer-footer">
               <button
+                type="button"
                 onClick={() => setShowCustomerPopover(false)}
-                aria-label={t('common.actions.close', { defaultValue: 'Close' })}
-                className="liquid-glass-modal-close min-w-11 min-h-11 text-base!"
+                className="liquid-glass-modal-button pos-modal-primary w-full"
               >
-                <X className="w-4 h-4" />
+                {t('common.actions.save', { defaultValue: 'Save' })}
               </button>
             </div>
-
-            {/* Body */}
-            <div className="space-y-3">
-              {onPickSavedCustomer && (
-                <div className="mx-5">
-                  <button
-                    type="button"
-                    data-testid="menu-pick-saved-customer"
-                    onClick={() => { setShowCustomerPopover(false); onPickSavedCustomer(); }}
-                    className="pos-glass-button min-h-11 w-full rounded-xl px-4 text-sm font-semibold"
-                  >
-                    {t('modals.menu.findOrCreateCustomer', { defaultValue: 'Find or add a customer' })}
-                  </button>
-                </div>
-              )}
-              <div className="pos-glass-form-card mx-5 space-y-3">
-                <input
-                  type="text"
-                  value={pickupCustomerName}
-                  onChange={(e) => { pickupCustomerEditedRef.current = true; setPickupCustomerDraft(current => ({ ...current, name: e.target.value })); }}
-                  placeholder={t('modals.menu.customerName', { defaultValue: 'Name' })}
-                  className="liquid-glass-modal-input pos-glass-field min-h-11 w-full"
-                  autoFocus
-                />
-                <input
-                  type="tel"
-                  value={pickupCustomerPhone}
-                  onChange={(e) => { pickupCustomerEditedRef.current = true; setPickupCustomerDraft(current => ({ ...current, phone: e.target.value })); }}
-                  placeholder={t('modals.menu.customerPhone', { defaultValue: 'Phone' })}
-                  className="liquid-glass-modal-input pos-glass-field min-h-11 w-full"
-                />
-                <input
-                  type="text"
-                  value={pickupCustomerNotes}
-                  onChange={(e) => { pickupCustomerEditedRef.current = true; setPickupCustomerDraft(current => ({ ...current, notes: e.target.value })); }}
-                  placeholder={t('modals.menu.customerNotes', { defaultValue: 'Notes' })}
-                  className="liquid-glass-modal-input pos-glass-field min-h-11 w-full"
-                />
-              </div>
-              <div className="px-6 pb-5 pt-2">
-                <button
-                  onClick={() => setShowCustomerPopover(false)}
-                  className="liquid-glass-modal-button pos-modal-primary w-full"
-                >
-                  {t('common.actions.save', { defaultValue: 'Save' })}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+          }
+        >
+          {onPickSavedCustomer && (
+            <button
+              type="button"
+              data-testid="menu-pick-saved-customer"
+              onClick={() => { setShowCustomerPopover(false); onPickSavedCustomer(); }}
+              className="menu-customer-find"
+              data-depth="off"
+            >
+              <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {t('modals.menu.findOrCreateCustomer', { defaultValue: 'Find or add a customer' })}
+            </button>
+          )}
+          <label>
+            {t('modals.menu.customerName', { defaultValue: 'Name' })}
+            <input
+              ref={pickupCustomerNameRef}
+              type="text"
+              value={pickupCustomerName}
+              onChange={(e) => { pickupCustomerEditedRef.current = true; setPickupCustomerDraft(current => ({ ...current, name: e.target.value })); }}
+              className="liquid-glass-modal-input pos-glass-field"
+            />
+          </label>
+          <label>
+            {t('modals.menu.customerPhone', { defaultValue: 'Phone' })}
+            <input
+              type="tel"
+              value={pickupCustomerPhone}
+              onChange={(e) => { pickupCustomerEditedRef.current = true; setPickupCustomerDraft(current => ({ ...current, phone: e.target.value })); }}
+              className="liquid-glass-modal-input pos-glass-field"
+            />
+          </label>
+          <label>
+            {t('modals.menu.customerNotes', { defaultValue: 'Notes' })}
+            <input
+              type="text"
+              value={pickupCustomerNotes}
+              onChange={(e) => { pickupCustomerEditedRef.current = true; setPickupCustomerDraft(current => ({ ...current, notes: e.target.value })); }}
+              className="liquid-glass-modal-input pos-glass-field"
+            />
+          </label>
+        </LiquidGlassModal>
       )}
 
       <LiquidGlassModal
@@ -4197,8 +4168,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
       {/* Processing Overlay */}
       {isOpen && effectiveProcessing && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-1100">
-          <div className="pos-glass-form-card p-8!">
+        <div className="fixed inset-0 pos-glass-scrim flex items-center justify-center z-1100">
+          <div className="pos-dialog-glass rounded-3xl border p-8">
             <div className="flex flex-col items-center space-y-4">
               <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-amber-500"></div>
               <p className="text-lg font-medium liquid-glass-modal-text">

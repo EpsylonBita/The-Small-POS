@@ -64,14 +64,16 @@ const loadPaymentMessages = (lng: string): Record<string, string> =>
 test('PaymentModal renders every money value via the shared formatCurrency, not hardcoded € + toFixed(2)', () => {
   assert.match(modalSource, /import \{ formatCurrency \} from '\.\.\/\.\.\/utils\/format';/);
   // Main total + cash summary total, subtotal, discount, delivery fee, cash received, change.
-  assert.match(modalSource, /\{formatCurrency\(payableTotal\)\}/);
+  const counter = readFileSync(path.join(process.cwd(), 'src/renderer/components/menu/MenuAmount.tsx'), 'utf8');
+  assert.match(counter, /formatCurrency\(amount, currency\)/);
+  assert.match(modalSource, /<MenuAmount amount=\{payableTotal\} currency=\{currency\}/);
   assert.match(modalSource, /\{formatCurrency\(subtotalBeforeDiscount\)\}/);
   assert.match(modalSource, /-\{formatCurrency\(discountAmount\)\}/);
   assert.match(modalSource, /\{formatCurrency\(deliveryFee\)\}/);
   assert.match(modalSource, /\{formatCurrency\(tipAmount\)\}/);
   // Founder 31/10: the received amount is the field itself; the summary says only the change.
   assert.doesNotMatch(modalSource, /\{formatCurrency\(cashAmount\)\}/);
-  assert.match(modalSource, /hasEnoughCash \? formatCurrency\(changeAmount\)/);
+  assert.match(modalSource, /<MenuAmount amount=\{hasEnoughCash \? changeAmount : amountShort\} currency=\{currency\}/);
   // Below-minimum interpolation passes the formatted amount (the symbol comes from the
   // formatter, not a hardcoded € in the message).
   assert.match(modalSource, /belowMinimumMessage'[\s\S]*?amount: formatCurrency\(minimumOrderAmount\)/);

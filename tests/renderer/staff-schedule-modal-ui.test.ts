@@ -23,7 +23,7 @@ test('add-shift modal is a bounded flex column that fits the viewport below the 
   // The overlay leaves room for the fixed 32px (h-8) CustomTitleBar at the top.
   assert.match(
     viewSource,
-    /fixed inset-0 z-50 flex items-center justify-center px-4 pb-4 pt-10/,
+    /fixed inset-0 z-50 flex items-center justify-center p-4/,
     'modal overlay should clear the fixed title bar so the close button stays reachable',
   );
   // The previous "whole card scrolls" layout must be gone.
@@ -33,13 +33,13 @@ test('add-shift modal is a bounded flex column that fits the viewport below the 
   );
 });
 
-test('staff schedule modals portal outside the page container and blur the app backdrop', () => {
+test('staff schedule modals portal outside the page container and keep the page sharp', () => {
   assert.match(viewSource, /import \{ createPortal \} from 'react-dom';/);
   assert.match(viewSource, /const renderModalPortal = \(modal: React\.ReactNode\) => \{/);
   assert.match(viewSource, /return createPortal\(modal, document\.body\);/);
   assert.match(viewSource, /\{previewWeekOpen && renderModalPortal\(/);
   assert.match(viewSource, /\{createModalOpen && createModalDate && renderModalPortal\(/);
-  assert.match(viewSource, /className="absolute inset-0 bg-black\/60 backdrop-blur-sm"/);
+  assert.match(viewSource, /className="absolute inset-0 pos-glass-scrim"/);
 });
 
 test('add-shift modal keeps a scrollable body and a non-scrolling footer for Cancel/Create', () => {
@@ -146,13 +146,13 @@ test('week preview modal closes on Escape via the same topmost-dialog close-only
   assert.match(viewSource, /dialogs\.length > 0 && dialogs\[dialogs\.length - 1\] !== previewDialogRef\.current/);
   assert.match(viewSource, /event\.preventDefault\(\);\s*setPreviewWeekOpen\(false\);/);
 
-  // Both modals still portal outside the container with a blurred backdrop, and the
+  // Both modals still portal outside the container with a shared scrim, and the
   // existing backdrop/X close handlers are preserved.
   assert.match(viewSource, /\{previewWeekOpen && renderModalPortal\(/);
   assert.match(viewSource, /\{createModalOpen && createModalDate && renderModalPortal\(/);
   assert.ok(
-    (viewSource.match(/absolute inset-0 bg-black\/60 backdrop-blur-sm/g) || []).length >= 2,
-    'both modals keep the blurred app backdrop',
+    (viewSource.match(/absolute inset-0 pos-glass-scrim/g) || []).length >= 2,
+    'both modals keep the shared app backdrop',
   );
   assert.match(viewSource, /onClick=\{closeCreateModal\}/);
   assert.match(viewSource, /onClick=\{\(\) => setPreviewWeekOpen\(false\)\}/);

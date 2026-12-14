@@ -205,7 +205,7 @@ const FolioActionModal: React.FC<{
     <div className="fixed inset-0 z-1200 flex items-center justify-center p-4">
       <button
         type="button"
-        className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+        className="absolute inset-0 pos-glass-scrim"
         aria-label={t('common.close', { defaultValue: 'Close' })}
         onClick={onClose}
       />
@@ -213,8 +213,8 @@ const FolioActionModal: React.FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`relative w-full max-w-md max-h-[90vh] overflow-y-auto scrollbar-hide rounded-3xl border shadow-2xl backdrop-blur-2xl ring-1 ${
-          isDark ? 'bg-zinc-900/70 border-white/10 ring-white/10 text-zinc-100' : 'bg-white/75 border-white/60 ring-white/50 text-gray-900'
+        className={`pos-dialog-glass relative w-full max-w-md max-h-[90vh] overflow-y-auto scrollbar-hide rounded-3xl border ring-1 ${
+          isDark ? 'border-white/10 ring-white/10 text-zinc-100' : 'border-white/60 ring-white/50 text-gray-900'
         }`}
       >
         <div
@@ -589,7 +589,7 @@ export const GuestBillingView: React.FC = memo(() => {
   if (error) {
     return (
       <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="h-full flex items-center justify-center">
-        <motion.div variants={pageMotionItem} className={`text-center p-6 rounded-3xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-white/60 shadow-lg'}`}>
+        <motion.div variants={pageMotionItem} data-page-part="panel" className={`text-center p-6 rounded-3xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-white/60 shadow-lg'}`}>
           <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-3" />
           <p className={`font-medium mb-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
             {t('guestBilling.error.title', { defaultValue: 'Failed to load guest folios' })}
@@ -625,7 +625,7 @@ export const GuestBillingView: React.FC = memo(() => {
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="h-full flex flex-col gap-4 p-4">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="h-full flex flex-col gap-4 p-4">
       <motion.div variants={pageMotionItem} className="min-w-0">
         <h1 className={`truncate text-3xl font-bold tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
           {t('navigation.menu.guest_billing', { defaultValue: 'Guest Billing' })}
@@ -636,13 +636,13 @@ export const GuestBillingView: React.FC = memo(() => {
       <motion.div variants={pageMotionItem} className="flex-1 flex flex-col min-w-0">
         {/* Stats */}
         <motion.div variants={pageMotionContainer} className="flex gap-4 mb-4">
-          <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
               {t('guestBilling.stats.activeFolios', { defaultValue: 'Active Folios' })}
             </div>
             <div className={`text-xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>{stats.activeCount}</div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
               {t('guestBilling.stats.outstandingBalance', { defaultValue: 'Outstanding Balance' })}
             </div>
@@ -650,7 +650,7 @@ export const GuestBillingView: React.FC = memo(() => {
               {formatMoney(stats.activeBalance, commonFolioCurrency(folios.filter(folio => folio.status === 'active')))}
             </div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2 rounded-2xl border ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/80 border-gray-200 shadow-xs'}`}>
             <div className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
               {t('guestBilling.stats.disputed', { defaultValue: 'Disputed' })}
             </div>
@@ -676,6 +676,7 @@ export const GuestBillingView: React.FC = memo(() => {
               key={status}
               type="button"
               onClick={() => setStatusFilter(status)}
+              data-depth="off" data-page-part="choice"
               className={`px-3 py-2 rounded-xl text-sm transition-transform active:scale-95 ${
                 statusFilter === status
                   ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border border-(--pos-s-sel-bg)'
@@ -695,6 +696,7 @@ export const GuestBillingView: React.FC = memo(() => {
               key={folio.id}
               type="button"
               onClick={() => setSelectedFolio(folio)}
+              data-page-part="panel"
               className={`w-full p-4 rounded-2xl text-left transition-transform active:scale-[0.99] border ${
                 selectedFolio?.id === folio.id ? 'ring-2 ring-(--pos-s-sel-bg)' : ''
               } ${isDark ? 'bg-zinc-900/70 border-white/10 active:bg-white/10' : 'bg-white border-gray-200 shadow-xs active:bg-gray-50'}`}
@@ -726,7 +728,7 @@ export const GuestBillingView: React.FC = memo(() => {
 
       {/* Right Panel - Folio Details */}
       {selectedFolio && (
-        <motion.div variants={pageMotionItem} className={`w-96 rounded-3xl border p-4 flex flex-col min-h-0 ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/85 border-gray-200 shadow-lg'}`}>
+        <motion.div variants={pageMotionItem} data-page-part="panel" className={`w-96 rounded-3xl border p-4 flex flex-col min-h-0 ${isDark ? 'bg-zinc-900/70 border-white/10' : 'bg-white/85 border-gray-200 shadow-lg'}`}>
           <div className="flex items-center justify-between mb-4">
             <h3 className={`text-lg font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>
               {t('guestBilling.folioDetails', { defaultValue: 'Folio Details' })}
@@ -742,7 +744,7 @@ export const GuestBillingView: React.FC = memo(() => {
           </div>
 
           {/* Guest Info */}
-          <div className={`p-3 rounded-2xl mb-4 border ${isDark ? 'bg-white/5 border-white/10' : 'bg-gray-50 border-gray-200'}`}>
+          <div data-page-part="inset" className={`p-3 rounded-2xl mb-4 border ${isDark ? 'bg-white/5 border-white/10' : 'bg-gray-50 border-gray-200'}`}>
             <div className="flex items-center justify-between">
               <div className={`font-medium ${isDark ? 'text-white' : 'text-gray-900'}`}>{selectedFolio.guestName}</div>
               <span className={`px-2 py-1 rounded-sm text-xs ${statusBadgeClass(selectedFolio.status)}`}>

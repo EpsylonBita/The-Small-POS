@@ -28,6 +28,7 @@ import {
 import { buildReservationDays, buildReservationSlots } from '../../utils/reservationAvailability';
 import { X, Calendar, Clock, Users, Phone, User, MessageSquare, AlertCircle, AlertTriangle, Minus, Plus } from 'lucide-react';
 import { KitDateField } from '../ui/KitDateField';
+import './reservation-form.css';
 
 export interface CreateReservationDto {
   customerName: string;
@@ -361,6 +362,26 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
   // Customer, day and time are on screen from the start; the notes reveal once a day and a time
   // are set, and everything shows for edits and validation failures (founder 11/11/2026).
   const reduceMotion = useReducedMotion();
+  const dayHighlight = React.useId();
+  const daysRef = useRef<HTMLDivElement>(null);
+
+  // Keep an edited or calendar-picked day inside the horizontal fade without
+  // moving the rest of the form or replaying the notes reveal.
+  useEffect(() => {
+    const row = daysRef.current;
+    const selected = row?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!isOpen || !row || !selected || row.scrollWidth <= row.clientWidth) return;
+    const start = selected.offsetLeft;
+    const end = start + selected.offsetWidth;
+    const inset = 48;
+    if (start < row.scrollLeft + inset || end > row.scrollLeft + row.clientWidth - inset) {
+      row.scrollTo({
+        left: (start + end - row.clientWidth) / 2,
+        behavior: reduceMotion ? 'instant' : 'smooth',
+      });
+    }
+  }, [isOpen, reservationDate, reduceMotion]);
+
   const showAllStages = isEditing || Object.values(errors).some(Boolean);
   const showNotesStage = showAllStages || Boolean(reservationDate && reservationTime);
   const notesStageRef = useRef<HTMLDivElement>(null);
@@ -391,10 +412,10 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
   const capacityWarning = partySize > tableCapacity;
 
   return renderModalPortal(
-    <div className="fixed inset-0 z-1200 flex items-start justify-center px-3 pb-3 pt-[4vh] sm:px-6 sm:pb-6">
+    <div className="fixed inset-0 z-1200 flex items-center justify-center p-3 sm:p-6">
       {/* Backdrop */}
       <div
-        className="absolute inset-0 bg-(--modal-backdrop) backdrop-blur-xl"
+        className="absolute inset-0 pos-glass-scrim"
         onClick={handleCancel}
       />
 
@@ -407,25 +428,28 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
         aria-modal="true"
         aria-labelledby="reservation-form-title"
         data-reservation-form
-        className="liquid-glass-modal-shell relative flex w-full max-w-3xl max-h-full flex-col"
+        className="liquid-glass-modal-shell relative flex w-full max-h-full flex-col pos-service-window"
       >
         {/* Header (shared glass header/title/close tokens; lucide X, labelled close) */}
         <div className="liquid-glass-modal-header pos-glass-header--plain">
-          <div>
-            <h2 id="reservation-form-title" className="liquid-glass-modal-title">
-              {isEditing
-                ? t('reservationForm.editTitle', { defaultValue: 'Edit Reservation' })
-                : t('reservationForm.title', { defaultValue: 'New Reservation' })}
-            </h2>
-            <p className="mt-1 text-sm liquid-glass-modal-text-muted">
-              {t('reservationForm.subtitle', {
-                // Same shared display label as the dashboard/TableActionModal
-                // (e.g. "#TP01"). The locale string no longer adds its own "#".
-                tableNumber: formatTableDisplayNumber(tableNumber),
-                capacity: tableCapacity,
-                guests: t('reservationForm.guests', { count: tableCapacity }),
-              })}
-            </p>
+          <div className="reservation-heading">
+            <span className="reservation-heading-icon" aria-hidden="true"><Calendar /></span>
+            <div>
+              <h2 id="reservation-form-title" className="liquid-glass-modal-title">
+                {isEditing
+                  ? t('reservationForm.editTitle', { defaultValue: 'Edit Reservation' })
+                  : t('reservationForm.title', { defaultValue: 'New Reservation' })}
+              </h2>
+              <p className="mt-1 text-sm liquid-glass-modal-text-muted">
+                {t('reservationForm.subtitle', {
+                  // Same shared display label as the dashboard/TableActionModal
+                  // (e.g. "#TP01"). The locale string no longer adds its own "#".
+                  tableNumber: formatTableDisplayNumber(tableNumber),
+                  capacity: tableCapacity,
+                  guests: t('reservationForm.guests', { count: tableCapacity }),
+                })}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -440,25 +464,26 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
         {/* Form */}
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           {/* Scrollable body (glass content, hidden scrollbar) keeps header/footer from clipping */}
-          <div className="liquid-glass-modal-content scrollbar-hide pos-progressive-form flex-1 min-h-0 overflow-y-auto space-y-4">
+          <div className="liquid-glass-modal-content scrollbar-hide pos-progressive-form flex-1 min-h-0 overflow-y-auto reservation-body">
             {/* Who: one frosted card (founder redesign, 11/11/2026) */}
-            <div className="pos-glass-form-card grid gap-3 sm:grid-cols-2">
-              <h3 className="sm:col-span-2 text-xs font-semibold liquid-glass-modal-text-muted">
+            <div className="pos-service-group reservation-contact">
+              <h3 className="sr-only">
                 {t('appointments.modal.customer', { defaultValue: 'Customer' })}
               </h3>
               {/* Customer Name - Required (Requirements 4.1) */}
               <div>
-                <label htmlFor="reservation-customer-name" className="mb-1.5 block text-xs font-semibold liquid-glass-modal-text">
-                  <User className="w-4 h-4 inline mr-1" />
+                <label htmlFor="reservation-customer-name" className="reservation-label">
+                  <User className="h-4 w-4" aria-hidden="true" />
                   {t('reservationForm.customerName', { defaultValue: 'Customer Name' })} *
                 </label>
                 <input
                   id="reservation-customer-name"
+                  aria-invalid={Boolean(errors.customerName)}
                   type="text"
                   value={customerName}
                   onChange={(e) => { setCustomerName(e.target.value); clearFieldError('customerName'); }}
                   placeholder={t('reservationForm.customerNamePlaceholder', { defaultValue: 'Enter customer name' })}
-                  className={`liquid-glass-modal-input pos-glass-field min-h-touch min-w-0 w-full ${errors.customerName ? 'border-red-500!' : ''}`}
+                  className={`liquid-glass-modal-input pos-service-field min-w-0 w-full ${errors.customerName ? 'border-red-500!' : ''}`}
                 />
                 {errors.customerName && (
                   <p className="mt-1 text-sm text-red-500 flex items-center gap-1">
@@ -470,17 +495,18 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
 
               {/* Phone Number - Required (Requirements 4.1) */}
               <div>
-                <label htmlFor="reservation-customer-phone" className="mb-1.5 block text-xs font-semibold liquid-glass-modal-text">
-                  <Phone className="w-4 h-4 inline mr-1" />
+                <label htmlFor="reservation-customer-phone" className="reservation-label">
+                  <Phone className="h-4 w-4" aria-hidden="true" />
                   {t('reservationForm.phone', { defaultValue: 'Phone Number' })} *
                 </label>
                 <input
                   id="reservation-customer-phone"
+                  aria-invalid={Boolean(errors.customerPhone)}
                   type="tel"
                   value={customerPhone}
                   onChange={(e) => { setCustomerPhone(e.target.value); clearFieldError('customerPhone'); }}
                   placeholder={t('reservationForm.phonePlaceholder', { defaultValue: '+30 XXX XXX XXXX' })}
-                  className={`liquid-glass-modal-input pos-glass-field min-h-touch min-w-0 w-full ${errors.customerPhone ? 'border-red-500!' : ''}`}
+                  className={`liquid-glass-modal-input pos-service-field min-w-0 w-full ${errors.customerPhone ? 'border-red-500!' : ''}`}
                 />
                 {errors.customerPhone && (
                   <p className="mt-1 text-sm text-red-500 flex items-center gap-1">
@@ -499,9 +525,9 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
               <div className="pos-glass-form-card space-y-4">
                 {/* Day: today and the next days at a tap, any other day in the field. */}
                 <div>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <label htmlFor="reservation-date" className="block text-xs font-semibold liquid-glass-modal-text">
-                      <Calendar className="w-4 h-4 inline mr-1" />
+                  <div className="reservation-line">
+                    <label htmlFor="reservation-date" className="reservation-label">
+                      <Calendar className="h-4 w-4" aria-hidden="true" />
                       {t('reservationForm.date', { defaultValue: 'Date' })} *
                     </label>
                     <KitDateField
@@ -510,14 +536,16 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                       value={reservationDate}
                       onChange={(e) => selectReservationDay(e.target.value)}
                       min={minDate}
-                      className={`liquid-glass-modal-input pos-glass-field min-h-touch min-w-0 w-44 ${errors.reservationDate ? 'border-red-500!' : ''}`}
+                      className={`liquid-glass-modal-input pos-service-field reservation-picker ${errors.reservationDate ? 'border-red-500!' : ''}`}
                     />
                   </div>
-                  <div
+                  <motion.div
+                    layoutScroll
+                    ref={daysRef}
                     role="group"
                     aria-label={t('reservationForm.dayStrip', { defaultValue: 'Next days' })}
                     data-reservation-days
-                    className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-hide"
+                    className="pos-scroll-row"
                   >
                     {reservationDays.map((day, index) => {
                       const date = parseLocalDateString(day.date);
@@ -531,23 +559,31 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                           data-reservation-day={day.date}
                           data-day-state={dayState}
                           onClick={() => selectReservationDay(day.date)}
-                          className={`flex min-h-touch min-w-[5.25rem] shrink-0 flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-center transition active:scale-95 ${selected
+                          className={`reservation-day ${selected
                             ? 'border-(--pos-s-sel-bg) bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
                             : 'pos-glass-field'}`}
                         >
-                          <span className="text-[11px] font-medium leading-tight">
+                          {selected && (
+                            <motion.span
+                              aria-hidden="true"
+                              className="reservation-day-highlight"
+                              layoutId={reduceMotion ? undefined : dayHighlight}
+                              transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+                            />
+                          )}
+                          <span>
                             {index === 0
                               ? t('reservationForm.today', { defaultValue: 'Today' })
                               : index === 1
                                 ? t('reservationForm.tomorrow', { defaultValue: 'Tomorrow' })
                                 : formatDate(date, { weekday: 'short' })}
                           </span>
-                          <span className="text-sm font-semibold leading-tight">
+                          <span className="reservation-day-date">
                             {formatDate(date, { day: 'numeric', month: 'short' })}
                           </span>
                           {/* Colour only on the state word; the selected day keeps the selection colours. */}
                           <span
-                            className={`mt-0.5 text-[11px] leading-tight ${selected
+                            className={`reservation-availability ${selected
                               ? ''
                               : dayState === 'full'
                                 ? 'text-rose-600 dark:text-rose-400'
@@ -568,7 +604,7 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                         </button>
                       );
                     })}
-                  </div>
+                  </motion.div>
                   {errors.reservationDate && (
                     <p className="mt-1 text-sm text-red-500 flex items-center gap-1">
                       <AlertCircle className="w-3 h-3" />
@@ -579,17 +615,29 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
 
                 {/* Time: the day's times with what the table already has; any other time in the field. */}
                 <div>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <label htmlFor="reservation-time" className="block text-xs font-semibold liquid-glass-modal-text">
-                      <Clock className="w-4 h-4 inline mr-1" />
+                  <div className="reservation-line">
+                    <label htmlFor="reservation-time" className="reservation-label">
+                      <Clock className="h-4 w-4" aria-hidden="true" />
                       {t('reservationForm.time', { defaultValue: 'Time' })} *
                     </label>
+                    {reservationDate && reservationSlots.length > 0 && (
+                      <div className="reservation-key">
+                        <span className="flex items-center gap-1.5">
+                          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                          {t('reservationForm.slotFree', { defaultValue: 'Free' })}
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-red-500" />
+                          {t('reservationForm.slotTaken', { defaultValue: 'Reserved' })}
+                        </span>
+                      </div>
+                    )}
                     <KitDateField
                       id="reservation-time"
                       type="time" required
                       value={reservationTime}
                       onChange={(e) => { setReservationTime(e.target.value); clearFieldError('reservationTime'); }}
-                      className={`liquid-glass-modal-input pos-glass-field min-h-touch min-w-0 w-44 ${errors.reservationTime ? 'border-red-500!' : ''}`}
+                      className={`liquid-glass-modal-input pos-service-field reservation-picker ${errors.reservationTime ? 'border-red-500!' : ''}`}
                     />
                   </div>
                   {!reservationDate ? (
@@ -607,7 +655,7 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                       initial={reduceMotion ? false : { opacity: 0, y: 6 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-                      className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8"
+                      className="reservation-slots"
                     >
                       {reservationSlots.map((slot) => {
                         const selected = reservationTime === slot.time;
@@ -623,88 +671,23 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                               ? `${slot.time} ${t('reservationForm.slotTaken', { defaultValue: 'Reserved' })}`
                               : undefined}
                             onClick={() => { setReservationTime(slot.time); clearFieldError('reservationTime'); }}
-                            className={`relative flex min-h-touch items-center justify-center rounded-xl border px-2 py-2 text-sm tabular-nums transition active:scale-95 ${selected
+                            className={`reservation-slot min-h-touch ${selected
                               ? 'border-(--pos-s-sel-bg) bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
                               : taken
                                 ? 'border-transparent bg-transparent text-red-700 dark:text-red-300 line-through cursor-not-allowed opacity-70'
                                 : 'pos-glass-field'}`}
                           >
                             {slot.time}
-                            {taken && <span aria-hidden="true" className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-red-500" />}
+                            {taken && <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-red-500" />}
                           </button>
                         );
                       })}
                     </motion.div>
                   )}
-                  {reservationDate && reservationSlots.length > 0 && (
-                    <div className="mt-2 flex items-center gap-3 text-[11px] leading-none liquid-glass-modal-text-muted">
-                      <span className="flex items-center gap-1.5">
-                        <span aria-hidden="true" className="h-2 w-2 rounded-full border border-(--field-glass-border) bg-(--field-glass)" />
-                        {t('reservationForm.slotFree', { defaultValue: 'Free' })}
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span aria-hidden="true" className="h-2 w-2 rounded-full bg-red-500" />
-                        {t('reservationForm.slotTaken', { defaultValue: 'Reserved' })}
-                      </span>
-                    </div>
-                  )}
                   {errors.reservationTime && (
                     <p className="mt-1 text-sm text-red-500 flex items-center gap-1">
                       <AlertCircle className="w-3 h-3" />
                       {errors.reservationTime}
-                    </p>
-                  )}
-                </div>
-
-                {/* Party Size - Required (Requirements 4.1, 4.2) */}
-                <div>
-                  <label htmlFor="reservation-guests" className="mb-1.5 block text-xs font-semibold liquid-glass-modal-text">
-                    <Users className="w-4 h-4 inline mr-1" />
-                    {t('reservationForm.partySize', { defaultValue: 'Number of Guests' })} *
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPartySize(Math.max(1, partySize - 1));
-                        clearFieldError('partySize');
-                      }}
-                      className="pos-glass-field inline-flex h-11 w-11 items-center justify-center transition active:scale-95"
-                      aria-label={t('reservationForm.decreaseGuests', { defaultValue: 'Decrease guests' })}
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <input
-                      id="reservation-guests"
-                      type="number"
-                      value={partySize}
-                      onChange={(e) => { setPartySize(Math.max(1, parseInt(e.target.value) || 1)); clearFieldError('partySize'); }}
-                      min={1}
-                      aria-label={t('reservationForm.partySize', { defaultValue: 'Number of Guests' })}
-                      className={`liquid-glass-modal-input pos-glass-field min-h-touch min-w-0 w-20 text-center ${errors.partySize || capacityWarning ? 'border-red-500!' : ''}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPartySize(partySize + 1);
-                        clearFieldError('partySize');
-                      }}
-                      className="pos-glass-field inline-flex h-11 w-11 items-center justify-center transition active:scale-95"
-                      aria-label={t('reservationForm.increaseGuests', { defaultValue: 'Increase guests' })}
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                    <span className="text-sm liquid-glass-modal-text-muted">
-                      {t('reservationForm.guests', { count: partySize })}
-                    </span>
-                  </div>
-                  {(errors.partySize || capacityWarning) && (
-                    <p className="mt-1 text-sm text-red-500 flex items-center gap-1">
-                      <AlertCircle className="w-3 h-3" />
-                      {errors.partySize || t('reservationForm.errors.partySizeExceedsCapacity', {
-                        defaultValue: 'Party size exceeds table capacity of {{capacity}}',
-                        capacity: tableCapacity
-                      })}
                     </p>
                   )}
                 </div>
@@ -715,9 +698,9 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                 <motion.div key="reservation-notes" ref={notesStageRef} data-reservation-stage="3" {...revealMotion}>
                   <div className="space-y-4">
                     {/* Special Requests - Optional */}
-                    <div className="pos-glass-form-card">
-                      <label htmlFor="reservation-notes" className="mb-1.5 block text-xs font-semibold liquid-glass-modal-text-muted">
-                        <MessageSquare className="w-4 h-4 inline mr-1" />
+                    <div className="pos-service-group">
+                      <label htmlFor="reservation-notes" className="reservation-label">
+                        <MessageSquare className="h-4 w-4" aria-hidden="true" />
                         {t('reservationForm.specialRequests', { defaultValue: 'Special Requests' })}
                       </label>
                       <textarea
@@ -728,7 +711,7 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
                           defaultValue: 'Any special requests or notes...'
                         })}
                         rows={3}
-                        className="liquid-glass-modal-input pos-glass-field min-h-touch min-w-0 w-full resize-none"
+                        className="liquid-glass-modal-input pos-service-field min-w-0 w-full resize-none"
                       />
                     </div>
 
@@ -814,22 +797,72 @@ export const ReservationForm: React.FC<ReservationFormProps> = memo(({
             </AnimatePresence>
           </div>
 
-          {/* Action Buttons - plain pinned footer, Cancel left and Create/Save right. */}
-          <div className="pos-progressive-form flex justify-between gap-3 px-6 pb-5 pt-2 shrink-0">
+          {/* Action Buttons and party size stay available as the time grid grows. */}
+          <div className="pos-service-footer pos-progressive-form reservation-footer shrink-0">
+            {/* Party Size - Required (Requirements 4.1, 4.2) */}
+            <div className="reservation-party">
+              <label htmlFor="reservation-guests" className="reservation-label">
+                <Users className="h-4 w-4" aria-hidden="true" />
+                {t('reservationForm.partySize', { defaultValue: 'Number of Guests' })} *
+              </label>
+              <div className="pos-service-stepper">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartySize(Math.max(1, partySize - 1));
+                    clearFieldError('partySize');
+                  }}
+                  className="inline-flex h-11 w-11 items-center justify-center transition active:scale-95"
+                  aria-label={t('reservationForm.decreaseGuests', { defaultValue: 'Decrease guests' })}
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <input
+                  id="reservation-guests"
+                  aria-invalid={Boolean(errors.partySize || capacityWarning)}
+                  type="number"
+                  value={partySize}
+                  onChange={(e) => { setPartySize(Math.max(1, parseInt(e.target.value) || 1)); clearFieldError('partySize'); }}
+                  min={1}
+                  aria-label={t('reservationForm.partySize', { defaultValue: 'Number of Guests' })}
+                  className={`reservation-party-input ${errors.partySize || capacityWarning ? 'border-red-500!' : ''}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartySize(partySize + 1);
+                    clearFieldError('partySize');
+                  }}
+                  className="inline-flex h-11 w-11 items-center justify-center transition active:scale-95"
+                  aria-label={t('reservationForm.increaseGuests', { defaultValue: 'Increase guests' })}
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+              <span className="sr-only">
+                {t('reservationForm.guests', { count: partySize })}
+              </span>
+              {(errors.partySize || capacityWarning) && (
+                <p className="reservation-party-warning" role="alert">
+                  <AlertCircle className="w-3 h-3" />
+                  {errors.partySize || t('reservationForm.errors.partySizeExceedsCapacity', {
+                    defaultValue: 'Party size exceeds table capacity of {{capacity}}',
+                    capacity: tableCapacity
+                  })}
+                </p>
+              )}
+            </div>
             <button
               type="button"
               onClick={handleCancel}
-              className="pos-raised flex-1 inline-flex min-h-touch items-center justify-center rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) font-medium text-(--pos-s-fg) transition active:scale-[0.98] active:bg-(--pos-s-surface-2)"
+              className="pos-service-action"
             >
               {t('reservationForm.cancel', { defaultValue: 'Cancel' })}
             </button>
             <button
               type="submit"
               disabled={isSubmitting || capacityWarning || showConflictWarning}
-              className={`flex-1 inline-flex min-h-touch items-center justify-center rounded-xl font-medium transition active:scale-[0.98] ${isSubmitting || capacityWarning || showConflictWarning
-                  ? 'cursor-not-allowed bg-(--pos-s-surface-2) text-(--pos-s-muted)'
-                  : 'bg-(--pos-s-yellow) text-black active:bg-yellow-500 shadow-lg'
-                }`}
+              className="pos-service-action pos-service-primary"
             >
               {isSubmitting
                 ? isEditing

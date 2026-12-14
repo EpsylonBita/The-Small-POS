@@ -677,6 +677,7 @@
       "tablistLabel": "Onglets de statut des commandes"
     },
     "noOrders": "Aucune commande trouvée",
+    "noActiveOrders": "Aucune commande en cours",
     "ordersWillAppear": "Les commandes apparaîtront ici une fois créées"
   },
   "forms": {
@@ -1259,7 +1260,8 @@
       "manualDiscount": "Remise manuelle",
       "removeDiscount": "Supprimer la remise",
       "applyDiscount": "Appliquer la remise",
-      "selectedCount": "{{count}} sélectionnés",
+      "selectedCount_one": "{{count}} sélectionné",
+      "selectedCount_other": "{{count}} sélectionnés",
       "exitSelection": "Quitter la sélection",
       "clearSelection": "Effacer la sélection",
       "selectAll": "Tout sélectionner",
@@ -1271,7 +1273,8 @@
       "lineDiscountCleared": "Remises des articles sélectionnés effacées",
       "lineDiscountBadge": "Remise article",
       "lineDiscountTitle": "Remise des articles sélectionnés",
-      "lineDiscountSelectionSummary": "{{count}} articles - {{amount}}",
+      "lineDiscountSelectionSummary_one": "{{count}} article · {{amount}}",
+      "lineDiscountSelectionSummary_other": "{{count}} articles · {{amount}}",
       "ghostModeBanner": "Commande fantôme armée. Ce panier sera uniquement imprimé, restera masqué dans le POS et sera enregistré comme commande de référence fantôme.",
       "ghostModeHint": "Saisissez le nom X et le prix 1 pour armer le mode fantôme uniquement pour le panier actuel.",
       "manualDeliveryFeePlaceholder": "0,00",
@@ -2398,7 +2401,16 @@
       "unsavedAnyHelp": "Certaines modifications de cet écran n'ont pas été enregistrées. Les abandonner ?",
       "unsavedAnyTitle": "Modifications non enregistrées",
       "hardwareSavedPlain": "Réglages des appareils enregistrés.",
-      "hardwareUnknownPlain": "L’état des appareils est indisponible pour le moment."
+      "hardwareUnknownPlain": "L’état des appareils est indisponible pour le moment.",
+      "deviceChoosePort": "Choisissez le port ou saisissez son nom",
+      "deviceFindPorts": "Rechercher à nouveau",
+      "deviceNoPorts": "Aucun port détecté. Vérifiez le câble et relancez la recherche.",
+      "deviceNetworkHelp": "Vous trouverez l’adresse IP dans les réglages réseau de l’afficheur.",
+      "deviceScannerHelp": "Si le code s’affiche déjà quand vous scannez, laissez cette option désactivée. Activez-la uniquement pour un port COM.",
+      "deviceLoyaltyTitle": "Lecteur de cartes de fidélité",
+      "deviceLoyaltyHelp": "Pour les lecteurs qui saisissent le numéro de carte comme un clavier.",
+      "deviceLoyaltyRunning": "Prêt à saisir le numéro de carte. La connexion NFC n’est pas vérifiée.",
+      "deviceConnectSaves": "La connexion enregistre les modifications de tous les appareils."
     },
     "platforms": {
       "efoodPartner": {
@@ -2486,7 +2498,9 @@
         "daily": "Configuration quotidienne",
         "device": "Appareil",
         "system": "Système"
-      }
+      },
+      "find": "Rechercher un réglage",
+      "noMatch": "Aucun réglage trouvé. Essayez un autre mot."
     },
     "waiterDevices": {
       "savedMany": "Téléphones des serveurs mis à jour",
@@ -2719,7 +2733,9 @@
       "title": "Terminaux de paiement",
       "label": "Terminaux de paiement",
       "helpText": "Terminaux de paiement par carte de cette caisse",
-      "configureButton": "Configurer"
+      "configureButton": "Configurer",
+      "tillOnline": "Caisse en ligne",
+      "tillOffline": "Caisse hors ligne"
     },
     "printQueue": {
       "emptyFailed": "Toutes les impressions sont sorties.",
@@ -3005,8 +3021,8 @@
       "quickWizardEncodingRejectedHelp": "Si les accents ou le € sont mal imprimés, l’imprimante a besoin du style « ticket en image ». Un technicien le règle dans « Réglages pour techniciens ».",
       "quickWizardTransportRejectedHelp": "Vérifiez que l’imprimante est allumée, a du papier et est connectée, puis relancez le test.",
       "quickWizardTestsPending": "Terminez les tests ci-dessus pour continuer.",
-      "quickWizardVerifyIntro": "Chaque test imprime un petit ticket. Regardez-le et dites-nous comment il est sorti. Rien n’est enregistré avant la dernière étape.",
-      "quickWizardManualEntry": "Je ne vois pas mon imprimante : la saisir à la main",
+      "quickWizardVerifyIntro": "Imprimez chaque test et vérifiez le résultat sur le papier.",
+      "quickWizardManualEntry": "Ajouter une imprimante manuellement",
       "quickWizardAlreadySetUp": "Déjà configurée",
       "searchAgain": "Rechercher à nouveau",
       "typeShort": {
@@ -3063,7 +3079,7 @@
       "discoveredNotPrintable": "Détecté, mais pas encore imprimable. Lancez l'assistant pour vérifier un chemin fonctionnel.",
       "quickWizardAdvanced": "Pour techniciens",
       "quickWizardDetectTitle": "Choisissez votre imprimante",
-      "quickWizardDetectHint": "Les imprimantes connectées à cet ordinateur ou trouvées sur le réseau apparaissent ici.",
+      "quickWizardDetectHint": "Repérez le nom de votre imprimante dans la liste.",
       "quickWizardDraftOnlyHint": "Configuration axée sur la compatibilité : l'assistant teste le transport et l'encodage avec un profil brouillon non enregistré. Aucun profil d'imprimante temporaire n'est créé.",
       "transportWindowsQueue": "File d'attente Windows",
       "transportRawTcp": "Raw TCP",
@@ -3418,7 +3434,9 @@
         "newTriggersLabel": "Nouveaux déclencheurs"
       },
       "bodyBoldness": "Épaisseur du texte",
-      "bodyBoldnessHint": "Règle l'épaisseur du texte sur les reçus imprimés."
+      "bodyBoldnessHint": "Règle l'épaisseur du texte sur les reçus imprimés.",
+      "otherPrinters": "Autres imprimantes",
+      "checkPower": "Allumez l’imprimante, vérifiez le câble ou le Wi-Fi, puis relancez la recherche."
     },
     "display": {
       "efoodMuteHelp": "Sur la page efood dans le POS",
@@ -3559,7 +3577,7 @@
         "connected": "Connecté"
       },
       "title": "Périphériques",
-      "helpText": "Configurer les appareils matériels externes",
+      "helpText": "Activez l’appareil à connecter.",
       "saved": "Paramètres des périphériques enregistrés",
       "saveFailed": "Échec de l'enregistrement des paramètres des périphériques",
       "saveButton": "Enregistrer les périphériques",
@@ -3593,7 +3611,7 @@
         "disconnect": "Déconnecter"
       },
       "scanner": {
-        "title": "Lecteur de codes-barres série",
+        "title": "Lecteur de codes-barres",
         "port": "Port COM",
         "baudRate": "Débit en bauds",
         "start": "Démarrer",
@@ -5614,6 +5632,8 @@
         "details": "Détails"
       },
       "shiftsOverview": "Aperçu des services",
+      "openShifts": "Services ouverts",
+      "closedShifts": "Services clôturés",
       "totalShifts": "Total des services",
       "cashierShifts": "Services caissier",
       "driverShifts": "Services livreur",
@@ -5986,15 +6006,15 @@
       "paymentChanged": "Le paiement a changé. Fermez cette fenêtre et choisissez à nouveau Annuler pour vérifier le montant actuel.",
       "drawerUnavailable": "Une caisse ouverte est nécessaire pour enregistrer un remboursement en espèces.",
       "returnChannel": "Comment l’argent a-t-il été rendu ?",
-      "returnRecorded": "{{amount}} seront enregistrés comme déjà remboursés. Aucun paiement ne sera lancé.",
+      "returnRecorded": "Le remboursement a déjà été effectué. La caisse va l’enregistrer sans lancer de paiement.",
       "cashDrawer": "Caisse",
       "bank": "Banque",
       "originalReturnRequired": "La commande {{orderNumber}} nécessite le remboursement d’origine ou un état de connexion vérifié avant annulation.",
       "mixedCurrencies": "Annulez séparément les commandes dans des devises différentes.",
       "currencyMismatch": "Les devises enregistrées ne correspondent pas. Vérifiez le paiement d’origine et la devise de la caisse avant d’annuler.",
       "title": "Annuler des commandes",
-      "message_one": "Vous êtes sur le point d'annuler {{count}} commande. Veuillez indiquer une raison d'annulation.",
-      "message_other": "Vous êtes sur le point d'annuler {{count}} commandes. Veuillez indiquer une raison d'annulation.",
+      "message_one": "{{count}} commande sélectionnée",
+      "message_other": "{{count}} commandes sélectionnées",
       "reasonLabel": "Motif d'annulation *",
       "reasonPlaceholder": "Saisissez le motif de l'annulation...",
       "characterCount": "{{current}}/{{max}} caractères",
@@ -6138,16 +6158,16 @@
     },
     "editOptions": {
       "title": "Options de modification",
-      "message_one": "Choisissez ce que vous souhaitez modifier pour {{count}} commande sélectionnée.",
-      "message_other": "Choisissez ce que vous souhaitez modifier pour {{count}} commandes sélectionnées.",
-      "editCustomerInfo": "Modifier les informations client",
-      "editCustomerInfoDesc": "Mettre à jour le nom, le téléphone, l'adresse du client",
-      "editOrderItems": "Modifier les articles de la commande",
-      "editOrderItemsDesc": "Modifier les articles, quantités, notes",
-      "editPaymentMethod": "Modifier le mode de paiement",
+      "message_one": "{{count}} commande sélectionnée",
+      "message_other": "{{count}} commandes sélectionnées",
+      "editCustomerInfo": "Coordonnées du client",
+      "editCustomerInfoDesc": "Nom, téléphone et adresse",
+      "editOrderItems": "Articles de la commande",
+      "editOrderItemsDesc": "Articles, quantités et notes",
+      "editPaymentMethod": "Mode de paiement",
       "editPaymentMethodDesc": "Basculer entre espèces et carte",
       "changeOrderType": "Changer le type de commande",
-      "changeOrderTypeDesc": "Recalculer la commande selon les tarifs emporter, livraison ou sur place",
+      "changeOrderTypeDesc": "Les prix seront recalculés selon le nouveau type de commande.",
       "cancel": "Annuler",
       "changeDriver": "Changer de livreur",
       "changeDriverCurrent": "Livreur actuel : {{name}}",
@@ -6759,12 +6779,15 @@
     "terminalDeleted": "Ce terminal a été supprimé du tableau de bord d'administration. Veuillez le reconfigurer.",
     "terminalInactive": "Ce terminal a été désactivé dans le tableau de bord d'administration. Veuillez contacter un opérateur ou rétablir l'accès.",
     "factoryReset": "Commande de réinitialisation d'usine reçue du tableau de bord d'administration.",
-    "remoteAuthPaused": "La synchronisation distante est en pause car l'identité de terminal enregistrée n'est plus cohérente. Actualisez les paramètres du terminal ou rouvrez les paramètres de connexion.",
-    "remoteAuthPausedWithIds": "La synchronisation distante est en pause car l'identité de terminal enregistrée n'est plus cohérente. Le terminal demandé est {{requestedTerminalId}} alors que {{canonicalTerminalId}} est attendu.",
+    "remoteAuthPausedTitle": "Synchronisation en pause",
+    "remoteAuthPaused": "Essayez d’actualiser les paramètres. Si vous avez changé de clé, saisissez le nouveau code dans les paramètres de connexion.",
+    "remoteAuthPausedWithIds": "La caisse {{requestedTerminalId}} ne correspond pas à {{canonicalTerminalId}}. Vérifiez le code de connexion.",
+    "remoteAuthPausedRefreshing": "Vérification de la connexion…",
+    "remoteAuthPausedOffline": "Connexion impossible. Vérifiez le réseau et réessayez.",
     "remoteAuthPausedRefresh": "Actualiser les paramètres",
     "remoteAuthPausedSettings": "Paramètres de connexion",
     "remoteAuthPausedRefreshSuccess": "Les paramètres du terminal ont été actualisés. La synchronisation distante peut reprendre.",
-    "remoteAuthPausedRefreshFailed": "Impossible d'actualiser les paramètres du terminal. Ouverture des paramètres de connexion."
+    "remoteAuthPausedRefreshFailed": "Connexion non confirmée. Vérifiez le code de connexion."
   },
   "orderFlow": {
     "walkInCustomer": "Client sans rendez-vous",
@@ -7932,6 +7955,8 @@
     "createServiceInAppointments": "Créer des réservations de services depuis les Rendez-vous",
     "createServiceTitle": "Créer une réservation de service",
     "refresh": "Actualiser",
+    "pendingAlert_one": "réservation en attente de confirmation",
+    "pendingAlert_other": "réservations en attente de confirmation",
     "pendingAlert": "réservation(s) en attente de confirmation",
     "loading": "Chargement des réservations...",
     "walkInCustomer": "Client sans réservation",
@@ -9094,7 +9119,7 @@
     },
     "empty": {
       "title": "Aucun terminal de paiement",
-      "description": "Ajoutez un terminal de paiement pour accepter les paiements par carte"
+      "description": "Connectez le terminal bancaire si vous utilisez un module de paiement. La saisie manuelle d’un paiement par carte ne nécessite pas cette connexion."
     },
     "discoverTerminals": "Découvrir les terminaux",
     "discovery": {

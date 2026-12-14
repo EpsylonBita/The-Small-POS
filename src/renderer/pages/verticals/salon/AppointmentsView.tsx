@@ -21,7 +21,7 @@ import { useModules } from '../../../contexts/module-context';
 import { useAppointments } from '../../../hooks/useAppointments';
 import { formatDate } from '../../../utils/format';
 import { parseLocalDateString } from '../../../utils/date';
-import { Calendar, CalendarClock, Clock, User, Scissors, Search, ChevronLeft, ChevronRight, ChevronDown, RefreshCw, CheckCircle, Check, Play, XCircle, X, Plus, Ban } from 'lucide-react';
+import { Calendar, CalendarClock, List, Clock, User, Scissors, Search, ChevronLeft, ChevronRight, ChevronDown, RefreshCw, CheckCircle, Check, Play, XCircle, X, Plus, Ban } from 'lucide-react';
 import { AppointmentCancelModal, AppointmentRescheduleModal, appointmentCanCancel, appointmentCanReschedule } from './AppointmentRescheduleCancel';
 import { FloatingActionButton } from '../../../components/ui/FloatingActionButton';
 import { CustomerSearchModal } from '../../../components/modals/CustomerSearchModal';
@@ -45,8 +45,7 @@ import {
   type AppointmentClaimOutcome,
 } from '../../../services/appointment-checkout-claims';
 import { pageMotionContainer, pageMotionItem } from '../../../components/ui/page-motion';
-import { applyModalOrigin } from '../../../components/ui/modal-origin';
-import { WorkspaceChips, WorkspaceHeader, WorkspaceIconButton, WorkspaceSearch, WorkspaceSelect } from '../../../components/tables/TableWorkspace';
+import { attachWorkspaceListFade, WorkspaceChips, WorkspaceHeader, WorkspaceIconButton, WorkspaceSearch, WorkspaceSelect } from '../../../components/tables/TableWorkspace';
 import { KitDateField } from '../../../components/ui/KitDateField';
 
 type ViewMode = 'timeline' | 'list';
@@ -71,7 +70,7 @@ const statusConfig: Record<AppointmentStatus, { label: string; border: string; c
   completed: {
     label: 'Completed',
     border: 'border-l-zinc-400',
-    chip: 'border border-zinc-500/30 bg-zinc-500/10 text-zinc-500',
+    chip: 'border border-zinc-500/30 bg-zinc-500/10 text-zinc-700 dark:text-zinc-300',
   },
   cancelled: {
     label: 'Cancelled',
@@ -682,7 +681,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
 
   if (!branchId || !effectiveOrgId) {
     return (
-      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfcf5] text-gray-600'}`}>
+      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfcf5] text-gray-600'}`}>
         {t('appointments.selectBranch', 'Please select a branch to view appointments')}
       </motion.div>
     );
@@ -696,7 +695,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
   return (
     // Founder 31/10: the shared workspace -- title with plain figures, search and refresh on one row,
     // then the day chips, the date, the app's staff dropdown and the view switch.
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="table-workspace h-full" data-theme={isDark ? 'dark' : 'light'}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="table-workspace h-full" data-theme={isDark ? 'dark' : 'light'} data-order-grid={embedded ? 'services' : undefined}>
       <div className="table-workspace-controls">
         <WorkspaceHeader
           data-vertical-hero="appointments"
@@ -765,7 +764,8 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
           <div className="table-workspace-view-mode">
             {(['timeline', 'list'] as ViewMode[]).map(mode => (
               <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)}>
-                {t(`appointments.view.${mode}`, mode.charAt(0).toUpperCase() + mode.slice(1))}
+                {embedded && (mode === 'timeline' ? <CalendarClock aria-hidden="true" /> : <List aria-hidden="true" />)}
+                <span>{t(`appointments.view.${mode}`, mode.charAt(0).toUpperCase() + mode.slice(1))}</span>
               </button>
             ))}
           </div>
@@ -784,8 +784,8 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
       {!isLoading && (
         <motion.div variants={pageMotionItem} className="relative mt-3 min-h-0 flex-1 overflow-hidden">
           {viewMode === 'timeline' ? (
-            <motion.div variants={pageMotionContainer} className="h-full overflow-y-auto scrollbar-hide">
-              <div className="grid grid-cols-[60px_1fr] gap-2">
+            <motion.div variants={pageMotionContainer} key="timeline" className="h-full overflow-y-auto scrollbar-hide" data-appointment-scroll>
+              <div ref={embedded ? attachWorkspaceListFade : undefined} className="grid grid-cols-[60px_1fr] gap-2">
                 {timeSlots.map(hour => {
                   const hourAppointments = appointmentsByHour[hour] || [];
                   return (
@@ -799,6 +799,8 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
                             <motion.div
                               variants={pageMotionItem}
                               key={apt.id}
+                              data-appointment-card
+                              data-page-part="appointment"
                               className={`px-3 py-2 rounded-2xl border-l-4 ${statusConfig[apt.status].border} ${
                                 isDark ? 'bg-gray-700' : 'bg-white shadow-xs'
                               }`}
@@ -812,7 +814,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
                                 </span>
                               </div>
                               <div className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                                {apt.serviceName || t('appointments.service', { defaultValue: 'Service' })} <span aria-hidden="true">&middot;</span> {apt.staffName || t('appointments.staff', { defaultValue: 'Staff' })} <span aria-hidden="true">&middot;</span> {apt.duration}{t('common.minutes', 'min')}
+                                {apt.serviceName || t('appointments.service', { defaultValue: 'Service' })} <span aria-hidden="true">&middot;</span> {apt.staffName || t('appointments.staff', { defaultValue: 'Staff' })} <span aria-hidden="true">&middot;</span> {apt.duration}{' '}{t('common.minutes', 'min')}
                               </div>
                               {/* Every action, wrapped: Move and Cancel must reach the reception's default view (#71). */}
                               <div className="flex flex-wrap gap-1 mt-2">
@@ -845,61 +847,65 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
               </div>
             </motion.div>
           ) : (
-            <motion.div variants={pageMotionContainer} className="h-full overflow-y-auto space-y-2 scrollbar-hide">
-              {appointments.map(apt => (
-                <motion.div
-                  variants={pageMotionItem}
-                  key={apt.id}
-                  className={`p-4 rounded-2xl border-l-4 ${statusConfig[apt.status].border} ${
-                    isDark ? 'bg-gray-800' : 'bg-white shadow-xs'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className={`font-medium ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                        {apt.customerName || t('appointments.walkIn', { defaultValue: 'Walk-in' })}
+            <motion.div variants={pageMotionContainer} key="list" className="h-full overflow-y-auto scrollbar-hide" data-appointment-scroll>
+              <div ref={embedded ? attachWorkspaceListFade : undefined} className="space-y-2">
+                {appointments.map(apt => (
+                  <motion.div
+                    variants={pageMotionItem}
+                    key={apt.id}
+                    data-appointment-card
+                    data-page-part="appointment"
+                    className={`p-4 rounded-2xl border-l-4 ${statusConfig[apt.status].border} ${
+                      isDark ? 'bg-gray-800' : 'bg-white shadow-xs'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className={`font-medium ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                          {apt.customerName || t('appointments.walkIn', { defaultValue: 'Walk-in' })}
+                        </div>
+                        <div className="flex items-center gap-4 mt-1 text-sm">
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {timeZone ? branchWallClock(apt.startTime, timeZone).slice(11, 16) : '-'}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Scissors className="w-3 h-3" />
+                            {apt.serviceName || t('appointments.service', { defaultValue: 'Service' })}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <User className="w-3 h-3" />
+                            {apt.staffName || t('appointments.staff', { defaultValue: 'Staff' })}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-4 mt-1 text-sm">
-                        <span className="flex items-center gap-1">
-                          <Clock className="w-3 h-3" />
-                          {timeZone ? branchWallClock(apt.startTime, timeZone).slice(11, 16) : '-'}
+                      <div className="flex items-center gap-2">
+                        <span className={`px-3 py-1 rounded-full text-sm ${statusConfig[apt.status].chip}`}>
+                          {t(`appointments.status.${apt.status}`, { defaultValue: statusConfig[apt.status].label })}
                         </span>
-                        <span className="flex items-center gap-1">
-                          <Scissors className="w-3 h-3" />
-                          {apt.serviceName || t('appointments.service', { defaultValue: 'Service' })}
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <User className="w-3 h-3" />
-                          {apt.staffName || t('appointments.staff', { defaultValue: 'Staff' })}
-                        </span>
+                        {getQuickActions(apt).map((action, idx) => {
+                          const Icon = action.icon;
+                          return (
+                            <button
+                              key={idx}
+                              onClick={action.action}
+                              className={`px-3 py-1.5 rounded-xl text-sm font-medium flex items-center gap-1 ${
+                                action.variant === 'primary' ? 'bg-yellow-400 text-black border border-yellow-400 active:bg-yellow-300' :
+                                action.variant === 'success' ? 'bg-(--pos-s-yellow) text-black active:bg-yellow-500' :
+                                action.variant === 'danger' ? 'bg-red-600 text-white active:bg-red-700' :
+                                isDark ? 'bg-gray-700 text-white' : 'bg-gray-200 text-gray-800'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4" />
+                              {action.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`px-3 py-1 rounded-full text-sm ${statusConfig[apt.status].chip}`}>
-                        {t(`appointments.status.${apt.status}`, { defaultValue: statusConfig[apt.status].label })}
-                      </span>
-                      {getQuickActions(apt).map((action, idx) => {
-                        const Icon = action.icon;
-                        return (
-                          <button
-                            key={idx}
-                            onClick={action.action}
-                            className={`px-3 py-1.5 rounded-xl text-sm font-medium flex items-center gap-1 ${
-                              action.variant === 'primary' ? 'bg-yellow-400 text-black border border-yellow-400 active:bg-yellow-300' :
-                              action.variant === 'success' ? 'bg-(--pos-s-yellow) text-black active:bg-yellow-500' :
-                              action.variant === 'danger' ? 'bg-red-600 text-white active:bg-red-700' :
-                              isDark ? 'bg-gray-700 text-white' : 'bg-gray-200 text-gray-800'
-                            }`}
-                          >
-                            <Icon className="w-4 h-4" />
-                            {action.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </motion.div>
-              ))}
+                  </motion.div>
+                ))}
+              </div>
             </motion.div>
           )}
 
@@ -1111,7 +1117,7 @@ const GlassSelect: React.FC<GlassSelectProps> = ({ value, onChange, options, pla
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute left-0 right-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto scrollbar-hide rounded-xl border p-1 shadow-[0_18px_50px_rgba(0,0,0,0.45)] ${isDark ? 'bg-zinc-900/90 backdrop-blur-2xl border-white/10' : 'bg-white/80 backdrop-blur-2xl border-white/60'}`}
+          className="pos-option-list absolute left-0 right-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto"
         >
           {options.length === 0 ? (
             <div className={`px-3 py-2 text-sm ${isDark ? 'text-zinc-500' : 'text-gray-400'}`}>{placeholder}</div>
@@ -1322,11 +1328,9 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
   const dateTimeStageRef = useRef<HTMLDivElement>(null);
   const summaryStageRef = useRef<HTMLDivElement>(null);
   const previousStages = useRef({ dateTime: hasStaffAndService, summary: showSummaryStage });
-  // Grow out of the control that opened the window (founder 11/11/2026), like every glass window.
   const onShownRef = useRef(onShown);
   onShownRef.current = onShown;
   useLayoutEffect(() => {
-    if (dialogRef.current) applyModalOrigin(dialogRef.current);
     onShownRef.current?.();
   }, []);
   const slotsMayAnimate = useRef(false);
@@ -1351,17 +1355,16 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
   };
 
   return renderModalPortal(
-    <div className={`fixed inset-0 z-1000 flex items-start justify-center backdrop-blur-xl px-3 pb-3 pt-[4vh] sm:px-6 sm:pb-6 ${isDark ? 'bg-black/55' : 'bg-black/22'}`}>
+    <div className="fixed inset-0 pos-glass-scrim z-1000 flex items-center justify-center p-3 sm:p-6">
       <motion.div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         initial={reduceMotion ? false : { opacity: 0, scale: 0.6 }}
-        style={{ transformOrigin: 'var(--modal-origin-x, 50%) var(--modal-origin-y, 50%)' }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1], opacity: { duration: reduceMotion ? 0 : 0.1 } }}
-        className={`w-full max-w-3xl rounded-3xl border ring-1 shadow-[0_30px_90px_rgba(0,0,0,0.55)] max-h-full flex flex-col overflow-hidden ${isDark ? 'bg-zinc-950/55 backdrop-blur-2xl border-white/10 ring-white/10' : 'bg-white/18 backdrop-blur-2xl border-white/70 ring-white/45'}`}
+        className={`pos-dialog-glass w-full max-w-3xl rounded-3xl border ring-1 max-h-full flex flex-col overflow-hidden ${isDark ? 'border-white/10 ring-white/10' : 'border-white/70 ring-white/45'}`}
       >
         {/* Header */}
         <div className={`flex items-start justify-between px-4 sm:px-6 pt-4 pb-1 shrink-0`}>

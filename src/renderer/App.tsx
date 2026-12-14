@@ -4,6 +4,7 @@ import { LocalPreparationScopeSync } from './hooks/useLocalPreparation';
 import React, { lazy, Suspense, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { HashRouter } from "react-router-dom";
 import { listen } from '@tauri-apps/api/event';
+import { observeLiquidSurfaces } from "./components/ui/liquid-resize";
 import { MotionConfig, motion } from "framer-motion";
 import { Toaster, toast } from "react-hot-toast";
 import { AlertTriangle } from "lucide-react";
@@ -48,6 +49,7 @@ import { DeferredModal } from "./components/ui/DeferredModal";
 import { openTillHealth, type TillHealthHeadline } from "./components/recovery/till-health-model";
 import PageLoadMotion from "./components/ui/PageLoadMotion";
 import PortaledToaster from "./components/PortaledToaster";
+import { AUTH_NOTICE_ID, TerminalAuthNotice } from "./components/TerminalAuthNotice";
 
 import { ActivityTracker } from "./services/ActivityTracker";
 import {
@@ -165,7 +167,7 @@ const TOAST_OPTIONS = {
   error: { iconTheme: { primary: '#EF4444', secondary: 'white' } },
 } as const;
 
-type ConnectionSettingsSection = 'recovery' | 'printing' | null;
+type ConnectionSettingsSection = 'recovery' | 'printing' | 'connection' | null;
 function normalizeSessionIdentityValue(value: unknown): string | undefined {
   if (typeof value !== 'string') {
     return undefined;
@@ -312,6 +314,7 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
 
   // The card provider mark loads on its own; nothing here waits for it.
   useEffect(() => startCardProviderMark(), []);
+  useEffect(() => observeLiquidSurfaces(document.body), []);
 
   // Check configuration status on startup and sync credentials to in-memory cache
   useEffect(() => {
@@ -494,82 +497,9 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
         clientType: 'desktop',
       });
 
-      const openConnectionSettings = () => {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('pos:recovery-route', {
-              detail: { screen: 'connectionSettings' },
-            }),
-          );
-        }
-      };
-
-      const refreshTerminalConfig = async () => {
-        try {
-          const result: any = await bridge.terminalConfig.syncFromAdmin();
-          const payload = result?.data ?? result;
-          if (payload?.success === false) {
-            throw new Error(payload?.error || 'terminal_config_sync_failed');
-          }
-          toast.success(
-            t(
-              'system.remoteAuthPausedRefreshSuccess',
-              'Terminal settings refreshed. Remote sync can resume.',
-            ),
-          );
-        } catch (error) {
-          console.warn('[ConfigGuard] Failed to refresh terminal config after auth pause:', error);
-          toast.error(
-            t(
-              'system.remoteAuthPausedRefreshFailed',
-              'Failed to refresh terminal settings. Opening connection settings.',
-            ),
-          );
-          openConnectionSettings();
-        }
-      };
-
       toast.custom(
-        (toastInstance) => (
-          <div className="max-w-md rounded-2xl border border-(--pos-s-border) bg-slate-950/95 p-4 text-sm text-slate-100 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-4 w-4 text-yellow-400" />
-              <div className="space-y-3">
-                <p>{presentation.message}</p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    className="rounded-full bg-yellow-400 px-3 py-1.5 text-xs font-semibold text-slate-950"
-                    onClick={() => {
-                      toast.dismiss(toastInstance.id);
-                      void refreshTerminalConfig();
-                    }}
-                  >
-                    {t(
-                      'system.remoteAuthPausedRefresh',
-                      'Refresh settings',
-                    )}
-                  </button>
-                  <button
-                    className="rounded-full border border-slate-600 px-3 py-1.5 text-xs font-semibold text-slate-100"
-                    onClick={() => {
-                      toast.dismiss(toastInstance.id);
-                      openConnectionSettings();
-                    }}
-                  >
-                    {t(
-                      'system.remoteAuthPausedSettings',
-                      'Connection settings',
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        ),
-        {
-          id: 'terminal-auth-paused',
-          duration: 12000,
-        },
+        ({ id, visible }) => <TerminalAuthNotice id={id} visible={visible} message={presentation.message} />,
+        { id: AUTH_NOTICE_ID, duration: Infinity },
       );
     };
 
@@ -578,7 +508,7 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
     return () => {
       offEvent('terminal-auth-paused', handleTerminalAuthPaused);
     };
-  }, [bridge.terminalConfig, t]);
+  }, [t]);
 
   // Listen for terminal-credentials-updated event (after onboarding)
   // This stores terminal identity in in-memory cache for immediate renderer access
@@ -929,22 +859,39 @@ function AppContent() {
   const paritySyncSnapshotRef = useRef<ParitySyncSnapshot | null>(null);
   const stopRealtimeAuthRef = useRef<() => void>(() => {});
 
+  const connectionAfterLogin = useRef(false);
+  const [connectionRequest, setConnectionRequest] = useState(0);
   const openConnectionSettings = useCallback(
     (section: ConnectionSettingsSection = null) => {
       if (!user) {
         setShowConnectionSettings(false);
         setConnectionSettingsInitialSection(null);
+        if (section === 'connection') {
+          connectionAfterLogin.current = true;
+          toast.error(t('auth.moneyConfirmation.reason.sessionNotSignedIn'));
+        }
         return;
       }
 
-      bridge.terminalConfig.refresh().catch(() => {
-        // Ignore refresh errors and still open recovery/settings.
-      });
+      // Repeating the rejected request here would cover the code field with a new notice.
+      if (section === 'connection') {
+        setConnectionRequest((request) => request + 1);
+      } else {
+        bridge.terminalConfig.refresh().catch(() => {
+          // Ignore refresh errors and still open recovery/settings.
+        });
+      }
       setConnectionSettingsInitialSection(section);
       setShowConnectionSettings(true);
     },
-    [bridge.terminalConfig, user],
+    [bridge.terminalConfig, user, t],
   );
+
+  useEffect(() => {
+    if (!user || loginExit || !connectionAfterLogin.current) return;
+    connectionAfterLogin.current = false;
+    openConnectionSettings('connection');
+  }, [user, loginExit, openConnectionSettings]);
 
   const closeConnectionSettings = useCallback(() => {
     setShowConnectionSettings(false);
@@ -991,13 +938,10 @@ function AppContent() {
       if (detail.screen === 'connectionSettings') {
         // 'printing': the Health view's printer action (printer settings and
         // the print queue).
-        const requestedSection =
-          detail.params?.section === 'recovery'
-            ? 'recovery'
-            : detail.params?.section === 'printing'
-              ? 'printing'
-              : null;
-        openConnectionSettings(requestedSection);
+        const section = detail.params?.section;
+        openConnectionSettings(
+          section === 'recovery' || section === 'printing' || section === 'connection' ? section : null,
+        );
         return;
       }
 
@@ -1785,11 +1729,11 @@ function AppContent() {
             {/* Shutdown/Restart Overlay */}
             <SupportBanner />
             {isShuttingDown && (
-              <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center">
-                <div className="bg-white/10 backdrop-blur-md rounded-3xl p-8 shadow-2xl border border-white/30 text-center">
-                  <div className="w-16 h-16 border-4 border-t-transparent border-white rounded-full animate-spin mx-auto mb-4"></div>
-                  <h2 className="text-2xl font-bold text-white mb-2">{t('app.pleaseWait')}</h2>
-                  <p className="text-white/80">
+              <div className="fixed inset-0 pos-glass-scrim z-50 flex items-center justify-center">
+                <div className="pos-dialog-glass p-8 border text-center text-(--pos-s-fg)">
+                  <div className="w-12 h-12 border-4 border-(--pos-glass-rule) border-t-(--pos-s-yellow) rounded-full animate-spin mx-auto mb-4"></div>
+                  <h2 className="text-xl font-bold mb-2">{t('app.pleaseWait')}</h2>
+                  <p className="text-(--pos-s-muted)">
                     {shutdownState.kind === 'restart'
                       ? t('system.restarting')
                       : t('app.shuttingDownMessage')}
@@ -1834,6 +1778,7 @@ function AppContent() {
               <ConnectionSettingsModal
                 isOpen={showConnectionSettings}
                 initialSection={connectionSettingsInitialSection}
+                connectionRequest={connectionRequest}
                 onCheckForUpdates={openUpdateCheck}
                 tillHealthState={tillHealthState}
                 onOpenTillHealth={openTillHealth}

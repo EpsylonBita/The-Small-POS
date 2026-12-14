@@ -38,8 +38,9 @@ const source = readFileSync(expenseModalPath, 'utf8');
 // Founder 01/11 (screenshot of «Drawer Outflows»): the window in the kit style of the shift check-out
 // forms — kit cards on the solid shell, sentence-case labels, each heading once, kit fields, one yellow
 // primary per form — while every amount keeps the colour that gives it meaning.
-test('ExpenseModal tabs are kit options: the open tab in the kit selection yellow', () => {
-  assert.match(source, /aria-pressed=\{active\}\s*className=\{`pos-choice\$\{active \? ' is-selected' : ''\}`\}/);
+test('ExpenseModal shares the dashboard strip with its own animation group and panel', () => {
+  assert.match(source, /<LayoutGroup id=\{formId\}>\s*<DashboardTabStrip<ExpenseTab>/);
+  assert.match(source, /role="tabpanel"[^>]*aria-labelledby=/);
   assert.doesNotMatch(source, /border-blue-500\/60 bg-blue-600 text-white/);
   assert.doesNotMatch(source, /hover:/);
 });
@@ -51,14 +52,24 @@ test('ExpenseModal sits on the shared glass shell with kit cards, labels and fie
   assert.match(source, /const drawerListItemClass = 'pos-frost /);
   assert.match(source, /const drawerPanelClass = 'pos-card flex flex-col p-5';/);
   assert.match(source, /const drawerSidePanelClass = 'pos-card p-4';/);
-  assert.match(source, /const drawerSummaryCardClass = 'pos-card p-4';/);
+  assert.match(source, /const drawerSummaryCardClass = 'outflow-summary';/);
+  assert.equal((source.match(/className="outflow-layout"/g) ?? []).length, 2);
+  assert.match(source, /className="outflow-activity-totals pos-card p-4"/);
+  assert.match(source, /className="outflow-tabs"/);
+  assert.match(source, /titleAccessory=\{[\s\S]*?aria-busy=\{resolving\}[\s\S]*?refreshModalData\(\)/);
   assert.match(source, /const drawerLabelClass = 'mb-1 block text-sm font-semibold text-\(--pos-s-fg\)';/);
-  assert.match(source, /const drawerInputClass = 'min-h-\[48px\] w-full rounded-xl border border-\(--pos-s-control\) bg-\(--pos-s-surface\)[^']*focus:border-\(--pos-s-yellow\)/);
+  assert.match(source, /const drawerInputClass = 'outflow-field min-h-\[48px\] w-full/);
+  const css = readFileSync(path.join(path.dirname(expenseModalPath), 'expense-modal.css'), 'utf8');
+  assert.match(css, /\.outflow-field:focus[^}]*var\(--pos-s-yellow\)/);
+  assert.match(css, /\.drawer-outflows \.pos-card\s*\{[^}]*var\(--modal-glass-card\)/);
+  assert.match(css, /prefers-reduced-motion: no-preference/);
+  assert.equal((source.match(/htmlFor=\{formId \+ /g) ?? []).length, 8);
+  assert.equal((source.match(/id=\{formId \+ 'amount'\}/g) ?? []).length, 2);
   assert.match(source, /className=\{`\$\{drawerInputClass\} flex items-center justify-between gap-3 text-left/);
   assert.match(source, /className=\{`\$\{drawerInputClass\} pl-10! text-lg font-bold`\}/);
   assert.match(source, /className=\{`\$\{drawerInputClass\} min-h-\[92px\] resize-none`\}/);
   assert.doesNotMatch(source, /liquid-glass-modal-input/);
-  // No small-capitals eyebrows; no translucent glass surfaces.
+  // Use the shared glass tokens and sentence-case labels.
   assert.doesNotMatch(source, /\buppercase\b/);
   assert.doesNotMatch(source, /backdrop-blur|bg-white\/\d|bg-black\/\d|bg-neutral-950\/\d/);
   // The form headings are said once (the eyebrow repeated the button's words).
@@ -102,12 +113,12 @@ test('ExpenseModal renders recent expenses empty state with the founder cash gly
 
 test('ExpenseModal dropdowns open the kit list and the form has no total chips', () => {
   assert.match(source, /type DrawerDropdownKey = 'expenseType' \| 'staffMember' \| 'paymentType'/);
-  assert.match(
-    source,
-    /const drawerDropdownMenuClass = 'absolute left-0 right-0 top-full z-50 [^']*rounded-\[14px\] border border-\(--pos-s-border\) bg-\(--pos-s-surface\)/,
-  );
-  assert.match(source, /const drawerDropdownOptionClass = 'flex min-h-11 w-full/);
-  assert.match(source, /selected \? 'bg-\(--pos-s-sel-bg\)! font-semibold text-\(--pos-s-sel-fg\)!' : ''/);
+  assert.match(source, /popover=\{[^}]*HTMLElement\.prototype\.showPopover === 'function' \? 'manual' : undefined\}\s+className="pos-option-list outflow-list"/);
+  assert.match(source, /aria-selected=\{selected\}/);
+  const css = readFileSync(path.join(projectRoot, 'src/renderer/styles/glassmorphism.css'), 'utf8');
+  assert.match(css, /\.pos-option-list,[^{}]*\{[^}]*background: var\(--pos-list-fill\);[^}]*animation: var\(--pos-list-motion\);/);
+  assert.match(css, /::picker\(select\) \{[^}]*background: var\(--pos-list-fill\);[^}]*animation: var\(--pos-list-motion\);/);
+  assert.match(css, /prefers-reduced-motion: no-preference\) \{\s*:root, \.dark \{ --pos-list-motion: pos-list-open 175ms/);
   assert.match(source, /const renderDrawerDropdown = \(\{/);
   assert.match(source, /aria-haspopup="listbox"/);
   assert.match(source, /role="listbox"/);
@@ -122,13 +133,22 @@ test('ExpenseModal dropdowns open the kit list and the form has no total chips',
   assert.doesNotMatch(source, /variant="warning">\{formatCurrency\(totalStaffPayments\)\}/);
 });
 
+test('popup scrolling stays enabled without a scrollbar, and the primary uses glass gold', () => {
+  const styles = readFileSync(path.join(projectRoot, 'src/renderer/styles/glassmorphism.css'), 'utf8');
+  const form = readFileSync(path.join(path.dirname(expenseModalPath), 'expense-modal.css'), 'utf8');
+  assert.match(form, /\.outflow-list \{[^}]*overflow-y: auto/);
+  assert.match(styles, /\.pos-option-list,[^{}]*\{[^}]*scrollbar-width: none/);
+  assert.match(styles, /::picker\(select\) \{[^}]*overflow-y: auto;[^}]*scrollbar-width: none/);
+  assert.match(form, /\.outflow-actions \.pos-solid-btn--primary \{[^}]*background: var\(--pos-glass-gold\)/);
+});
+
 test('ExpenseModal puts the record actions at the foot of each form card, without a band of their own', () => {
   // Founder 01/11 («βλέπεις τα λάθη;»): on the glass shell a sticky bar with its own glass fill or blur drew a
   // lighter band and left empty card below it. The bar now sits at the card's foot (a spacer fills the stretched
   // card) with only a hairline above it.
   assert.match(
     source,
-    /const drawerFooterClass = '-mx-5 -mb-5 flex flex-wrap items-center gap-3 border-t border-\(--modal-glass-line\) px-5 py-4';/,
+    /const drawerFooterClass = 'outflow-actions -mx-5 -mb-5 flex flex-wrap items-center border-t border-\(--modal-glass-line\) px-5 py-4';/,
   );
   assert.equal(
     (source.match(/<div aria-hidden="true" className="min-h-4 flex-1" \/>\s*<div className=\{drawerFooterClass\}>/g) ?? []).length,

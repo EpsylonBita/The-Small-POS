@@ -175,7 +175,7 @@ test('OrdersPage uses neutral header chrome and compact order numbers', () => {
   assert.match(source, /formatCompactOrderNumberForDisplay/);
   assert.match(source, /const displayOrderNumber = getDisplayOrderNumber\(order\);/);
   assert.match(source, /<span className="font-mono font-bold text-lg">\{displayOrderNumber\}<\/span>/);
-  assert.match(source, /<div className=\{isDark \? 'bg-black' : 'bg-\[#fffdf1\]'\}>/);
+  assert.match(source, /<div data-page-part="clear" className=\{isDark \? 'bg-black' : 'bg-\[#fffdf1\]'\}>/);
   assert.doesNotMatch(source, /bg-linear-to-br from-zinc-950 via-slate-950 to-zinc-900/);
   assert.doesNotMatch(source, /<div className=\{`border-b/);
   assert.doesNotMatch(source, /#\{order\.order_number\}/);
@@ -794,12 +794,12 @@ test('OrderDashboard keeps tabs fixed while only the order area scrolls', () => 
   );
   assert.match(
     dashboardSource,
-    /<div className="[^"]*shrink-0[^"]*">\s*<div className="min-w-0 flex-1">\s*<OrderTabsBar/,
+    /<div className="[^"]*shrink-0[^"]*">\s*<div className="pos-orders-tab-host min-w-0 flex-1">\s*<OrderTabsBar/,
     'tabs should live in the non-scrolling header region',
   );
   assert.match(
     dashboardSource,
-    /<div className="min-h-0 flex-1 overflow-hidden">/,
+    /<div ref=\{panelRef\} className="min-h-0 flex-1 overflow-hidden">/,
     'the grid region should be the only flexible body area',
   );
   assert.match(
@@ -1625,7 +1625,9 @@ test('OrderDashboard compact table cards preserve waiter and covers in width-tak
   assert.match(source, /waiter=\{waiterName\}/);
   assert.match(source, /covers=\{hasOpenCheck \? `\$\{guestCount\}\/\$\{table\.capacity\}` : String\(table\.capacity\)\}/);
   assert.match(card, /<UserCheck aria-hidden="true" \/>\{waiter\}/);
-  assert.match(card, /<Users aria-hidden="true" \/>\{hasOpenCheck \? covers : t\('tables\.seats'/);
+  assert.match(card, /const capacity = hasOpenCheck \? covers : t\('tables\.seats'/);
+  assert.match(card, /aria-describedby=\{capacityId\}/);
+  assert.match(card, /<Users aria-hidden="true" \/>\s*<span id=\{capacityId\}[^>]*>\{capacity\}<\/span>/);
   const metadata = cssDeclarations(css, '.table-workspace-check-meta');
   assert.match(metadata, /font-size:\s*11px/);
   assert.match(metadata, /overflow-wrap:\s*anywhere/);
@@ -1750,21 +1752,14 @@ test('reservationReleased recovery toast is localized in every POS locale', () =
   }
 });
 
-// Restoration guard (round 186, updated round 190): order tabs are neutral GREY when inactive (a
-// dark-safe zinc in dark, not white/70) and only the ACTIVE tab gets its distinct neon color/glow
-// (orders green, delivered orange, tables blue, canceled red).
-test('OrderTabsBar inactive labels/counters are neutral grey; only the active tab uses neon', () => {
+test('OrderTabsBar has one gold selector and neutral inactive labels in both themes', () => {
   const source = orderTabsBarSource();
-
-  // Founder 31/10: the selected tab is the kit selection (yellow, dark words); inactive stays grey
-  // (zinc-400 in dark, gray-600 in light). The per-tab neon identity is gone.
-  assert.match(
-    source,
-    /const tabTextClass = \(isActive: boolean, isDark: boolean\): string => \{\s*if \(isActive\) return 'text-\(--pos-s-sel-fg\)';\s*return isDark \? 'text-zinc-400' : 'text-gray-600';/,
-  );
-  assert.doesNotMatch(source, /return isDark \? 'text-white\/70'/);
-  // Founder 01/11: the chosen tab is raised (the kit's yellow depth) out of a sunken well.
-  assert.match(source, /className="absolute inset-0 rounded-lg bg-\(--pos-s-sel-bg\) shadow-\(--pos-s-depth-yellow\)"/);
+  const css = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'components', 'OrderTabsBar.css'), 'utf8');
+  assert.match(source, /order-tab-gold absolute inset-0/);
+  assert.match(css, /order-tab-gold\s*\{[^}]*background-image: linear-gradient/);
+  assert.ok(css.includes('.order-tab[aria-selected="true"] .order-tab-label { color: var(--pos-s-sel-fg'));
+  assert.ok(css.includes('.order-tab[aria-selected="false"] .order-tab-label { color: #32313a; }'));
+  assert.ok(css.includes('.dark .order-tab[aria-selected="false"] .order-tab-label { color: #dbdbe1; }'));
   assert.doesNotMatch(source, /TAB_ACTIVE_TEXT|text-green-400|text-\[#3b82f6\]/);
 });
 
@@ -1777,7 +1772,8 @@ test('OrderTabsBar exposes tablist/tab selection semantics tied to activeTab', (
 
   // Wrapper is a labelled tablist (localized aria-label with an English fallback).
   assert.match(source, /role="tablist"/);
-  assert.match(source, /aria-label=\{t\('dashboard\.tabs\.tablistLabel', 'Order status tabs'\)\}/);
+  assert.match(source, /label=\{t\('dashboard\.tabs\.tablistLabel', 'Order status tabs'\)\}/);
+  assert.match(source, /role="tablist"\s*aria-label=\{label\}/);
 
   // Each tab button is a real button with tab semantics and selection bound to activeTab === tab.id.
   assert.match(source, /type="button"/);
@@ -1805,7 +1801,7 @@ test('OrderTabsBar bakes the selected state into each tab accessible name (deriv
   // The aria-label branches on activeTab === tab.id: selected -> selectedTab key, else -> tab key.
   assert.match(
     source,
-    /aria-label=\{\s*activeTab === tab\.id\s*\?\s*t\('dashboard\.tabs\.selectedTab', \{[\s\S]*?label: tab\.label,[\s\S]*?value: tab\.count,[\s\S]*?\}\)\s*:\s*t\('dashboard\.tabs\.tab', \{[\s\S]*?label: tab\.label,[\s\S]*?value: tab\.count,/,
+    /aria-label=\{tab\.count == null \? tab\.label :\s*activeTab === tab\.id\s*\?\s*t\('dashboard\.tabs\.selectedTab', \{[\s\S]*?label: tab\.label,[\s\S]*?value: tab\.count,[\s\S]*?\}\)\s*:\s*t\('dashboard\.tabs\.tab', \{[\s\S]*?label: tab\.label,[\s\S]*?value: tab\.count,/,
   );
   // The visible label + counter still render tab.label / tab.count unchanged.
   assert.match(source, /\{tab\.label\}/);
@@ -1998,11 +1994,25 @@ test('New Order chooser keeps its wrapper invisible and uses light-theme card su
   assert.match(block, /\.order-type-transparent-modal \.liquid-glass-modal-title \{\s*display: none;/);
   assert.match(block, /\.order-type-transparent-modal \.liquid-glass-modal-close \{\s*display: none !important;/);
   assert.match(block, /\.order-type-transparent-modal \[data-order-type-card\]/);
-  // Founder 31/10 («δεν είναι γυαλί»): the cards are glass — a neutral frost (white / zinc only) with a light
-  // rim and a blur; still no per-type tinted gradients, coloured alpha borders or !important colour overrides.
-  assert.match(block, /\.order-type-transparent-modal \[data-order-type-card\] \{[^}]*justify-content: flex-start;\s*border-color: rgba\(255, 255, 255, 0\.8\);\s*background: rgba\(255, 255, 255, 0\.55\);\s*backdrop-filter: blur\(24px\) saturate\(1\.2\);/);
-  assert.match(block, /\.dark \.order-type-transparent-modal \[data-order-type-card\] \{\s*border-color: rgba\(255, 255, 255, 0\.14\);\s*background: rgba\(24, 24, 27, 0\.55\);/);
-  assert.doesNotMatch(block, /\[data-order-type-card="(?:delivery|pickup|table|room|service)"\]/);
+  // In Chromium an ancestor animating opacity cuts the cards off from the backdrop.
+  for (const name of ['orderTypeEnter', 'orderTypeExit']) {
+    assert.ok(block.includes('animation-name: ' + name + ';'));
+    const start = block.indexOf('@keyframes ' + name);
+    assert.notEqual(start, -1);
+    const frames = block.slice(start, block.indexOf('\n}', start));
+    assert.match(frames, /transform: scale/);
+    assert.doesNotMatch(frames, /opacity:|filter:/);
+  }
+  // Keep all surfaces neutral. The only colour per type is the stroke and its small shadow.
+  assert.match(block, /background: var\(--modal-glass-sheen\), var\(--modal-glass\);/);
+  assert.match(block, /backdrop-filter: var\(--modal-glass-filter\)/);
+  assert.match(block, /\[data-order-type-card="delivery"\] \{ --glyph: #ffcd00; --glyph-dark: #ffda38; \}/);
+  assert.match(block, /\[data-order-type-card\] h3 \{ color: var\(--pos-s-fg\)/);
+  assert.match(block, /div:first-child \{[^}]*filter: drop-shadow\(0 0 4px color-mix\(in srgb, currentColor 32%, transparent\)\)/);
+  assert.doesNotMatch(block, /--tint|--neon|radial-gradient|::before|::after|--modal-solid:/);
+  assert.doesNotMatch(block, /\[data-order-type-card="[^"]+"\] \{[^}]*(?:background|border|box-shadow):/);
+  assert.match(block, /prefers-reduced-transparency: reduce/);
+  assert.match(block, /\.order-type-scroll \{ overflow-y: auto/);
   assert.doesNotMatch(block, /\[data-order-type-card\][^{]*\{[^}]*!important/);
   assert.doesNotMatch(block, /hover:/);
 });
@@ -2135,17 +2145,14 @@ test('OrderDashboard order-type chooser adapts its width/grid for up to five car
     'all three order-type cards should use the readable text-sm leading-snug description',
   );
 
-  // Wave ΣΤ2: solid kit cards. Card icons keep their full footprint; the order type keeps its
-  // identity as the icon + title colour (AA shade per theme; blue / purple / cyan / violet are arbitrary
-  // hex because the POS palette maps those families to zinc), never a tinted wash.
+  // Keep the original full-size artwork in every theme.
   assert.match(source, /<PickupHandBagIcon className="w-full h-full text-emerald-800 dark:text-emerald-400" \/>/);
   assert.match(source, /<TableOrderIcon\s+className="w-full h-full text-\[#1d4ed8\] dark:text-\[#60a5fa\]"/);
   assert.match(source, /<DeliveryScooterIcon className="w-full h-full text-yellow-800 dark:text-yellow-400" \/>/);
   assert.equal(
-    (source.match(/rounded-2xl border-2 border-\(--pos-s-border\) bg-\(--pos-s-surface\) transition-transform duration-150 active:scale-95/g) || []).length,
+    (source.match(/data-order-type-card="[\w-]+"[\s\S]*?className=\{`transition-transform duration-150 active:scale-95/g) || []).length,
     8,
-    // Retail simulation #120 (02/12/2026): «Πώληση προϊόντων» is the eighth card.
-    'all eight order-type cards are solid kit cards',
+    'all eight order-type cards keep tap feedback without an opaque surface utility',
   );
   assert.doesNotMatch(source, /border-\[#[0-9a-f]{6}\]\/45/);
   assert.doesNotMatch(source, /bg-\[linear-gradient\(135deg,rgba/);
@@ -2474,33 +2481,22 @@ test('Round 238: Room Order empty state explains the open-folio requirement + a 
   assert.match(loadLocale('el').orderFlow.roomOrderEmptyHint, GREEK);
 });
 
-test('Round 238: room workflow buttons follow the cancel=red / confirm=green rule', () => {
-  const moduleSource = roomStayModuleSource();
+const serviceWindowCss = () =>
+  readFileSync(path.join(process.cwd(), 'src', 'renderer', 'styles', 'service-windows.css'), 'utf8');
 
-  // Cancel = red destructive glass on both the check-in and reservation forms, with active
-  // feedback (active:scale + darker red) and a disabled state.
-  const redCancel =
-    moduleSource.match(
-      /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\) py-3 font-medium text-\(--pos-s-fg\) transition-transform duration-150 active:scale-95 active:bg-\(--pos-s-surface-2\) disabled:opacity-50/g,
-    ) || [];
-  assert.ok(redCancel.length >= 2, `both Cancel buttons must use the red glass treatment (found ${redCancel.length})`);
-  assert.match(moduleSource, /onClick=\{onClose\}/);
-  // The previous neutral cancel fill is gone.
-  assert.doesNotMatch(moduleSource, /bg-white\/10 py-3 font-medium text-white\/80/);
-
-  // Confirm/create = enabled emerald: BOTH Complete Check-in and Create Reservation are emerald.
-  // (Round 255 swapped the disabled state from a dimmed-green disabled:opacity-50 to neutral glass.)
-  const greenConfirm =
-    moduleSource.match(
-      /border border-\(--pos-s-yellow\) bg-\(--pos-s-yellow\) py-3 font-medium text-black transition-transform duration-150 active:scale-95 disabled:bg-zinc-400\/20 disabled:text-zinc-400 disabled:border-zinc-400\/30 disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100/g,
-    ) || [];
-  assert.ok(greenConfirm.length >= 2, `both submit buttons must be enabled-emerald with neutral disabled glass (found ${greenConfirm.length})`);
-  assert.match(moduleSource, /onClick=\{handleCheckin\}/);
-  assert.match(moduleSource, /onClick=\{handleReservation\}/);
-  // The purple reservation submit is gone (confirm actions are never purple).
-  assert.doesNotMatch(moduleSource, /bg-purple-500 py-3/);
-  // No emerald confirm button keeps the old dimmed-green disabled:opacity-50 (Cancel still uses red opacity).
-  assert.doesNotMatch(moduleSource, /bg-emerald-600[^"]*disabled:opacity-50/);
+test('Round 238: room check-in and reservation pair a glass cancel with a gold primary action', () => {
+  const source = roomStayModuleSource();
+  const css = serviceWindowCss();
+  const footers = [...source.matchAll(/<div className="pos-service-footer">([\s\S]*?)<\/div>/g)];
+  assert.equal(footers.length, 2);
+  for (const [, footer] of footers) {
+    assert.match(footer, /onClick=\{onClose\}\s*disabled=\{submitting\}\s*className="pos-service-action"/);
+    assert.match(footer, /onClick=\{handle(?:Checkin|Reservation)\}\s*disabled=\{[^}]+\}\s*className="pos-service-action pos-service-primary"/);
+  }
+  assert.match(cssDeclarations(css, '.pos-service-window .pos-service-action'), /background: var\(--pos-glass-control\)/);
+  const primary = cssDeclarations(css, '.pos-service-window .pos-service-action.pos-service-primary');
+  assert.match(primary, /background: var\(--pos-glass-gold\), var\(--pos-s-sel-bg\)/);
+  assert.match(primary, /color: var\(--pos-s-sel-fg/);
 });
 
 // --- Round 255 (live QA, 1282x802 Greek/dark): roomier room pickers (no clipped last card) +
@@ -2533,21 +2529,16 @@ test('Round 255: New Order room pickers are roomier (wider modal, 3-col grid, bo
   assert.doesNotMatch(source, /grid max-h-\[60vh\][^"]*scrollbar-hide sm:grid-cols-2"/);
 });
 
-test('Round 255: room confirm buttons stay enabled-emerald but are neutral/muted glass when disabled', () => {
-  const moduleSource = roomStayModuleSource();
-
-  // Both Complete Check-in and Create Reservation: enabled emerald (with border), disabled neutral glass.
-  const neutralDisabled =
-    moduleSource.match(
-      /border border-\(--pos-s-yellow\) bg-\(--pos-s-yellow\)[^"]*disabled:bg-zinc-400\/20 disabled:text-zinc-400 disabled:border-zinc-400\/30 disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100/g,
-    ) || [];
-  assert.ok(neutralDisabled.length >= 2, `both room confirm buttons must be neutral when disabled (found ${neutralDisabled.length})`);
-  // No emerald confirm carries the old dimmed-green opacity; Cancel stays red (its opacity is untouched).
-  assert.doesNotMatch(moduleSource, /bg-emerald-600[^"]*disabled:opacity-50/);
-  assert.match(
-    moduleSource,
-    /border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\)[^"]*disabled:opacity-50/,
-  );
+test('Round 255: room submit buttons stay disabled until ready and only enabled actions depress', () => {
+  const source = roomStayModuleSource();
+  assert.match(source, /onClick=\{handleCheckin\}\s*disabled=\{!name\.trim\(\) \|\| \(requiresPhone && !phone\.trim\(\)\) \|\| submitting \|\| loadingBooking\}/);
+  assert.match(source, /onClick=\{handleReservation\}\s*disabled=\{!name\.trim\(\) \|\| !phone\.trim\(\) \|\| !nights \|\| submitting\}/);
+  const css = serviceWindowCss();
+  const disabled = css.match(/\.pos-service-window :is\(\.pos-service-action,[^)]*\):disabled\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(disabled, /opacity: \.52/);
+  assert.match(disabled, /box-shadow: none/);
+  assert.match(disabled, /cursor: not-allowed/);
+  assert.match(css, /:is\(\.pos-service-action,[^)]*\):enabled:is\(:active, \[data-pressed\]\)\s*\{[^}]*transform: scale\(\.98\)/);
 });
 
 test('Round 255: New Order -> Room module gates are unchanged (Rooms / Orders / Reservations / Check-in)', () => {
@@ -2612,7 +2603,7 @@ test('Round 239: tab changes ignore unavailable modules and reset to orders when
     /const handleTabChange = useCallback\(\s*\(tab: TabId\) => \{[\s\S]*?if \(tab === "tables" && !hasTablesModule\) return;[\s\S]*?if \(tab === "rooms" && !hasRoomsModule\) return;[\s\S]*?if \(tab === "services" && !hasServicesModule\) return;/,
   );
   // The callback deps include the module flags so the guard stays current.
-  assert.match(source, /\[clearBulkSelection, setFilter, hasTablesModule, hasRoomsModule, hasServicesModule\]/);
+  assert.match(source, /\[activeTab, switchTab, clearBulkSelection, setFilter, hasTablesModule, hasRoomsModule, hasServicesModule\]/);
 
   // A reset effect falls back to the always-available Orders tab if the active vertical's module
   // (tables/rooms/services) becomes unavailable mid-session.
@@ -2913,23 +2904,14 @@ test('Round 285: Service card OR-gate is intentional + documented, and room gate
   assert.doesNotMatch(source, /\{hasReservationsModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowCheckin\}/);
 });
 
-// Round 348 (live QA regression hardening): OrderTabsBar keeps all six semantic tab colors; inactive label
-// AND counter are grey; only the active tab glows; no hover utilities. Source already matches; this locks it.
-test('Round 348: OrderTabsBar full color map, inactive label+counter grey, active-only neon, no hover', () => {
+test('OrderTabsBar labels and counts share one selection color and remain touch-first', () => {
   const source = orderTabsBarSource();
-
-  // Founder 31/10 replaced the six tab colours with the kit selection: one yellow selected tab.
   assert.doesNotMatch(source, /color: '(?:green|orange|blue|purple|teal|red)'/);
-  // Founder 01/11: the chosen tab is raised (the kit's yellow depth) out of a sunken well.
-  assert.match(source, /className="absolute inset-0 rounded-lg bg-\(--pos-s-sel-bg\) shadow-\(--pos-s-depth-yellow\)"/);
-
-  // Inactive (label and counter) is neutral grey; the selected tab reads in the selection ink.
-  assert.match(source, /if \(isActive\) return 'text-\(--pos-s-sel-fg\)';\s*return isDark \? 'text-zinc-400' : 'text-gray-600';/);
+  assert.match(source, /className="order-tab-label"/);
   assert.match(source, /\{tab\.label\}/);
   assert.match(source, /\{tab\.count\}/);
-  assert.match(source, /tabTextClass\(activeTab === tab\.id, resolvedTheme === 'dark'\)/);
   // A count shows only when there is something to count («Τραπέζια 0» read as "no tables").
-  assert.match(source, /\{tab\.count > 0 && \(/);
+  assert.match(source, /\{tab\.count != null && tab\.count > 0 && \(/);
 
   // Touch-first: no hover utilities in the tab bar.
   assert.doesNotMatch(source, /hover:/);
@@ -3164,13 +3146,12 @@ test('the table check prepares a scoped cancellation before it asks the reason',
   assert.match(service, /throw new Error\('CANCELLATION_PAYMENT_CHANGED'\);/);
 });
 
-// Founder 01/11 («εδώ δεν έχει βάθος και βγάλε από τα νούμερα που μετράνε τις παραγγελίες τα wrappers»).
-test('OrderTabsBar: a sunken well, the chosen tab raised, counts as plain numbers', () => {
-  const source = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'components', 'OrderTabsBar.tsx'), 'utf8');
-  assert.match(source, /flex-1 min-w-max/, 'long labels and counts must fit their tab before the strip scrolls');
-  assert.match(source, /className="@container flex rounded-xl bg-\(--pos-s-surface-2\) p-1\.5 shadow-\(--pos-s-well\)/);
-  assert.match(source, /<span\s+data-order-tab-count\s+className=\{`-mt-2 self-start text-\[10px\] font-bold tabular-nums/);
-  assert.doesNotMatch(source, /rounded-full px-1\.5 text-center/);
+test('OrderTabsBar grows with available modules and keeps counts inline', () => {
+  const source = orderTabsBarSource();
+  assert.match(source, /flex-1 min-w-max/, 'long labels and counts must fit before scrolling');
+  assert.match(source, /'--tab-count': tabs.length/);
+  assert.match(source, /<span data-order-tab-count className="tabular-nums">/);
+  assert.doesNotMatch(source, /self-start|rounded-full px-1\.5 text-center/);
   assert.doesNotMatch(source, /bg-white\/10 border-white\/20|bg-\[#fbf4e9\]/);
 });
 

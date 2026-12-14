@@ -2866,6 +2866,12 @@ const PrinterSettingsModal: React.FC<Props> = ({
     </LiquidGlassModal>
   )
 
+  const isWizard = viewMode === 'wizard'
+  const windowClass = isWizard
+    ? 'printer-setup-window pos-service-window max-w-2xl!'
+    : `printer-settings-window ${viewMode === 'add' || viewMode === 'edit' ? 'max-w-5xl!' : 'max-w-2xl!'}`
+  const windowTitle = isWizard ? t('settings.printer.addPrinter') : t('settings.printer.title')
+
   if (embedded) {
     const closeWindow = () => {
       if (wizardBusyRef.current) return
@@ -2881,14 +2887,14 @@ const PrinterSettingsModal: React.FC<Props> = ({
           onClose={closeWindow}
           title={viewMode === 'receiptActions'
             ? t('settings.printer.autoPrintTitle', 'Automatic printing')
-            : t('settings.printer.title')}
+            : windowTitle}
           size="lg"
-          className={viewMode === 'add' || viewMode === 'edit' ? 'max-w-5xl!' : 'max-w-2xl!'}
+          className={windowClass}
+          contentClassName={isWizard ? 'printer-setup-body' : undefined}
           closeOnBackdrop={!wizardBusy}
           closeOnEscape={!wizardBusy}
         >
-          {/* The window body already pads; only the sides and bottom need more (wave 7Γ). */}
-          <div key={viewMode} className="pos-enter px-6 pb-6">
+          <div key={viewMode} className={isWizard ? 'printer-setup-frame' : 'pos-enter px-6 pb-6'}>
             {renderContent()}
           </div>
           {deleteConfirmDialog}
@@ -2903,13 +2909,14 @@ const PrinterSettingsModal: React.FC<Props> = ({
     <LiquidGlassModal
       isOpen={isOpen}
       onClose={handleModalClose}
-      title={t('settings.printer.title')}
+      title={windowTitle}
       size="lg"
-      className={viewMode === 'add' || viewMode === 'edit' ? 'max-w-5xl!' : 'max-w-2xl!'}
+      className={windowClass}
+      contentClassName={isWizard ? 'printer-setup-body' : undefined}
       closeOnBackdrop={!wizardBusy}
       closeOnEscape={!wizardBusy}
     >
-      <div key={viewMode} className="pos-enter p-6">
+      <div key={viewMode} className={isWizard ? 'printer-setup-frame' : 'pos-enter p-6'}>
         {renderContent()}
       </div>
 

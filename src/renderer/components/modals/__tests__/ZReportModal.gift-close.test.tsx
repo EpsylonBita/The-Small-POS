@@ -86,8 +86,10 @@ vi.mock('../../../utils/session-utils', () => ({
   clearBusinessDayStorage: vi.fn(),
 }));
 
-const HISTORY_DATE = '2020-01-15';
-const TODAY = new Date().toISOString().slice(0, 10);
+// Keep a real previous-month selection without walking every month since 2020.
+const now = new Date();
+const HISTORY_DATE = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15)).toISOString().slice(0, 10);
+const TODAY = now.toISOString().slice(0, 10);
 
 function baseReport(date: string) {
   return {
@@ -162,10 +164,10 @@ function storedGiftReport(date = HISTORY_DATE) {
         provenance: {
           contract: 'gift_closing_v1',
           status: 'confirmed',
-          localClosedAt: '2020-01-15T21:00:00Z',
-          canonicalClosedAt: '2020-01-15T21:00:02Z',
-          confirmedAt: '2020-01-15T21:00:05Z',
-          adoptedAt: '2020-01-15T21:01:00Z',
+          localClosedAt: `${date}T21:00:00Z`,
+          canonicalClosedAt: `${date}T21:00:02Z`,
+          confirmedAt: `${date}T21:00:05Z`,
+          adoptedAt: `${date}T21:01:00Z`,
         },
       }],
       blockers: [],
@@ -205,7 +207,8 @@ function serveReports(pick: (date: string) => unknown) {
 
 const renderModal = () => render(<ZReportModal isOpen onClose={vi.fn()} branchId="branch-1" />);
 const printButton = () => screen.getByRole('button', { name: 'modals.zReport.print' });
-const submitButton = () => screen.getByRole('button', { name: 'modals.zReport.commitZReport' });
+const submitButton = () => within(document.querySelector<HTMLElement>('[data-z-report-primary-action]')!)
+  .getByRole('button', { name: 'modals.zReport.commitZReport' });
 const openMoneyTab = () => fireEvent.click(screen.getByRole('button', { name: /^Money(\s*\d+)?$/ }));
 const giftSection = () => document.querySelector<HTMLElement>('[data-z-report-gift-close]');
 const lastReportDate = () => mocks.bridge.reports.generateZReport.mock.lastCall?.[0]?.date;

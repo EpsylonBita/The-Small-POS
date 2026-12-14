@@ -73,6 +73,7 @@ const untranslatedTableActionKeys = [
 test('table actions and floor plan use the shared accessible modal lifecycle', () => {
   for (const source of [modalSource, readFileSync(path.join(process.cwd(), 'src/renderer/components/tables/TableFloorPlanModal.tsx'), 'utf8')]) {
     assert.match(source, /<LiquidGlassModal/);
+    assert.doesNotMatch(source, /blur=\{false\}/);
     assert.match(source, /closeMode="request"/);
     assert.doesNotMatch(source, /document.addEventListener\('keydown'/);
   }

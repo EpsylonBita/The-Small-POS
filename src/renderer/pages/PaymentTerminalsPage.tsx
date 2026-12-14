@@ -443,7 +443,7 @@ interface StatsCardProps {
 const StatsCard = memo<StatsCardProps>(({ label, value, icon: Icon, color, isDark }) => (
   <motion.div
     variants={pageMotionItem}
-    className={`p-4 rounded-2xl border backdrop-blur-sm ${isDark ? 'border-white/10 bg-white/5' : 'border-black/5 bg-white/70'}`}
+    data-page-part="panel" className="pos-card p-4"
   >
     <div className="flex items-center gap-3">
       <div
@@ -827,7 +827,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
   if (loading) {
     return (
       <div
-        className={`min-h-screen flex items-center justify-center ${embedded ? 'bg-transparent' : isDark ? 'bg-gray-900' : 'bg-gray-50'}`}
+        data-page-part="canvas" className="min-h-full flex items-center justify-center text-(--pos-s-fg)"
       >
         <div className="text-center">
           <Loader2
@@ -846,12 +846,12 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
-      className={`min-h-screen ${embedded ? 'bg-transparent' : isDark ? 'bg-gray-900' : 'bg-[#fdfcf5]'}`}
+      data-page-part="canvas" className="min-h-full text-(--pos-s-fg)"
     >
       {/* Header */}
       <motion.div
         variants={pageMotionItem}
-        className={`sticky top-0 z-10 px-4 py-4 border-b ${embedded ? 'bg-transparent border-white/10 dark:border-white/10' : isDark ? 'bg-gray-900/95 border-white/10' : 'bg-white/95 border-gray-200'} backdrop-blur-sm`}
+        className={`sticky top-0 z-10 p-4 border-b border-(--modal-glass-card-border) bg-(--modal-glass-card) ${embedded ? '' : 'backdrop-blur-xl'}`}
       >
         <div className="max-w-6xl mx-auto">
           <div className="flex items-center justify-between">
@@ -889,7 +889,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
                 onClick={handleRefresh}
                 disabled={isRefreshing}
                 aria-label={t('common.refresh', 'Refresh')}
-                className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${isRefreshing ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
+                className="pos-icon-btn disabled:opacity-60"
               >
                 <RefreshCw size={20} className={isRefreshing ? 'animate-spin' : ''} />
               </button>
@@ -899,7 +899,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
                 onClick={() => setShowDiscoveryModal(true)}
                 disabled={discoverAction.disabled}
                 aria-label={discoverAction.disabled && discoverAction.message ? discoverAction.message : undefined}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) disabled:opacity-50 disabled:cursor-not-allowed active:scale-95`}
+                className="pos-solid-btn pos-solid-btn--md"
               >
                 <Search size={18} />
                 {t('ecr.discover', 'Discover')}
@@ -962,7 +962,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
         {devices.length === 0 && (
           <motion.div
             variants={pageMotionItem}
-            className={`text-center py-12 rounded-3xl border backdrop-blur-sm ${isDark ? 'border-white/10 bg-white/5' : 'border-black/5 bg-white/70'}`}
+            data-page-part="panel" className="pos-card text-center py-12"
           >
             <CreditCard
               size={48}
@@ -980,7 +980,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
               onClick={() => setShowDiscoveryModal(true)}
               disabled={discoverAction.disabled}
               aria-label={discoverAction.disabled && discoverAction.message ? discoverAction.message : undefined}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) disabled:opacity-50 disabled:cursor-not-allowed active:scale-95`}
+              className="pos-solid-btn pos-solid-btn--md"
             >
               <Search size={18} />
               {t('ecr.discoverTerminals', 'Discover Terminals')}
@@ -1013,7 +1013,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
         {devices.length > 0 && (
           <motion.div
             variants={pageMotionItem}
-            className={`mt-6 p-6 rounded-2xl border backdrop-blur-sm ${isDark ? 'border-white/10 bg-white/5' : 'border-black/5 bg-white/70'}`}
+            data-page-part="panel" className="pos-card mt-6 p-6"
           >
             <h3
               className={`font-semibold mb-4 ${isDark ? 'text-white' : 'text-gray-900'}`}
@@ -1035,7 +1035,7 @@ export const PaymentTerminalsPage: React.FC<PageProps> = ({ embedded = false }) 
                     onClick={() => handleTestPayment(device.id)}
                     disabled={statuses[device.id]?.state !== 'connected' || testAction.disabled}
                     aria-label={testAction.disabled && testAction.message ? testAction.message : undefined}
-                    className={`inline-flex items-center justify-center px-4 py-2 rounded-xl text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 ${isDark ? 'border border-white/10 bg-white/5 text-zinc-200 active:bg-white/10' : 'border border-black/10 bg-white/70 text-zinc-700 active:bg-black/5'}`}
+                    className="pos-solid-btn pos-solid-btn--sm"
                   >
                     {t('ecr.testPayment.button', 'Test {{name}}', { name: device.name })}
                   </button>

@@ -162,6 +162,7 @@ vi.mock('../../../utils/plugin-icons', () => {
     getPluginName: pluginName,
     getPlatformName: pluginName,
     getPluginColor: () => '#6b7280',
+    getPluginLogo: () => null,
   };
 });
 

@@ -100,12 +100,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             isOpen={isOpen}
             onClose={onClose}
             size="sm"
-            className="max-w-md! border-none [&_.liquid-glass-modal-header]:border-b-0!"
+            className="max-w-md!"
+            contentClassName="pt-5!"
             ariaLabel={title}
         >
             <div className="flex flex-col gap-3">
-                <div className="pos-glass-form-card flex items-center gap-4">
-                    <Icon className={cn("h-7 w-7 shrink-0", config.color)} />
+                <div className="flex items-start gap-3 py-1">
+                    <Icon className={cn("h-6 w-6 mt-0.5 shrink-0", config.color)} />
                     <div>
                         <h3 className="liquid-glass-modal-text text-xl font-bold mb-1">{title}</h3>
                         <p className="liquid-glass-modal-text-muted leading-relaxed">{message}</p>
@@ -149,7 +150,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                     </label></motion.div>
                 )}</AnimatePresence>
 
-                <div className="flex justify-end gap-3 px-6 pb-5 pt-2">
+                <div className="grid grid-cols-2 gap-3">
                     <POSGlassButton
                         variant="secondary"
                         onClick={onClose}

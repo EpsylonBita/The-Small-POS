@@ -146,26 +146,27 @@ export function LoyaltyRedeemModal({
   if (!isOpen) return null;
 
   const glassPanelClass = 'pos-glass-form-card';
-  const glassSubtlePanelClass = 'pos-glass-form-card px-3! py-2! text-xs liquid-glass-modal-text-muted';
+  const glassSubtlePanelClass = 'text-sm liquid-glass-modal-text-muted';
   const glassIconButtonClass = 'pos-glass-field flex h-11 w-11 shrink-0 items-center justify-center p-2 disabled:pointer-events-none disabled:opacity-30';
   const glassQuickButtonClass = (active: boolean) =>
     `min-h-touch flex-1 rounded-2xl border py-1.5 text-xs font-semibold transition-[transform,background-color,border-color] duration-150 ${
       active
-        ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) shadow-[var(--pos-s-depth-card)] active:translate-y-px active:shadow-[var(--pos-s-depth-press)]'
+        ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) pos-raised pos-raised--yellow active:translate-y-px active:shadow-[var(--pos-s-depth-press)]'
         : 'pos-glass-field'
     }`;
 
   const modal = (
     <div {...cashierPortalProps} className="fixed inset-0 z-2147483000 flex items-center justify-center p-4">
       <div className="liquid-glass-modal-backdrop fixed! inset-0!" aria-hidden="true" />
-      <div className="liquid-glass-modal-shell relative w-full max-w-md overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-label={t('loyalty.redeemTitle', 'Redeem Loyalty Points')}
+        className="liquid-glass-modal-shell relative w-full max-w-2xl overflow-hidden">
         {/* Header */}
         <div className="liquid-glass-modal-header pos-glass-header--plain px-5! py-4!">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center liquid-glass-modal-text-muted">
               <Gift className="w-5 h-5" />
             </div>
-            <h2 className="liquid-glass-modal-title text-lg!">
+            <h2 className="liquid-glass-modal-title">
               {t('loyalty.redeemTitle', 'Redeem Loyalty Points')}
             </h2>
           </div>
@@ -179,7 +180,7 @@ export function LoyaltyRedeemModal({
           </button>
         </div>
 
-        <div className="space-y-3 p-5">
+        <div className="min-h-0 overflow-y-auto scrollbar-hide px-5 pb-4 pt-1 space-y-3">
           {/* Customer Info */}
           <div className={glassPanelClass}>
           <div className="flex items-center justify-between mb-2">
@@ -216,6 +217,7 @@ export function LoyaltyRedeemModal({
           </div>
         </div>
 
+        <div className="grid gap-3 sm:grid-cols-2">
         {/* Points Selector */}
         <div className="pos-glass-form-card">
           <label className="text-xs font-semibold mb-2 block liquid-glass-modal-text-muted">
@@ -294,13 +296,14 @@ export function LoyaltyRedeemModal({
           </div>
         </div>
 
+        </div>
         {/* Discount Preview */}
-        <div className="pos-glass-form-card">
-          <div className="flex items-center justify-between">
+        <div className="px-1">
+          <div className="flex items-center justify-between gap-3">
             <span className="text-sm liquid-glass-modal-text-muted">
-              {t('loyalty.discountPreview', { amount: formatCurrency(discountPreview) })}
+              {t('orders.fields.discount', 'Discount')}
             </span>
-            <span className="text-xl font-bold liquid-glass-modal-text">{formatCurrency(discountPreview)}</span>
+            <span className="text-xl font-bold text-(--pos-s-ok) tabular-nums">{formatCurrency(discountPreview)}</span>
           </div>
         </div>
 
@@ -311,8 +314,9 @@ export function LoyaltyRedeemModal({
           </motion.p>
         )}</AnimatePresence>
 
+        </div>
         {/* Actions */}
-        <div className="flex gap-3 px-6 pb-5 pt-2">
+        <div className="grid shrink-0 grid-cols-2 gap-3 px-5 pb-4 pt-3 border-t border-(--pos-glass-rule)">
           <button
             type="button"
             onClick={onClose}
@@ -331,7 +335,6 @@ export function LoyaltyRedeemModal({
               discount: formatCurrency(discountPreview),
             })}
           </button>
-        </div>
         </div>
       </div>
     </div>

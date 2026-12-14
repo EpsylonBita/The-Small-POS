@@ -68,6 +68,17 @@ const staffActions = {
 export type TillHealthStaffAction = keyof typeof staffActions;
 
 export function issueFamily(issue: RecoveryIssue): string {
+  // A refused check-in and the queue waiting behind it are separate observations.
+  // Read only the server codes. Raw error text and internal IDs stay in support details.
+  const params = issue.params;
+  const stalled = issue.code === 'parity_processor_stalled_zero_progress';
+  const staffShift = (value: unknown) => value === 'staff_shifts' || value === 'staff_shift' || value === 'shift';
+  const singleShift = staffShift(issue.entityType) || (params?.count === 1 && staffShift(params.sampleTableName));
+  const reasons = stalled ? [params?.reason] : [issue.code, params?.blockerReason, params?.lastError, params?.sampleError];
+  const hasCode = (code: string) => reasons.some(value => typeof value === 'string' &&
+    value.trim().replace(/^PARITY_ITEM_REJECTED:\s*/, '').split(':', 1)[0] === code);
+  if (singleShift && hasCode('STAFF_SHIFT_ALREADY_ACTIVE')) return 'shiftAlreadyActive';
+  if (stalled && (hasCode('STAFF_SHIFT_ALREADY_ACTIVE') || hasCode('SHIFT_WAITING_FOR_CHECK_IN'))) return 'shiftSyncWaiting';
   if (Object.prototype.hasOwnProperty.call(issueFamilies, issue.code)) return issueFamilies[issue.code as keyof typeof issueFamilies];
   if (issue.titleKey === 'recovery.issues.checkoutPaymentBlocker.title') {
     return issue.actions.some(action => action.id === 'openOrderPaymentFix') ? 'balance' : 'payment';
@@ -167,7 +178,7 @@ export function buildTillHealthCards(input: {
     const card = cards.find(candidate => candidate.issue?.code === 'parity_processor_stalled_zero_progress');
     if (card) {
       card.localAction = input.canSend ? 'send' : undefined;
-      if (input.canSend) card.family = 'waiting';
+      if (input.canSend && card.family !== 'shiftSyncWaiting') card.family = 'waiting';
       card.sendPhase = input.sendResult?.state;
       card.verifiedAt = input.sendResult?.verifiedAt;
     } else {

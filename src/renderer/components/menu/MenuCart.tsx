@@ -23,7 +23,8 @@ import {
 } from '../../utils/cart-line-discounts';
 import { getBridge } from '../../../lib';
 import toast from 'react-hot-toast';
-import { ChangingValue } from '../ui/ChangingValue';
+import { MenuAmount } from './MenuAmount';
+import { CartDiscountDialog, MenuCartDialog } from './MenuCartDialog';
 import {
   desktopRetailStockVerdict,
   loadBlockOverselling,
@@ -330,10 +331,8 @@ export const MenuCart: React.FC<MenuCartProps> = ({
   const holdTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdProgressIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
   const couponInputRef = React.useRef<HTMLInputElement | null>(null);
-
-  const discountPresetValues = React.useMemo(() => (
-    Array.from({ length: 10 }, (_, index) => (index + 1) * 10)
-  ), []);
+  const linePriceInputRef = React.useRef<HTMLInputElement>(null);
+  const linePriceId = React.useId();
 
   React.useEffect(() => {
     const mode = onManualDiscountChange ? manualDiscountMode : 'percentage';
@@ -344,25 +343,6 @@ export const MenuCart: React.FC<MenuCartProps> = ({
   }, [manualDiscountMode, manualDiscountValue, discountPercentage, onManualDiscountChange]);
 
   React.useEffect(() => {
-    if (!isDiscountModalOpen && !isCouponModalOpen && !isLineDiscountModalOpen) {
-      return;
-    }
-
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsDiscountModalOpen(false);
-        setIsCouponModalOpen(false);
-        setIsLineDiscountModalOpen(false);
-      }
-    };
-
-    window.addEventListener('keydown', onEscape);
-    return () => {
-      window.removeEventListener('keydown', onEscape);
-    };
-  }, [isDiscountModalOpen, isCouponModalOpen, isLineDiscountModalOpen]);
-
-  React.useEffect(() => {
     if (!isCouponModalOpen) {
       return;
     }
@@ -371,20 +351,6 @@ export const MenuCart: React.FC<MenuCartProps> = ({
       setCouponInput('');
     }
   }, [isCouponModalOpen, appliedCoupon]);
-
-  React.useEffect(() => {
-    if (!isCouponModalOpen) {
-      return;
-    }
-
-    const focusTimer = window.setTimeout(() => {
-      couponInputRef.current?.focus();
-    }, 20);
-
-    return () => {
-      window.clearTimeout(focusTimer);
-    };
-  }, [isCouponModalOpen]);
 
   React.useEffect(() => {
     if (!allowManualDeliveryFee) {
@@ -654,23 +620,6 @@ export const MenuCart: React.FC<MenuCartProps> = ({
   );
 
   React.useEffect(() => {
-    if (editingLineItemId === null) {
-      return;
-    }
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeLinePriceModal();
-      }
-    };
-
-    window.addEventListener('keydown', handleEscape);
-    return () => {
-      window.removeEventListener('keydown', handleEscape);
-    };
-  }, [editingLineItemId, closeLinePriceModal]);
-
-  React.useEffect(() => {
     if (holdingLineItemId === null) {
       return;
     }
@@ -887,7 +836,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
       : cartActionCount === 2
         ? 'grid-cols-2'
         : 'grid-cols-1';
-  const cartActionIconButtonBaseClass = 'font-semibold antialiased transition-colors flex items-center justify-center rounded-lg bg-transparent border-0 p-0 shadow-none focus:outline-hidden focus:ring-2';
+  const cartActionIconButtonBaseClass = 'menu-cart-action flex min-h-11 items-center justify-center focus:outline-hidden focus:ring-2';
   const safeLoyaltyRedeemablePoints = Math.max(0, Math.trunc(loyaltyRedeemablePoints || 0));
   const safeLoyaltyRedeemableAmount = Math.max(0, loyaltyRedeemableAmount || 0);
   const loyaltyActionTitle = loyaltyRedeemDisabledReason || (
@@ -1041,9 +990,9 @@ export const MenuCart: React.FC<MenuCartProps> = ({
       className="pos-glass-form-card p-0! flex h-full w-full flex-col overflow-hidden rounded-[28px]! text-(--pos-s-fg) shadow-[0_2px_6px_rgba(0,0,0,0.10)]"
     >
       {/* Header - shrink-0 keeps it fixed size */}
-      <div className="shrink-0">
-        <div className="flex items-center justify-between px-4 py-3">
-          <h3 className="text-lg font-semibold liquid-glass-modal-title text-base!">
+      <div className="menu-cart-head shrink-0 overflow-y-auto">
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <h3 className="text-lg font-bold">
             {t('menu.cart.header', { count: uniqueCartItems.length })}
           </h3>
           <div className="flex items-center gap-2">
@@ -1066,15 +1015,17 @@ export const MenuCart: React.FC<MenuCartProps> = ({
             )}
             {onAddManualItem && !isSelectionMode && (
               <button
+                type="button"
+                aria-expanded={showManualInput}
                 onClick={() => setShowManualInput((prev) => !prev)}
-                className={`min-h-touch min-w-touch flex items-center justify-center p-1.5 rounded-lg transition-colors ${
+                className={`cart-manual-toggle min-h-touch min-w-touch flex items-center justify-center p-1.5 rounded-lg transition-colors ${
                   showManualInput
                     ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
                     : 'pos-glass-field liquid-glass-modal-text-muted'
                 }`}
                 aria-label={t('menu.cart.addManualItem', 'Manual Item')}
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-5 h-5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -1137,7 +1088,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
         {/* Manual item inline form */}
         <AnimatePresence initial={false}>
           {showManualInput && onAddManualItem && !isSelectionMode && (
-            <motion.div {...revealMotion} className="pos-glass-form-card mx-4 mb-3 p-3! space-y-2">
+            <motion.div {...revealMotion} className="cart-manual-item">
               <AnimatePresence initial={false}>
                 {ghostModeFeatureEnabled && !ghostModeArmed && (
                   <motion.p {...revealMotion} className="text-[11px] liquid-glass-modal-text-muted">
@@ -1148,16 +1099,15 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                   </motion.p>
                 )}
               </AnimatePresence>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={manualName}
-                  onChange={(e) => setManualName(e.target.value)}
-                  placeholder={t('menu.cart.manualNamePlaceholder', 'Item name (optional)')}
-                  className="flex-1 px-2.5 py-1.5 text-sm border rounded-lg antialiased liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:border-yellow-400 focus:ring-2 focus:ring-yellow-400"
-                />
-              </div>
-              <div className="flex gap-2">
+              <input
+                type="text"
+                value={manualName}
+                onChange={(event) => setManualName(event.target.value)}
+                aria-label={t('menu.cart.manualNamePlaceholder', 'Item name (optional)')}
+                placeholder={t('menu.cart.manualNamePlaceholder', 'Item name (optional)')}
+                className="cart-tool-input focus:ring-yellow-400"
+              />
+              <div className="cart-manual-row">
                 <CentsMoneyInput
                   aria-label={t('menu.cart.manualPricePlaceholder', 'Price')}
                   value={manualPrice}
@@ -1169,17 +1119,14 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                     }
                   }}
                   placeholder={`${t('menu.cart.manualPricePlaceholder', 'Price')} (0,00)`}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-sm border rounded-lg antialiased liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:border-yellow-400 focus:ring-2 focus:ring-yellow-400"
+                  className="flex-1 min-w-0 cart-tool-input focus:ring-yellow-400"
                   autoFocus
                 />
                 <button
+                  type="button"
                   onClick={commitManualItem}
                   disabled={!canAddManualItem}
-                  className={`min-h-touch shrink-0 whitespace-nowrap px-3 py-1.5 text-sm font-medium rounded-lg transition-colors ${
-                    !canAddManualItem
-                      ? 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 cursor-not-allowed'
-                      : 'bg-yellow-400 text-black active:bg-yellow-300'
-                  }`}
+                  className="cart-tool-action cart-tool-primary min-h-touch shrink-0 whitespace-nowrap enabled:bg-yellow-400 text-black"
                 >
                   {t('menu.cart.manualItemSubmit', 'Add')}
                 </button>
@@ -1195,8 +1142,8 @@ export const MenuCart: React.FC<MenuCartProps> = ({
           {uniqueCartItems.length === 0 ? (
             // Founder 01/11/2026: a better picture than the plain cart glyph (EmptyCartIllustration), in the middle of the
             // cart's empty space.
-            <motion.div key="cart-empty" {...revealMotion} data-cart-empty className="flex min-h-full flex-col items-center justify-center py-6 text-center sm:py-8">
-              <EmptyCartIllustration className="mx-auto mb-3 w-28 text-(--pos-s-muted) opacity-80 sm:mb-4 sm:w-36" />
+            <motion.div key="cart-empty" {...revealMotion} data-cart-empty className="flex min-h-full flex-col items-center justify-center text-center">
+              <EmptyCartIllustration className="mx-auto mb-3 w-28 max-h-[15vh] text-(--pos-s-muted) opacity-80" />
               <p className="text-sm sm:text-base antialiased liquid-glass-modal-text-muted">
                 {t('menu.cart.empty')}
               </p>
@@ -1304,11 +1251,11 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                     <div className="flex items-center gap-2">
                       <div className="text-right">
                         <span className="font-semibold antialiased text-emerald-800 dark:text-emerald-400">
-                          {formatCurrency(item.totalPrice || 0)}
+                          <MenuAmount amount={item.totalPrice || 0} />
                         </span>
                         {lineDiscountAmount > 0 && (
                           <div className="text-[11px] font-semibold text-green-800 dark:text-green-400">
-                            -{formatCurrency(lineDiscountAmount)}
+                            -<MenuAmount amount={lineDiscountAmount} />
                           </div>
                         )}
                       </div>
@@ -1465,7 +1412,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                             : 'pos-glass-field liquid-glass-modal-text'
                         }`}
                       >
-                        <span className="relative z-1">× {formatCurrency(itemUnitPrice || 0)}</span>
+                        <span className="relative z-1">× <MenuAmount amount={itemUnitPrice || 0} /></span>
                         {isHoldingLinePrice && (
                           <span
                             className="absolute left-0 bottom-0 h-[2px] bg-(--pos-s-yellow) rounded-full"
@@ -1579,8 +1526,8 @@ export const MenuCart: React.FC<MenuCartProps> = ({
         </AnimatePresence>
       </div>
 
-      {/* Cart Footer - shrink-0 keeps it fixed at bottom */}
-      <div className="shrink-0 p-3 bg-(--pos-s-surface) space-y-3">
+      {/* Keep long discount and delivery details reachable in short windows. */}
+      <div className="menu-cart-summary shrink-0 overflow-y-auto p-3 space-y-3 tabular-nums">
         {/* Coupon + Discount Controls */}
         {!editMode && (onApplyCoupon || discountControlEnabled || loyaltyControlEnabled) && (
           <div className="space-y-2">
@@ -1597,9 +1544,9 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                   className={`${cartActionIconButtonBaseClass} text-emerald-700 focus:ring-emerald-400 dark:text-emerald-400`}
                 >
                   {isValidatingCoupon ? (
-                    <Loader2 className="h-8 w-8 animate-spin shrink-0" />
+                    <Loader2 className="h-6 w-6 animate-spin shrink-0" />
                   ) : (
-                    <Ticket className="h-8 w-8 shrink-0" aria-hidden="true" />
+                    <Ticket className="h-6 w-6 shrink-0" aria-hidden="true" />
                   )}
                   <span className="sr-only">{t('menu.cart.couponButton', 'Coupon')}</span>
                 </button>
@@ -1618,9 +1565,9 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                   }`}
                 >
                   {loyaltyRedeemLoading ? (
-                    <Loader2 className="h-8 w-8 animate-spin shrink-0" />
+                    <Loader2 className="h-6 w-6 animate-spin shrink-0" />
                   ) : (
-                    <Award className="h-8 w-8 shrink-0" aria-hidden="true" />
+                    <Award className="h-6 w-6 shrink-0" aria-hidden="true" />
                   )}
                   <span className="sr-only">{t('menu.cart.loyaltyButton', 'Loyalty')}</span>
                 </button>
@@ -1633,7 +1580,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                   aria-label={discountActionTitle}
                   className={`${cartActionIconButtonBaseClass} text-rose-600 focus:ring-rose-400 dark:text-rose-400`}
                 >
-                  <Percent className="h-8 w-8 shrink-0" aria-hidden="true" />
+                  <Percent className="h-6 w-6 shrink-0" aria-hidden="true" />
                   <span className="sr-only">{t('menu.cart.discountAmount', 'Discount')}</span>
                 </button>
               )}
@@ -1694,7 +1641,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                         })}
                       </span>
                       <span className="text-xs ml-2 antialiased text-amber-800 dark:text-amber-300">
-                        {formatCurrency(loyaltyDiscountAmount)} {t('menu.cart.loyaltyOff', 'off')}
+                        <MenuAmount amount={loyaltyDiscountAmount} /> {t('menu.cart.loyaltyOff', 'off')}
                       </span>
                     </div>
                   </div>
@@ -1718,7 +1665,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
           <span className="liquid-glass-modal-text-muted">
             {t('menu.cart.subtotal')}
           </span>
-          <ChangingValue className="liquid-glass-modal-text" value={formatCurrency(subtotal)} />
+          <MenuAmount className="liquid-glass-modal-text" amount={subtotal} />
         </div>
 
         <AnimatePresence initial={false}>
@@ -1734,7 +1681,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                 :
               </span>
               <span className="text-emerald-800 dark:text-emerald-400">
-                -{formatCurrency(offerDiscountAmount)}
+                -<MenuAmount amount={offerDiscountAmount} />
               </span>
             </motion.div>
           )}
@@ -1750,7 +1697,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                   : t('menu.cart.discountAmount', 'Discount')}:
               </span>
               <span className="text-green-800 dark:text-green-400">
-                -{formatCurrency(discountAmount)}
+                -<MenuAmount amount={discountAmount} />
               </span>
             </motion.div>
           )}
@@ -1765,7 +1712,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                 {t('menu.cart.couponDiscount', 'Coupon')} ({appliedCoupon.code}):
               </span>
               <span className="text-emerald-800 dark:text-emerald-400">
-                -{formatCurrency(couponDiscount)}
+                -<MenuAmount amount={couponDiscount} />
               </span>
             </motion.div>
           )}
@@ -1779,7 +1726,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                 {t('menu.cart.loyaltyDiscount', 'Loyalty')}:
               </span>
               <span className="text-amber-800 dark:text-amber-400">
-                -{formatCurrency(loyaltyDiscountAmount)}
+                -<MenuAmount amount={loyaltyDiscountAmount} />
               </span>
             </motion.div>
           )}
@@ -1812,13 +1759,13 @@ export const MenuCart: React.FC<MenuCartProps> = ({
         </AnimatePresence>
 
         {/* Total */}
-        <div className="flex justify-between items-center pt-2 antialiased">
+        <div className="menu-cart-total flex justify-between items-center pt-2 antialiased">
           <span className="text-lg font-semibold liquid-glass-modal-text">
             {t('menu.cart.total')}
           </span>
-          <ChangingValue
+          <MenuAmount
             className="text-xl font-bold text-emerald-800 dark:text-emerald-400"
-            value={formatCurrency(totalWithDeliveryFee)}
+            amount={totalWithDeliveryFee}
           />
         </div>
 
@@ -1880,11 +1827,12 @@ export const MenuCart: React.FC<MenuCartProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
-
+      </div>
+      <div className="menu-checkout shrink-0 px-3 pb-3">
         <button
           onClick={handleCheckoutClick}
           disabled={isCheckoutBlocked}
-          className={`w-full py-3 rounded-xl font-semibold antialiased transition-all duration-150 ${
+          className={`w-full min-h-12 py-3 rounded-2xl font-semibold antialiased transition-all duration-150 ${
             isCheckoutBlocked
               ? 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 cursor-not-allowed'
               : editMode
@@ -1911,233 +1859,52 @@ export const MenuCart: React.FC<MenuCartProps> = ({
       </div>
 
       {isLineDiscountModalOpen && (
-        <div className="fixed inset-0 z-1198 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <button
-            type="button"
-            aria-label={t('common.close', 'Close')}
-            onClick={() => setIsLineDiscountModalOpen(false)}
-            className="absolute inset-0 bg-black/50 backdrop-blur-md"
-          />
-          <div className="relative w-full max-w-xl liquid-glass-modal-shell fixed! top-1/2! left-1/2! -translate-x-1/2! -translate-y-1/2! max-w-xl! max-h-fit! animate-none!">
-            <div className="liquid-glass-modal-header pos-glass-header--plain">
-              <div>
-                <h4 className="liquid-glass-modal-title text-xl!">
-                  {t('menu.cart.lineDiscountTitle', 'Selected Item Discount')}
-                </h4>
-                <p className="text-sm antialiased liquid-glass-modal-text-muted">
-                  {t('menu.cart.lineDiscountSelectionSummary', '{{count}} items - {{amount}}', {
-                    count: selectedCartItemIdsArray.length,
-                    amount: formatCurrency(selectedLineSubtotal),
-                  })}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsLineDiscountModalOpen(false)}
-                aria-label={t('common.actions.close', 'Close')}
-                className="liquid-glass-modal-close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="px-6 py-5 space-y-3">
-              <div className="pos-glass-form-card grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLineDiscountModeDraft('percentage');
-                    setLineDiscountDraft(parseDiscountInput(lineDiscountManualInput, 'percentage'));
-                  }}
-                  className={`min-h-touch py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                    lineDiscountModeDraft === 'percentage'
-                      ? 'bg-(--pos-s-sel-bg) border-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-                      : 'pos-glass-field liquid-glass-modal-text'
-                  }`}
-                >
-                  {t('menu.cart.percentMode', '% Mode')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLineDiscountModeDraft('fixed');
-                    setLineDiscountDraft(parseDiscountInput(lineDiscountManualInput, 'fixed'));
-                  }}
-                  className={`min-h-touch py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                    lineDiscountModeDraft === 'fixed'
-                      ? 'bg-(--pos-s-sel-bg) border-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-                      : 'pos-glass-field liquid-glass-modal-text'
-                  }`}
-                >
-                  {t('menu.cart.fixedMode', 'Fixed')}
-                </button>
-              </div>
-
-              <div className="pos-glass-form-card">
-                <p className="text-xs font-semibold mb-3 antialiased liquid-glass-modal-text-muted">
-                  {t('menu.cart.quickDiscounts', 'Quick discounts')}
-                </p>
-                <div className="grid grid-cols-5 gap-2">
-                  {discountPresetValues.map((value) => {
-                    const disabled =
-                      lineDiscountModeDraft === 'percentage'
-                        ? value > maxDiscountPercentage
-                        : selectedLineSubtotal <= 0;
-                    const selected = Math.abs(lineDiscountDraft - value) < 0.001;
-
-                    return (
-                      <button
-                        key={`line-${value}`}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => {
-                          if (disabled) {
-                            return;
-                          }
-                          const nextValue =
-                            lineDiscountModeDraft === 'fixed'
-                              ? Math.min(value, selectedLineSubtotal)
-                              : value;
-                          setLineDiscountDraft(nextValue);
-                          setLineDiscountManualInput(String(nextValue));
-                        }}
-                        className={`min-h-touch py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                          disabled
-                            ? 'pos-glass-field opacity-45 cursor-not-allowed'
-                            : selected
-                              ? 'bg-(--pos-s-sel-bg) border-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-                              : 'pos-glass-field liquid-glass-modal-text'
-                        }`}
-                      >
-                        {lineDiscountModeDraft === 'percentage' ? `${value}%` : formatCurrency(value)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pos-glass-form-card">
-                <label className="text-xs font-semibold mb-2 block antialiased liquid-glass-modal-text-muted">
-                  {t('menu.cart.manualDiscount', 'Manual discount')}
-                </label>
-                <div className="flex items-center gap-2">
-                  {lineDiscountModeDraft === 'fixed' ? (
-                    <CentsMoneyInput
-                      aria-label={t('menu.cart.discountAmount', 'Discount amount')}
-                      value={lineDiscountManualInput}
-                      onValueChange={(value, amount) => {
-                        setLineDiscountManualInput(value);
-                        setLineDiscountDraft(amount);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && canApplyLineDiscount) {
-                          applySelectedLineDiscount();
-                        }
-                      }}
-                      placeholder={t('menu.cart.discountAmount', 'Discount amount')}
-                      className="w-full px-4 py-3 rounded-lg text-base border liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:ring-2 focus:ring-amber-400"
-                      autoFocus
-                    />
-                  ) : (
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={lineDiscountManualInput}
-                      onChange={(e) => {
-                        const rawValue = e.target.value;
-                        setLineDiscountManualInput(rawValue);
-                        setLineDiscountDraft(parseDiscountInput(rawValue, lineDiscountModeDraft));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && canApplyLineDiscount) {
-                          applySelectedLineDiscount();
-                        }
-                      }}
-                      placeholder={
-                        lineDiscountModeDraft === 'percentage'
-                          ? t('menu.cart.discountLabel')
-                          : t('menu.cart.discountAmount', 'Discount amount')
-                      }
-                      className="w-full px-4 py-3 rounded-lg text-base border liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:ring-2 focus:ring-amber-400"
-                      autoFocus
-                    />
-                  )}
-                  <span className="text-base font-semibold liquid-glass-modal-text">
-                    {lineDiscountModeDraft === 'percentage' ? '%' : (getStoreCurrency() ?? '—')}
-                  </span>
-                </div>
-                <AnimatePresence initial={false}>
-                  {isLineDiscountDraftOverMax && (
-                    <motion.p {...revealMotion} className="text-xs text-red-500 mt-2 font-medium antialiased">
-                      {t('menu.cart.discountExceeded', { max: maxDiscountPercentage })}
-                    </motion.p>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 px-6 pb-5 pt-2">
-              <button
-                type="button"
-                onClick={clearSelectedLineDiscount}
-                className="liquid-glass-modal-button min-h-touch px-4 py-2 text-sm font-semibold"
-              >
-                {t('menu.cart.clearLineDiscountShort', 'Clear')}
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsLineDiscountModalOpen(false)}
-                  className="liquid-glass-modal-button min-h-touch px-4 py-2 text-sm font-semibold"
-                >
-                  {t('common.cancel', 'Cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={applySelectedLineDiscount}
-                  disabled={!canApplyLineDiscount}
-                  className={`min-h-touch px-5 py-2 rounded-lg text-sm font-semibold ${
-                    canApplyLineDiscount
-                      ? 'bg-(--pos-s-yellow) text-black active:bg-yellow-500'
-                      : 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 cursor-not-allowed'
-                  }`}
-                >
-                  {t('menu.cart.applyDiscount', 'Apply discount')}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <CartDiscountDialog
+          heading={t('menu.cart.lineDiscountTitle', 'Selected Item Discount')}
+          hint={t('menu.cart.lineDiscountSelectionSummary', '{{count}} items - {{amount}}', {
+            count: selectedCartItemIdsArray.length,
+            amount: formatCurrency(selectedLineSubtotal),
+          })}
+          onClose={() => setIsLineDiscountModalOpen(false)}
+          clear={{ label: t('menu.cart.clearLineDiscountShort', 'Clear'), onClick: clearSelectedLineDiscount }}
+          onApply={applySelectedLineDiscount}
+          disabled={!canApplyLineDiscount}
+          mode={lineDiscountModeDraft}
+          draft={lineDiscountDraft}
+          input={lineDiscountManualInput}
+          maxPercentage={maxDiscountPercentage}
+          overMax={isLineDiscountDraftOverMax}
+          subtotal={selectedLineSubtotal}
+          fixedDisabled={selectedLineSubtotal <= 0}
+          onModeChange={(mode) => {
+            setLineDiscountModeDraft(mode);
+            setLineDiscountDraft(parseDiscountInput(lineDiscountManualInput, mode));
+          }}
+          onChange={(input, amount) => {
+            setLineDiscountManualInput(input);
+            setLineDiscountDraft(amount ?? parseDiscountInput(input, lineDiscountModeDraft));
+          }}
+        />
       )}
 
       {editingLineItem && (
-        <div className="fixed inset-0 z-1190 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <button
-            type="button"
-            aria-label={t('common.close', 'Close')}
-            onClick={closeLinePriceModal}
-            className="absolute inset-0 bg-black/45 backdrop-blur-sm"
-          />
-          <div
-            className="relative w-full max-w-xs liquid-glass-modal-shell max-w-xs! max-h-fit! p-0! space-y-3"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="liquid-glass-modal-header pos-glass-header--plain flex-col! items-start!">
-              <h4 className="text-base font-semibold liquid-glass-modal-text">
-                {t('menu.cart.changePrice', 'Change Price')}
-              </h4>
-              <p className="text-xs mt-1 liquid-glass-modal-text-muted">
-                {editingLineItem.name}
-              </p>
-            </div>
-
-            <div className="pos-glass-form-card mx-6 space-y-2">
-              <label className="text-xs font-semibold antialiased liquid-glass-modal-text-muted">
-                {t('menu.cart.unitPrice', 'Unit price')}
-              </label>
+        <MenuCartDialog
+          heading={t('menu.cart.changePrice', 'Change Price')}
+          hint={editingLineItem.name}
+          onClose={closeLinePriceModal}
+          onApply={applyLinePriceDraft}
+          disabled={!isLinePriceDraftValid}
+          applyLabel={t('common.apply', 'Apply')}
+          inputRef={linePriceInputRef}
+        >
+          <div>
+            <label className="cart-tool-label" htmlFor={linePriceId}>
+              {t('menu.cart.unitPrice', 'Unit price')}
+            </label>
+            <div className="cart-tool-amount">
               <CentsMoneyInput
-                aria-label={t('menu.cart.unitPrice', 'Unit price')}
-                autoFocus
+                id={linePriceId}
+                ref={linePriceInputRef}
                 value={linePriceDraft}
                 onValueChange={setLinePriceDraft}
                 onKeyDown={(event) => {
@@ -2147,324 +1914,90 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                   }
                 }}
                 placeholder="0,00"
-                className="w-full px-3 py-2 text-sm border rounded-lg antialiased liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:ring-2 focus:ring-amber-400"
+                className="cart-tool-input"
               />
-              <AnimatePresence initial={false}>
-                {!isLinePriceDraftValid && linePriceDraft.trim().length > 0 && (
-                  <motion.p {...revealMotion} className="text-xs text-red-500 font-medium antialiased">
-                    {t('menu.cart.invalidPrice', 'Enter a valid non-negative price')}
-                  </motion.p>
-                )}
-              </AnimatePresence>
+              <span>{getStoreCurrency()}</span>
             </div>
-
-            <div className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">
-              <button
-                type="button"
-                onClick={closeLinePriceModal}
-                className="liquid-glass-modal-button min-h-touch px-3 py-1.5 text-xs font-semibold rounded-md"
-              >
-                {t('common.cancel', 'Cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={applyLinePriceDraft}
-                disabled={!isLinePriceDraftValid}
-                className={`min-h-touch px-3 py-1.5 text-xs font-semibold rounded-md ${
-                  isLinePriceDraftValid
-                    ? 'bg-(--pos-s-yellow) text-black active:bg-yellow-500'
-                    : 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 cursor-not-allowed'
-                }`}
-              >
-                {t('common.apply', 'Apply')}
-              </button>
-            </div>
+            {!isLinePriceDraftValid && linePriceDraft.trim().length > 0 && (
+              <p className="cart-tool-error" role="alert">
+                {t('menu.cart.invalidPrice', 'Enter a valid non-negative price')}
+              </p>
+            )}
           </div>
-        </div>
+        </MenuCartDialog>
       )}
 
       {isCouponModalOpen && onApplyCoupon && !editMode && (
-        <div className="fixed inset-0 z-1195 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <button
-            type="button"
-            aria-label={t('common.close', 'Close')}
-            onClick={() => setIsCouponModalOpen(false)}
-            className="absolute inset-0 bg-black/45 backdrop-blur-sm"
-          />
-          <div
-            className="relative w-full max-w-xs liquid-glass-modal-shell max-w-xs! max-h-fit! p-0! space-y-3"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="liquid-glass-modal-header pos-glass-header--plain">
-              <h4 className="text-base font-semibold liquid-glass-modal-text">
-                {t('menu.cart.couponButton', 'Coupon')}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setIsCouponModalOpen(false)}
-                aria-label={t('common.actions.close', 'Close')}
-                className="liquid-glass-modal-close"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="pos-glass-form-card mx-6 space-y-2">
-              <label className="text-xs font-semibold antialiased liquid-glass-modal-text-muted">
-                {t('menu.cart.couponPlaceholder', 'Coupon code')}
-              </label>
+        <MenuCartDialog
+          heading={t('menu.cart.couponButton', 'Coupon')}
+          onClose={() => setIsCouponModalOpen(false)}
+          onApply={applyCouponFromModal}
+          disabled={!couponInput.trim() || isValidatingCoupon}
+          applyLabel={isValidatingCoupon
+            ? <Loader2 className="w-5 h-5 animate-spin" aria-label={t('menu.cart.applyCoupon', 'Apply')} />
+            : t('menu.cart.applyCoupon', 'Apply')}
+          inputRef={couponInputRef}
+        >
+          <div>
+            <div className="cart-coupon-entry">
               <input
                 ref={couponInputRef}
                 type="text"
+                autoComplete="off"
                 value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && couponInput.trim()) {
-                    e.preventDefault();
+                onChange={(event) => setCouponInput(event.target.value.toUpperCase())}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && couponInput.trim() && !isValidatingCoupon) {
+                    event.preventDefault();
                     applyCouponFromModal();
                   }
                 }}
+                aria-label={t('menu.cart.couponPlaceholder', 'Coupon code')}
                 placeholder={t('menu.cart.couponPlaceholder', 'Coupon code')}
-                className="w-full px-3 py-2 text-sm border rounded-lg antialiased liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:ring-2 focus:ring-amber-400"
+                className="cart-tool-input"
               />
-              <AnimatePresence initial={false}>
-                {couponError && (
-                  <motion.p {...revealMotion} className="text-xs text-red-500 font-medium antialiased">{couponError}</motion.p>
-                )}
-              </AnimatePresence>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">
               <button
                 type="button"
+                className="cart-tool-action"
                 onClick={() => {
                   startLoyaltyReader().catch(() => undefined);
                   couponInputRef.current?.focus();
                 }}
-                className="liquid-glass-modal-button min-h-touch px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5"
               >
-                <ScanLine className="w-3.5 h-3.5" />
+                <ScanLine className="w-5 h-5" aria-hidden="true" />
                 {t('menu.cart.scanCoupon', 'Scan')}
               </button>
-              <button
-                type="button"
-                onClick={() => setIsCouponModalOpen(false)}
-                className="liquid-glass-modal-button min-h-touch px-3 py-1.5 text-xs font-semibold rounded-md"
-              >
-                {t('common.cancel', 'Cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={applyCouponFromModal}
-                disabled={!couponInput.trim() || isValidatingCoupon}
-                className={`min-h-touch px-3 py-1.5 text-xs font-semibold rounded-md ${
-                  !couponInput.trim() || isValidatingCoupon
-                    ? 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 cursor-not-allowed'
-                    : 'bg-(--pos-s-yellow) text-black active:bg-yellow-500'
-                }`}
-              >
-                {isValidatingCoupon ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  t('menu.cart.applyCoupon', 'Apply')
-                )}
-              </button>
             </div>
+            {couponError && <p role="alert" className="cart-tool-error">{couponError}</p>}
           </div>
-        </div>
+        </MenuCartDialog>
       )}
 
       {discountControlEnabled && isDiscountModalOpen && (
-        <div className="fixed inset-0 z-1200 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <button
-            type="button"
-            aria-label={t('common.close', 'Close')}
-            onClick={() => setIsDiscountModalOpen(false)}
-            className="absolute inset-0 bg-black/50 backdrop-blur-md"
-          />
-          <div className="relative w-full max-w-xl liquid-glass-modal-shell fixed! top-1/2! left-1/2! -translate-x-1/2! -translate-y-1/2! max-w-xl! max-h-fit! animate-none!">
-            <div className="liquid-glass-modal-header pos-glass-header--plain">
-              <div>
-                <h4 className="liquid-glass-modal-title text-xl!">
-                  {t('menu.cart.discountPickerTitle', 'Apply Discount')}
-                </h4>
-                <p className="text-sm antialiased liquid-glass-modal-text-muted">
-                  {discountModeDraft === 'percentage'
-                    ? t('menu.cart.discountMax', { max: maxDiscountPercentage })
-                    : t('menu.cart.fixedDiscountHint', 'Fixed discount is clamped to subtotal')}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsDiscountModalOpen(false)}
-                aria-label={t('common.actions.close', 'Close')}
-                className="liquid-glass-modal-close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="px-6 py-5 space-y-3">
-              <div className="pos-glass-form-card grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDiscountModeDraft('percentage');
-                    setDiscountDraft(parseDiscountInput(discountManualInput, 'percentage'));
-                  }}
-                  className={`min-h-touch py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                    discountModeDraft === 'percentage'
-                      ? 'bg-(--pos-s-sel-bg) border-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-                      : 'pos-glass-field liquid-glass-modal-text'
-                  }`}
-                >
-                  {t('menu.cart.percentMode', '% Mode')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDiscountModeDraft('fixed');
-                    setDiscountDraft(parseDiscountInput(discountManualInput, 'fixed'));
-                  }}
-                  className={`min-h-touch py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                    discountModeDraft === 'fixed'
-                      ? 'bg-(--pos-s-sel-bg) border-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-                      : 'pos-glass-field liquid-glass-modal-text'
-                  }`}
-                >
-                  {t('menu.cart.fixedMode', 'Fixed')}
-                </button>
-              </div>
-
-              <div className="pos-glass-form-card">
-                <p className="text-xs font-semibold mb-3 antialiased liquid-glass-modal-text-muted">
-                  {t('menu.cart.quickDiscounts', 'Quick discounts')}
-                </p>
-                <div className="grid grid-cols-5 gap-2">
-                  {discountPresetValues.map((value) => {
-                    const disabled = discountModeDraft === 'percentage' && value > maxDiscountPercentage;
-                    const selected = Math.abs(discountDraft - value) < 0.001;
-
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => {
-                          if (disabled) {
-                            return;
-                          }
-                          const nextValue =
-                            discountModeDraft === 'fixed' ? Math.min(value, getSubtotal()) : value;
-                          setDiscountDraft(nextValue);
-                          setDiscountManualInput(String(nextValue));
-                        }}
-                        className={`min-h-touch py-2 rounded-lg text-sm font-semibold border transition-colors ${
-                          disabled
-                            ? 'pos-glass-field opacity-45 cursor-not-allowed'
-                            : selected
-                              ? 'bg-(--pos-s-sel-bg) border-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-                              : 'pos-glass-field liquid-glass-modal-text'
-                        }`}
-                      >
-                        {discountModeDraft === 'percentage' ? `${value}%` : formatCurrency(value)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pos-glass-form-card">
-                <label className="text-xs font-semibold mb-2 block antialiased liquid-glass-modal-text-muted">
-                  {t('menu.cart.manualDiscount', 'Manual discount')}
-                </label>
-                <div className="flex items-center gap-2">
-                  {discountModeDraft === 'fixed' ? (
-                    <CentsMoneyInput
-                      aria-label={t('menu.cart.discountAmount', 'Discount amount')}
-                      value={discountManualInput}
-                      onValueChange={(value, amount) => {
-                        setDiscountManualInput(value);
-                        setDiscountDraft(amount);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !isDraftOverMax) {
-                          applyDraftDiscount();
-                        }
-                      }}
-                      placeholder={t('menu.cart.discountAmount', 'Discount amount')}
-                      className="w-full px-4 py-3 rounded-lg text-base border liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:ring-2 focus:ring-amber-400"
-                      autoFocus
-                    />
-                  ) : (
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={discountManualInput}
-                      onChange={(e) => {
-                        const rawValue = e.target.value;
-                        setDiscountManualInput(rawValue);
-                        setDiscountDraft(parseDiscountInput(rawValue, discountModeDraft));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !isDraftOverMax) {
-                          applyDraftDiscount();
-                        }
-                      }}
-                      placeholder={
-                        discountModeDraft === 'percentage'
-                          ? t('menu.cart.discountLabel')
-                          : t('menu.cart.discountAmount', 'Discount amount')
-                      }
-                      className="w-full px-4 py-3 rounded-lg text-base border liquid-glass-modal-input pos-glass-field min-h-touch focus:outline-hidden focus:ring-2 focus:ring-amber-400"
-                    />
-                  )}
-                  <span className="text-base font-semibold liquid-glass-modal-text">
-                    {discountModeDraft === 'percentage' ? '%' : (getStoreCurrency() ?? '—')}
-                  </span>
-                </div>
-                <AnimatePresence initial={false}>
-                  {isDraftOverMax && (
-                    <motion.p {...revealMotion} className="text-xs text-red-500 mt-2 font-medium antialiased">
-                      {t('menu.cart.discountExceeded', { max: maxDiscountPercentage })}
-                    </motion.p>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 px-6 pb-5 pt-2">
-              <button
-                type="button"
-                onClick={clearDiscount}
-                className="liquid-glass-modal-button min-h-touch px-4 py-2 text-sm font-semibold"
-              >
-                {t('menu.cart.removeDiscount', 'Remove discount')}
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsDiscountModalOpen(false)}
-                  className="liquid-glass-modal-button min-h-touch px-4 py-2 text-sm font-semibold"
-                >
-                  {t('common.cancel', 'Cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={applyDraftDiscount}
-                  disabled={isDraftOverMax}
-                  className={`min-h-touch px-5 py-2 rounded-lg text-sm font-semibold ${
-                    isDraftOverMax
-                      ? 'bg-black/10 dark:bg-white/10 text-black/30 dark:text-white/30 cursor-not-allowed'
-                      : 'bg-(--pos-s-yellow) text-black active:bg-yellow-500'
-                  }`}
-                >
-                  {t('menu.cart.applyDiscount', 'Apply discount')}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <CartDiscountDialog
+          heading={t('menu.cart.discountPickerTitle', 'Apply Discount')}
+          hint={discountModeDraft === 'percentage'
+            ? t('menu.cart.discountMax', { max: maxDiscountPercentage })
+            : t('menu.cart.fixedDiscountHint', 'Fixed discount is clamped to subtotal')}
+          onClose={() => setIsDiscountModalOpen(false)}
+          clear={{ label: t('menu.cart.removeDiscount', 'Remove discount'), onClick: clearDiscount }}
+          onApply={applyDraftDiscount}
+          disabled={isDraftOverMax}
+          mode={discountModeDraft}
+          draft={discountDraft}
+          input={discountManualInput}
+          maxPercentage={maxDiscountPercentage}
+          overMax={isDraftOverMax}
+          subtotal={subtotal}
+          onModeChange={(mode) => {
+            setDiscountModeDraft(mode);
+            setDiscountDraft(parseDiscountInput(discountManualInput, mode));
+          }}
+          onChange={(input, amount) => {
+            setDiscountManualInput(input);
+            setDiscountDraft(amount ?? parseDiscountInput(input, discountModeDraft));
+          }}
+        />
       )}
     </div>
   );

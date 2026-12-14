@@ -503,8 +503,8 @@ const CouponsPage: React.FC = () => {
   }
 
   return (
-    <div className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
-      <div className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+    <div data-page-part="canvas" className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
+      <div data-page-part="toolbar" className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="min-w-0">
           <h1 className="truncate text-3xl font-bold tracking-tight">
@@ -517,6 +517,7 @@ const CouponsPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             onClick={() => setShowScanPanel(true)}
+            data-depth="off" data-page-part="control"
             className={`h-10 px-4 rounded-2xl text-sm font-semibold transition-transform duration-150 active:scale-[0.98] inline-flex items-center gap-2 ${
               isDark
                 ? 'border border-(--pos-s-yellow) bg-(--pos-s-surface-2) text-yellow-800 dark:text-yellow-200 active:bg-(--pos-s-surface-2)'
@@ -529,6 +530,7 @@ const CouponsPage: React.FC = () => {
           <button
             onClick={openCreateModal}
             disabled={saveAction.disabled}
+            data-depth="off" data-page-part="primary"
             className={`h-10 px-4 rounded-2xl text-sm font-semibold transition-transform duration-150 active:scale-[0.98] inline-flex items-center gap-2 ${
               isDark
                 ? 'bg-yellow-400 text-black border border-(--pos-s-border) active:bg-yellow-300'
@@ -540,6 +542,7 @@ const CouponsPage: React.FC = () => {
           </button>
           <button
             onClick={() => setShowActiveOnly((prev) => !prev)}
+            data-depth="off" data-page-part="choice"
             className={`h-10 px-4 rounded-2xl text-sm font-semibold transition-transform duration-150 active:scale-[0.98] ${
               showActiveOnly
                 ? isDark
@@ -555,6 +558,7 @@ const CouponsPage: React.FC = () => {
             onClick={() => void fetchCoupons()}
             disabled={loading}
             aria-label={t('common.refresh', 'Refresh')}
+            data-depth="off" data-page-part="control"
             className={`h-12 w-12 rounded-2xl inline-flex items-center justify-center transition-transform duration-150 shadow-xs border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${loading ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
           >
             <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
@@ -566,6 +570,7 @@ const CouponsPage: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
+          data-page-part="panel"
           className={`p-4 rounded-2xl ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'} border`}
         >
           <div className="flex items-center gap-3">
@@ -584,6 +589,7 @@ const CouponsPage: React.FC = () => {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1 }}
+          data-page-part="panel"
           className={`p-4 rounded-2xl ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'} border`}
         >
           <div className="flex items-center gap-3">
@@ -601,7 +607,7 @@ const CouponsPage: React.FC = () => {
       </div>
       </div>
 
-      <div className={`flex items-center gap-2 px-4 h-12 rounded-2xl mb-4 border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="field" className={`flex items-center gap-2 px-4 h-12 rounded-2xl mb-4 border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <Search className="w-4 h-4 text-gray-400" />
         <input
           type="text"
@@ -613,7 +619,7 @@ const CouponsPage: React.FC = () => {
       </div>
 
       {filteredCoupons.length === 0 ? (
-        <div className={`p-8 rounded-2xl text-center border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-8 rounded-2xl text-center border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
           <Ticket className="w-12 h-12 mx-auto mb-4 text-gray-400" />
           <h3 className="text-lg font-semibold mb-2">{t('coupons.noCoupons', 'No Coupons Found')}</h3>
           <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
@@ -634,6 +640,7 @@ const CouponsPage: React.FC = () => {
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: idx * 0.04 }}
+                data-page-part="panel"
                 className={`rounded-2xl border p-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} ${!isValid ? 'opacity-70' : ''}`}
               >
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -676,7 +683,7 @@ const CouponsPage: React.FC = () => {
                   </div>
 
                   <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm ${isDark ? 'text-zinc-300' : 'text-gray-700'}`}>
-                    <div className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="text-[11px] text-zinc-400">{t('coupons.discountValue', 'Discount')}</div>
                       <div className="font-semibold mt-0.5 flex items-center gap-1">
                         {coupon.discount_type === 'percentage' ? (
@@ -689,19 +696,19 @@ const CouponsPage: React.FC = () => {
                           : formatMoney(coupon.discount_value)}
                       </div>
                     </div>
-                    <div className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="text-[11px] text-zinc-400">{t('coupons.minOrder', 'Min Order')}</div>
                       <div className="font-semibold mt-0.5">
                         {(coupon.min_order_amount ?? 0) > 0 ? formatMoney(coupon.min_order_amount || 0) : '-'}
                       </div>
                     </div>
-                    <div className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="text-[11px] text-zinc-400">{t('coupons.usage', 'Usage')}</div>
                       <div className="font-semibold mt-0.5">
                         {coupon.usage_limit ? `${coupon.usage_count} / ${coupon.usage_limit}` : t('common.unlimited', 'Unlimited')}
                       </div>
                     </div>
-                    <div className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-2xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="text-[11px] text-zinc-400">{t('coupons.expires', 'Expires')}</div>
                       <div className={`font-semibold mt-0.5 flex items-center gap-1 ${expired ? 'text-red-700 dark:text-red-400' : ''}`}>
                         <Calendar className="w-3 h-3" />
@@ -754,11 +761,11 @@ const CouponsPage: React.FC = () => {
       )}
 
       {showModal && renderModalPortal(
-        <div className="fixed inset-0 z-1200 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={closeModal}>
+        <div className="fixed inset-0 pos-glass-scrim z-1200 flex items-center justify-center p-4" onClick={closeModal}>
           <motion.div
             initial={{ opacity: 0, scale: 0.96 }}
             animate={{ opacity: 1, scale: 1 }}
-            className={`w-full max-w-lg rounded-2xl shadow-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800 text-white' : 'bg-white border-gray-200 text-gray-900'}`}
+            className={`pos-dialog-glass w-full max-w-lg rounded-2xl border ${isDark ? 'border-zinc-800 text-white' : 'border-gray-200 text-gray-900'}`}
             onClick={(e: React.MouseEvent) => e.stopPropagation()}
           >
             <div className={`p-5 border-b ${isDark ? 'border-zinc-800' : 'border-gray-200'}`}>

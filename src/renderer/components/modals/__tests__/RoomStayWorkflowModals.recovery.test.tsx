@@ -18,7 +18,7 @@ vi.mock('../../../hooks/useHotelClock', () => ({useHotelClock: () => mocks.hotel
 vi.mock('../../../services/offline-mutations', () => ({ offlineRoomCheckin: mocks.offline }));
 vi.mock('../../../utils/api-helpers', () => ({ posApiFetch: mocks.api }));
 vi.mock('../../../services/RoomsService', () => ({ getRoomEffectiveStatus: (room: any) => room.status }));
-vi.mock('../../ui/pos-glass-components', () => ({ LiquidGlassModal: ({ children, title }: any) => <div role="dialog" aria-label={title}>{children}</div> }));
+vi.mock('../../ui/pos-glass-components', () => ({ LiquidGlassModal: ({ children, title, footer }: any) => <div role="dialog" aria-label={title}>{children}{footer}</div> }));
 import { RoomCheckinModal, RoomReservationModal } from '../RoomStayWorkflowModals';
 import { kitDayButton, pickKitDate } from '../../ui/__tests__/pickKitDate';
 const room = { id: 'room-101', roomNumber: '101', roomType: 'standard', ratePerNight: 145, capacity: 2, floor: 1, status: 'available' } as any;
@@ -66,6 +66,8 @@ it('loads the booked guest and dates instead of a blank new arrival', async () =
   expect(screen.getByRole('spinbutton', { name: 'hotelDeskArrival.guestCount' })).toBeDisabled();
   expect(screen.getAllByRole('spinbutton')[1]).toHaveValue(2);
   expect(screen.getAllByRole('spinbutton')[1]).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'reservationForm.increaseGuests' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /common.actions.increase/ })).toBeDisabled();
   expect(screen.getByText(/2026-09-08 – 2026-09-10/)).toBeInTheDocument();
 });
 it.each([false, true])('pins a billed booking identity and guest count with reservations enabled=%s', async hasReservations => {
@@ -136,6 +138,21 @@ it('requires phone, blocks reversed dates, and saves room/date edits through the
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'room-102' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(mocks.edit).toHaveBeenCalledWith(booking.id, expect.objectContaining({ roomId: 'room-102', checkOutDate: '2026-09-11' })));
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
+it('steps the reservation guest count without bypassing the contact requirements or submitting', () => {
+  render(<RoomReservationModal {...props()} />);
+  const minus = screen.getByRole('button', { name: 'reservationForm.decreaseGuests' });
+  const plus = screen.getByRole('button', { name: 'reservationForm.increaseGuests' });
+  const count = screen.getByRole('spinbutton', { name: 'hotelDeskArrival.guestCount' });
+  expect(minus).toBeDisabled();
+  fireEvent.click(plus);
+  expect(count).toHaveValue(2);
+  fireEvent.click(minus);
+  expect(count).toHaveValue(1);
+  expect(minus).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Create Reservation' })).toBeDisabled();
   expect(mocks.create).not.toHaveBeenCalled();
 });
 

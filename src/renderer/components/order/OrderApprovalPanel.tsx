@@ -14,7 +14,7 @@ import { formatCompactOrderNumberForDisplay } from '../../utils/orderNumberUtils
 import { hasIncompleteWoltOrderDetails, woltOrderReference } from '../../../../../shared/platforms/wolt-order-presentation';
 import { isKioskOriginOrder } from '../../../../../shared/order-approval';
 import { formatDeliveryAddress, readDeliveryText } from '../../../../../shared/utils/delivery-address-display';
-import { getPluginColor, getPluginName, isExternalPlugin } from '../../utils/plugin-icons';
+import { getPluginName, isExternalPlugin } from '../../utils/plugin-icons';
 import {
   BOX_CLOSURE_CANCELLATION_REASONS,
   BOX_REJECTION_REASONS,
@@ -33,6 +33,8 @@ import { observeQueuedPrintJob, printQueueReasonText } from '../printing/PrintQu
 import { usePrepTimePicker } from '../../hooks/usePrepTimePicker';
 import { useOrderStore } from '../../hooks/useOrderStore';
 import { CashHandIcon } from '../icons/PaymentMethodIcons';
+import { OrderPlatformMark } from './OrderPlatformMark';
+import './order-approval.css';
 
 interface OrderApprovalPanelProps {
   order: Order;
@@ -395,6 +397,7 @@ export function OrderApprovalPanel({
   const bridge = getBridge();
   const { t } = useI18n();
   const reduceMotion = useReducedMotion();
+  const prepLabelId = React.useId();
   const revealMotion = {
     initial: reduceMotion ? false as const : { opacity: 0, height: 0, y: 12, overflow: 'hidden' },
     animate: { opacity: 1, height: 'auto', y: 0, overflow: 'visible' },
@@ -1071,15 +1074,8 @@ export function OrderApprovalPanel({
     }
   };
 
-  const getStatusTextColor = (status: string) => {
-    switch (status?.toLowerCase()) {
-      case 'pending': return 'text-yellow-600 dark:text-yellow-400';
-      case 'processing': return 'text-blue-600 dark:text-blue-400';
-      case 'completed': return 'text-green-600 dark:text-green-400';
-      case 'cancelled': return 'text-red-600 dark:text-red-400';
-      default: return 'text-gray-600 dark:text-gray-400';
-    }
-  };
+  const showKioskLabel = !orderPlatform && isKioskOrder && !/kiosk/i.test(headerOrderNumber);
+  const showExternalId = orderPlatform && externalOrderId && externalOrderId !== headerOrderNumber;
 
   return (
     <>
@@ -1089,42 +1085,15 @@ export function OrderApprovalPanel({
         closeOnBackdrop={canClose}
         closeOnEscape={canClose}
         size="lg"
-        className="max-h-[88vh]! max-w-3xl!"
-        contentClassName="px-5 py-4 sm:px-6"
+        className="order-approval-window max-w-3xl!"
+        contentClassName="approval-scroll"
         ariaLabel={t('orderApprovalPanel.reviewOrder', { defaultValue: 'Review incoming order' })}
         header={(
-          <div
-            {...approvalMarker}
-            className="shrink-0 px-5 py-4 sm:px-6"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className={`text-xs font-bold uppercase tracking-wide ${getStatusTextColor(order.status)}`}>
-                    {t(`orders.status.${order.status}`, { defaultValue: order.status || 'Pending' })}
-                  </span>
-                  <span className="text-xs font-semibold uppercase tracking-wide liquid-glass-modal-text-muted">
-                    {getOrderTypeLabel(orderType)}
-                  </span>
-                  <span className="text-xs font-semibold uppercase tracking-wide liquid-glass-modal-text-muted">
-                    {paymentMethodLabel}
-                  </span>
-                  {orderPlatform && (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-(--pos-s-fg)">
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: getPluginColor(orderPlatform) }}
-                      />
-                      {getPluginName(orderPlatform)}
-                      {externalOrderId ? ` · ${externalOrderId}` : ''}
-                    </span>
-                  )}
-                </div>
-                <h2
-                  id={`order-approval-title-${order.id}`}
-                  className="mt-3 truncate text-2xl font-bold liquid-glass-modal-text"
-                >
+          <div {...approvalMarker} className="approval-header">
+            {orderPlatform && <OrderPlatformMark platform={orderPlatform} />}
+            <div className="min-w-0 flex-1">
+              <div className="approval-title">
+                <h2 id={`order-approval-title-${order.id}`}>
                   {isKioskOrder
                     ? t('orderApprovalPanel.kioskOrderNumber', {
                         number: headerOrderNumber,
@@ -1135,39 +1104,43 @@ export function OrderApprovalPanel({
                         defaultValue: `Order #${headerOrderNumber}`,
                       })}
                 </h2>
+                {showExternalId && <span className="approval-source">{externalOrderId}</span>}
+                {showKioskLabel && <span className="approval-source">{getPluginName('kiosk')}</span>}
+              </div>
+              <div className="approval-meta">
+                <span className="approval-status" data-state={order.status?.toLowerCase()}>
+                  {t(`orders.status.${order.status}`, { defaultValue: order.status || 'Pending' })}
+                </span>
+                <span>{getOrderTypeLabel(orderType)}</span>
                 {createdAt && (
-                  <p className="mt-1 text-sm liquid-glass-modal-text-muted">
+                  <span>
                     {t('orderApprovalPanel.receivedAt', {
                       defaultValue: 'Received {{time}}',
                       time: `${formatDate(createdAt)} ${formatTime(createdAt, { hour: '2-digit', minute: '2-digit' })}`,
                     })}
-                  </p>
+                  </span>
                 )}
               </div>
-              <div className="text-right">
-                <p className="text-xs font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
-                  {t('orderApprovalPanel.total', { defaultValue: 'Total' })}
-                </p>
-                <p className="text-3xl font-black liquid-glass-modal-text">
-                  {incompleteWolt ? '—' : formatCurrency(totalAmount)}
-                </p>
-              </div>
-              {showCloseButton ? (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  disabled={!canClose}
-                  className="liquid-glass-modal-close shrink-0"
-                  aria-label={t('common.actions.close')}
-                >
-                  <X className="h-5 w-5" aria-hidden="true" />
-                </button>
-              ) : null}
             </div>
+            <div className="approval-total">
+              <span>{t('orderApprovalPanel.total', { defaultValue: 'Total' })}</span>
+              <strong>{incompleteWolt ? '—' : formatCurrency(totalAmount)}</strong>
+            </div>
+            {showCloseButton ? (
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={!canClose}
+                className="liquid-glass-modal-close shrink-0"
+                aria-label={t('common.actions.close')}
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
         )}
         footer={(
-          <div className="shrink-0 space-y-3 px-6 pb-5 pt-2">
+          <div className="approval-footer">
             {isBoxDecisionClosedHere ? (
               <>
                 <div
@@ -1201,7 +1174,7 @@ export function OrderApprovalPanel({
                     void handleCloseBoxOrder();
                   }}
                   disabled={isClosingOrder}
-                  className="pos-solid-btn pos-solid-btn--md pos-solid-btn--danger pos-raised--tint [--pos-tint:#ef4444] min-h-13 w-full gap-2"
+                  className="approval-button approval-danger"
                 >
                   <Ban className="h-4 w-4" />
                   {isClosingOrder
@@ -1211,25 +1184,22 @@ export function OrderApprovalPanel({
               </>
             ) : !viewOnly ? (
               <>
-                <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-                  <div className="flex flex-col gap-1 lg:w-48">
-                    <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
-                      <Clock className="h-4 w-4" />
+                <div className="approval-prep" role="group" aria-labelledby={prepLabelId}>
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-bold" id={prepLabelId}>
+                      <Clock className="h-4 w-4" aria-hidden="true" />
                       {t('orderApprovalPanel.estimatedTimeShort', { defaultValue: 'Prep time' })}
                     </div>
                     {pickupWindowLabel ? (
                       <p
                         data-testid="order-approval-pickup-window"
-                        className="text-xs font-semibold text-(--pos-s-warn)"
+                        className="text-xs font-semibold text-(--pos-s-warn-ink)"
                       >
                         {pickupWindowLabel}
                       </p>
                     ) : null}
                   </div>
-                  <div
-                    className="grid flex-1 gap-2"
-                    style={{ gridTemplateColumns: `repeat(${prepTimePicker.choices.length}, minmax(0, 1fr))` }}
-                  >
+                  <div className="approval-choices">
                     {prepTimePicker.choices.map(({ minutes: time, disabled, isMax }) => (
                       <button
                         key={time}
@@ -1237,12 +1207,21 @@ export function OrderApprovalPanel({
                         onClick={() => setPickedTime(time)}
                         disabled={disabled}
                         data-testid={`order-approval-prep-${time}`}
-                        className={`inline-flex min-h-11 flex-col items-center justify-center rounded-xl px-2 py-2 text-sm font-bold ${
-                          estimatedTime === time ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)' : 'pos-glass-field'
+                        className="approval-choice"
+                        aria-label={`${time}${t('common.units.minutesShort', { defaultValue: 'm' })}${
+                          isMax && !disabled ? ` ${t('orderApprovalPanel.maxChoice', { defaultValue: 'max' })}` : ''
                         }`}
                         aria-pressed={estimatedTime === time}
                       >
-                        {time}{t('common.units.minutesShort', { defaultValue: 'm' })}
+                        {estimatedTime === time && (
+                          <motion.span
+                            aria-hidden="true"
+                            className="approval-spot"
+                            layoutId={reduceMotion ? undefined : prepLabelId}
+                            transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+                          />
+                        )}
+                        <span>{time}′</span>
                         {isMax && !disabled ? (
                           <span className="block text-[0.65rem] font-semibold leading-none">
                             {t('orderApprovalPanel.maxChoice', { defaultValue: 'max' })}
@@ -1252,12 +1231,12 @@ export function OrderApprovalPanel({
                     ))}
                   </div>
                 </div>
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(8rem,0.45fr)] gap-3">
+                <div className="approval-actions">
                   <button
                     type="button"
                     onClick={handleApprove}
                     disabled={isApproving || isDeclining || isCheckingDecline}
-                    className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary pos-raised--tint [--pos-tint:var(--pos-s-yellow)] min-h-13 gap-2"
+                    className="approval-button approval-accept"
                   >
                     <Check className="h-4 w-4" />
                     {isApproving ? t('orderApprovalPanel.approving', { defaultValue: 'Approving...' }) : t('orderApprovalPanel.approveButton', { defaultValue: 'Approve' })}
@@ -1268,7 +1247,7 @@ export function OrderApprovalPanel({
                       void openDeclineModal();
                     }}
                     disabled={isApproving || isDeclining || isCheckingDecline}
-                    className="pos-solid-btn pos-solid-btn--md pos-solid-btn--danger pos-raised--tint [--pos-tint:#ef4444] min-h-13 gap-2"
+                    className="approval-button approval-danger"
                   >
                     <XCircle className="h-4 w-4" />
                     {t('orderApprovalPanel.declineButton', { defaultValue: 'Decline' })}
@@ -1281,7 +1260,7 @@ export function OrderApprovalPanel({
                   type="button"
                   onClick={handlePrint}
                   disabled={isPrinting}
-                  className="pos-solid-btn pos-solid-btn--md w-full gap-2"
+                  className="approval-button"
                 >
                   <Printer className="h-4 w-4" />
                   {isPrinting ? t('orderApprovalPanel.printing', { defaultValue: 'Printing...' }) : t('orderApprovalPanel.printReceipt', { defaultValue: 'Print receipt' })}
@@ -1289,7 +1268,7 @@ export function OrderApprovalPanel({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="pos-solid-btn pos-solid-btn--md w-full gap-2"
+                  className="approval-button"
                 >
                   {t('common.actions.close', { defaultValue: 'Close' })}
                 </button>
@@ -1298,88 +1277,71 @@ export function OrderApprovalPanel({
           </div>
         )}
       >
-        <div className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-            <section className="pos-glass-form-card">
-              <div className="flex items-center gap-3">
-                <User className="h-5 w-5 shrink-0 text-(--pos-s-muted)" aria-hidden="true" />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
-                    {t('orderApprovalPanel.name', { defaultValue: 'Customer' })}
-                  </p>
-                  <p className="truncate text-base font-bold liquid-glass-modal-text">
-                    {customerName}
-                  </p>
-                  {customerPhone && (
-                    <p className="truncate text-sm liquid-glass-modal-text-muted">
-                      {customerPhone}
-                    </p>
-                  )}
-                </div>
+        <div className="approval-body">
+          <div className="approval-panel approval-facts">
+            <section>
+              <User className="approval-icon" aria-hidden="true" />
+              <div>
+                <h3>{t('orderApprovalPanel.name', { defaultValue: 'Customer' })}</h3>
+                <strong>{customerName}</strong>
+                {customerPhone && <p>{customerPhone}</p>}
+              </div>
+            </section>
+            <section>
+              {requestedPaymentMethod === 'cash' ? (
+                <CashHandIcon className="approval-icon text-(--pos-s-ok)" />
+              ) : (
+                <CreditCard
+                  className="approval-icon"
+                  aria-hidden="true"
+                  data-card={requestedPaymentMethod === 'card' || requestedPaymentMethod === 'online'}
+                />
+              )}
+              <div>
+                <h3>{t('orderApprovalPanel.paymentMethod', { defaultValue: 'Payment' })}</h3>
+                <strong>{paymentMethodLabel}</strong>
+                <p>{paymentMethodDescription}</p>
               </div>
             </section>
 
-            <section className="pos-glass-form-card">
-              <div className="flex items-center gap-3">
-                {requestedPaymentMethod === 'cash' ? (
-                  <CashHandIcon className="h-5 w-5 shrink-0 text-green-400" />
-                ) : (
-                  <CreditCard className={`h-5 w-5 shrink-0 ${
-                    requestedPaymentMethod === 'card' || requestedPaymentMethod === 'online'
-                      ? 'text-blue-400'
-                      : 'liquid-glass-modal-text-muted'
-                  }`} />
-                )}
-                <div className="min-w-0">
-                  <p className="text-xs font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
-                    {t('orderApprovalPanel.paymentMethod', { defaultValue: 'Payment' })}
-                  </p>
-                  <p className="truncate text-base font-bold liquid-glass-modal-text">
-                    {paymentMethodLabel}
-                  </p>
-                  <p className="line-clamp-2 text-sm liquid-glass-modal-text-muted">
-                    {paymentMethodDescription}
-                  </p>
-                </div>
-              </div>
-            </section>
+            {/* Remove an old address immediately, even if a lookup resolves as orders change. */}
+            <AnimatePresence initial={false}>
+              {orderType === 'delivery' && (deliveryAddress || deliveryFloor || nameOnRinger || deliveryNotes) && (
+                <motion.div className="approval-delivery" key="glass-reveal-1" {...revealMotion} exit={undefined}>
+                  <section>
+                    <MapPin className="approval-icon" aria-hidden="true" />
+                    <div>
+                      <h3>{t('orderApprovalPanel.address', { defaultValue: 'Address' })}</h3>
+                      <strong>{deliveryAddress}</strong>
+                      {(deliveryFloor || nameOnRinger || deliveryNotes) && (
+                        <p>
+                          {[
+                            deliveryFloor && `${t('orderApprovalPanel.floor', { defaultValue: 'Floor' })}: ${deliveryFloor}`,
+                            nameOnRinger && `${t('orderApprovalPanel.nameOnRinger', { defaultValue: 'Name on ringer' })}: ${nameOnRinger}`,
+                            deliveryNotes,
+                          ].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  </section>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
-          {/* It appears with the reveal and leaves at once: an exit animation keeps the last address on screen for
-              a moment, and that address can belong to the previous order (the lookup answered late, the next order
-              has no phone, or the same order turned out to be a provider order). */}
-          <AnimatePresence initial={false}>{orderType === 'delivery' && (deliveryAddress || deliveryFloor || nameOnRinger || deliveryNotes) && (
-            <motion.div key="glass-reveal-1" {...revealMotion} exit={undefined}><section className="pos-glass-form-card">
-              <div className="flex items-start gap-3">
-                <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-(--pos-s-muted)" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
-                    {t('orderApprovalPanel.address', { defaultValue: 'Address' })}
-                  </p>
-                  <p className="mt-1 font-semibold liquid-glass-modal-text">
-                    {deliveryAddress}
-                  </p>
-                  {(deliveryFloor || nameOnRinger || deliveryNotes) && (
-                    <p className="mt-1 text-sm liquid-glass-modal-text-muted">
-                      {[deliveryFloor && `${t('orderApprovalPanel.floor', { defaultValue: 'Floor' })}: ${deliveryFloor}`, nameOnRinger && `${t('orderApprovalPanel.nameOnRinger', { defaultValue: 'Name on ringer' })}: ${nameOnRinger}`, deliveryNotes].filter(Boolean).join(' | ')}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </section></motion.div>
-          )}</AnimatePresence>
-
-          <section className="pos-glass-form-card overflow-hidden p-0!">
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <h4 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
-                <Package className="h-4 w-4" />
+          <section className="approval-panel">
+            <div className="approval-items-title">
+              <h3 className="flex items-center gap-2">
+                <Package className="h-4 w-4" aria-hidden="true" />
                 {t('orderApprovalPanel.orderItems', { defaultValue: 'Order Items' })}
-              </h4>
-              <span className="text-sm font-semibold liquid-glass-modal-text-muted">
-                {t('orderApprovalPanel.itemsCount', {
-                  defaultValue: '{{count}} items',
-                  count: normalizedItems.length,
-                })}
+              </h3>
+              <span>
+                {normalizedItems.length === 1
+                  ? t('orders.itemsCount_one', { count: 1, defaultValue: '1 item' })
+                  : t('orderApprovalPanel.itemsCount', {
+                      defaultValue: '{{count}} items',
+                      count: normalizedItems.length,
+                    })}
               </span>
             </div>
 
@@ -1388,56 +1350,51 @@ export function OrderApprovalPanel({
                 <div className="h-9 w-9 animate-spin rounded-full border-b-2 border-(--pos-s-sel-bg)" />
               </div>
             ) : normalizedItems.length > 0 ? (
-              <div className="max-h-[34vh] overflow-y-auto custom-scrollbar">
+              <ul className="approval-items">
                 {normalizedItems.map((item: { name: string; quantity: number; price: number; total_price: number; special_instructions?: string; customizations?: any[]; categoryName?: string | null; categoryPath?: string | null }, idx: number) => (
-                  <div
-                    key={idx}
-                    className="pos-glass-form-card mx-3 mb-3 px-4! py-3!"
-                  >
+                  <li key={idx}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 flex-1 items-start gap-3">
-                        <div className="shrink-0 text-sm font-bold text-(--pos-s-fg)">
-                          {item.quantity}x
-                        </div>
+                        <div className="approval-quantity">{item.quantity}x</div>
                         <div className="min-w-0 flex-1">
                           {(item.categoryPath || item.categoryName) && (
-                            <div className="mb-0.5 text-[10px] font-bold uppercase tracking-wider liquid-glass-modal-text-muted">
+                            <div className="text-xs font-medium liquid-glass-modal-text-muted">
                               {item.categoryPath || item.categoryName}
                             </div>
                           )}
-                          <div className="wrap-break-word text-sm font-bold liquid-glass-modal-text">
+                          <div className="font-bold">
                             {item.name}
                           </div>
                           {item.special_instructions && (
-                            <div className="mt-1 text-xs italic liquid-glass-modal-text-muted">
+                            <div className="approval-instructions">
                               {item.special_instructions}
                             </div>
                           )}
                           {item.customizations && item.customizations.length > 0 && (
-                            <div className="mt-2 grid gap-1 text-xs liquid-glass-modal-text-muted sm:grid-cols-2">
+                            <div className="approval-extras">
                               {item.customizations.filter((c: any) => !c.isWithout).map((c: { name: string; price: number; isLittle?: boolean }, i: number) => (
                                 <div key={`add-${i}`} className="flex justify-between gap-2">
-                                  <span className="truncate">+ {c.name}{c.isLittle ? ` (${t('menu.itemModal.little', { defaultValue: 'Little' })})` : ''}</span>
-                                  {c.price > 0 && <span>{formatCurrency(c.price)}</span>}
+                                  <span>+ {c.name}{c.isLittle ? ` (${t('menu.itemModal.little', { defaultValue: 'Little' })})` : ''}</span>
+                                  {c.price > 0 && <span className="shrink-0">{formatCurrency(c.price)}</span>}
                                 </div>
                               ))}
                               {item.customizations.filter((c: any) => c.isWithout).map((c: { name: string }, i: number) => (
-                                <div key={`without-${i}`} className="flex items-center gap-1 text-red-400">
-                                  <Ban className="h-3 w-3" />
-                                  <span className="truncate line-through">{c.name}</span>
+                                <div key={`without-${i}`} className="flex items-center gap-1 text-(--pos-s-bad)">
+                                  <Ban className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="line-through">{c.name}</span>
                                 </div>
                               ))}
                             </div>
                           )}
                         </div>
                       </div>
-                      <div className="shrink-0 text-sm font-bold liquid-glass-modal-text">
+                      <div className="shrink-0 font-bold">
                         {formatCurrency(item.total_price)}
                       </div>
                     </div>
-                  </div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             ) : (
               <div className="py-8 text-center liquid-glass-modal-text-muted">
                 <p className="mb-3">{itemsLoadError || t('orderApprovalPanel.noItems', { defaultValue: 'No items found' })}</p>
@@ -1452,7 +1409,7 @@ export function OrderApprovalPanel({
               </div>
             )}
 
-            <div className="space-y-2 px-4 py-3">
+            <div className="approval-breakdown space-y-1">
               {!showsBoxDisplayItems ? (
                 <div className="flex justify-between text-sm liquid-glass-modal-text-muted">
                   <span>{t('orderApprovalPanel.subtotal', { defaultValue: 'Subtotal' })}</span>
@@ -1472,7 +1429,7 @@ export function OrderApprovalPanel({
                 </div></motion.div>
               )}</AnimatePresence>
               <AnimatePresence initial={false}>{discountAmount > 0 && (
-                <motion.div key="glass-reveal-4" {...revealMotion}><div className="flex justify-between text-sm font-medium text-green-500">
+                <motion.div key="glass-reveal-4" {...revealMotion}><div className="flex justify-between text-sm font-medium text-(--pos-s-ok)">
                   <span className="inline-flex items-center gap-2">
                     <Tag className="h-4 w-4" aria-hidden="true" />
                     {t('orderApprovalPanel.discount', { defaultValue: 'Discount' })}
@@ -1495,16 +1452,19 @@ export function OrderApprovalPanel({
         }}
         title={t('orderApprovalPanel.declineReason', { defaultValue: 'Decline reason' })}
         size="sm"
-        className="max-w-md! [&_.liquid-glass-modal-header]:border-b-0"
+        titleAccessory={orderPlatform ? <OrderPlatformMark platform={orderPlatform} /> : undefined}
+        className="order-approval-window approval-reject max-w-lg!"
+        contentClassName="approval-scroll"
+        closeDisabled={isDeclining}
         closeOnBackdrop={!isDeclining}
         closeOnEscape={!isDeclining}
         footer={(
-          <div className="flex gap-3 px-6 pb-5 pt-2">
+          <div className="approval-footer approval-confirm">
             <button
               type="button"
               onClick={() => setShowDeclineModal(false)}
               disabled={isDeclining}
-              className="liquid-glass-modal-button flex-1"
+              className="approval-button"
             >
               {t('common.actions.cancel', { defaultValue: 'Cancel' })}
             </button>
@@ -1512,14 +1472,14 @@ export function OrderApprovalPanel({
               type="button"
               onClick={handleDecline}
               disabled={isDeclining || (isBox ? !isBoxRejectionReason(selectedBoxReason) : !declineReason.trim())}
-              className="pos-solid-btn pos-solid-btn--md pos-solid-btn--danger flex-1"
+              className="approval-button approval-danger"
             >
               {isDeclining ? t('orderApprovalPanel.declining', { defaultValue: 'Declining...' }) : t('orderApprovalPanel.confirmDecline', { defaultValue: 'Confirm' })}
             </button>
           </div>
         )}
       >
-        <div {...approvalMarker} className="space-y-3">
+        <div {...approvalMarker} className="approval-body">
           <p className="text-sm liquid-glass-modal-text-muted">
             {isBox
               ? t('boxOrder.reasonPrompt', { defaultValue: 'BOX accepts only these reasons. Choose the one to send.' })
@@ -1531,7 +1491,7 @@ export function OrderApprovalPanel({
             <div
               role="radiogroup"
               aria-label={t('boxOrder.reasonLabel', { defaultValue: 'Reason sent to BOX' })}
-              className="flex flex-col gap-2"
+              className="approval-panel approval-reasons"
             >
               {BOX_REJECTION_REASONS.map((reason, index) => {
                 const isSelected = selectedBoxReason === reason;
@@ -1545,9 +1505,7 @@ export function OrderApprovalPanel({
                     data-testid={`box-reject-reason-${index}`}
                     onClick={() => setSelectedBoxReason(reason)}
                     disabled={isDeclining}
-                    className={`pos-glass-tap-card flex min-h-11 w-full items-center justify-between px-4 py-2 text-left disabled:opacity-50 ${
-                      isSelected ? 'bg-(--pos-s-sel-bg)! text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)!' : ''
-                    }`}
+                    className="approval-reason"
                   >
                     <span className="flex min-w-0 flex-col items-start">
                       <span className="text-sm font-semibold">{label}</span>
@@ -1560,7 +1518,9 @@ export function OrderApprovalPanel({
                         </span>
                       ) : null}
                     </span>
-                    {isSelected ? <Check className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
+                    <span className="approval-radio" aria-hidden="true">
+                      {isSelected && <Check className="h-4 w-4" />}
+                    </span>
                   </button>
                 );
               })}
@@ -1571,7 +1531,8 @@ export function OrderApprovalPanel({
                 value={declineReason}
                 onChange={(e) => setDeclineReason(e.target.value)}
                 placeholder={t('orderApprovalPanel.declinePlaceholder', { defaultValue: 'Enter a reason...' })}
-                className="liquid-glass-modal-input pos-glass-field min-h-32 w-full resize-none"
+                aria-label={t('orderApprovalPanel.declineReason', { defaultValue: 'Decline reason' })}
+                className="liquid-glass-modal-input pos-glass-field scrollbar-hide min-h-32 w-full resize-none"
                 maxLength={DECLINE_REASON_MAX_LENGTH}
                 disabled={isDeclining}
               />

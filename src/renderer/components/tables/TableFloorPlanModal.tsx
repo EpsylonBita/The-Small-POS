@@ -131,12 +131,12 @@ export const TableFloorPlanModal: React.FC<TableFloorPlanModalProps> = ({
           : 'text-slate-700 active:bg-[#fffdf1]'
     }`;
 
-  return <LiquidGlassModal isOpen={isOpen} onClose={onClose} closeMode="request" size="full" blur={false}
+  return <LiquidGlassModal isOpen={isOpen} onClose={onClose} closeMode="request" size="full"
     ariaLabel={t('tablesDashboard.floorPlanAriaLabel', { defaultValue: 'Table floor plan' })}
     className={`floor-plan-dialog floor-plan-dialog--${isDark ? 'dark' : 'light'}`} contentClassName="floor-plan-dialog-content">
       <div data-testid="table-floor-plan-modal"
         className={`relative m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border shadow-2xl sm:m-6 ${
-          isDark ? 'border-[#35383c] bg-[#101113]' : 'border-[#dfe2e6] bg-[#f8f9fa]'
+          isDark ? 'border-[#35383c]' : 'border-[#dfe2e6]'
         }`}
       >
         <div

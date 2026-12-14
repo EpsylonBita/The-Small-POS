@@ -1,0 +1,67 @@
+.order-tab-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: min(100%, calc(10rem * var(--tab-count) + 16px));
+  margin-inline: auto;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 6px;
+  border-radius: 23px;
+  background: linear-gradient(109deg, #ffffff90, #fff5 30%, #f7f4ed48), #fff3;
+  border: 1px solid #ffffffeb;
+  box-shadow: inset 1px 1px 1px #ffffffd9, inset -1px -1px 3px #27272a10,
+    var(--pos-tabs-light, 0 0 transparent), 0 1px 3px #30281b09, 0 5px 16px #27272a11;
+}
+.dark .order-tab-strip {
+  background: linear-gradient(115deg, #fff1, transparent 68%), #ffffff08;
+  border-color: #ffffff26;
+  box-shadow: inset 1px 1px 1px #ffffff17, var(--pos-tabs-light, 0 0 transparent), 0 6px 18px #0002;
+}
+.order-tab {
+  min-height: 50px;
+  padding-inline: clamp(11px, 1.25vw, 20px);
+  border-radius: 17px;
+  scroll-margin-inline: 6px;
+  transition: transform 150ms ease-out;
+}
+.order-tab:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.order-tab-gold {
+  border-radius: inherit;
+  background-image: linear-gradient(170deg, #fff2a0 0%, #ffdb48 37%, #ffca18 85%);
+  box-shadow: inset 1px 1px 2px #fffcde, inset -1px -1px 2px #facc155e,
+    0 2px 5px #facc1529, 0 4px 11px #facc1538;
+}
+.order-tab-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: clamp(15px, 1.43vw, 19px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.order-tab[aria-selected="true"] .order-tab-label { color: var(--pos-s-sel-fg, #161616); }
+.order-tab[aria-selected="false"] .order-tab-label { color: #32313a; }
+.dark .order-tab[aria-selected="false"] .order-tab-label { color: #dbdbe1; }
+.order-tab-label [data-order-tab-count] {
+  background-color: #24232d14;
+  font-size: .83em;
+  line-height: 1.52;
+  min-width: 1.52em;
+  text-align: center;
+  padding-inline: .32em;
+  border-radius: 999px;
+}
+.dark .order-tab[aria-selected="false"] [data-order-tab-count] { background-color: #ffffff1f; }
+@container toolbar (max-width: 840px) {
+  .order-tab { padding-inline: 10px; min-height: 46px; }
+  .order-tab-label { font-size: 15px; gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .order-tab { transition: none; }
+}

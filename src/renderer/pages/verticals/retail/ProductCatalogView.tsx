@@ -102,7 +102,7 @@ export const ProductCatalogView: React.FC = memo(() => {
   }, [resolveConflict]);
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="p-6">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="p-6">
       {/* Conflict Banner */}
       {conflicts.length > 0 && (
         <motion.div variants={pageMotionItem} className="mb-4">

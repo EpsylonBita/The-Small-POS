@@ -1,0 +1,357 @@
+/* PageLoadMotion owns this scope. Only marked page elements share the workspace
+   glass, so a dialog, notice or embedded order board keeps its own treatment. */
+[data-pos-page] {
+  --page-gap: clamp(10px, 1.12vw, 16px);
+  --page-edge: clamp(16px, 1.6vw, 22px);
+  --page-fill: var(--modal-glass-sheen), var(--modal-glass);
+  --page-inset: var(--pos-glass-track);
+  --page-line: color-mix(in srgb, var(--pos-s-fg) 10%, transparent);
+  --page-depth: inset 0 1px 0 var(--modal-glass-line), 0 2px 4px #22190705, 0 8px 19px -8px #27272a16;
+  --page-press: inset 0 1px 0 var(--modal-glass-line), 0 2px 6px #19170f12;
+}
+
+[data-pos-page] [data-page-part="canvas"],
+[data-pos-page] [data-page-part="clear"] {
+  background: transparent;
+  color: var(--pos-s-fg);
+}
+
+[data-pos-page] [data-page-part="canvas"]:is(.p-4, .p-6),
+[data-pos-page] [data-page-part="headspace"] {
+  padding: var(--page-gap) max(14px, var(--page-gap));
+}
+
+/* The available height is the inside of the glass frame, below the top bar. */
+[data-pos-page] [data-page-part="canvas"].min-h-screen { min-height: 100%; }
+[data-pos-page] [data-page-part="canvas"].h-screen { height: 100%; }
+
+[data-pos-page] :is([data-page-part="title"], [data-page-part="canvas"] h1):not(:where(.fixed *, [role="dialog"] *, [data-order-grid] *)) {
+  color: var(--pos-s-fg);
+  font-size: clamp(22px, 2vw, 28px);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -.026em;
+}
+
+[data-pos-page] :is([data-page-part="title"], [data-page-part="canvas"] h1):not(:where(.fixed *, [role="dialog"] *, [data-order-grid] *)) + p {
+  color: var(--pos-s-muted);
+  font-size: 14px;
+  line-height: 1.45;
+  margin-top: 4px;
+}
+
+[data-pos-page] [data-page-part="header"],
+[data-pos-page] [data-page-part="toolbar"] {
+  gap: var(--page-gap);
+  flex-wrap: wrap;
+}
+
+[data-pos-page] [data-page-part="header"].mb-6,
+[data-pos-page] [data-page-part="toolbar"] {
+  margin-bottom: var(--page-gap);
+}
+
+/* The workspace already filters the backdrop. Repeating that filter on every
+   card also captures positioned children and makes long lists expensive. */
+[data-pos-page] :is(
+  [data-page-part="toolbar"],
+  [data-page-part="panel"],
+  [data-page-part="metric"],
+  [data-page-part="appointment"],
+  [data-page-part="ticket"]:not(.pos-neon-bad, .border-cyan-500, .border-cyan-600)
+) {
+  border-radius: var(--page-edge);
+  background: var(--page-fill);
+  backdrop-filter: none;
+  box-shadow: var(--page-depth);
+}
+
+[data-pos-page] :is(
+  [data-page-part="toolbar"],
+  [data-page-part="panel"],
+  [data-page-part="ticket"]:not(.pos-neon-bad, .border-cyan-500, .border-cyan-600)
+) {
+  border-color: var(--modal-glass-card-border);
+}
+
+/* Keep status stripes, while picked zones, customers, services and folios
+   have a selection edge that remains visible inside a clipped scroll area. */
+[data-pos-page] [data-page-part="metric"] {
+  border-inline-color: var(--modal-glass-card-border);
+  border-bottom-color: var(--modal-glass-card-border);
+}
+
+[data-pos-page] [data-page-part="panel"].ring-2 {
+  box-shadow: inset 0 0 0 2px var(--pos-s-sel-bg), var(--page-depth);
+}
+
+[data-pos-page] [data-page-part="inset"],
+[data-pos-page] [data-page-part="footer"] {
+  background: var(--page-inset);
+  border-color: var(--page-line);
+  box-shadow: var(--pos-glass-rim);
+  backdrop-filter: none;
+}
+
+[data-pos-page] [data-page-part="field"] {
+  background: var(--page-fill);
+  border-color: var(--page-line);
+  box-shadow: inset 0 1px 3px #2119050b;
+  border-radius: 14px;
+}
+
+[data-pos-page] [data-page-part="field"] > input {
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-pos-page] [data-page-part="field"]:focus-within {
+  outline: 2px solid var(--pos-s-sel-bg);
+  outline-offset: 1px;
+}
+
+[data-pos-page] :is([data-page-part="control"], [data-page-part="choice"], [data-page-part="primary"]) {
+  min-height: 44px;
+  border-radius: 14px;
+  border-color: var(--modal-glass-card-border);
+  background: var(--page-fill);
+  backdrop-filter: none;
+  box-shadow: var(--page-press);
+}
+
+[data-pos-page] [data-page-part="control"] { color: var(--pos-s-fg); }
+
+/* Preserve the existing active-state branches, including the colored words
+   on unselected stock filters. Only the selected option uses the gold fill. */
+[data-pos-page] [data-page-part="choice"]:is(
+  .bg-yellow-400, .bg-black, .bg-zinc-100, [class~="bg-(--pos-s-sel-bg)"]
+),
+[data-pos-page] [data-page-part="primary"] {
+  background: var(--pos-glass-gold);
+  color: var(--pos-s-sel-fg);
+  border-color: #f5c824;
+  box-shadow: inset 0 1px 1px #fff9, 0 4px 10px -4px #facc1541;
+}
+
+[data-pos-page] :is([data-page-part="control"], [data-page-part="choice"], [data-page-part="primary"]):enabled:active {
+  box-shadow: inset 0 1px 3px #22190625;
+}
+
+[data-pos-page] button[data-page-part]:focus-visible {
+  outline: 2px solid var(--pos-s-fg);
+  outline-offset: 2px;
+}
+
+[data-pos-page] [data-page-part="stats"] {
+  margin-bottom: var(--page-gap);
+  gap: var(--page-gap);
+}
+
+[data-pos-page] [data-page-part="stats"] > [data-page-part] {
+  padding: var(--page-gap);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-pos-page] [data-page-part="table"] { font-variant-numeric: tabular-nums; }
+[data-pos-page] [data-page-part="table"] > thead {
+  background: var(--page-fill);
+  color: var(--pos-s-muted);
+  border-bottom: 1px solid var(--page-line);
+}
+
+[data-pos-page] [data-page-part="table"] > tbody > tr { border-color: var(--page-line); }
+[data-pos-page] [data-page-part="table"] > tbody > tr:focus-within {
+  background: color-mix(in srgb, var(--pos-s-sel-bg) 9%, transparent);
+}
+
+[data-pos-page] [data-page-part="panel"]:has(> [data-page-part="table"]) {
+  overflow-x: auto;
+}
+
+@media (max-width: 1199px) {
+  [data-pos-page="inventory"] [data-page-part="stats"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-pos-page] [data-page-part="filters"] { flex-direction: column; gap: 10px; }
+  [data-pos-page] [data-page-part="filters"] > .flex { flex-wrap: wrap; }
+  [data-pos-page] [data-page-part="table"] :is(th, td) { padding-inline: 10px; }
+}
+
+@media (max-width: 960px) {
+  [data-pos-page] [data-page-part="stats"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-pos-page] [data-page-part="header"] > .flex { flex-wrap: wrap; }
+}
+
+/* These three routes can render without the usual page wrapper. A display
+   receives its own scope only while it is being managed at the register. */
+[data-pos-page][data-page-part="canvas"] {
+  background: transparent;
+  color: var(--pos-s-fg);
+  padding: var(--page-gap);
+}
+
+[data-pos-page="customer_display"] [data-page-part="phase"],
+[data-pos-page="kitchen_display"] [data-page-part="kitchen"] {
+  /* Leave the existing phase borders, rush and ready rings untouched. */
+  background: var(--page-fill);
+}
+
+[data-pos-page="kitchen_display"] [data-page-part="choice"].text-green-500 {
+  color: var(--pos-s-ok);
+}
+
+[data-pos-page="new-order"] [data-page-part="header"] {
+  background: var(--page-fill);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: var(--page-depth);
+}
+
+[data-pos-page="new-order"] [data-page-part="chooser"] {
+  padding-block: clamp(18px, 5vh, 48px);
+}
+
+[data-pos-page="new-order"] [data-page-part="panel"] {
+  padding: clamp(20px, 3vw, 40px);
+}
+
+[data-pos-page="new-order"] [data-page-part="kind"] {
+  background: var(--page-fill);
+  border: 1px solid var(--modal-glass-card-border);
+  box-shadow: var(--page-depth);
+  backdrop-filter: none;
+  padding: clamp(20px, 3vw, 40px);
+}
+
+[data-pos-page="new-order"] [data-page-part="kind"]:active {
+  box-shadow: inset 0 0 0 2px var(--pos-s-sel-bg);
+  background: var(--pos-glass-track);
+}
+
+/* A scrolling track extends 14px beyond its content to fade at each end. */
+[data-pos-page="kitchen_display"][data-page-part="canvas"] {
+  padding-inline: max(14px, var(--page-gap));
+}
+
+[data-pos-page="kitchen_display"] [data-page-part="toolbar"] > .grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+[data-pos-page="kitchen_display"] [data-page-part="toolbar"] [data-page-part="panel"],
+[data-pos-page="customer_display"] [data-page-part="phase"].px-4 {
+  padding: 10px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+[data-pos-page="customer_display"] [data-page-part="phase"] svg { flex-shrink: 0; }
+[data-pos-page="kitchen_display"] [data-page-part="toolbar"] [data-page-part="panel"] > .flex { gap: 8px; }
+
+@media (max-width: 1199px) {
+  [data-pos-page="kitchen_display"] [data-page-part="toolbar"] [data-page-part="panel"] > .flex {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  [data-pos-page="kitchen_display"] [data-page-part="toolbar"] [data-page-part="panel"] .p-2 {
+    padding: 0;
+    background: transparent;
+  }
+
+  [data-pos-page="kitchen_display"] [data-page-part="toolbar"] .text-2xl { font-size: 20px; }
+}
+
+@media (max-height: 720px) {
+  [data-pos-page="customer_display"] > .flex { gap: 10px; overflow-y: auto; }
+  [data-pos-page="customer_display"] > .flex > [data-page-part="panel"] { padding: 10px 12px; }
+  [data-pos-page="customer_display"] [data-page-part="panel"].flex-1 { min-height: 152px; }
+  [data-pos-page="customer_display"] [data-page-part="phase"].px-5 { padding: 10px; }
+  [data-pos-page="customer_display"] [data-page-part="phase"] .text-2xl { font-size: 19px; }
+}
+
+@media (max-width: 940px) {
+  [data-pos-page="kitchen_display"] [data-page-part="toolbar"] > .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Kit surfaces can be reused without a page marker. Preserve the purpose
+   of alert, highlighted and selected edges, even inside another sheet. */
+[data-pos-page] :is(.pos-group, .pos-card, .pos-checks, .pos-choice-row, .pos-choice-card):not(.is-selected, .pos-group--ok, button:active, [data-pressed]) {
+  background: var(--page-fill);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: var(--page-depth);
+}
+[data-pos-page] :is(.pos-select, .pos-choice:not(.is-selected), .pos-icon-btn, .pos-solid-btn:not(.pos-solid-btn--primary)):enabled:not(:active, [data-pressed]) {
+  background-color: var(--pos-glass-control);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: var(--page-press);
+}
+[data-pos-page] :is([data-kit-date-field], input, textarea):where([class~="bg-(--pos-s-surface)"], [class~="bg-(--pos-s-surface-2)"]) {
+  background-color: var(--pos-glass-input);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: inset 0 1px 3px #2119050b;
+}
+[data-pos-page] :is([data-kit-date-field], input, textarea):focus-visible {
+  outline: 2px solid var(--pos-s-sel-bg);
+  outline-offset: 1px;
+}
+[data-pos-page] [data-page-part="day"] {
+  background: var(--page-fill);
+  box-shadow: var(--page-depth);
+  border-color: var(--modal-glass-card-border);
+}
+[data-pos-page] [data-page-part="day"][aria-current="date"] {
+  background: linear-gradient(150deg, #ffce2326, transparent 76%), var(--page-fill);
+  border-color: var(--pos-s-sel-bg);
+}
+[data-pos-page] [data-page-part="day"] > :first-child {
+  background: var(--pos-glass-track);
+  border-color: var(--page-line);
+}
+[data-pos-page] [data-page-part="segments"] {
+  background: var(--pos-glass-track);
+  border: 1px solid var(--modal-glass-card-border);
+  border-radius: 20px;
+  gap: 4px;
+  padding: 4px;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 7%);
+  max-width: 100%;
+  min-width: 0;
+}
+[data-pos-page] [data-page-part="segments"] .pos-choice:not(.is-selected):enabled:not(:active, [data-pressed]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+[data-pos-page] [data-page-part="segments"] .pos-choice {
+  padding-inline: clamp(10px, 1vw, 16px);
+}
+
+
+/* The table, room and service workspaces share controls. Leave their status
+   markers and embedded order grid styling in charge of state. */
+[data-pos-page] .table-workspace:not([data-order-grid]) :is(
+  .table-workspace-status-filters button, button.table-workspace-icon-button,
+  .table-workspace-select > button, .table-workspace-search
+):not([aria-pressed="true"], [data-pressed], :active, :disabled) {
+  background: var(--pos-glass-control);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: var(--page-press);
+}
+[data-pos-page] .table-workspace:not([data-order-grid]) .table-workspace-view-mode {
+  background: var(--pos-glass-track);
+  border-color: var(--modal-glass-card-border);
+}
+[data-pos-page] .table-workspace:not([data-order-grid]) .table-workspace-card:not([data-pressed], :active, [aria-pressed="true"]) {
+  background: var(--page-fill);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: var(--page-depth);
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .pos-workspace-panel[data-theme]:has([data-pos-page]) { background: var(--modal-solid); }
+  [data-pos-page] {
+    --page-fill: var(--pos-s-surface);
+    --page-inset: var(--pos-s-surface-2);
+  }
+}

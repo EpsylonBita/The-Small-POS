@@ -7,6 +7,8 @@
     "capacity": "Es warten immer mehr Änderungen. Öffnen Sie den Kassenstatus.",
     "closeoutHint": "Schließen Sie den Tag nach Geschäftsschluss ab.",
     "progress": "Fortschritt",
+    "balanceDue": "Offen",
+    "orderTotal": "Gesamt",
     "states": {
       "ok": {
         "title": "Alles funktioniert normal",
@@ -17,6 +19,7 @@
       },
       "issue": {
         "title": "Etwas braucht Ihre Aufmerksamkeit",
+        "title_other": "{{count}} Punkte erfordern Ihre Aufmerksamkeit",
         "detail": "Unten sehen Sie, was zu prüfen ist und was Sie tun können."
       },
       "working": {
@@ -285,6 +288,14 @@
       "shiftClosed": {
         "title": "Die Schicht wurde an einer anderen Kasse beendet",
         "detail": "Lassen Sie die Beträge von der Leitung prüfen. Wiederholen Sie keine Zahlung oder Erstattung."
+      },
+      "shiftAlreadyActive": {
+        "title": "Es ist bereits eine Schicht offen",
+        "detail": "Prüfen Sie die vorherige Schicht derselben Person. Öffnen Sie keine weitere Schicht."
+      },
+      "shiftSyncWaiting": {
+        "title": "Die Synchronisierung wartet auf den Schichtbeginn",
+        "detail": "Ausstehende Einträge bleiben auf dieser Kasse, bis der Schichtbeginn bestätigt ist."
       },
       "oldOrderCorrection": {
         "title": "Eine ältere Bestellkorrektur wurde nicht abgeschlossen",

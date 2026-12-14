@@ -677,6 +677,7 @@
       "tablistLabel": "Skedat e statusit të porosive"
     },
     "noOrders": "S'u gjet asnjë porosi",
+    "noActiveOrders": "Nuk ka porosi aktive",
     "ordersWillAppear": "Porositë do të shfaqen këtu sapo të krijohen"
   },
   "forms": {
@@ -1259,7 +1260,8 @@
       "manualDiscount": "Ulje manuale",
       "removeDiscount": "Hiq uljen",
       "applyDiscount": "Apliko uljen",
-      "selectedCount": "{{count}} të zgjedhur",
+      "selectedCount_one": "{{count}} i zgjedhur",
+      "selectedCount_other": "{{count}} të zgjedhur",
       "exitSelection": "Dil nga zgjedhja",
       "clearSelection": "Pastro zgjedhjen",
       "selectAll": "Zgjidh të gjitha",
@@ -1271,7 +1273,8 @@
       "lineDiscountCleared": "Uljet e artikujve të zgjedhur u hoqën",
       "lineDiscountBadge": "Ulje artikulli",
       "lineDiscountTitle": "Ulje për artikujt e zgjedhur",
-      "lineDiscountSelectionSummary": "{{count}} artikuj - {{amount}}",
+      "lineDiscountSelectionSummary_one": "{{count}} artikull · {{amount}}",
+      "lineDiscountSelectionSummary_other": "{{count}} artikuj · {{amount}}",
       "ghostModeBanner": "Porosia ghost është gati. Kjo shportë vetëm do të printohet, s'do të duket në POS dhe do të ruhet si porosi ghost për referencë.",
       "ghostModeHint": "Shkruaj emrin X dhe çmimin 1 për ta aktivizuar ghost mode vetëm për këtë shportë.",
       "manualDeliveryFeePlaceholder": "0.00",
@@ -2398,7 +2401,16 @@
       "unsavedAnyHelp": "Disa ndryshime në këtë ekran nuk janë ruajtur. T'i hedhim poshtë?",
       "unsavedAnyTitle": "Ndryshime të paruajtura",
       "hardwareSavedPlain": "Cilësimet e pajisjeve u ruajtën.",
-      "hardwareUnknownPlain": "Gjendja e pajisjeve nuk është e disponueshme tani."
+      "hardwareUnknownPlain": "Gjendja e pajisjeve nuk është e disponueshme tani.",
+      "deviceChoosePort": "Zgjidhni portën ose shkruani emrin e saj",
+      "deviceFindPorts": "Kërkoni sërish",
+      "deviceNoPorts": "Nuk u gjet asnjë portë. Kontrolloni kabllon dhe kërkoni sërish.",
+      "deviceNetworkHelp": "Adresën IP e gjeni te cilësimet e rrjetit të ekranit.",
+      "deviceScannerHelp": "Nëse kodi shfaqet kur skanoni, lëreni këtë opsion të fikur. Aktivizojeni vetëm për portën COM.",
+      "deviceLoyaltyTitle": "Lexuesi i kartave të besnikërisë",
+      "deviceLoyaltyHelp": "Për lexuesit që shkruajnë numrin e kartës si tastierë.",
+      "deviceLoyaltyRunning": "Gati për numrin e kartës. Lidhja NFC nuk kontrollohet.",
+      "deviceConnectSaves": "Lidhja ruan të gjitha ndryshimet e pajisjeve."
     },
     "platforms": {
       "efoodPartner": {
@@ -2486,7 +2498,9 @@
         "daily": "Cilësime të përditshme",
         "device": "Pajisja",
         "system": "Sistemi"
-      }
+      },
+      "find": "Kërko një cilësim",
+      "noMatch": "Nuk u gjet asnjë cilësim. Provoni një fjalë tjetër."
     },
     "waiterDevices": {
       "savedMany": "Telefonat e kamarierëve u përditësuan",
@@ -2719,7 +2733,9 @@
       "title": "Terminalet e pagesave",
       "label": "Terminalet e pagesave",
       "helpText": "Pajisjet për pagesa me kartë në këtë arkë",
-      "configureButton": "Konfiguro"
+      "configureButton": "Konfiguro",
+      "tillOnline": "Arka në rrjet",
+      "tillOffline": "Arka jashtë rrjetit"
     },
     "printQueue": {
       "emptyFailed": "Të gjitha printimet dolën.",
@@ -3005,8 +3021,8 @@
       "quickWizardEncodingRejectedHelp": "Nëse shkronjat ose € dolën gabim, printeri ka nevojë për stilin «faturë si imazh». Tekniku e vendos te «Cilësimet për teknikët».",
       "quickWizardTransportRejectedHelp": "Kontrolloni që printeri është i ndezur, ka letër dhe është i lidhur, pastaj printoni përsëri provën.",
       "quickWizardTestsPending": "Përfundoni provat më sipër për të vazhduar.",
-      "quickWizardVerifyIntro": "Çdo provë printon një letër të shkurtër. Shikojeni dhe na tregoni si doli. Asgjë nuk ruhet para hapit të fundit.",
-      "quickWizardManualEntry": "Nuk e shoh printerin tim: fute me dorë",
+      "quickWizardVerifyIntro": "Printoni secilën provë dhe kontrolloni letrën.",
+      "quickWizardManualEntry": "Shtoni një printer manualisht",
       "quickWizardAlreadySetUp": "I konfiguruar tashmë",
       "searchAgain": "Kërko përsëri",
       "typeShort": {
@@ -3063,7 +3079,7 @@
       "discoveredNotPrintable": "U gjet, por ende s'printon. Nis udhëzuesin për të verifikuar një rrugë që punon.",
       "quickWizardAdvanced": "Për teknikët",
       "quickWizardDetectTitle": "Zgjidhni printerin tuaj",
-      "quickWizardDetectHint": "Këtu shfaqen printerët e lidhur me këtë kompjuter ose të gjetur në rrjet.",
+      "quickWizardDetectHint": "Gjeni në listë emrin që shkruhet në printer.",
       "quickWizardDraftOnlyHint": "Konfigurim që vë përputhshmërinë të parën: udhëzuesi teston lidhjen dhe kodimin me një profil draft të paruajtur. Nuk krijohen profile të përkohshme printeri.",
       "transportWindowsQueue": "Radha e Windows",
       "transportRawTcp": "Raw TCP",
@@ -3418,7 +3434,9 @@
         "newTriggersLabel": "Veprime të reja"
       },
       "bodyBoldness": "Trashësia e tekstit",
-      "bodyBoldnessHint": "Përcakton sa i trashë del teksti në kuponët e printuar."
+      "bodyBoldnessHint": "Përcakton sa i trashë del teksti në kuponët e printuar.",
+      "otherPrinters": "Printerë të tjerë",
+      "checkPower": "Ndizni printerin, kontrolloni kabllon ose Wi-Fi dhe kërkoni përsëri."
     },
     "display": {
       "efoodMuteHelp": "Në faqen efood brenda POS-it",
@@ -3559,7 +3577,7 @@
         "connected": "E lidhur"
       },
       "title": "Pajisje periferike",
-      "helpText": "Konfiguro pajisjet e jashtme",
+      "helpText": "Aktivizoni pajisjen që dëshironi të lidhni.",
       "saved": "Cilësimet e pajisjeve periferike u ruajtën",
       "saveFailed": "Cilësimet e pajisjeve periferike nuk u ruajtën",
       "saveButton": "Ruaj pajisjet periferike",
@@ -3593,7 +3611,7 @@
         "disconnect": "Shkëput"
       },
       "scanner": {
-        "title": "Skaner barkodi serik",
+        "title": "Skaner barkodi",
         "port": "Porta COM",
         "baudRate": "Shpejtësia baud",
         "start": "Nis",
@@ -5619,6 +5637,8 @@
         "details": "Detaje"
       },
       "shiftsOverview": "Përmbledhje e turneve",
+      "openShifts": "Turne të hapura",
+      "closedShifts": "Turne të mbyllura",
       "totalShifts": "Turne gjithsej",
       "cashierShifts": "Turnet e arkëtarëve",
       "driverShifts": "Turnet e korrierëve",
@@ -5986,15 +6006,15 @@
       "paymentChanged": "Pagesa ka ndryshuar. Mbyllni dritaren dhe zgjidhni përsëri Anulo për të kontrolluar shumën aktuale.",
       "drawerUnavailable": "Kërkohet një arkë e hapur për të regjistruar kthimin e parave në dorë.",
       "returnChannel": "Si u kthyen paratë?",
-      "returnRecorded": "{{amount}} do të regjistrohen si të kthyera tashmë. Nuk do të kryhet pagesë.",
+      "returnRecorded": "Paratë janë kthyer tashmë. Arka do ta regjistrojë kthimin pa kryer pagesë.",
       "cashDrawer": "Arka",
       "bank": "Banka",
       "originalReturnRequired": "Porosia {{orderNumber}} kërkon kthimin e pagesës origjinale ose gjendjen e verifikuar të lidhjes para anulimit.",
       "mixedCurrencies": "Anuloni veçmas porositë me monedha të ndryshme.",
       "currencyMismatch": "Monedhat e regjistruara nuk përputhen. Kontrolloni pagesën origjinale dhe monedhën e arkës para anulimit.",
       "title": "Anulo porositë",
-      "message_one": "Po anulon {{count}} porosi. Shkruaj arsyen e anulimit.",
-      "message_other": "Po anulon {{count}} porosi. Shkruaj arsyen e anulimit.",
+      "message_one": "{{count}} porosi e zgjedhur",
+      "message_other": "{{count}} porosi të zgjedhura",
       "reasonLabel": "Arsyeja e anulimit *",
       "reasonPlaceholder": "Shkruaj arsyen e anulimit...",
       "characterCount": "{{current}}/{{max}} karaktere",
@@ -6138,16 +6158,16 @@
     },
     "editOptions": {
       "title": "Opsione ndryshimi",
-      "message_one": "Zgjidh çfarë do të ndryshosh te {{count}} porosi e zgjedhur.",
-      "message_other": "Zgjidh çfarë do të ndryshosh te {{count}} porosi të zgjedhura.",
-      "editCustomerInfo": "Ndrysho të dhënat e klientit",
-      "editCustomerInfoDesc": "Përditëso emrin, telefonin, adresën e klientit",
-      "editOrderItems": "Ndrysho artikujt e porosisë",
-      "editOrderItemsDesc": "Ndrysho artikuj, sasi, shënime",
-      "editPaymentMethod": "Ndrysho mënyrën e pagesës",
+      "message_one": "{{count}} porosi e zgjedhur",
+      "message_other": "{{count}} porosi të zgjedhura",
+      "editCustomerInfo": "Të dhënat e klientit",
+      "editCustomerInfoDesc": "Emri, telefoni dhe adresa",
+      "editOrderItems": "Artikujt e porosisë",
+      "editOrderItemsDesc": "Artikujt, sasitë dhe shënimet",
+      "editPaymentMethod": "Mënyra e pagesës",
       "editPaymentMethodDesc": "Ndërro mes keshit dhe kartës",
       "changeOrderType": "Ndrysho llojin e porosisë",
-      "changeOrderTypeDesc": "Rillogarit porosinë me çmimet për me vete, dërgesë ose në lokal",
+      "changeOrderTypeDesc": "Çmimet do të rillogariten sipas llojit të ri të porosisë.",
       "cancel": "Anulo",
       "changeDriver": "Ndrysho korrierin",
       "changeDriverCurrent": "Korrieri aktual: {{name}}",
@@ -6759,12 +6779,15 @@
     "terminalDeleted": "Ky terminal u fshi nga paneli i adminit. Konfiguroje përsëri.",
     "terminalInactive": "Ky terminal u çaktivizua te paneli i adminit. Kontakto një operator ose riktheje aksesin.",
     "factoryReset": "Nga paneli i adminit erdhi komanda për rivendosje në gjendjen e fabrikës.",
-    "remoteAuthPaused": "Sinkronizimi me serverin është ndalur përkohësisht, sepse identiteti i ruajtur i terminalit s'përputhet më. Rifresko cilësimet e terminalit ose hap përsëri cilësimet e lidhjes.",
-    "remoteAuthPausedWithIds": "Sinkronizimi me serverin është ndalur përkohësisht, sepse identiteti i ruajtur i terminalit s'përputhet më. U kërkua {{requestedTerminalId}}, pritej {{canonicalTerminalId}}.",
+    "remoteAuthPausedTitle": "Sinkronizimi në pauzë",
+    "remoteAuthPaused": "Provo të rifreskosh cilësimet. Nëse e ke ndryshuar çelësin, fut kodin e ri te cilësimet e lidhjes.",
+    "remoteAuthPausedWithIds": "Arka {{requestedTerminalId}} nuk përputhet me {{canonicalTerminalId}}. Kontrollo kodin e lidhjes.",
+    "remoteAuthPausedRefreshing": "Po kontrollohet lidhja…",
+    "remoteAuthPausedOffline": "Lidhja dështoi. Kontrollo rrjetin dhe provo përsëri.",
     "remoteAuthPausedRefresh": "Rifresko cilësimet",
     "remoteAuthPausedSettings": "Cilësimet e lidhjes",
     "remoteAuthPausedRefreshSuccess": "Cilësimet e terminalit u rifreskuan. Sinkronizimi me serverin mund të vazhdojë.",
-    "remoteAuthPausedRefreshFailed": "Cilësimet e terminalit nuk u rifreskuan. Po hapen cilësimet e lidhjes."
+    "remoteAuthPausedRefreshFailed": "Lidhja nuk u konfirmua. Kontrollo kodin e lidhjes."
   },
   "orderFlow": {
     "walkInCustomer": "Klient i rastit",
@@ -7932,6 +7955,8 @@
     "createServiceInAppointments": "Krijo rezervime shërbimesh nga Takimet",
     "createServiceTitle": "Krijo rezervim shërbimi",
     "refresh": "Rifresko",
+    "pendingAlert_one": "rezervim në pritje të konfirmimit",
+    "pendingAlert_other": "rezervime në pritje të konfirmimit",
     "pendingAlert": "rezervim(e) në pritje të konfirmimit",
     "loading": "Duke ngarkuar rezervimet...",
     "walkInCustomer": "Klient pa rezervim",
@@ -9094,7 +9119,7 @@
     },
     "empty": {
       "title": "S'ka terminale pagese",
-      "description": "Shto një terminal pagese që të pranosh pagesa me kartë"
+      "description": "Lidhni terminalin e bankës nëse përdorni një shtojcë pagese. Për regjistrimin manual të pagesës me kartë nuk nevojitet lidhja."
     },
     "discoverTerminals": "Gjej terminale",
     "discovery": {

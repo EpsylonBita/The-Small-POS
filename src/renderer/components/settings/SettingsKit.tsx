@@ -10,6 +10,7 @@
  * styles/glassmorphism.css ("Solid settings kit").
  */
 import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
@@ -92,6 +93,8 @@ interface SegmentedControlProps<T extends string> {
 
 export function SegmentedControl<T extends string>({ value, options, onChange, ariaLabel, disabled, columns, className, ...rest }: SegmentedControlProps<T>) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const indicatorId = useId();
+  const reduceMotion = useReducedMotion();
   const move = (from: number, step: number) => {
     for (let i = 1; i <= options.length; i++) {
       const next = (from + step * i + options.length) % options.length;
@@ -131,6 +134,14 @@ export function SegmentedControl<T extends string>({ value, options, onChange, a
               if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(index, -1); }
             }}
           >
+            {selected && (
+              <motion.span
+                aria-hidden="true"
+                className="pos-seg__indicator"
+                layoutId={reduceMotion ? undefined : indicatorId}
+                transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.32, 0.72, 0, 1] }}
+              />
+            )}
             {option.label}
           </button>
         );

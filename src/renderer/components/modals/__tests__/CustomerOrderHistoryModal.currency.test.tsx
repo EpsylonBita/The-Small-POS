@@ -5,9 +5,10 @@ import CustomerOrderHistoryModal from '../CustomerOrderHistoryModal';
 import { getBridge } from '../../../../lib';
 import { formatCurrency } from '../../../utils/format';
 
-vi.mock('../../../../lib', () => ({ getBridge: vi.fn() }));
+vi.mock('../../../../lib', () => ({ getBridge: vi.fn(), emitCompatEvent: vi.fn() }));
 vi.mock('../../../../lib/i18n', () => ({ default: { language: 'en-US' } }));
 vi.mock('../../../contexts/theme-context', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
@@ -20,6 +21,7 @@ it('keeps order currency and separates mixed-currency customer totals', async ()
   vi.mocked(getBridge).mockReturnValue(bridge as any);
   render(<CustomerOrderHistoryModal isOpen customerPhone="+41215550301" onClose={() => {}} />);
   expect(await screen.findByText([formatCurrency(24.5, 'USD'), formatCurrency(10, 'CHF'), formatCurrency(3, null)].join(' · ').replace(/\s/g, ' '))).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: 'modals.customerHistory.title' })).toBeTruthy();
   expect(screen.getByText(formatCurrency(24.5, 'USD'))).toBeTruthy();
   expect(screen.getByText(formatCurrency(3, null))).toBeTruthy();
 });

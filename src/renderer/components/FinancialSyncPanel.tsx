@@ -363,7 +363,7 @@ export const FinancialSyncPanel: React.FC<FinancialSyncPanelProps> = ({
       style={{ isolation: 'isolate' }}
     >
       <div
-        className="absolute inset-0 bg-black/55 backdrop-blur-md"
+        className="absolute inset-0 pos-glass-scrim"
         onClick={onClose}
       />
 

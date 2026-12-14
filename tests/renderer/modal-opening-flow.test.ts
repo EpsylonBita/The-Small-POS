@@ -21,14 +21,14 @@ function sliceBetween(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test('a glass window grows out of the pressed control, and is solid early so the growth shows', () => {
+test('a glass window opens from its centre, and is solid early so the growth shows', () => {
   const css = read('styles', 'glassmorphism.css');
   const enter = sliceBetween(css, '@keyframes liquidModalEnter {', '@keyframes modalExit');
   assert.match(enter, /from \{\s*opacity: 0;\s*transform: scale\(0\.6\);\s*\}/);
   assert.match(enter, /55% \{\s*opacity: 1;\s*\}/);
   assert.match(enter, /to \{\s*opacity: 1;\s*transform: scale\(1\);\s*\}/);
-  // The origin is the press point that modal-origin.ts writes on the shell.
-  assert.match(css, /transform-origin: var\(--modal-origin-x, 50%\) var\(--modal-origin-y, 50%\);/);
+  assert.match(css, /\.liquid-glass-modal-shell \{[^}]*transform-origin: center;/);
+  assert.doesNotMatch(css, /--modal-origin-[xy]/);
   // Timing stays on the shared modal token (checkout never waits for an animation).
   assert.match(css, /animation: liquidModalEnter var\(--pos-motion-base, 180ms\) var\(--pos-ease/);
 });
@@ -91,7 +91,7 @@ test('the held backdrop is the modal backdrop alone: below every window, no fade
   const css = read('styles', 'glassmorphism.css');
   const rule = sliceBetween(css, '.liquid-glass-modal-backdrop.modal-backdrop-bridge {', '}');
   assert.match(rule, /position: fixed;/);
-  assert.match(rule, /inset: var\(--app-window-frame-height, 2rem\) 0 0 0;/);
+  assert.match(rule, /inset: var\(--pos-modal-top\) 0 0 0;/);
   // The appointment window sits at z-index 1000 and glass windows at 20000.
   assert.match(rule, /z-index: 999;/);
 });

@@ -295,7 +295,7 @@ test('UsersPage filter affordance is an accessible button with a status/loyalty 
   assert.match(source, /role="menu"/);
   assert.match(source, /USER_STATUS_FILTERS\.map\(option =>/);
   assert.match(source, /USER_LOYALTY_FILTERS\.map\(option =>/);
-  assert.match(source, /role="menu"\s*className="[^"]*border border-\(--pos-s-border\) bg-\(--pos-s-surface\) p-3 text-\(--pos-s-fg\) shadow-xl"/);
+  assert.match(source, /role="menu"\s*className="pos-option-list absolute [^"]*z-1200/);
   // Founder 01/11: the chosen option is the kit selection (yellow with dark words), never a raw bg-yellow-400.
   // The kit option centres its words; a menu row reads from the left (justify-start! outranks the kit rule).
   assert.match(source, /className=\{`pos-choice w-full justify-start! text-left\$\{statusFilter === option \? ' is-selected' : ''\}`\}/);

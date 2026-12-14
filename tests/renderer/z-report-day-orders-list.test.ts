@@ -69,10 +69,11 @@ test('Z modal Orders tab lists the day list (store + platform) and falls back to
   assert.match(source, /const filteredOrderDetails = filterOrders\(dayOrderDetails\);/);
   assert.doesNotMatch(source, /staffOrderDetailCount/, 'the staff-only badge count is gone');
   assert.match(source, /data-z-report-orders-list/);
-  // Platform rows name their platform; store rows keep the staff name; every row shows its time.
-  assert.match(source, /\{formatTime\(order\.createdAt\)\} · \{\[\s*order\.staffName,\s*order\.platform\s*\? t\('modals\.zReport\.platformOrderSource', \{ platform: order\.platform \}\)\s*: null,\s*\]\.filter\(Boolean\)\.join\(' · '\) \|\| '—'\}/, 'a store-driver platform order shows both the driver and the platform');
-  // The audit row still localizes through the shared helpers (pos-greek-flow pin).
-  assert.match(source, /\{localizeZReportOrderType\(order\.orderType, t\)\} · \{localizeZReportPaymentLabel\(order\.paymentMethod, t\)\}/);
+  // Time, operator, type and tender have distinct columns. A driver and platform still share the source cell.
+  assert.match(source, /<td className="z-order-time">\{formatTime\(order\.createdAt\)\}<\/td>/);
+  assert.match(source, /<td className="z-order-staff">\s*\{\[\s*order\.staffName,\s*order\.platform\s*\? t\('modals\.zReport\.platformOrderSource', \{ platform: order\.platform \}\)\s*: null,\s*\]\.filter\(Boolean\)\.join\(' · '\) \|\| '—'\}/);
+  assert.match(source, /<td className="z-order-type">\{localizeZReportOrderType\(order\.orderType, t\)\}<\/td>/);
+  assert.match(source, /<td className="z-order-payment">\s*<span>[\s\S]*?\{localizeZReportPaymentLabel\(order\.paymentMethod, t\)\}\s*<\/span>\s*<\/td>/);
 });
 
 test('Z modal payment filter and labels understand platform tenders', () => {

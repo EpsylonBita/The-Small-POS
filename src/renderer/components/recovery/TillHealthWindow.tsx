@@ -1,14 +1,18 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Clock3, Headphones, TriangleAlert, X } from 'lucide-react';
+import {
+  Check, ChevronDown, Clock3, Headphones, HeartPulse, Monitor, Printer, ReceiptText,
+  RefreshCw, ShoppingBag, TriangleAlert, X,
+} from 'lucide-react';
 import { gsap } from 'gsap';
 import { useGSAP } from '@gsap/react';
 import type { HealthAvailability, SimpleServiceStatus } from '../../../../../shared/pos/health/health-contract';
 import { closeoutServiceTone, healthServiceTone } from '../../../../../shared/pos/health/health-tone';
 import type { RecoveryActionDescriptor } from '../../../lib';
 import { CashierRecovery } from '../../contexts/cashier-gate-context';
-import { formatTime } from '../../utils/format';
+import { formatCurrency, formatTime } from '../../utils/format';
+import { attachScrollFade } from '../../utils/attachScrollFade';
 import { useBackgroundAccessibilityIsolation } from '../ui/pos-glass-components';
 import { issueSubject, safeOrderNumber, staffActionLabel, tillHealthHeadline, tillHealthTone, type TillHealthCard, type TillHealthState } from './till-health-model';
 import './till-health.css';
@@ -19,6 +23,7 @@ export interface TillHealthOrderDetails {
   number: string | null;
   type: 'delivery' | 'pickup' | 'dine_in' | null;
   total: string | null;
+  currency?: string;
 }
 
 export interface TillHealthWindowProps {
@@ -34,6 +39,7 @@ export interface TillHealthWindowProps {
   lastChecked: string | null;
   dayStart: string | null;
   busy: boolean;
+  refreshing?: boolean;
   canAskSupport: boolean;
   supportCanConnect?: boolean;
   supportUnavailable: boolean;
@@ -58,8 +64,25 @@ function timeAt(value: string, locale?: string) {
   return formatTime(value, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, locale);
 }
 
-function TillHealthIssueCard({ card, order, disabled, stale, online, canAskSupport, supportCanConnect, onAskSupport, onOpenSupport, onAction, onDismissSolved }:
-  { card: TillHealthCard; order?: TillHealthOrderDetails; disabled: boolean; online: boolean; canAskSupport: boolean;
+export function healthIssueCount(cards: readonly TillHealthCard[]) {
+  // Confirmed cards stay on screen briefly while their exit animation finishes.
+  return cards.reduce((count, card) => (card.attempt?.state ?? card.sendPhase) === 'solved' ? count : count + 1, 0);
+}
+
+function attachHealthFade(list: HTMLDivElement | null) {
+  if (list?.parentElement) return attachScrollFade(list.parentElement, list, '--health-fade');
+}
+
+// The checkout snapshot supplies decimal amounts, not localized display strings.
+function displayAmount(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value !== 'string' || !/^\d+(?:[.,]\d{1,2})?$/.test(value)) return undefined;
+  const amount = Number(value.replace(',', '.'));
+  return Number.isFinite(amount) ? amount : undefined;
+}
+
+function TillHealthIssueCard({ card, order, compactBalances, disabled, stale, online, canAskSupport, supportCanConnect, onAskSupport, onOpenSupport, onAction, onDismissSolved }:
+  { card: TillHealthCard; order?: TillHealthOrderDetails; compactBalances: boolean; disabled: boolean; online: boolean; canAskSupport: boolean;
     stale: boolean; supportCanConnect: boolean;
     onAskSupport: () => void; onOpenSupport: () => void;
     onAction: TillHealthWindowProps['onCardAction']; onDismissSolved: TillHealthWindowProps['onDismissSolved'] }) {
@@ -67,6 +90,7 @@ function TillHealthIssueCard({ card, order, disabled, stale, online, canAskSuppo
   const [otherOpen, setOtherOpen] = useState(false);
   const otherId = useId();
   const titleId = useId();
+  const summaryId = useId();
   const ref = useRef<HTMLElement>(null);
   const phase = stale ? null : card.attempt?.state ?? card.sendPhase ?? (card.pending ? 'pending' : null);
   const verifiedAt = card.attempt?.verifiedAt ?? card.verifiedAt;
@@ -91,8 +115,10 @@ function TillHealthIssueCard({ card, order, disabled, stale, online, canAskSuppo
   const issue = card.issue;
   const subject = issue ? issueSubject(issue) : card.localAction === 'printer' ? 'printer' : 'till';
   const orderNumber = safeOrderNumber(issue?.orderNumber) ?? order?.number;
-  const ledger = [orderNumber ? t('tillHealth.subject.orderNumber', { number: orderNumber }) : t(`tillHealth.subject.${subject}`),
-    order?.type ? t(`tillHealth.orderType.${order.type}`) : null, order?.total].filter(Boolean).join(' · ');
+  const subjectLabel = orderNumber ? t('tillHealth.subject.orderNumber', { number: orderNumber }) : t(`tillHealth.subject.${subject}`);
+  const orderType = order?.type ? t(`tillHealth.orderType.${order.type}`) : null;
+  const SubjectIcon = subject === 'printer' ? Printer : order?.type === 'pickup' ? ShoppingBag
+    : subject === 'order' || subject === 'payment' ? ReceiptText : Monitor;
   const primary = card.action || card.localAction;
   const needsSupport = phase === 'failed' || !primary || phase === 'permission' || phase === 'parked';
   const onlineAction = !online && (card.action?.requiresOnline || card.localAction === 'send');
@@ -103,18 +129,41 @@ function TillHealthIssueCard({ card, order, disabled, stale, online, canAskSuppo
     : null;
   const permitSecondDecision = Boolean(card.action && card.secondary && !progress && !needsSupport);
   const actionKey = card.action ? staffActionLabel(card.action) : card.localAction;
-  const relatedBalance = issue?.params?.remainingAmount ?? issue?.params?.outstandingAmount;
-  const balance = typeof relatedBalance === 'string' && /^[0-9.,\s€$£]+$/.test(relatedBalance) ? relatedBalance : '';
+  const locale = i18n?.resolvedLanguage || i18n?.language;
+  const rawBalance = issue?.params?.remainingAmount ?? issue?.params?.outstandingAmount;
+  const outstanding = displayAmount(rawBalance);
+  const balance = outstanding === undefined ? null : formatCurrency(outstanding, order?.currency, locale);
+  const totalAmount = displayAmount(issue?.params?.totalAmount);
+  const total = order?.total ?? (totalAmount === undefined ? null : formatCurrency(totalAmount, order?.currency, locale));
+  const showBalance = card.family === 'balance' && Boolean(balance);
+  const showTotal = total && total !== balance;
+  const compact = compactBalances && showBalance && !stale && !phase && !card.copyDetail && actionKey === 'openPayment';
+  const ledger = [subjectLabel, orderType, !showBalance && total].filter(Boolean).join(' · ');
+  const detail = card.copyDetail ?? t(`tillHealth.families.${card.family}.detail`, {
+    customer: typeof issue?.params?.customer === 'string' ? issue.params.customer : '',
+    time: typeof issue?.params?.time === 'string' ? issue.params.time : '',
+  });
   return <article ref={ref} className="till-health-card" data-testid="till-health-card" aria-labelledby={titleId}>
-    <p className="till-health-kicker">{ledger}</p>
-    <h3 id={titleId} data-health-tone={card.family === 'wrongMoney' || card.family === 'courierMoney' ? 'money' : undefined}>
-      {t(correctionPhase ? `tillHealth.phase.${correctionPhase}` : `tillHealth.families.${card.family}.title`)}
-    </h3>
-    {!correctionPhase && <p>{card.copyDetail ?? t(`tillHealth.families.${card.family}.detail`, {
-      // Salon #95: the booking's customer and time («appointmentSchedule»); other families ignore them.
-      customer: typeof issue?.params?.customer === 'string' ? issue.params.customer : '',
-      time: typeof issue?.params?.time === 'string' ? issue.params.time : '',
-    })} {balance}</p>}
+    <div className="till-health-summary" id={summaryId}>
+      <span className="till-health-symbol"><SubjectIcon aria-hidden="true" /></span>
+      <div className="till-health-copy">
+        {compact ? <>
+          <h3 id={titleId}>{subjectLabel}</h3>
+          {orderType && <p>{orderType}</p>}
+        </> : <>
+          {subject !== 'printer' && <p className="till-health-kicker">{ledger}</p>}
+          <h3 id={titleId} data-health-tone={card.family === 'wrongMoney' || card.family === 'courierMoney' ? 'money' : undefined}>
+            {t(correctionPhase ? `tillHealth.phase.${correctionPhase}` : `tillHealth.families.${card.family}.title`)}
+          </h3>
+          {!correctionPhase && <p>{detail}{!showBalance && balance && balance !== total ? ` ${balance}` : null}</p>}
+        </>}
+      </div>
+      {showBalance && <div className="till-health-amount">
+        <span>{t('tillHealth.balanceDue')}</span>
+        <strong>{balance}</strong>
+        {showTotal && <span>{t('tillHealth.orderTotal')} {total}</span>}
+      </div>}
+    </div>
     {phase && <p role="status" data-health-tone={phase === 'solved' ? 'ok' : phase === 'failed' ? 'bad' : 'warn'}>
       {t(`tillHealth.phase.${phase}`, { time: verifiedAt ? timeAt(verifiedAt, i18n?.resolvedLanguage || i18n?.language) : '' })}
     </p>}
@@ -133,7 +182,8 @@ function TillHealthIssueCard({ card, order, disabled, stale, online, canAskSuppo
             <TillHealthButton primary disabled={supportCanConnect && !canAskSupport} onClick={supportCanConnect ? onAskSupport : onOpenSupport}>
               {t(supportCanConnect ? 'tillHealth.action.askSupport' : 'tillHealth.action.supportDetails')}
             </TillHealthButton></>
-          : <TillHealthButton primary disabled={disabled || Boolean(onlineAction)} onClick={() => onAction(card, card.action)}>
+          : <TillHealthButton primary aria-describedby={showBalance ? summaryId : undefined}
+              disabled={disabled || Boolean(onlineAction)} onClick={() => onAction(card, card.action)}>
             {t(`tillHealth.action.${actionKey}`)}
           </TillHealthButton>}
       {permitSecondDecision && <>
@@ -163,6 +213,7 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
   const { t, i18n } = useTranslation();
   const [supportOpen, setSupportOpen] = useState(props.supportFlowOpen);
   const shellRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const headlineRef = useRef<HTMLDivElement>(null);
   const supportRef = useRef<HTMLDivElement>(null);
   const previousState = useRef(props.state);
@@ -172,6 +223,7 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
   const headlineId = useId();
   const supportId = useId();
   const headline = tillHealthHeadline(props.state, props.availability, props.lastChecked);
+  const compactBalances = props.cards.filter(card => card.family === 'balance').length > 1;
   const initialRead = headline === 'loading';
   const unavailable = props.availability === 'unavailable';
   const stale = props.state === 'stale' && !initialRead;
@@ -183,10 +235,17 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
 
   useEffect(() => { if (props.supportFlowOpen) setSupportOpen(true); }, [props.supportFlowOpen]);
   useEffect(() => { if (props.focusKey) setSupportOpen(false); }, [props.focusKey]);
+  // Move focus off the launcher before background isolation makes it inert.
+  React.useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (shell && !shell.contains(document.activeElement)) {
+      openerRef.current = document.activeElement as HTMLElement | null;
+      shell.focus({ preventScroll: true });
+    }
+  }, []);
   useBackgroundAccessibilityIsolation(true);
   useEffect(() => {
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const focusTimer = window.setTimeout(() => shellRef.current?.focus(), 0);
+    const previousFocus = openerRef.current;
     const handleKeyDown = (event: KeyboardEvent) => {
       const dialog = shellRef.current;
       if (!dialog || [...document.querySelectorAll('[role="dialog"]')].at(-1) !== dialog) return;
@@ -204,7 +263,6 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', handleKeyDown);
       window.setTimeout(() => {
         const topDialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
@@ -224,7 +282,9 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
     return () => media.revert();
   }, { scope: shellRef, dependencies: [props.state], revertOnUpdate: true });
   useGSAP(() => {
-    if (!supportOpen || !supportRef.current || !window.matchMedia) return;
+    if (!supportOpen || !supportRef.current) return;
+    supportRef.current.parentElement?.scrollIntoView?.({ block: 'start' });
+    if (!window.matchMedia) return;
     const media = gsap.matchMedia();
     media.add('(prefers-reduced-motion: no-preference)', () => {
       gsap.fromTo(supportRef.current, { opacity: 0, y: -6 }, { opacity: 1, y: 0, duration: 0.26, ease: 'power2.out', clearProps: 'transform,opacity' });
@@ -242,71 +302,84 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
       <div ref={shellRef} id={props.id} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={headlineId}
         tabIndex={-1} className="liquid-glass-modal-shell till-health-window" data-health-state={props.state}>
         <header className="till-health-header">
-          <h2 id={titleId}>{t('tillHealth.title')}</h2>
+          <span className="till-health-heart"><HeartPulse aria-hidden="true" /></span>
+          <div>
+            <h2 id={titleId}>{t('tillHealth.title')}</h2>
+            <p>{checked ? t('tillHealth.lastChecked', { time: checked }) : t('tillHealth.notChecked')}</p>
+          </div>
+          <TillHealthButton className="till-health-refresh" primary={stale} disabled={props.busy} onClick={props.onRefresh}
+            aria-label={t('tillHealth.action.recheck')} aria-busy={props.refreshing}>
+            <RefreshCw aria-hidden="true" /><span>{t('tillHealth.action.recheck')}</span>
+          </TillHealthButton>
           <button type="button" className="liquid-glass-modal-close" aria-label={t('common.actions.close')} onClick={props.onClose}>
             <X aria-hidden="true" />
           </button>
-          <p>{checked ? t('tillHealth.lastChecked', { time: checked }) : t('tillHealth.notChecked')}</p>
         </header>
-        <div className="till-health-body">
-          <section className="till-health-headline">
-            <div ref={headlineRef} aria-live="polite">
-              <h3 data-health-tone={tillHealthTone(headline)}><Icon aria-hidden="true" />{t(`tillHealth.states.${headline}.title`)}</h3>
-              <p id={headlineId}>{t(`tillHealth.states.${lead}.detail`, { time: checked })}</p>
-            </div>
-            <TillHealthButton primary={stale} disabled={props.busy} onClick={props.onRefresh}>{t('tillHealth.action.recheck')}</TillHealthButton>
-          </section>
-          {props.cards.map(card => <TillHealthIssueCard key={card.id} card={card}
-            order={card.issue?.orderId ? props.orderDetails?.get(card.issue.orderId) : undefined}
-            disabled={props.busy} stale={props.availability !== 'ready'} online={props.online}
-            canAskSupport={props.canAskSupport} supportCanConnect={supportCanConnect} onAskSupport={askSupport} onOpenSupport={openSupport}
-            onAction={props.onCardAction} onDismissSolved={props.onDismissSolved} />)}
-          <section className="till-health-now">
-            <h3>{t(stale && checked ? 'tillHealth.checkedServices' : 'tillHealth.services.title', { time: checked })}</h3>
-            <ul>
-              {serviceKeys.map(key => {
-                const value = initialRead || unavailable ? 'unknown' : key === 'support' && props.supportUnavailable
-                  ? 'unavailable' : props.services[key];
-                const syncing = key === 'sync' && !stale && value !== 'unknown' && props.syncInProgress;
-                const tone = stale || initialRead ? 'neutral' : key === 'closeout' ? closeoutServiceTone(props.services.closeout)
-                  : value === 'unavailable' ? 'bad' : healthServiceTone(syncing ? 'waiting' : value);
-                const day = key === 'closeout' && value === 'open' && props.dayStart;
-                const count = props.unsyncedChangeCount ?? 0;
-                let statusText = t(day ? 'tillHealth.status.openSince' : `tillHealth.status.${value}`, { time: day ? timeAt(day, locale) : '' });
-                if (syncing) {
-                  statusText = t('tillHealth.status.syncInProgress');
-                } else if (key === 'sync' && value === 'failed') {
-                  statusText = count > 0 ? t('tillHealth.status.syncFailed', { count }) : t('tillHealth.status.syncNotCompleted');
-                }
-                return <li key={key} data-testid={`health-service-${key}`}>
-                  <div className="till-health-row">
-                    <span>{t(`tillHealth.services.${key}`)}</span>
-                    <strong data-health-tone={tone}>{statusText}</strong>
-                  </div>
-                  {key === 'closeout' && value === 'open' && <p>{t('tillHealth.closeoutHint')}</p>}
-                </li>;
-              })}
-            </ul>
-          </section>
-          <section className="till-health-help" data-testid={props.supportUnavailable ? 'health-remote-support' : undefined}>
-            <div>
-              <h3>{t('tillHealth.help.title')}</h3>
-              <p>{t(props.supportUnavailable ? 'tillHealth.help.unavailable' : !props.online ? 'tillHealth.help.offline'
-                : props.canAskSupport ? 'tillHealth.help.available' : 'tillHealth.help.permission')}</p>
-            </div>
-            {supportCanConnect
-              ? <TillHealthButton disabled={!props.canAskSupport} onClick={askSupport}><Headphones aria-hidden="true" />{t('tillHealth.action.askSupport')}</TillHealthButton>
-              : <TillHealthButton onClick={openSupport}>{t('tillHealth.action.supportDetails')}</TillHealthButton>}
-          </section>
-          <section className="till-health-support" data-testid="health-support-actions">
-            <button type="button" className="till-health-support-toggle" aria-expanded={supportOpen} aria-controls={supportId} onClick={() => setSupportOpen(open => !open)}>
-              <span><strong>{t('tillHealth.support.title')}</strong><small>{t('tillHealth.support.hint')}</small></span>
-              <ChevronDown aria-hidden="true" />
-            </button>
-            <div id={supportId} ref={supportRef} hidden={!supportOpen} className="till-health-support-content">
-              {supportOpen && props.support}
-            </div>
-          </section>
+        <div className="till-health-body scrollbar-hide">
+          <div className="till-health-content" ref={attachHealthFade}>
+            <section className="till-health-headline">
+              <div ref={headlineRef} aria-live="polite">
+                <h3 data-health-tone={tillHealthTone(headline)}>
+                  <Icon aria-hidden="true" />
+                  {t(`tillHealth.states.${headline}.title`, { count: healthIssueCount(props.cards) })}
+                </h3>
+                <p id={headlineId}>{t(`tillHealth.states.${lead}.detail`, { time: checked })}</p>
+              </div>
+            </section>
+            {props.cards.length > 0 && <div className="till-health-issues">
+              {props.cards.map(card => <TillHealthIssueCard key={card.id} card={card} compactBalances={compactBalances}
+                order={card.issue?.orderId ? props.orderDetails?.get(card.issue.orderId) : undefined}
+                disabled={props.busy} stale={props.availability !== 'ready'} online={props.online}
+                canAskSupport={props.canAskSupport} supportCanConnect={supportCanConnect} onAskSupport={askSupport} onOpenSupport={openSupport}
+                onAction={props.onCardAction} onDismissSolved={props.onDismissSolved} />)}
+            </div>}
+            <section className="till-health-now">
+              <h3>{t(stale && checked ? 'tillHealth.checkedServices' : 'tillHealth.services.title', { time: checked })}</h3>
+              <ul>
+                {serviceKeys.map(key => {
+                  const value = initialRead || unavailable ? 'unknown' : key === 'support' && props.supportUnavailable
+                    ? 'unavailable' : props.services[key];
+                  const syncing = key === 'sync' && !stale && value !== 'unknown' && props.syncInProgress;
+                  const tone = stale || initialRead ? 'neutral' : key === 'closeout' ? closeoutServiceTone(props.services.closeout)
+                    : value === 'unavailable' ? 'bad' : healthServiceTone(syncing ? 'waiting' : value);
+                  const day = key === 'closeout' && value === 'open' && props.dayStart;
+                  const count = props.unsyncedChangeCount ?? 0;
+                  let statusText = t(day ? 'tillHealth.status.openSince' : `tillHealth.status.${value}`, { time: day ? timeAt(day, locale) : '' });
+                  if (syncing) {
+                    statusText = t('tillHealth.status.syncInProgress');
+                  } else if (key === 'sync' && value === 'failed') {
+                    statusText = count > 0 ? t('tillHealth.status.syncFailed', { count }) : t('tillHealth.status.syncNotCompleted');
+                  }
+                  return <li key={key} data-testid={`health-service-${key}`}>
+                    <div className="till-health-row">
+                      <span>{t(`tillHealth.services.${key}`)}</span>
+                      <strong data-health-tone={tone}>{statusText}</strong>
+                    </div>
+                    {key === 'closeout' && value === 'open' && <p>{t('tillHealth.closeoutHint')}</p>}
+                  </li>;
+                })}
+              </ul>
+            </section>
+            <section className="till-health-help" data-testid={props.supportUnavailable ? 'health-remote-support' : undefined}>
+              <div>
+                <h3>{t('tillHealth.help.title')}</h3>
+                <p>{t(props.supportUnavailable ? 'tillHealth.help.unavailable' : !props.online ? 'tillHealth.help.offline'
+                  : props.canAskSupport ? 'tillHealth.help.available' : 'tillHealth.help.permission')}</p>
+              </div>
+              {supportCanConnect
+                ? <TillHealthButton disabled={!props.canAskSupport} onClick={askSupport}><Headphones aria-hidden="true" />{t('tillHealth.action.askSupport')}</TillHealthButton>
+                : <TillHealthButton onClick={openSupport}>{t('tillHealth.action.supportDetails')}</TillHealthButton>}
+            </section>
+            <section className="till-health-support" data-testid="health-support-actions">
+              <button type="button" className="till-health-support-toggle" aria-expanded={supportOpen} aria-controls={supportId} onClick={() => setSupportOpen(open => !open)}>
+                <span><strong>{t('tillHealth.support.title')}</strong><small>{t('tillHealth.support.hint')}</small></span>
+                <ChevronDown aria-hidden="true" />
+              </button>
+              <div id={supportId} ref={supportRef} hidden={!supportOpen} className="till-health-support-content">
+                {supportOpen && props.support}
+              </div>
+            </section>
+          </div>
         </div>
       </div>
     </div>

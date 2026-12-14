@@ -37,30 +37,18 @@ test('Round 309: Save/Cancel live in a fixed, visible footer (not inside the scr
   assert.ok(footerEnd > footerStart, 'the footer prop must close before the modal body');
   const footer = source.slice(footerStart, footerEnd);
 
-  // founder 11/11/2026: buttons sit directly on the glass shell.
-  assert.match(footer, /flex gap-3 px-6 pb-5 pt-2/);
-  assert.doesNotMatch(footer, /border-t|backdrop-blur|bg-white/);
-
-  // Cancel = red (error glass), Save = green (success glass); both flex-1 (same height/visual weight).
-  assert.match(footer, /onClick=\{handleClose\}/);
-  assert.match(footer, /liquid-glass-modal-button liquid-glass-modal-error flex-1 rounded-xl/);
-  assert.match(footer, /onClick=\{handleSave\}/);
-  // Saving also waits for a corrected address to finish locating/zone checking.
-  assert.match(footer, /disabled=\{isSaving \|\| isValidatingDelivery\}/);
-  assert.match(footer, /className=\{editCustomerSaveButtonClass\}/);
+  assert.match(footer, /className="pos-service-footer"/);
+  assert.match(footer, /onClick=\{handleClose\}\s+className="pos-service-action"/);
+  assert.match(footer, /onClick=\{handleSave\}\s+disabled=\{isSaving \|\| isValidatingDelivery\}\s+className="pos-service-action pos-service-primary"/);
+  assert.doesNotMatch(footer, /backdrop-blur|bg-white/);
 });
 
-test('Round 309: Save button is green + same-size as Cancel with a clear disabled state (no stale yellow/hover)', () => {
-  assert.match(source, /const editCustomerSaveButtonClass =/);
-  // Green success button, flex-1 (matches the red flex-1 cancel) + rounded + explicit disabled treatment.
-  assert.match(
-    source,
-    /editCustomerSaveButtonClass =\s*'liquid-glass-modal-button liquid-glass-modal-success flex-1 rounded-xl disabled:opacity-50 disabled:saturate-0 disabled:cursor-not-allowed'/,
-  );
-  // The stale yellow + hover save styling (and its black/border variants) are gone.
-  assert.doesNotMatch(source, /bg-yellow-400 hover:bg-yellow-300/);
-  assert.doesNotMatch(source, /border border-yellow-400/);
-  assert.doesNotMatch(source, /disabled:!text-gray-500/);
+test('all seven customer fields have labels scoped to this instance', () => {
+  assert.match(source, /const fieldId = useId\(\)/);
+  for (const key of ['name', 'phone', 'address', 'postal_code', 'delivery_floor', 'name_on_ringer', 'notes']) {
+    const id = '{`${fieldId}-' + key + '`}';
+    assert.ok(source.includes('htmlFor=' + id) && source.includes('id=' + id), key);
+  }
 });
 
 test('Round 309: a single bounded scroll body -- the old inner max-h wrapper that swallowed the footer is gone', () => {
@@ -89,8 +77,8 @@ test('Round 309: touch-first + on-palette (no hover, no native title tooltip, no
 
 // founder 11/11/2026: meaning-based groups, unclipped floating suggestions and animated validation.
 test('EditCustomerInfoModal uses frosted groups and preserves suggestion overlay geometry', () => {
-  assert.match(source, /pos-glass-form-card grid grid-cols-1 gap-3 sm:grid-cols-2/);
-  assert.match(source, /absolute z-9999 w-full mt-1 pos-glass-form-card p-2! space-y-2 shadow-lg max-h-48 overflow-y-auto scrollbar-hide/);
+  assert.match(source, /pos-service-group grid grid-cols-1 gap-3 sm:grid-cols-2/);
+  assert.match(source, /absolute z-9999 w-full mt-1 pos-glass-form-card customer-edit-suggestions p-2! space-y-2 shadow-lg max-h-48 overflow-y-auto scrollbar-hide/);
   assert.match(source, /pos-glass-tap-card min-h-touch w-full px-4 py-3 text-left focus-visible:outline-2/);
   assert.match(source, /hasDeliveryPro && validationResult && \(\s*<motion.div/);
   assert.match(source, /useReducedMotion\(\)/);

@@ -192,6 +192,7 @@ const KioskManagementPage: React.FC = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
+      data-page-part="canvas"
       className={`p-6 h-full overflow-auto scrollbar-hide ${isDark ? 'text-white' : 'text-gray-900'}`}
     >
       {/* Header */}
@@ -220,6 +221,7 @@ const KioskManagementPage: React.FC = () => {
             type="button"
             onClick={() => void fetchKioskData()}
             disabled={isLoading}
+            data-depth="off" data-page-part="control"
             className={`h-12 w-12 rounded-2xl inline-flex items-center justify-center transition-transform duration-150 shadow-xs border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${isLoading ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
             aria-label={t('common.refresh', { defaultValue: 'Refresh' })}
           >
@@ -238,7 +240,7 @@ const KioskManagementPage: React.FC = () => {
       )}
 
       {/* Kiosk Status Card */}
-      <motion.div variants={pageMotionItem} className={`mb-6 p-6 rounded-2xl ${
+      <motion.div variants={pageMotionItem} data-page-part="panel" className={`mb-6 p-6 rounded-2xl ${
         isDark ? 'bg-gray-800 border border-gray-700' : 'bg-white border border-gray-200 shadow-xs'
       }`}>
         <div className="flex items-center justify-between">
@@ -272,6 +274,7 @@ const KioskManagementPage: React.FC = () => {
               <button
                 onClick={handleOpenKiosk}
                 disabled={openAction.disabled || !branchId}
+                data-depth="off" data-page-part="control"
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold transition-transform duration-150 active:scale-[0.98] ${
                   isDark
                     ? 'border border-(--pos-s-yellow) bg-(--pos-s-surface-2) text-yellow-800 dark:text-yellow-200 active:bg-(--pos-s-surface-2)'
@@ -336,7 +339,7 @@ const KioskManagementPage: React.FC = () => {
       </motion.div>
 
       {/* QR Code Info */}
-      <motion.div variants={pageMotionItem} className={`mb-6 p-6 rounded-2xl ${
+      <motion.div variants={pageMotionItem} data-page-part="panel" className={`mb-6 p-6 rounded-2xl ${
         isDark ? 'bg-gray-800 border border-gray-700' : 'bg-white border border-gray-200 shadow-xs'
       }`}>
         <div className="flex items-center gap-4 mb-4">
@@ -360,7 +363,7 @@ const KioskManagementPage: React.FC = () => {
       </motion.div>
 
       {/* Recent Kiosk Orders */}
-      <motion.div variants={pageMotionItem} className={`rounded-2xl ${
+      <motion.div variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl ${
         isDark ? 'bg-gray-800 border border-gray-700' : 'bg-white border border-gray-200 shadow-xs'
       }`}>
         <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -445,7 +448,7 @@ function StatCard({ icon, label, value, color, isDark }: StatCardProps) {
   };
 
   return (
-    <motion.div variants={pageMotionItem} className={`p-4 rounded-2xl ${
+    <motion.div variants={pageMotionItem} data-page-part="panel" className={`p-4 rounded-2xl ${
       isDark ? 'bg-gray-800 border border-gray-700' : 'bg-white border border-gray-200 shadow-xs'
     }`}>
       <div className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${colorClasses[color]} mb-3`}>

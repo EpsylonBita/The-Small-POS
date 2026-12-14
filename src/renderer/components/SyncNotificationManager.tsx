@@ -262,22 +262,22 @@ export const SyncNotificationManager: React.FC<SyncNotificationManagerProps> = (
 
       {/* Restart Required Modal */}
       {restartRequired && renderModalPortal(
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-1200">
-          <div className="bg-white rounded-3xl p-6 max-w-md w-full mx-4">
+        <div className="fixed inset-0 pos-glass-scrim flex items-center justify-center z-1200">
+          <div className="pos-dialog-glass border p-6 max-w-md w-full mx-4 text-(--pos-s-fg)">
             <div className="flex items-center mb-4">
-              <div className="w-12 h-12 bg-orange-100 rounded-full flex items-center justify-center mr-4">
+              <div className="w-12 h-12 shrink-0 rounded-full bg-(--pos-glass-control) flex items-center justify-center mr-4">
                 <AlertTriangle className="w-6 h-6 text-orange-600" />
               </div>
               <div>
-                <h3 className="text-lg font-medium text-gray-900">Restart Required</h3>
-                <p className="text-sm text-gray-600">Hardware configuration changes require a restart</p>
+                <h3 className="liquid-glass-modal-title">Restart Required</h3>
+                <p className="text-sm text-(--pos-s-muted)">Hardware configuration changes require a restart</p>
               </div>
             </div>
             
             <div className="mb-6">
-              <p className="text-gray-700">{restartRequired.reason}</p>
+              <p className="pos-glass-form-card">{restartRequired.reason}</p>
               {restartRequired.hardware_type && (
-                <p className="text-sm text-gray-500 mt-2">
+                <p className="text-sm text-(--pos-s-muted) mt-2">
                   Hardware: {restartRequired.hardware_type}
                 </p>
               )}
@@ -286,7 +286,7 @@ export const SyncNotificationManager: React.FC<SyncNotificationManagerProps> = (
             <div className="flex gap-3">
               <button 
                 onClick={handleRestartLater}
-                className="flex-1 bg-gray-200 text-gray-800 py-2 px-4 rounded-sm font-medium "
+                className="flex-1 pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap"
               >
                 Restart Later
               </button>
@@ -294,7 +294,7 @@ export const SyncNotificationManager: React.FC<SyncNotificationManagerProps> = (
                 onClick={() => {
                   void handleRestartNow();
                 }}
-                className="flex-1 bg-red-600 text-white py-2 px-4 rounded-sm font-medium "
+                className="flex-1 pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap pos-solid-btn--danger"
               >
                 Restart Now
               </button>

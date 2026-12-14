@@ -312,9 +312,13 @@ describe('Recovery observation lifecycle', () => {
     const close=await screen.findByRole('button',{name:'common.actions.close'});
     const dialog=screen.getByRole('dialog',{name:'tillHealth.title'});
     await waitFor(()=>expect(dialog).toHaveFocus());
-    close.focus(); fireEvent.keyDown(document,{key:'Tab',shiftKey:true});
+    // Recheck is the first control in the redesigned header, ahead of Close.
+    const recheck=screen.getByRole('button',{name:'tillHealth.action.recheck'});
+    await waitFor(()=>expect(recheck).toBeEnabled());
+    expect(recheck.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    recheck.focus(); fireEvent.keyDown(document,{key:'Tab',shiftKey:true});
     expect(screen.getByRole('button',{name:/tillHealth.support.title/})).toHaveFocus();
-    fireEvent.keyDown(document,{key:'Tab'}); expect(close).toHaveFocus();
+    fireEvent.keyDown(document,{key:'Tab'}); expect(recheck).toHaveFocus();
     fireEvent.keyDown(document,{key:'Escape'});
     await waitFor(()=>expect(launcher).toHaveFocus());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

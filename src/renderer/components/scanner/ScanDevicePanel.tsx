@@ -51,14 +51,9 @@ export const ScanDevicePanel: React.FC<ScanDevicePanelProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanningImage, setScanningImage] = useState(false);
 
-  const panelClass = isDark ? 'bg-zinc-950 border-zinc-800 text-white' : 'bg-white border-gray-200 text-gray-950';
-  const fieldClass = isDark
-    ? 'bg-zinc-900 border-zinc-800 text-white placeholder:text-zinc-500'
-    : 'bg-white border-gray-200 text-gray-950 placeholder:text-gray-400';
-  const subtleClass = isDark ? 'text-zinc-400' : 'text-gray-600';
-  const actionClass = isDark
-    ? 'border-zinc-700 bg-zinc-900 text-zinc-100 active:bg-zinc-800'
-    : 'border-gray-200 bg-white text-gray-900 active:bg-gray-100';
+  const fieldClass = 'pos-glass-field';
+  const subtleClass = 'text-(--pos-s-muted)';
+  const actionClass = 'pos-solid-btn pos-solid-btn--sm';
 
   const cameraDetectorAvailable = useMemo(() => Boolean(getBarcodeDetector()), []);
   const serialScannerConnected = Boolean(hardware.status?.serialScanner?.connected);
@@ -139,14 +134,14 @@ export const ScanDevicePanel: React.FC<ScanDevicePanelProps> = ({
   if (!open) return null;
 
   return renderModalPortal(
-    <div className="fixed inset-0 z-1200 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={onClose}>
+    <div className="fixed inset-0 pos-glass-scrim z-1200 flex items-center justify-center p-4" onClick={onClose}>
       <motion.div
         initial={{ opacity: 0, scale: 0.96 }}
         animate={{ opacity: 1, scale: 1 }}
-        className={`w-full max-w-2xl rounded-2xl border shadow-2xl ${panelClass}`}
+        className="pos-dialog-glass flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden border text-(--pos-s-fg)"
         onClick={(event: React.MouseEvent) => event.stopPropagation()}
       >
-        <div className={`flex items-start justify-between gap-4 border-b p-5 ${isDark ? 'border-zinc-800' : 'border-gray-200'}`}>
+        <div className={`flex shrink-0 items-start justify-between gap-4 border-b p-5 ${isDark ? 'border-zinc-800' : 'border-gray-200'}`}>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <ScanLine className="h-5 w-5 text-amber-700 dark:text-amber-400" />
@@ -163,9 +158,9 @@ export const ScanDevicePanel: React.FC<ScanDevicePanelProps> = ({
           </button>
         </div>
 
-        <div className="space-y-4 p-5">
+        <div className="min-h-0 space-y-4 overflow-y-auto scrollbar-hide p-5">
           <div className="grid gap-3 md:grid-cols-2">
-            <div className={`rounded-2xl border p-4 ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-gray-200 bg-gray-50'}`}>
+            <div className="pos-glass-form-card">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="font-semibold">{t('scannerPanel.hardwareScanner', 'Barcode scanner')}</p>
@@ -183,12 +178,12 @@ export const ScanDevicePanel: React.FC<ScanDevicePanelProps> = ({
               </div>
               {scannerState.lastBarcode && (
                 <p className={`mt-3 rounded-lg border px-3 py-2 text-xs ${isDark ? 'border-zinc-800 bg-black text-zinc-300' : 'border-gray-200 bg-white text-gray-600'}`}>
-                  {t('scannerPanel.lastScan', 'Last scan')}: <span className="font-mono font-semibold">{scannerState.lastBarcode}</span>
+                  {t('scannerPanel.lastScan', 'Last scan')}: <span className="break-all font-mono font-semibold">{scannerState.lastBarcode}</span>
                 </p>
               )}
             </div>
 
-            <div className={`rounded-2xl border p-4 ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-gray-200 bg-gray-50'}`}>
+            <div className="pos-glass-form-card">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="font-semibold">{t('scannerPanel.camera', 'Camera')}</p>
@@ -222,7 +217,7 @@ export const ScanDevicePanel: React.FC<ScanDevicePanelProps> = ({
             </div>
           )}
 
-          <div className={`rounded-2xl border p-4 ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-gray-200 bg-gray-50'}`}>
+          <div className="pos-glass-form-card">
             <p className="font-semibold">{t('scannerPanel.scanNow', 'Scan now')}</p>
             <p className={`mt-1 text-xs ${subtleClass}`}>
               {t('scannerPanel.scanHelp', 'Scan with a barcode scanner, use the camera, or type the code manually.')}

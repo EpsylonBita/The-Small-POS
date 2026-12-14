@@ -526,7 +526,7 @@ const MenuPage: React.FC = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
-      className={`min-h-screen p-4 ${resolvedTheme === 'dark' ? 'bg-black text-white' : 'bg-white text-gray-900'}`}
+      data-page-part="canvas" className="min-h-full p-4 text-(--pos-s-fg)"
     >
       <motion.div variants={pageMotionContainer} className="max-w-7xl mx-auto">
         {/* Header */}
@@ -535,9 +535,7 @@ const MenuPage: React.FC = () => {
             <h1 className={`text-2xl font-bold ${resolvedTheme === 'dark' ? 'text-white' : 'text-gray-900'}`}>{t('menu.title')}</h1>
             <button
               onClick={() => navigate('/orders')}
-              className={`px-4 py-2 rounded-2xl font-semibold transition-transform duration-150 active:scale-[0.98] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-yellow-400 ${
-                resolvedTheme === 'dark' ? 'bg-yellow-400 text-black' : 'bg-black text-white'
-              }`}
+              className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
             >
               {t('orders.viewOrders')}
             </button>
@@ -590,18 +588,14 @@ const MenuPage: React.FC = () => {
                   </p>
                   <button
                     onClick={handleSyncMenu}
-                    className={`px-4 py-2 rounded-2xl font-semibold transition-transform duration-150 active:scale-[0.98] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-yellow-400 ${
-                      resolvedTheme === 'dark' ? 'bg-yellow-400 text-black' : 'bg-black text-white'
-                    }`}
+                    className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
                   >
                     {t('menu.sync.syncNow')}
                   </button>
                 </motion.div>
               </motion.div>
             ) : (
-              <motion.div variants={pageMotionItem} className={`rounded-2xl shadow-lg overflow-hidden ${
-                resolvedTheme === 'dark' ? 'bg-gray-800' : 'bg-white'
-              }`}>
+              <motion.div variants={pageMotionItem} data-page-part="panel" className="pos-card overflow-hidden">
                 {/* Category Tabs */}
                 <MenuCategoryTabs
                   selectedCategory={selectedCategory}

@@ -1,0 +1,31 @@
+/* Fade the content into the actual glass behind it. No overlay intercepts touches. */
+@media (forced-colors: none) {
+  :where([data-pos-scroll-fade]) {
+    mask-image:
+      linear-gradient(to bottom,
+        black var(--pos-fade-header), transparent var(--pos-fade-header),
+        black calc(var(--pos-fade-header) + var(--pos-fade-top)),
+        black calc(100% - var(--pos-fade-footer) - var(--pos-fade-bottom)),
+        transparent calc(100% - var(--pos-fade-footer)), black calc(100% - var(--pos-fade-footer))),
+      linear-gradient(to right, transparent, black var(--pos-fade-left),
+        black calc(100% - var(--pos-fade-right)), transparent);
+    mask-composite: intersect;
+  }
+}
+
+/* WebView2 exposes native picker contents through a pseudo-element only. */
+@property --picker-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --picker-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes pos-picker-start { from { --picker-start: 0px; } to { --picker-start: 24px; } }
+@keyframes pos-picker-end { from { --picker-end: 24px; } to { --picker-end: 0px; } }
+@supports (animation-timeline: scroll(self)) {
+  @media (forced-colors: none) {
+    :root select:not([multiple], [size])::picker(select) {
+      animation: var(--pos-list-motion), pos-picker-start linear both, pos-picker-end linear both;
+      animation-timeline: auto, scroll(self), scroll(self);
+      animation-range: normal, 0px 24px, calc(100% - 24px) 100%;
+      mask-image: linear-gradient(to bottom, transparent, black var(--picker-start),
+        black calc(100% - var(--picker-end)), transparent);
+    }
+  }
+}

@@ -379,6 +379,14 @@ describe('canonical ordinary return SQL', () => {
       .replaceAll('{returned_history_payment}', '0')
       .replaceAll('{adjustment_scope_predicate}', 'julianday(pa.created_at)>julianday(?1)')
       .replaceAll('{uncounted_adjustment_scope}', uncountedAdjustment);
+    const review = source('payment_review.rs');
+    const reviewStatus = review.match(/const DUPLICATE_REVIEW_PAYMENT_STATUS: &str = "([^"]+)"/)?.[1];
+    const setAside = review.slice(review.indexOf('fn set_aside_payment_sql('))
+      .match(/format!\(\s*"([^"]+)"\s*\)/)?.[1]
+      .replace(/\\\s+/g, ' ').replaceAll('{alias}', 'op')
+      .replaceAll('{DUPLICATE_REVIEW_PAYMENT_STATUS}', reviewStatus!);
+    expect(reviewStatus).toBeTruthy();
+    expect(setAside).toBeTruthy();
     const reconciliation = rust.slice(rust.indexOf('fn load_tender_reconciliation('));
     const receivedSql = reconciliation.match(/let received_sql = format!\(\s*"([\s\S]*?)"\s*\);/)?.[1];
     const refundSql = reconciliation.match(/let refund_sql = format!\(\s*"([\s\S]*?)"\s*\);/)?.[1];
@@ -396,14 +404,17 @@ describe('canonical ordinary return SQL', () => {
         ('late','old','cash','',3,300,'completed','manual','','EUR','2026-10-20T19:00:00Z'),
         ('skew','old','card','',2,200,'voided','manual','','EUR','2026-10-20T19:00:00Z');
       INSERT INTO payment_adjustments VALUES('return','old','original','cash',1,100,'refund',0,'2026-10-20T19:00:00Z'),
-        ('counted-return','old','skew','card',2,200,'void',0,'2026-10-20T19:00:00Z');`);
+        ('counted-return','old','skew','card',2,200,'void',0,'2026-10-20T19:00:00Z');
+      ALTER TABLE order_payments ADD COLUMN metadata TEXT;
+      INSERT INTO order_payments VALUES('reviewed','old','card','',3,300,'voided','manual','','EUR',
+        '2026-10-20T19:00:00Z','{"duplicate_review":{"resolved":true}}');`);
     const saved = db.prepare('INSERT INTO z_reports VALUES(?,?,?)');
     saved.run('branch', '2026-10-20T02:30:00Z', JSON.stringify({countedMovements: {
       paymentIds: ['original', 'skew'], adjustmentIds: ['counted-return'],
     }}));
     const bounds = ['2026-10-20T02:30:00Z', '2026-10-21T02:30:00Z', 'branch'];
     try {
-      expect(db.prepare(receivedSql!.replace('{received_scope}', expandScope(scopes[0]))).all(...bounds)
+      expect(db.prepare(receivedSql!.replace('{set_aside}', setAside!).replace('{received_scope}', expandScope(scopes[0]))).all(...bounds)
         .map((row: Record<string, unknown>) => Object.values(row))).toEqual([['cash', '', 300, 'late']]);
       expect(db.prepare(refundSql!.replace('{refund_scope}', expandScope(scopes[1]))).all(...bounds)
         .map((row: Record<string, unknown>) => Object.values(row))).toEqual([['cash', '', 100, 'return']]);

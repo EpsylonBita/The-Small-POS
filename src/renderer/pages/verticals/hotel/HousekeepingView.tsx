@@ -480,7 +480,7 @@ export const HousekeepingView: React.FC = memo(() => {
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="h-full flex flex-col p-4">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="h-full overflow-y-auto scrollbar-hide flex flex-col p-4">
       <motion.section
         variants={pageMotionItem}
         data-vertical-hero="housekeeping"
@@ -494,19 +494,19 @@ export const HousekeepingView: React.FC = memo(() => {
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <motion.div variants={pageMotionContainer} className="flex gap-3 flex-wrap">
-            <motion.div variants={pageMotionItem} className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-2">
+            <motion.div variants={pageMotionItem} data-page-part="inset" className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-2">
               <div className="text-sm text-(--pos-s-muted)">
                 {t('housekeepingView.stats.totalTasks', { defaultValue: 'Total Tasks' })}
               </div>
               <div className="text-xl font-bold text-(--pos-s-fg)">{filteredTasks.filter((task) => task.status !== 'cancelled').length}</div>
             </motion.div>
-            <motion.div variants={pageMotionItem} className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-2">
+            <motion.div variants={pageMotionItem} data-page-part="inset" className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-2">
               <div className="text-sm text-(--pos-s-muted)">
                 {t('housekeepingView.stats.completedToday', { defaultValue: 'Completed Today' })}
               </div>
               <div className="text-xl font-bold text-(--pos-s-ok)">{completedToday}</div>
             </motion.div>
-            <motion.div variants={pageMotionItem} className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-2">
+            <motion.div variants={pageMotionItem} data-page-part="inset" className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-2">
               <div className="text-sm text-(--pos-s-muted)">
                 {t('housekeepingView.stats.avgTime', { defaultValue: 'Avg Time' })}
               </div>

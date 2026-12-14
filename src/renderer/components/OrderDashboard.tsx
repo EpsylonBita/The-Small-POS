@@ -41,9 +41,10 @@ import type { OrderItem } from "../types/orders";
 import type { Customer, CustomerInfo } from "../types/customer";
 import { mergeCustomerInfoModalSave } from "../utils/customerInfoModalMerge";
 import OrderGrid from "./OrderGrid";
+import { useOrderTabMotion } from "./useOrderTabMotion";
 import OrderTabsBar, { type TabId } from "./OrderTabsBar";
 import { AiReceptionistHeaderEntry } from "./notices/AiReceptionistInboxHost";
-import { TableWorkspaceToolbar, TableWorkspaceCard, WorkspaceGroup } from "./tables/TableWorkspace";
+import { attachWorkspaceListFade, TableWorkspaceToolbar, TableWorkspaceCard, WorkspaceGroup } from "./tables/TableWorkspace";
 import BulkActionsBar from "./BulkActionsBar";
 import DriverAssignmentModal from "./modals/DriverAssignmentModal";
 import { DriverChangeDialog, type DriverChangeTarget } from "./modals/DriverChangeDialog";
@@ -1973,8 +1974,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       return () => window.clearInterval(timer);
     }, [displayTables]);
 
-    // Update computed values when dependencies change
-    useEffect(() => {
+    // Resolve the new lane before the incoming cards are measured or painted.
+    React.useLayoutEffect(() => {
       if (!orders) return;
 
       const baseOrders = orderFilter ? orders.filter(orderFilter) : orders;
@@ -2064,7 +2065,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
       // no restart.
     }, [orders, filter, activeTab, orderFilter, displayTables, hasTablesModule]);
 
-    // Handle tab change
+    const { panelRef, switchTab } = useOrderTabMotion();
     const handleTabChange = useCallback(
       (tab: TabId) => {
         // Source-of-truth gate: ignore taps on module tabs whose module is not acquired, so a stale
@@ -2072,14 +2073,16 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         if (tab === "tables" && !hasTablesModule) return;
         if (tab === "rooms" && !hasRoomsModule) return;
         if (tab === "services" && !hasServicesModule) return;
-        setActiveTab(tab);
-        clearBulkSelection();
-        // Ensure global status filter doesn't hide tab contents
-        try {
-          setFilter({ status: "all" });
-        } catch {}
+        switchTab(activeTab !== tab, () => {
+          setActiveTab(tab);
+          clearBulkSelection();
+          // Ensure global status filter doesn't hide tab contents
+          try {
+            setFilter({ status: "all" });
+          } catch {}
+        });
       },
-      [clearBulkSelection, setFilter, hasTablesModule, hasRoomsModule, hasServicesModule],
+      [activeTab, switchTab, clearBulkSelection, setFilter, hasTablesModule, hasRoomsModule, hasServicesModule],
     );
 
     // If the active vertical tab's module becomes unavailable while selected (e.g. a module is
@@ -7937,7 +7940,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         {/* Order Tabs - Module dependent */}
         <AiReceptionistHeaderEntry />
         <div className="@container/toolbar flex shrink-0 items-center gap-2">
-          <div className="min-w-0 flex-1">
+          <div className="pos-orders-tab-host min-w-0 flex-1">
             <OrderTabsBar
               activeTab={activeTab}
               onTabChange={handleTabChange}
@@ -7958,7 +7961,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         </div>
 
         {/* Bulk Actions */}
-        <div ref={bulkActionsBarRef} className="shrink-0">
+        <div ref={bulkActionsBarRef} className={activeTab === "tables" || activeTab === "rooms" || activeTab === "services" ? "hidden" : "shrink-0"}>
           <BulkActionsBar
             selectedCount={selectedOrders.length}
             selectionType={selectionType}
@@ -7972,16 +7975,17 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         </div>
 
         {/* Orders Grid or Tables Grid based on active tab */}
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div ref={panelRef} className="min-h-0 flex-1 overflow-hidden">
           {activeTab === "tables" && hasTablesModule ? (
           <div
             ref={orderGridRef}
             onWheel={handleTableGridWheel}
             className="table-workspace"
+            data-order-grid="tables"
             data-theme={resolvedTheme === "light" ? "light" : "dark"}
           >
             {displayTables.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-center">
+              <div data-order-tab-empty className="flex flex-col items-center justify-center py-12 text-center">
                 <UtensilsCrossed
                   className={`w-16 h-16 mb-4 ${resolvedTheme === "light" ? "text-gray-300" : "text-white/20"}`}
                   strokeWidth={1.5}
@@ -8037,6 +8041,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                   />
                   {visibleTableCards.length === 0 ? (
                     <div
+                      data-order-tab-empty
                       className={`flex min-h-full items-center justify-center rounded-xl border border-dashed py-10 text-center font-semibold ${
                         resolvedTheme === "light"
                           ? "border-slate-300 text-slate-500"
@@ -8054,7 +8059,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                       className="min-h-full"
                     />
                   ) : (
-                  visibleTableGroups.map(([floorValue, floorTables]) => (
+                  <div ref={attachWorkspaceListFade}>
+                  {visibleTableGroups.map(([floorValue, floorTables]) => (
                   <WorkspaceGroup key={floorValue} heading={getTableFloorLabel(floorValue)} count={floorTables.length}>
                   <div className="table-workspace-grid">
                     {floorTables.map((table) => {
@@ -8126,7 +8132,8 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                     })}
                   </div>
                   </WorkspaceGroup>
-                  ))
+                  ))}
+                  </div>
                   )}
                   </div>
                 </div>
@@ -8190,7 +8197,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           className={`${orderTypeModalWidthClass} order-type-transparent-modal`}
           contentClassName="p-0! overflow-visible!"
         >
-          <div className="p-2">
+          <div className="p-2 order-type-scroll overflow-y-auto">
             {(() => {
               // Localize each card's title + description once, then reuse for both the visible
               // text and the explicit aria-label (built via composeOrderTypeAriaLabel so the
@@ -8228,7 +8235,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                     data-order-type-card="delivery"
                     onClick={() => handleOrderTypeSelect("delivery")}
                     aria-label={composeOrderTypeAriaLabel(deliveryTitle, deliveryDescription)}
-                    className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(deliveryCardVisibleIndex)}`}
+                    className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(deliveryCardVisibleIndex)}`}
                   >
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 flex items-center justify-center">
@@ -8255,7 +8262,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                   disabled={!newWorkCard("pickup")?.enabled}
                   onClick={() => handleOrderTypeSelect("pickup")}
                   aria-label={composeOrderTypeAriaLabel(pickupTitle, pickupDescription)}
-                  className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(pickupCardVisibleIndex)}${newWorkCardStateClass("pickup")}`}
+                  className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(pickupCardVisibleIndex)}${newWorkCardStateClass("pickup")}`}
                 >
                   <div className="flex flex-col items-center gap-3">
                     <div className="w-16 h-16 flex items-center justify-center">
@@ -8282,7 +8289,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                   disabled={!newWorkCard("retail")?.enabled}
                   onClick={() => launchNewWorkCard("retail")}
                   aria-label={composeOrderTypeAriaLabel(retailTitle, retailDescription)}
-                  className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(retailCardVisibleIndex)}${newWorkCardStateClass("retail")}`}
+                  className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(retailCardVisibleIndex)}${newWorkCardStateClass("retail")}`}
                 >
                   <div className="flex flex-col items-center gap-3">
                     <div className="w-16 h-16 flex items-center justify-center">
@@ -8307,7 +8314,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                     data-order-type-card="table"
                     onClick={() => handleOrderTypeSelect("dine-in")}
                     aria-label={composeOrderTypeAriaLabel(tableTitle, tableDescription)}
-                    className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(tableCardVisibleIndex)}`}
+                    className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(tableCardVisibleIndex)}`}
                   >
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 flex items-center justify-center">
@@ -8337,7 +8344,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                     data-order-type-card="room"
                     onClick={handleSelectRoomFlow}
                     aria-label={composeOrderTypeAriaLabel(roomTitle, roomDescription)}
-                    className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(roomCardVisibleIndex)}`}
+                    className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(roomCardVisibleIndex)}`}
                   >
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 flex items-center justify-center">
@@ -8362,7 +8369,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                     data-order-type-card="service"
                     onClick={handleSelectServiceFlow}
                     aria-label={composeOrderTypeAriaLabel(serviceTitle, serviceDescription)}
-                    className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(serviceCardVisibleIndex)}`}
+                    className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(serviceCardVisibleIndex)}`}
                   >
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 flex items-center justify-center">
@@ -8390,7 +8397,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                       t("primaryActions.newRepair"),
                       t("orderFlow.repairDescription", { defaultValue: "Take in a device for repair" }),
                     )}
-                    className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(repairCardVisibleIndex)}${newWorkCardStateClass("repair")}`}
+                    className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(repairCardVisibleIndex)}${newWorkCardStateClass("repair")}`}
                   >
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 flex items-center justify-center">
@@ -8420,7 +8427,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                       t("primaryActions.quickService"),
                       t("orderFlow.quickServiceDescription", { defaultValue: "Serve on the spot, no intake" }),
                     )}
-                    className={`relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(quickServiceCardVisibleIndex)}${newWorkCardStateClass("quick_service")}`}
+                    className={`transition-transform duration-150 active:scale-95 ${orderTypeCardSpanClass(quickServiceCardVisibleIndex)}${newWorkCardStateClass("quick_service")}`}
                   >
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 flex items-center justify-center">

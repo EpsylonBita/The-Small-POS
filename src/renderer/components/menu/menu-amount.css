@@ -1,0 +1,33 @@
+.menu-amount {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.menu-amount-face {
+  display: inline-flex;
+  vertical-align: baseline;
+  align-items: baseline;
+  white-space: pre;
+}
+.menu-amount-face [data-literal]::before { content: attr(data-literal); }
+.menu-amount-face [data-digit] {
+  position: relative;
+  overflow: clip;
+  line-height: 1.25;
+}
+.menu-amount-face [data-digit]::before {
+  content: attr(data-digit);
+  visibility: hidden;
+}
+.menu-digit-reel {
+  position: absolute;
+  inset: 0;
+}
+.menu-digit-reel::after {
+  content: attr(data-strip);
+  white-space: pre;
+}
+@media (prefers-reduced-motion: reduce), print {
+  .menu-amount-face [data-digit]::before { visibility: visible; }
+  .menu-digit-reel { display: none; }
+}

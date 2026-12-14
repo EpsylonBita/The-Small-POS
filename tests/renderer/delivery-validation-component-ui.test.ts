@@ -20,8 +20,8 @@ test('delivery validation uses touch-first amber glass styling', () => {
   // kit, .pos-glass-field:focus-visible) and the result block is the kit's frosted card.
   assert.match(source, /className="pos-glass-field w-full py-2\.5 pl-10 pr-4"/);
   assert.match(source, /className="pos-glass-form-card space-y-3"/);
-  assert.match(source, /fixed inset-0 z-1200(?![\w.-])[^"]*bg-black\/45 backdrop-blur-md/);
-  assert.match(source, /rounded-\[28px\][^"]*bg-white\/72[^"]*backdrop-blur-2xl/);
+  assert.match(source, /fixed inset-0 pos-glass-scrim z-1200(?![\w.-])/);
+  assert.match(source, /pos-dialog-glass mx-4 w-full max-w-md rounded-\[28px\] border/);
   assert.match(source, /active:scale-\[0\.98\]/);
   assert.match(source, /focus-visible:ring-\(--pos-s-fg\)/);
   assert.match(source, /bg-red-600/);

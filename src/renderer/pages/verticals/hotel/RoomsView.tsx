@@ -11,6 +11,7 @@ import { getStoreCurrency } from '../../../utils/store-currency';
  */
 
 import React, { memo, useState, useEffect, useMemo, useRef, useId } from 'react';
+import { LiquidGlassModal } from '../../../components/ui/pos-glass-components';
 import { renderModalPortal } from '../../../utils/render-modal-portal';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -35,7 +36,7 @@ import {
   CreditCard, ReceiptText, Hash, User, Phone, Mail, Banknote,
 } from 'lucide-react';
 import {
-  RoomBedIcon, WorkspaceChips, WorkspaceGroup, WorkspaceHeader, WorkspaceIconButton, WorkspaceSearch, WorkspaceSelect,
+  attachWorkspaceListFade, RoomBedIcon, WorkspaceOccupancy, WorkspaceChips, WorkspaceGroup, WorkspaceHeader, WorkspaceIconButton, WorkspaceSearch, WorkspaceSelect,
 } from '../../../components/tables/TableWorkspace';
 import type { Room, RoomStatus, RoomFilters } from '../../../services/RoomsService';
 import { getRoomEffectiveStatus } from '../../../services/RoomsService';
@@ -153,6 +154,11 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
   const [floorFilter, setFloorFilter] = useState<number | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   
+  const roomListRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (roomListRef.current) roomListRef.current.scrollTop = 0;
+  }, [statusFilter, floorFilter, searchTerm]);
+
   // Modal states
   const [modalType, setModalType] = useState<ModalType>('none');
   const [actionRoom, setActionRoom] = useState<Room | null>(null);
@@ -506,10 +512,22 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
     );
   }
 
+  const floorPicker = floors.length > 1 && (
+    <WorkspaceSelect
+      label={t('roomsView.allFloors', { defaultValue: 'All Floors' })}
+      value={String(floorFilter)}
+      onChange={(value) => setFloorFilter(value === 'all' ? 'all' : Number(value))}
+      options={[
+        { value: 'all', label: t('roomsView.allFloors', { defaultValue: 'All Floors' }) },
+        ...floors.map((floor) => ({ value: String(floor), label: t('roomsView.floor', { floor, defaultValue: 'Floor {{floor}}' }) })),
+      ]}
+    />
+  );
+
   return (
     // Founder 31/10: the shared workspace -- title with plain figures, search and refresh on one row,
     // status chips with counts, the app's floor dropdown, floor groups and the same tile as a table.
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="table-workspace h-full" data-theme={isDark ? 'dark' : 'light'} data-rooms-workspace>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="table-workspace h-full" data-theme={isDark ? 'dark' : 'light'} data-rooms-workspace data-order-grid={embedded ? 'rooms' : undefined}>
       <div className="table-workspace-controls">
         <WorkspaceHeader
           heading={t('dashboard.tabs.rooms', { defaultValue: 'Rooms' })}
@@ -517,13 +535,14 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
             { key: 'available', label: t('roomsView.stats.available', { defaultValue: 'Available' }), value: stats.availableRooms, sub: `/${stats.totalRooms}` },
             { key: 'occupied', label: t('roomsView.stats.occupied', { defaultValue: 'Occupied' }), value: stats.occupiedRooms },
             { key: 'cleaning', label: t('roomsView.stats.cleaning', { defaultValue: 'Cleaning' }), value: stats.cleaningRooms },
-            { key: 'occupancy', label: t('roomsView.stats.occupancy', { defaultValue: 'Occupancy' }), value: `${stats.occupancyRate}%` },
+            { key: 'occupancy', label: t('roomsView.stats.occupancy', { defaultValue: 'Occupancy' }), value: embedded ? <WorkspaceOccupancy rate={stats.occupancyRate} /> : `${stats.occupancyRate}%` },
           ]}
         >
           <WorkspaceSearch value={searchTerm} onChange={setSearchTerm} placeholder={t('roomsView.searchPlaceholder', { defaultValue: 'Search room or guest...' })} />
           <WorkspaceIconButton label={t('common.refresh', { defaultValue: 'Refresh' })} onClick={() => refetch()}>
             <RefreshCw className={isLoading ? 'animate-spin' : undefined} />
           </WorkspaceIconButton>
+          {embedded && floorPicker}
         </WorkspaceHeader>
         <div className="table-workspace-toolbar" data-rooms-filter-bar>
           <WorkspaceChips<RoomStatus | 'all'>
@@ -535,18 +554,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
               ...(Object.keys(statusConfig) as RoomStatus[]).map((status) => ({ key: status, label: getStatusLabel(status), count: roomStatusCounts[status] })),
             ]}
           />
-          <span className="table-workspace-spacer" aria-hidden="true" />
-          {floors.length > 1 && (
-            <WorkspaceSelect
-              label={t('roomsView.allFloors', { defaultValue: 'All Floors' })}
-              value={String(floorFilter)}
-              onChange={(value) => setFloorFilter(value === 'all' ? 'all' : Number(value))}
-              options={[
-                { value: 'all', label: t('roomsView.allFloors', { defaultValue: 'All Floors' }) },
-                ...floors.map((floor) => ({ value: String(floor), label: t('roomsView.floor', { floor, defaultValue: 'Floor {{floor}}' }) })),
-              ]}
-            />
-          )}
+          {!embedded && <><span className="table-workspace-spacer" aria-hidden="true" />{floorPicker}</>}
         </div>
       </div>
 
@@ -562,28 +570,30 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
       {!isLoading && (
         <div className="mt-3 min-h-0 flex-1 overflow-hidden">
           {/* Round 236: when embedded in the Orders hub the native scrollbar stays hidden. */}
-          <div className={`table-workspace-scroll ${embedded ? 'scrollbar-hide' : ''}`}>
-            {floors.map(floor => {
-              const floorRooms = rooms.filter(r => r.floor === floor);
-              if (floorRooms.length === 0) return null;
-              return (
-                <WorkspaceGroup key={floor} heading={t('roomsView.floor', { floor, defaultValue: 'Floor {{floor}}' })} count={floorRooms.length}>
-                  <motion.div variants={pageMotionContainer} className="table-workspace-grid">
-                    {floorRooms.map(room => (
-                      <RoomCard key={room.id} room={room} onClick={() => handleRoomClick(room)} />
-                    ))}
-                  </motion.div>
-                </WorkspaceGroup>
-              );
-            })}
+          <div ref={roomListRef} className={`table-workspace-scroll ${embedded ? 'scrollbar-hide' : ''}`}>
+            <div ref={embedded ? attachWorkspaceListFade : undefined}>
+              {floors.map(floor => {
+                const floorRooms = rooms.filter(r => r.floor === floor);
+                if (floorRooms.length === 0) return null;
+                return (
+                  <WorkspaceGroup key={floor} heading={t('roomsView.floor', { floor, defaultValue: 'Floor {{floor}}' })} count={floorRooms.length}>
+                    <motion.div variants={pageMotionContainer} className="table-workspace-grid">
+                      {floorRooms.map(room => (
+                        <RoomCard key={room.id} embedded={embedded} room={room} onClick={() => handleRoomClick(room)} />
+                      ))}
+                    </motion.div>
+                  </WorkspaceGroup>
+                );
+              })}
 
-            {rooms.length === 0 && (
-              <div className="text-center py-12" style={{ color: 'var(--table-muted)' }}>
-                <Bed className="w-16 h-16 mx-auto mb-4 opacity-30" />
-                <p className="text-lg font-medium mb-2">{t('roomsView.noRooms', { defaultValue: 'No rooms found' })}</p>
-                <p className="text-sm">{t('roomsView.noRoomsHint', { defaultValue: 'Try adjusting your filters' })}</p>
-              </div>
-            )}
+              {rooms.length === 0 && (
+                <div data-order-tab-empty className="text-center py-12" style={{ color: 'var(--table-muted)' }}>
+                  <Bed className="w-16 h-16 mx-auto mb-4 opacity-30" />
+                  <p className="text-lg font-medium mb-2">{t('roomsView.noRooms', { defaultValue: 'No rooms found' })}</p>
+                  <p className="text-sm">{t('roomsView.noRoomsHint', { defaultValue: 'Try adjusting your filters' })}</p>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -632,91 +642,100 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
 
       {/* Room Action Modal */}
       {modalType === 'action' && actionRoom && (
-        <Modal title={t('roomsView.roomTitle', { number: actionRoom.roomNumber, defaultValue: 'Room {{number}}' })} onClose={() => { setModalType('none'); setActionRoom(null); }} isDark={isDark}>
-          <div className="space-y-3">
-            {/* Room Info */}
-            <div className="pos-glass-form-card">
-              <div className="flex items-center justify-between mb-2">
-                <span className={`text-sm liquid-glass-modal-text-muted`}>{t('roomsView.fields.status', { defaultValue: 'Status' })}</span>
-                <span className={`font-medium ${statusConfig[getRoomEffectiveStatus(actionRoom)].color}`}>
-                  {getStatusLabel(getRoomEffectiveStatus(actionRoom))}
-                </span>
-              </div>
-              <div className="flex items-center justify-between mb-2">
-                <span className={`text-sm liquid-glass-modal-text-muted`}>{t('roomsView.fields.type', { defaultValue: 'Type' })}</span>
-                <span className={`font-medium capitalize liquid-glass-modal-text`}>{translateRoomType(t, actionRoom.roomType)}</span>
-              </div>
-              <div className="flex items-center justify-between mb-2">
-                <span className={`text-sm liquid-glass-modal-text-muted`}>{t('roomsView.fields.capacity', { defaultValue: 'Capacity' })}</span>
-                <span className={`font-medium liquid-glass-modal-text`}>{t('roomsView.fields.guestsCount', { count: actionRoom.capacity, defaultValue: '{{count}} guests' })}</span>
-              </div>
-              {actionRoom.ratePerNight && (
-                <div className="flex items-center justify-between">
-                  <span className={`text-sm liquid-glass-modal-text-muted`}>{t('roomsView.fields.ratePerNight', { defaultValue: 'Rate/Night' })}</span>
-                  <span className={`font-medium liquid-glass-modal-text`}>{formatMoney(actionRoom.ratePerNight)}</span>
-                </div>
-              )}
-              <AnimatePresence initial={false}>{getRoomGuestName(actionRoom) && (
-                <motion.div key="glass-reveal-1" {...revealMotion}><div className="flex items-center justify-between mt-3 pt-2">
-                  <span className={`text-sm liquid-glass-modal-text-muted`}>{t('roomsView.fields.guest', { defaultValue: 'Guest' })}</span>
-                  <span className={`font-medium liquid-glass-modal-text`}>{getRoomGuestName(actionRoom)}</span>
-                </div></motion.div>
-              )}</AnimatePresence>
-              <AnimatePresence initial={false}>{actionRoom.activeFolio && (
-                <motion.div key="glass-reveal-2" {...revealMotion}><div className="flex items-center justify-between mt-2">
-                  <span className={`text-sm liquid-glass-modal-text-muted`}>{t('roomsView.fields.folioBalance', { defaultValue: 'Folio Balance' })}</span>
-                  <span className={`font-medium liquid-glass-modal-text`}>
-                    {formatMoney(actionRoom.activeFolio.balanceCents / 100, actionRoom.activeFolio.currency ?? null)}
+        <LiquidGlassModal
+          isOpen
+          className="pos-service-window room-detail-window"
+          title={t('roomsView.roomTitle', { number: actionRoom.roomNumber, defaultValue: 'Room {{number}}' })}
+          onClose={() => { setModalType('none'); setActionRoom(null); }}
+          titleAccessory={
+            <span className={`room-status-pill ${statusConfig[getRoomEffectiveStatus(actionRoom)].color}`} role="status">
+              {getStatusLabel(getRoomEffectiveStatus(actionRoom))}
+            </span>
+          }
+        >
+          <div className="room-window-stack">
+            <div className="pos-service-group room-detail-overview">
+              <div className="room-detail-facts">
+                <div className="room-detail-type">
+                  <strong>{translateRoomType(t, actionRoom.roomType)}</strong>
+                  <span className="liquid-glass-modal-text-muted">
+                    <Users size={17} aria-hidden="true" />
+                    {t('reservationForm.guestCount', { count: actionRoom.capacity, defaultValue: '{{count}} guests' })}
                   </span>
-                </div></motion.div>
-              )}</AnimatePresence>
-            </div>
+                </div>
+                {actionRoom.ratePerNight != null && (
+                  <div className="room-detail-rate">
+                    <span className="liquid-glass-modal-text-muted">{t('roomsView.fields.ratePerNight', { defaultValue: 'Rate/Night' })}</span>
+                    <strong>{formatMoney(actionRoom.ratePerNight)}</strong>
+                  </div>
+                )}
+              </div>
+              <AnimatePresence initial={false}>
+                {getRoomGuestName(actionRoom) && (
+                  <motion.div key="room-guest" {...revealMotion}>
+                    <div className="room-detail-line">
+                      <span className="liquid-glass-modal-text-muted">{t('roomsView.fields.guest', { defaultValue: 'Guest' })}</span>
+                      <strong>{getRoomGuestName(actionRoom)}</strong>
+                    </div>
+                  </motion.div>
+                )}
+                {actionRoom.activeFolio && (
+                  <motion.div key="room-folio" {...revealMotion}>
+                    <div className="room-detail-line">
+                      <span className="liquid-glass-modal-text-muted">{t('roomsView.fields.folioBalance', { defaultValue: 'Folio Balance' })}</span>
+                      <strong>{formatMoney(actionRoom.activeFolio.balanceCents / 100, actionRoom.activeFolio.currency ?? null)}</strong>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
-            {/* Action Buttons */}
-            <div className="grid grid-cols-2 gap-2">
-              {getRoomEffectiveStatus(actionRoom) === 'available' && (
-                <>
-                  <ActionButton icon={<Users className="w-5 h-5" />} label={t('roomsView.actions.checkin', { defaultValue: 'Check-in' })} color="emerald" onClick={() => openCheckinModal(actionRoom)} />
-                  {hasReservations && (
-                    <ActionButton icon={<Calendar className="w-5 h-5" />} label={t('roomsView.actions.reserve', { defaultValue: 'Reserve' })} color="amber" onClick={() => openReservationModal(actionRoom)} />
-                  )}
-                </>
-              )}
-              {getRoomEffectiveStatus(actionRoom) === 'occupied' && (
-                <>
-                  <ActionButton icon={<ReceiptText className="w-5 h-5" />} label={t('roomsView.actions.checkout', { defaultValue: 'Checkout' })} color="emerald" onClick={handleCheckout} />
-                  {hasGuestBilling && actionRoom.activeFolio && (
-                    <ActionButton icon={<Banknote className="w-5 h-5" />} label={t('roomsView.actions.addCharge', { defaultValue: 'Add Charge' })} color="amber" onClick={() => openFolioChargeModal(actionRoom)} />
-                  )}
-                </>
-              )}
-              {getRoomEffectiveStatus(actionRoom) === 'reserved' && (
-                <ActionButton icon={<Users className="w-5 h-5" />} label={t('roomsView.actions.checkin', { defaultValue: 'Check-in' })} color="emerald" onClick={() => openCheckinModal(actionRoom)} className="col-span-2" />
-              )}
-            </div>
-
-            {/* Quick Status Change */}
-            <div>
-              <p className={`text-xs font-medium mb-2 liquid-glass-modal-text-muted`}>{t('roomsView.changeStatus', { defaultValue: 'Change Status' })}</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(Object.keys(statusConfig) as RoomStatus[]).map(status => (
-                  <button
-                    key={status}
-                    onClick={() => handleStatusChange(actionRoom.id, status)}
-                    disabled={getRoomEffectiveStatus(actionRoom) === status}
-                    className={`min-h-11 py-2 px-2 rounded-2xl text-xs font-medium ${
-                      getRoomEffectiveStatus(actionRoom) === status
-                        ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)'
-                        : 'pos-glass-field'
-                    }`}
-                  >
-                    {getStatusLabel(status)}
-                  </button>
-                ))}
+              <div className="room-detail-actions">
+                {getRoomEffectiveStatus(actionRoom) === 'available' && (
+                  <>
+                    <RoomAction icon={Users} label={t('roomsView.actions.checkin', { defaultValue: 'Check-in' })} primary onClick={() => openCheckinModal(actionRoom)} />
+                    {hasReservations && (
+                      <RoomAction icon={Calendar} label={t('roomsView.actions.reserve', { defaultValue: 'Reserve' })} onClick={() => openReservationModal(actionRoom)} />
+                    )}
+                  </>
+                )}
+                {getRoomEffectiveStatus(actionRoom) === 'occupied' && (
+                  <>
+                    <RoomAction icon={ReceiptText} label={t('roomsView.actions.checkout', { defaultValue: 'Checkout' })} primary onClick={handleCheckout} />
+                    {hasGuestBilling && actionRoom.activeFolio && (
+                      <RoomAction icon={Banknote} label={t('roomsView.actions.addCharge', { defaultValue: 'Add Charge' })} onClick={() => openFolioChargeModal(actionRoom)} />
+                    )}
+                  </>
+                )}
+                {getRoomEffectiveStatus(actionRoom) === 'reserved' && (
+                  <RoomAction icon={Users} label={t('roomsView.actions.checkin', { defaultValue: 'Check-in' })} primary onClick={() => openCheckinModal(actionRoom)} />
+                )}
               </div>
             </div>
+
+            <fieldset className="room-status-picker">
+              <legend>{t('roomsView.changeStatus', { defaultValue: 'Change Status' })}</legend>
+              <div className="room-status-track">
+                {(Object.keys(statusConfig) as RoomStatus[]).map(status => {
+                  const Icon = status === 'available' ? Bed : statusConfig[status].icon;
+                  return (
+                    <button
+                      key={status}
+                      type="button"
+                      data-depth="off"
+                      onClick={() => handleStatusChange(actionRoom.id, status)}
+                      disabled={getRoomEffectiveStatus(actionRoom) === status}
+                      aria-pressed={getRoomEffectiveStatus(actionRoom) === status}
+                      className="room-status-segment"
+                    >
+                      <Icon size={19} aria-hidden="true" />
+                      {getStatusLabel(status)}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
           </div>
-        </Modal>
+        </LiquidGlassModal>
       )}
 
       {settlementRequest && <HotelSettlementModal folioId={settlementRequest.folioId} amountCents={settlementRequest.amountCents}
@@ -884,7 +903,7 @@ export default RoomsView;
 // Founder 31/10: the same tile as a table -- a double bed with sparkles glowing in the status colour,
 // the number, the room type and the status word on every room (it used to show only when it differed
 // from the stored status). A guest and an open folio add their line underneath.
-const RoomCard: React.FC<{ room: Room; onClick: () => void }> = ({ room, onClick }) => {
+const RoomCard: React.FC<{ room: Room; embedded: boolean; onClick: () => void }> = ({ room, embedded, onClick }) => {
   const { t } = useTranslation();
   const effectiveStatus = getRoomEffectiveStatus(room);
   const statusLabel = t(`roomsView.status.${effectiveStatus}`, { defaultValue: statusConfig[effectiveStatus].label });
@@ -894,7 +913,7 @@ const RoomCard: React.FC<{ room: Room; onClick: () => void }> = ({ room, onClick
       variants={pageMotionItem}
       type="button"
       onClick={onClick}
-      className="table-workspace-card pos-glass-tap-card bg-[var(--modal-glass-card)]! border-[var(--modal-glass-card-border)]! rounded-[20px]! shadow-[var(--pos-s-depth-card)]! active:shadow-[var(--pos-s-depth-press)]!"
+      className={embedded ? "table-workspace-card" : "table-workspace-card pos-glass-tap-card bg-[var(--modal-glass-card)]! border-[var(--modal-glass-card-border)]! rounded-[20px]! shadow-[var(--pos-s-depth-card)]! active:shadow-[var(--pos-s-depth-press)]!"}
       data-status={effectiveStatus}
       data-room-id={room.id}
       aria-label={`${room.roomNumber} · ${statusLabel}`}
@@ -986,6 +1005,22 @@ const Modal: React.FC<{
     </div>
   );
 };
+
+const RoomAction: React.FC<{
+  icon: typeof Bed;
+  label: string;
+  primary?: boolean;
+  onClick: () => void;
+}> = ({ icon: Icon, label, primary, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={primary ? 'pos-service-action pos-service-primary' : 'pos-service-action'}
+  >
+    <Icon size={19} aria-hidden="true" />
+    {label}
+  </button>
+);
 
 const ActionButton: React.FC<{
   icon: React.ReactNode;

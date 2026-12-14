@@ -12,7 +12,7 @@ test('Round 394: GuestBillingView uses touch-first glass chrome without old blue
   assert.match(source, /useId/);
   assert.match(source, /aria-modal="true"/);
   assert.match(source, /aria-labelledby=\{titleId\}/);
-  assert.match(source, /rounded-3xl border shadow-2xl backdrop-blur-2xl ring-1/);
+  assert.match(source, /pos-dialog-glass relative w-full max-w-md [^\n]*rounded-3xl border ring-1/);
   assert.match(source, /overflow-y-auto scrollbar-hide rounded-3xl/);
 
   assert.match(

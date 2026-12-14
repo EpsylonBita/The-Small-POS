@@ -40,6 +40,24 @@ const Harness: React.FC<{ type: 'date' | 'time' | 'datetime-local'; initial: str
 describe('KitDateField', () => {
   afterEach(cleanup);
 
+  it('keeps closed native popovers out of the dialog stack', () => {
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'showPopover');
+    Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: vi.fn() });
+    try {
+      render(<div role="dialog"><Harness type="date" initial="2026-11-01" onValue={vi.fn()} /></div>);
+      const picker = screen.getByTestId('kit-date-picker');
+      const stack = () => document.querySelectorAll('[role="dialog"]');
+      expect(stack()).toHaveLength(1);
+      fireEvent(picker, Object.assign(new Event('beforetoggle'), { newState: 'open' }));
+      expect(stack()).toHaveLength(2);
+      fireEvent(picker, Object.assign(new Event('toggle'), { newState: 'closed' }));
+      expect(stack()).toHaveLength(1);
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, 'showPopover', previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
+    }
+  });
+
   it('shows the date in the till language and picks a day in the native format', () => {
     const onValue = vi.fn();
     render(<Harness type="date" initial="2026-11-01" onValue={onValue} />);

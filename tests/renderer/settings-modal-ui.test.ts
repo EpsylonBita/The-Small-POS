@@ -56,10 +56,12 @@ test('ConnectionSettingsModal uses a responsive settings hub shell', () => {
   assert.match(source, /const detailScrollRef = useRef<HTMLDivElement>\(null\)/);
   assert.match(source, /ref=\{detailScrollRef\}/);
   assert.match(source, /detailScrollRef\.current\?\.scrollTo\(\{ top: 0 \}\)/);
-  // Left-rail wrapping and visible thin scrollbars keep both columns discoverable.
+  // The two independent scrollers keep wheel and touch input, with edge fades instead of tracks.
   assert.match(source, /<span className="pos-rail-item__label">\{sectionLabels\[id\]\}<\/span>/);
-  assert.equal((source.match(/scrollbar-thin/g) ?? []).length, 2);
-  assert.doesNotMatch(source, /scrollbar-hide/);
+  assert.equal((source.match(/scrollbar-hide/g) ?? []).length, 2);
+  assert.doesNotMatch(source, /scrollbar-thin/);
+  assert.match(source, /settings-rail [^"]*overflow-y-auto/);
+  assert.match(source, /settings-detail [^"]*overflow-y-auto/);
   assert.match(source, /contentClassName="overflow-hidden! p-4! sm:p-5!"/);
   // The old workbench shell identifiers are gone.
   assert.doesNotMatch(source, /data-settings-workbench/);
@@ -271,7 +273,7 @@ test('Wave 7B: Status & connection merges This register, Connection and Info', (
   assert.match(register, /t\('settings\.status\.staffPin'/);
   assert.match(register, /<StatusLine tone=\{pinResetRequired \? 'warn' : 'ok'\}>/);
   for (const key of ['pinResetShort', 'pinOkShort']) assert.match(register, new RegExp(`t\\('settings\\.deviceSetup\\.overview\\.${key}'`));
-  for (const key of ['pinResetRequired', 'pinResetClear']) assert.match(register, new RegExp(`t\\('settings\\.deviceSetup\\.${key}'`));
+  assert.match(register, /help=\{pinResetRequired\s*\? t\('settings\.deviceSetup\.pinResetRequired'[^}]*?: undefined\}/);
 
   // Link to your account: the code, Paste and Save; technician fields only in development builds.
   const account = status.slice(status.indexOf('id="settings-section-connection"'), status.indexOf('id="settings-status-version"'));

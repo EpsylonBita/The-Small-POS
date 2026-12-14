@@ -7571,11 +7571,15 @@ fn load_tender_reconciliation(
     let mut buckets = std::collections::BTreeMap::<&str, [i64; 4]>::new();
     let mut payment_ids = Vec::new();
     let mut adjustment_ids = Vec::new();
+    // A resolved review is stored as voided, but it was never a receipt.
+    // Ordinary voided receipts still pair with their separate adjustments.
+    let set_aside = crate::payment_review::set_aside_payment_sql("op");
     let received_sql = format!(
         "SELECT op.method, COALESCE(op.transaction_ref,''),
                 COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER),0), op.id
          FROM order_payments op JOIN orders o ON o.id=op.order_id
          WHERE {received_scope}
+           AND NOT {set_aside}
            AND op.status IN ('completed','refunded','partially_refunded','voided')
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed'
                     AND TRIM(COALESCE(op.remote_payment_id,''))='')
@@ -21076,6 +21080,45 @@ mod tests {
             review[0]["reviewPayment"]["takenAt"],
             "2026-02-16T12:06:00Z"
         );
+    }
+
+    #[test]
+    fn resolved_set_aside_payment_stays_out_of_tender_reconciliation() {
+        let db = test_db();
+        let shift_id = seed_closed_shift(&db);
+        seed_order_with_set_aside_payment(&db, &shift_id);
+        let conn = db.conn.lock().unwrap();
+        let totals = || {
+            load_tender_reconciliation(
+                &conn,
+                "op.order_id = 'ord-dup'",
+                [],
+                "pa.order_id = 'ord-dup'",
+                [],
+                (0.0, 0.0, 0.0, 0),
+            )
+            .unwrap()
+        };
+        let before = totals();
+        assert_eq!(before.0["totals"]["receivedCents"], 2000);
+        assert_eq!(before.0["totals"]["keptCents"], 2000);
+        assert_eq!(before.1, ["pay-dup-cash"]);
+        crate::payment_review::resolve_set_aside_payment_in_connection(
+            &conn,
+            "pay-dup-card",
+            Some("staff-1"),
+            "2026-02-16T22:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(totals(), before);
+
+        // A genuine receipt voided later still belongs in the gross receipts.
+        conn.execute(
+            "UPDATE order_payments SET status = 'voided' WHERE id = 'pay-dup-cash'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(totals(), before);
     }
 
     #[test]

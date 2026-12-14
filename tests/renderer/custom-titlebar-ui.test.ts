@@ -68,7 +68,9 @@ test('the native titlebar owns visible space and top shell actions stay below it
   assert.match(mainLayoutSource, /<UtilityRailExpensesSlot>/);
   assert.match(appSource, /<UtilityRail onHealthState=\{setTillHealthState\} \/>/);
   const utilityRailSource = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'components', 'UtilityRail.tsx'), 'utf8');
-  assert.match(utilityRailSource, /className="pointer-events-none fixed right-0 top-1\/2 z-50 -translate-y-1\/2"/);
+  assert.match(utilityRailSource, /className="pos-utility-rail pointer-events-none fixed top-1\/2 z-50 -translate-y-1\/2"/);
+  const workspace = readFileSync(path.join(process.cwd(), 'src', 'renderer', 'styles', 'workspace-glass.css'), 'utf8');
+  assert.match(workspace, /\.pos-utility-rail\s*\{\s*right: 10px;/);
   assert.doesNotMatch(mainLayoutSource, /fixed top-28 right-24 sm:right-28/);
   assert.doesNotMatch(appSource, /fixed top-28 left-38(?![\w.-])/);
   assert.equal(
@@ -79,7 +81,11 @@ test('the native titlebar owns visible space and top shell actions stay below it
   assert.match(glassStylesSource, /--app-window-frame-height: 2rem/);
   assert.match(
     glassStylesSource,
-    /\.liquid-glass-modal-viewport \{[\s\S]*?top: var\(--app-window-frame-height, 2rem\);[\s\S]*?right: 0;[\s\S]*?bottom: 0;[\s\S]*?left: 0;/,
+    /--pos-modal-top: calc\(var\(--app-window-frame-height, 2rem\) \+ var\(--pos-support-banner-height, 0px\)\)/,
+  );
+  assert.match(
+    glassStylesSource,
+    /\.liquid-glass-modal-viewport,\s*\.fixed\.inset-0[^{}]+\{\s*position: fixed;\s*inset: var\(--pos-modal-top\) 0 0;\s*display: flex;\s*align-items: center;\s*justify-content: center;/,
   );
   assert.match(
     glassStylesSource,
@@ -292,7 +298,7 @@ test('app shell loading and shift blockers use palette-safe tap feedback', () =>
 test('RefactoredMainLayout fills the frame remainder and still routes settings to the modal', () => {
   const source = readFileSync(mainLayoutPath, 'utf8');
 
-  assert.match(source, /relative flex h-full min-h-0 transition-all duration-300 overflow-hidden/);
+  assert.match(source, /pos-workspace relative flex h-full min-h-0 overflow-hidden safe-area-all/);
   assert.doesNotMatch(source, /h-screen h-\[100dvh\]/);
   assert.doesNotMatch(source, /SettingsPage/);
   assert.doesNotMatch(source, /settings: \(\) => <SettingsPage \/>/);

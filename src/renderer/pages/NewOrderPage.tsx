@@ -3,6 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../contexts/theme-context';
+import '../styles/workspace-glass.css';
+import '../styles/page-surfaces.css';
 import { MenuModal } from '../components/modals/MenuModal';
 import { SplitPaymentModal } from '../components/modals/SplitPaymentModal';
 import type { SplitPaymentResult } from '../components/modals/SplitPaymentModal';
@@ -1304,13 +1306,12 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
       initial="hidden"
       animate="show"
       variants={pageMotionContainer}
-      className={`relative h-full min-h-0 overflow-y-auto scrollbar-hide ${resolvedTheme === 'dark'
-      ? 'bg-linear-to-br from-gray-900 to-gray-950'
-      : 'bg-linear-to-br from-gray-50 to-gray-100'
-      }`}
+      data-pos-page="new-order"
+      data-theme={resolvedTheme}
+      className="pos-workspace relative h-full min-h-0 overflow-y-auto scrollbar-hide"
     >
       {/* Header with glassmorphism */}
-      <motion.div variants={pageMotionItem} className={`backdrop-blur-xl border-b shadow-lg ${resolvedTheme === 'dark'
+      <motion.div variants={pageMotionItem} data-page-part="header" className={`backdrop-blur-xl border-b shadow-lg ${resolvedTheme === 'dark'
         ? 'bg-gray-800/30 border-gray-700/50'
         : 'bg-white/30 border-white/50'
         }`}>
@@ -1319,6 +1320,8 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
             <div className="flex items-center">
               <button
                 onClick={handleBackToOrders}
+                data-depth="off"
+                data-page-part="control"
                 className={`mr-4 flex items-center transition-transform duration-200 px-3 py-2 rounded-xl active:scale-95 ${resolvedTheme === 'dark'
                   ? 'text-gray-300 active:bg-white/10'
                   : 'text-gray-700 active:bg-black/5'
@@ -1339,7 +1342,7 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
                 </svg>
                 {t('orders.backToOrders')}
               </button>
-              <h1 className={`text-xl font-semibold ${resolvedTheme === 'dark' ? 'text-white' : 'text-gray-900'
+              <h1 data-page-part="title" className={`text-xl font-semibold ${resolvedTheme === 'dark' ? 'text-white' : 'text-gray-900'
                 }`}>
                 {t('orders.newOrder')}
               </h1>
@@ -1359,9 +1362,9 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
       )}
 
       {/* Main Content with glassmorphism */}
-      <motion.div variants={pageMotionItem} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+      <motion.div variants={pageMotionItem} data-page-part="chooser" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="flex flex-col items-center">
-          <motion.div variants={pageMotionItem} className={`backdrop-blur-xl rounded-3xl shadow-2xl border p-12 w-full max-w-4xl ${resolvedTheme === 'dark'
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`backdrop-blur-xl rounded-3xl shadow-2xl border p-12 w-full max-w-4xl ${resolvedTheme === 'dark'
             ? 'bg-gray-800/20 border-gray-700/30'
             : 'bg-white/20 border-white/30'
             }`}>
@@ -1380,6 +1383,8 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
               <motion.button
                 variants={pageMotionItem}
                 onClick={() => handleOrderTypeSelect("pickup")}
+                data-depth="off"
+                data-page-part="kind"
                 className={`border-2 border-yellow-500 rounded-2xl p-10 flex flex-col items-center justify-center transition-all duration-300 shadow-xl active:scale-95 backdrop-blur-sm ${resolvedTheme === 'dark'
                   ? 'bg-gray-800/40 active:bg-gray-700/50'
                   : 'bg-white/40 active:bg-(--pos-s-surface-2)'
@@ -1406,6 +1411,8 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
                 <motion.button
                   variants={pageMotionItem}
                   onClick={() => handleOrderTypeSelect("delivery")}
+                  data-depth="off"
+                  data-page-part="kind"
                   className={`border-2 border-emerald-500 rounded-2xl p-10 flex flex-col items-center justify-center transition-all duration-300 shadow-xl active:scale-95 backdrop-blur-sm ${resolvedTheme === 'dark'
                     ? 'bg-gray-800/40 active:bg-gray-700/50'
                     : 'bg-white/40 active:bg-(--pos-s-surface-2)'

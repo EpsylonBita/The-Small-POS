@@ -7,48 +7,40 @@ const projectRoot = process.cwd();
 const modalPath = path.join(projectRoot, 'src', 'renderer', 'components', 'modals', 'EditOptionsModal.tsx');
 const source = readFileSync(modalPath, 'utf8');
 
-// Touch-first POS language: glass modal, rounded-2xl option cards, active/focus feedback only (no
-// hover), no native title tooltips, and semantic contrast-safe surfaces -- green for the "edit items"
-// action, amber/yellow for payment + order-type, neutral for customer info and disabled payment.
-// founder 11/11/2026: glass cards replace the opaque tone surfaces; the kit owns press depth.
-test('EditOptionsModal uses frosted touch cards, visible focus and no hover/blue/violet', () => {
+const css = readFileSync(path.join(path.dirname(modalPath), 'order-actions.css'), 'utf8');
+
+test('EditOptionsModal groups four touch actions into a single frosted list', () => {
   assert.match(source, /<LiquidGlassModal/);
   assert.match(source, /title=\{t\('modals\.editOptions\.title'\)\}/);
-  assert.equal((source.match(/pos-glass-tap-card min-h-touch w-full p-4 text-left/g) ?? []).length, 4);
-  assert.doesNotMatch(source, /w-12 h-12|backdrop-blur-sm/, 'no icon chip remains');
-  const icons = source.match(/<(?:svg aria-hidden="true"|DeliveryScooterIcon) className=\{?[`"]h-7 w-7 shrink-0/g) ?? [];
-  assert.equal(icons.length, 5, 'every option icon is a bare 28 px svg that does not shrink');
-  assert.doesNotMatch(source, /rounded-lg|rounded-md/);
-  assert.match(source, /focus-visible:outline-2 focus-visible:outline-yellow-400/);
-  assert.match(source, /focus-visible:outline-hidden focus-visible:ring-2/);
-  const css = readFileSync(path.join(projectRoot, 'src/renderer/styles/glassmorphism.css'), 'utf8');
-  assert.match(css, /\.pos-glass-tap-card:is\(:active, \[data-pressed\]\):not\(:disabled\)[\s\S]*?box-shadow: var\(--pos-s-depth-press\)/);
-  assert.match(css, /button\.pos-glass-field:is\(:active, \[data-pressed\]\):not\(:disabled\)[\s\S]*?translate: 0 1px/);
-  assert.doesNotMatch(source, /hover:|group-hover:|dark:hover:/);
-  assert.doesNotMatch(source, /blue-|violet-|indigo-|cyan-|purple-/);
+  assert.match(source, /className="order-action-panel order-edit-list"/);
+  assert.equal((source.match(/className="order-edit-row"/g) ?? []).length, 4);
+  assert.match(css, /\.order-action-panel \{[^}]*background: var\(--modal-glass-card\)/);
+  assert.match(css, /\.order-edit-row \{[^}]*min-height: 64px/);
+  assert.match(css, /\.order-edit-row:is\(:active, \[data-pressed\]\):enabled/);
+  assert.match(css, /\.order-action-window :is\(\.order-tab, \.order-edit-row,[^)]*\):focus-visible/);
+  assert.match(css, /prefers-reduced-motion: no-preference/);
+  assert.doesNotMatch(source + css, /hover:|:hover|blue-|violet-|indigo-|cyan-|purple-/);
 });
 
-test('EditOptionsModal keeps semantic icons, yellow selected state and disabled payment guard', () => {
-  assert.doesNotMatch(source, /liquidGlassModalTone/);
-  assert.match(source, /onClick=\{onEditInfo\}[\s\S]*?pos-glass-tap-card/);
-  assert.match(source, /h-7 w-7 shrink-0 text-slate-600 dark:text-slate-300/);
-  assert.match(source, /onClick=\{onEditOrder\}[\s\S]*?pos-glass-tap-card/);
-  assert.match(source, /h-7 w-7 shrink-0 text-emerald-700 dark:text-emerald-300/);
+test('EditOptionsModal uses the dashboard strip with explicit choices and a locked payment hint', () => {
+  for (const icon of ['UserRound', 'ClipboardList', 'CreditCard', 'DeliveryScooterIcon', 'ArrowRightLeft']) {
+    assert.ok(source.includes('<' + icon + ' '), icon);
+  }
   assert.match(source, /disabled=\{!canEditPayment\}/);
-  assert.match(source, /canEditPayment \? '' : 'cursor-not-allowed'/);
-  assert.match(source, /text-amber-700 dark:text-amber-300/);
-  assert.match(source, /text-slate-500 dark:text-slate-400/);
-  assert.match(source, /orderCount === 1[\s\S]*?pos-glass-form-card w-full text-left/);
-  assert.match(source, /border-\(--pos-s-sel-bg\) bg-\(--pos-s-sel-bg\) text-\(--pos-s-sel-fg\) cursor-default/);
-  assert.match(source, /: 'pos-glass-field focus-visible:outline-hidden focus-visible:ring-2/);
-  assert.match(source, /min-h-touch rounded-xl border px-3 py-2 text-sm font-semibold/);
+  assert.match(source, /paymentEditHint \|\| t\('orderDashboard\.paymentMethodEditUnavailable'\)/);
+  assert.match(source, /canEditPayment \? <ChevronRight[^>]*> : <LockKeyhole/);
+  assert.match(source, /orderCount === 1 && canChangeDriver && onChangeDriver/);
+  assert.match(source, /orderCount === 1 && \(\s*<motion\.section[\s\S]*?className="order-tab-strip order-action-choices"/);
+  assert.match(source, /aria-pressed=\{isActive\}\s+disabled=\{isActive\}/);
+  assert.match(css, /\.order-action-choices \.order-tab\[aria-pressed="true"\][^{]*\{[^}]*var\(--pos-glass-gold\)/);
+  assert.match(css, /\.order-edit-row:disabled \{[^}]*cursor: not-allowed/);
 });
 
-test('EditOptionsModal descriptions remain fully opaque and no light-theme content falls back to white text', () => {
-  assert.doesNotMatch(source, /text-sm opacity-75 liquid-glass-modal-text-muted/);
-  assert.match(source, /text-sm liquid-glass-modal-text-muted/);
-  assert.doesNotMatch(source, /(?<!dark:)text-white(?:\/\d+)?/);
-  assert.doesNotMatch(source, /(?<!dark:)border-white(?:\/\d+)?/);
+test('EditOptionsModal descriptions stay readable in both themes', () => {
+  assert.equal((source.match(/className="order-action-hint"/g) ?? []).length, 5);
+  assert.match(css, /\.order-action-hint \{[^}]*color: var\(--pos-s-muted\)/);
+  assert.doesNotMatch(css, /(?:\.order-action-hint|\.order-edit-row:disabled) \{[^}]*opacity:/);
+  assert.doesNotMatch(source, /(?<!dark:)(?:text|border)-white(?:\/\d+)?/);
 });
 
 test('EditOptionsModal keeps all callbacks + i18n keys and carries no native title tooltips', () => {

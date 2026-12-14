@@ -34,7 +34,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { fromCents, roundMoney, toCents } from '@shared/utils/money';
 import { toast } from 'react-hot-toast';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { X, Clock, FileText, Plus, AlertCircle, User, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle, XCircle, CreditCard, Star, Check, Trash2, Pencil, QrCode, Delete } from 'lucide-react';
+import './operations-glass.css';
+import './shift-close-glass.css';
+import { Wallet, X, Clock, FileText, Plus, AlertCircle, User, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle, XCircle, CreditCard, Star, Check, Trash2, Pencil, QrCode, Delete } from 'lucide-react';
 import { CardsIcon, CashHandIcon, SplitReceiptIcon } from '../icons/PaymentMethodIcons';
 import { formatGridOrderNumber } from '../../utils/gridOrderNumber';
 import { useTranslation } from 'react-i18next';
@@ -46,7 +48,7 @@ import { LiquidGlassModal, POSGlassBadge, POSGlassCard } from '../ui/pos-glass-c
 import { VarianceBadge } from '../ui/VarianceBadge';
 import { formatTime, formatCurrency as formatMoney } from '../../utils/format';
 import { normalizeShiftRole, type StaffShiftRole } from '../../utils/shift-role';
-import { parseMoneyInputValue } from '../../utils/moneyInput';
+import { centsEntryDisplay, parseMoneyInputValue } from '../../utils/moneyInput';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 import { calculateDriverReturn } from '../../utils/driver-checkout';
 import { toLocalDateString } from '../../utils/date';
@@ -214,6 +216,11 @@ interface PosIntegrationPayload {
 // the renderer reads it for the instant staff list.
 const STAFF_AUTH_CACHE_CATEGORY = 'staff_auth_cache';
 const ERGANI_PLUGIN_ID = 'ergani_digital_schedule';
+
+function isDirectoryScopeFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b(SHARED_GROUP_CHANGED|SHARED_GROUP_SCOPE_(?:CHANGED|UNAVAILABLE)|STAFF_DIRECTORY_STORE_MISMATCH)\b/.test(message);
+}
 
 function checkoutAmountClass(amount: number, tone: string): string {
   return toCents(amount) === 0 ? 'liquid-glass-modal-text-muted' : tone;
@@ -589,7 +596,12 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   const isNonFinancialShiftRole = (role?: string | null): role is StaffShiftRole =>
     (role || '').trim().toLowerCase() === 'kitchen';
 
-  const { getSetting } = useTerminalSettings();
+  const { getSetting, refresh: refreshTerminalSettings } = useTerminalSettings();
+  const staffStoreKey = JSON.stringify(['organization_id', 'group_id', 'branch_id', 'terminal_id']
+    .map(key => getSetting('terminal', key)));
+  const [directoryFailed, setDirectoryFailed] = useState(false);
+  const directorySync = useRef<Promise<unknown> | null>(null);
+  const openingInFlight = useRef(false);
 
   // Check-in multi-step state
   const [checkInStep, setCheckInStep] = useState<CheckInStep>('select-staff');
@@ -629,7 +641,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     return JSON.stringify([isOpen, mode, checkInStep, selectedStaff?.id, roleType,
       staff?.staffId, staff?.organizationId, staff?.branchId, staff?.terminalId,
       getSetting('terminal', 'organization_id'), getSetting('terminal', 'branch_id'),
-      getSetting('terminal', 'terminal_id'), credentials.organizationId,
+      getSetting('terminal', 'terminal_id'), getSetting('terminal', 'group_id'), credentials.organizationId,
       credentials.branchId, credentials.terminalId]);
   };
   const currentCheckInIdentity = useRef(getCheckInIdentity);
@@ -1309,6 +1321,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   const [giftDiscoveryNonce, setGiftDiscoveryNonce] = useState(0);
   const giftCloseOwnsCheckout = isCashierCheckoutRole &&
     (giftRecoveryTarget !== null || isGiftBoundCheckoutState(giftCheckout, effectiveShift?.id));
+  const cashierClose = effectiveMode === 'checkout' && isCashierCheckoutRole &&
+    !satelliteCheckout && !giftCloseOwnsCheckout;
   const giftCloseChecking = isCashierCheckoutRole && giftCheckout.kind === 'loading' &&
     giftCheckout.shiftId === String(effectiveShift?.id ?? '');
   const giftText = (entry: GiftCloseText) =>
@@ -1718,16 +1732,19 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   );
 
 
-  // Load staff when modal opens in checkin mode
-  useEffect(() => {
+  // Invalidate the previous directory before painting another store's controls.
+  React.useLayoutEffect(() => {
     staffLoadEnabled.current = isOpen && mode === 'checkin';
     // The cancelled session cannot clear this shared flag in its finally block.
     // Reset it here so a direct checkout open cannot inherit a cancelled load.
     setLoading(false);
     console.log('[StaffShiftModal] useEffect triggered:', { isOpen, mode });
     if (isOpen && mode === 'checkin') {
-      console.log('[StaffShiftModal] Calling loadStaff()...');
-      loadStaff();
+      setAvailableStaff([]);
+      setStaffActiveShifts(new Map());
+      setBusyElsewhereByStaffId(new Map());
+      setSatelliteShiftsByStaffId(new Map());
+      void loadStaff();
       setContentDirection(1);
       setCheckInStep('select-staff');
       setSelectedStaff(null);
@@ -1768,7 +1785,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       staffLoadEnabled.current = false;
       staffLoadGeneration.current += 1;
     };
-  }, [isOpen, mode]);
+  }, [isOpen, mode, staffStoreKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1937,7 +1954,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     }
   };
 
-  const loadStaff = async () => {
+  const loadStaff = async (recovering = false): Promise<void> => {
     if (!staffLoadEnabled.current) return;
     const generation = ++staffLoadGeneration.current;
     const isCurrent = () => staffLoadEnabled.current && generation === staffLoadGeneration.current;
@@ -1951,6 +1968,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     };
     setLoading(true);
     setError('');
+    setDirectoryFailed(false);
     setStaffAuthMetadataStatus('available');
     let branchId: string | undefined;
     let cachedStaff: StaffMember[] = [];
@@ -1998,7 +2016,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       // Require branch scoping: if missing, abort with clear message
       if (!branchId) {
         console.warn('[StaffShiftModal] No branchId available; aborting staff fetch');
-        throw new Error('This POS is not assigned to a branch. Configure terminal → branch in Admin or POS settings.');
+        throw new Error('STAFF_DIRECTORY_STORE_MISMATCH');
       }
 
       console.log('[loadStaff] Using branchId:', branchId);
@@ -2014,7 +2032,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       // (`staffAuth.refreshDirectory`, below) populates the cache after every
       // successful fetch, so any returning user has a hot cache.
       try {
-        cachedStaff = await loadCachedStaffAuth(branchId);
+        cachedStaff = recovering ? [] : await loadCachedStaffAuth(branchId);
         if (!isCurrent()) return;
         if (cachedStaff.length > 0) {
           console.log('[loadStaff] Optimistic render from cache:', cachedStaff.length, 'staff');
@@ -2033,17 +2051,26 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       // The fresh directory owns membership and POS access; the schedule can
       // supply richer roles for people still present in that directory.
       const [directory, schedule] = await Promise.all([
-        bridge.staffAuth.refreshDirectory().catch(() => null),
+        bridge.staffAuth.refreshDirectory({ branchId }).catch((failure: unknown) => {
+          // A refused scope cannot be replaced by schedule rows or the old offline cache.
+          if (isDirectoryScopeFailure(failure)) throw failure;
+          return null;
+        }),
         bridge.staffSchedule.list({ start_date: dateStr, end_date: dateStr, branch_id: branchId })
           .catch(() => null),
       ]);
       if (!isCurrent()) return;
+      if (directory?.branchId && directory.branchId !== branchId) {
+        throw new Error('STAFF_DIRECTORY_STORE_MISMATCH');
+      }
       const schedulePayload = schedule?.data as { success?: boolean; staff?: unknown[] } | undefined;
       const scheduleStaff = schedule?.success && schedulePayload?.success !== false &&
         Array.isArray(schedulePayload?.staff) ? schedulePayload.staff : null;
       const directoryStaff = directory?.success && directory.branchId === branchId &&
         Array.isArray(directory.staff) ? directory.staff : null;
-      const source = directoryStaff ?? scheduleStaff;
+      // An empty schedule cannot establish that the staff directory is empty.
+      // After a scope mismatch require a fresh directory for the new store.
+      const source = directoryStaff ?? (!recovering && scheduleStaff?.length ? scheduleStaff : null);
       if (!source) throw new Error(t('modals.staffShift.failedToLoad'));
 
       const authMetadataAvailable = includesStaffAuthMetadata(source);
@@ -2121,10 +2148,37 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       await activeShiftsPromise;
     } catch (err) {
       if (!isCurrent()) return;
+      if (isDirectoryScopeFailure(err)) {
+        const retired = ++staffLoadGeneration.current;
+        const stillOpen = () => staffLoadEnabled.current && retired === staffLoadGeneration.current;
+        checkInGeneration.current += 1;
+        setAvailableStaff([]);
+        setStaffActiveShifts(new Map());
+        setBusyElsewhereByStaffId(new Map());
+        setSatelliteShiftsByStaffId(new Map());
+        setSelectedStaff(null);
+        setCheckInStep('select-staff');
+        setEnteredPin('');
+        offlineCheckInStaffId.current = null;
+        if (!recovering) {
+          setLoading(true);
+          // Retry only the read. A settings notification may have already started
+          // a new load by the time the refresh settles.
+          directorySync.current ??= Promise.resolve().then(refreshTerminalSettings)
+            .catch(() => undefined).finally(() => { directorySync.current = null; });
+          await directorySync.current;
+          if (stillOpen()) await loadStaff(true);
+          return;
+        }
+        setLoading(false);
+        setDirectoryFailed(true);
+        setError(t('modals.staffShift.failedToLoad'));
+        return;
+      }
       console.error('Failed to load staff:', err);
       // A parallel directory refresh may have filled an initially empty cache.
       // Retry only on this cold/error path; warm refreshes reuse their first read.
-      if (cachedStaff.length === 0 && branchId) {
+      if (!recovering && cachedStaff.length === 0 && branchId) {
         try {
           cachedStaff = await loadCachedStaffAuth(branchId);
           if (!isCurrent()) return;
@@ -2139,6 +2193,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         await activeShiftsPromise;
         return;
       }
+      setDirectoryFailed(true);
       setError(t('modals.staffShift.failedToLoad'));
     } finally {
       releaseLoading();
@@ -3221,6 +3276,13 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       }
     }
 
+    if (openingInFlight.current) return;
+    openingInFlight.current = true;
+    const current = captureCheckInGuard();
+    // Publishing a successful login changes the staff identity in the guard.
+    // Only close this same modal session after the shift read-back settles.
+    const openingSession = staffLoadGeneration.current;
+    const sameModal = () => staffLoadEnabled.current && staffLoadGeneration.current === openingSession;
     setLoading(true);
     setError('');
     setSuccess('');
@@ -3247,6 +3309,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       }
       resolvedTerminalId = normalizeContextId(resolvedTerminalId);
       resolvedBranchId = normalizeContextId(resolvedBranchId) || '';
+      if (!current()) return;
 
       // Cashiers must manually count and enter opening amount - no automatic comparison with previous day
       // Validate that cashiers have entered a valid opening cash amount
@@ -3302,6 +3365,31 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       }
       // Other roles: both remain undefined
 
+      // A local commit may precede its IPC reply. Only adopt the verified
+      // cashier's own row in this store, preserving its original float.
+      const resumeCashier = async () => {
+        if (selectedRoleType !== 'cashier' || financialEntry.ordinaryOpeningOffline ||
+            !resolvedBranchId || !resolvedTerminalId || !resolvedOrganizationId || !current()) return false;
+        let reply;
+        try {
+          reply = await bridge.shifts.getActiveCashierByTerminal(resolvedBranchId, resolvedTerminalId);
+        } catch {
+          return false;
+        }
+        const held = reply?.data ?? reply;
+        if (!current() || reply?.success === false || !held?.id || held.status !== 'active' ||
+            held.role_type !== 'cashier' || held.staff_id !== selectedStaff.id ||
+            held.branch_id !== resolvedBranchId || held.terminal_id !== resolvedTerminalId ||
+            (held.organization_id && held.organization_id !== resolvedOrganizationId)) return false;
+        setEnteredPin('');
+        setStaff({ staffId: selectedStaff.id, name: selectedStaff.name, role: 'cashier',
+          branchId: resolvedBranchId, terminalId: resolvedTerminalId, organizationId: resolvedOrganizationId });
+        setActiveShiftImmediate(held);
+        onClose();
+        return true;
+      };
+      if (selectedRoleType === 'cashier' && await resumeCashier()) return;
+      if (!current()) return;
       const result = await bridge.shifts.open({
         staffId: selectedStaff.id,
         staffName: selectedStaff.name,
@@ -3318,8 +3406,12 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         ...(selectedRoleType === 'cashier' && financialEntry.ordinaryOpeningOffline
           ? { ordinaryOpeningOffline: true }
           : {}),
-      }) as unknown as ShiftIpcResult;
+      }).catch(async (error: unknown) => {
+        if (!isDirectoryScopeFailure(error) && await resumeCashier()) return null;
+        throw error;
+      }) as unknown as ShiftIpcResult | null;
 
+      if (!current() || !result) return;
       if (result.success) {
         const shiftId = result?.shiftId || result?.data?.shiftId || result?.data?.id;
         emitCompatEvent('shift-updated', { shiftId, status: 'active' });
@@ -3377,6 +3469,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             } catch { }
           }
         }
+        if (!current()) return;
         if (!keepDrawerOwner) {
           setStaff({
             staffId: selectedStaff.id,
@@ -3422,18 +3515,25 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             console.warn('[StaffShiftModal] refreshActiveShift failed:', e);
           });
         if (!shiftId) await synced;
-        onClose();
+        if (sameModal()) onClose();
       } else {
         const refusal = result.error || t('modals.staffShift.openShiftFailed');
-        setError(describeOfflineOpeningRefusal(refusal, t) ?? refusal);
+        setError(isDirectoryScopeFailure(refusal)
+          ? t('modals.staffShift.failedToLoad') : describeOfflineOpeningRefusal(refusal, t) ?? refusal);
       }
     } catch (err) {
+      if (!current()) return;
       const message = extractErrorMessage(err, t('modals.staffShift.openShiftFailed'));
+      if (isDirectoryScopeFailure(message)) {
+        setError(t('modals.staffShift.failedToLoad'));
+        return;
+      }
       setError(message === 'UNSUPPORTED_SHIFT_ROLE'
         ? t('modals.staffShift.unsupportedShiftRole', { defaultValue: 'This role cannot open a POS shift. Ask your manager to assign a supported POS role.' })
         : describeOfflineOpeningRefusal(message, t) ?? message);
     } finally {
-      setLoading(false);
+      openingInFlight.current = false;
+      if (sameModal()) setLoading(false);
     }
   };
 
@@ -5112,20 +5212,23 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
   // Founder 01/11 («και έλεγξε και τα checkout modal»): the checkout in the kit, like the check-in.
   const checkoutSurfaceClass = 'pos-glass-form-card';
-  const checkoutInsetSurfaceClass = 'pos-glass-form-card';
+  const checkoutInsetSurfaceClass = 'staff-ledger-inset pos-glass-form-card';
 
   const renderNetCollections = (
     collections: ShiftNetCollections,
     formatCollectionMoney: (amount: number) => string = formatCurrency,
   ) => (
-    <div className={checkoutInsetSurfaceClass} data-testid="shift-net-collections">
-      <div className="text-sm font-semibold text-(--pos-s-muted)">
-        {t('modals.staffShift.netCollections', 'Net collections')}
+    <div className={checkoutSurfaceClass} data-testid="shift-net-collections">
+      <div className="staff-net-total">
+        <div className="flex items-center gap-2 text-sm font-semibold liquid-glass-modal-text-muted">
+          <Wallet size={18} aria-hidden="true" />
+          {t('modals.staffShift.netCollections', 'Net collections')}
+        </div>
+        <div className="mt-1 text-3xl font-bold tracking-tight liquid-glass-modal-text">
+          {formatCollectionMoney(Number(collections.totalCents) / 100)}
+        </div>
       </div>
-      <div className="mt-2 text-3xl font-black liquid-glass-modal-text">
-        {formatCollectionMoney(Number(collections.totalCents) / 100)}
-      </div>
-      <div className="mt-3 space-y-3 text-base">
+      <div className="staff-tenders">
         {collections.tenders.filter((line) => Number(line.receivedCents) !== 0).map((line) => (
           <div key={line.tender} className="flex justify-between gap-4">
             <span>{line.tender === 'twint' ? 'TWINT' : line.tender === 'cash'
@@ -5257,7 +5360,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   };
 
   const renderAuditSection = (content: React.ReactNode) => (
-    <details className={`${checkoutSurfaceClass} group`}>
+    <details className={`${checkoutSurfaceClass} group shift-audit`}>
       <summary className="min-h-[44px] flex cursor-pointer list-none items-start justify-between gap-4 [&::-webkit-details-marker]:hidden">
         <div>
           <h3 className="text-xl font-semibold liquid-glass-modal-text">
@@ -5278,26 +5381,28 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   );
 
   const renderAuditEmptyState = (message: string) => (
-    <div className="pos-glass-form-card px-4! py-5! text-center text-sm liquid-glass-modal-text-muted">
+    <div className={cashierClose ? checkoutMutedTextClass : 'pos-glass-form-card px-4! py-5! text-center text-sm liquid-glass-modal-text-muted'}>
       {message}
     </div>
   );
 
   const renderExpensesPanel = () => (
-    <div className={checkoutSurfaceClass}>
+    <div className={`${checkoutSurfaceClass} shift-expenses`}>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
           <h3 className="text-xl font-semibold liquid-glass-modal-text">
             {t('modals.staffShift.expenses')}
           </h3>
-          <p className="mt-2 text-sm liquid-glass-modal-text-muted">
-            {canRecordInlineExpenses
-              ? t('modals.staffShift.reviewAndConfirm')
-              : t('modals.staffShift.expensesReadOnly', {
-                defaultValue:
-                  'Expenses are recorded from cashier checkout. Existing shift expenses are shown here for reference.',
-              })}
-          </p>
+          {(!cashierClose || !canRecordInlineExpenses) && (
+            <p className="mt-2 text-sm liquid-glass-modal-text-muted">
+              {canRecordInlineExpenses
+                ? t('modals.staffShift.reviewAndConfirm')
+                : t('modals.staffShift.expensesReadOnly', {
+                  defaultValue:
+                    'Expenses are recorded from cashier checkout. Existing shift expenses are shown here for reference.',
+                })}
+            </p>
+          )}
         </div>
 
         <div className="w-full sm:w-auto sm:text-right">
@@ -5311,6 +5416,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             <button
               type="button"
               onClick={() => setShowExpenseForm(!showExpenseForm)}
+              aria-expanded={showExpenseForm}
               aria-label={t('modals.staffShift.addExpense')}
               className={`mt-3 ml-auto ${checkoutActionButtonClass}`}
             >
@@ -5459,7 +5565,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             );
           })
         )}</ShiftRevealContent></motion.div> : (
-          <motion.div key="reveal-13-next" {...revealMotion} className="pos-glass-form-card px-4! py-5! text-center text-sm liquid-glass-modal-text-muted"><ShiftRevealContent>
+          <motion.div key="reveal-13-next" {...revealMotion} className={cashierClose ? checkoutMutedTextClass : 'pos-glass-form-card px-4! py-5! text-center text-sm liquid-glass-modal-text-muted'}><ShiftRevealContent>
             {t('modals.staffShift.noExpensesRecorded')}
           </ShiftRevealContent></motion.div>
         )}
@@ -5477,11 +5583,11 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     const allowCurrentCashierSelection = isCashierCheckoutRole;
 
     return (
-      <div className={checkoutSurfaceClass}>
+      <div className={`${checkoutSurfaceClass} shift-payouts`}>
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
             <h3 className="text-xl font-semibold liquid-glass-modal-text">
-              {t('modals.staffShift.recordStaffPayments', 'Record Staff Payments')}
+              {t('modals.staffShift.staffPaymentsTitle', 'Staff payouts')}
             </h3>
             <p className="mt-2 text-sm liquid-glass-modal-text-muted">
               {t(
@@ -5500,6 +5606,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 void openStaffPaymentForm();
               }
             }}
+            aria-expanded={showStaffPaymentForm}
             aria-label={t('modals.staffShift.addPayment', 'Add Payment')}
             className={checkoutActionButtonClass}
           >
@@ -5628,9 +5735,9 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         )}
         </AnimatePresence>
 
-        <div className="mt-5 space-y-2">
+        <div className="mt-3 space-y-2 empty:hidden">
           <AnimatePresence initial={false}>
-          {staffPaymentsList.length > 0 ? <motion.div key="reveal-15-yes" {...revealMotion}><ShiftRevealContent>
+          {staffPaymentsList.length > 0 && <motion.div key="reveal-15-yes" {...revealMotion}><ShiftRevealContent>
             <>
               <div className="flex items-center justify-between">
                 <div className="text-sm liquid-glass-modal-text-muted font-semibold">
@@ -5692,11 +5799,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 </div>
               ))}
             </>
-          </ShiftRevealContent></motion.div> : (
-            <motion.div key="reveal-15-next" {...revealMotion} className="pos-glass-form-card px-4! py-5! text-center text-sm liquid-glass-modal-text-muted"><ShiftRevealContent>
-              {t('modals.staffShift.staffPaymentsMade')}
-            </ShiftRevealContent></motion.div>
-          )}
+          </ShiftRevealContent></motion.div>}
           </AnimatePresence>
         </div>
       </div>
@@ -5718,11 +5821,12 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           setSelectedStaff(null);
           setError('');
         }}
+        aria-label={t('modals.staffShift.backToStaffSelection')}
         className="pos-solid-btn pos-solid-btn--sm self-start"
         {...getInteractiveMotion('button')}
       >
         <ChevronLeft className="h-5 w-5" />
-        {t('modals.staffShift.backToStaffSelection')}
+        <span>{t('modals.staffShift.backToStaffSelection')}</span>
       </motion.button>
     );
   };
@@ -5937,54 +6041,63 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
     return (
       <div className="space-y-3" data-testid="staff-checkout-section">
-        {renderCheckoutBackButton()}
+        {!cashierClose && renderCheckoutBackButton()}
 
-        <div className="grid gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.95fr)]">
-          <div className="space-y-3">
-            <div className={checkoutSurfaceClass}>
-              <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.9fr)]">
-                <div>
-                  <div className="text-sm text-yellow-700 dark:text-yellow-300 font-semibold">
-                    {t('modals.staffShift.expectedInDrawer', { defaultValue: 'Expected In Drawer' })}
-                  </div>
-                  {/* Expected cash carries the kit green when it has an amount. */}
-                  <div data-expected-in-drawer className={`mt-3 text-4xl font-black tracking-tight ${checkoutAmountClass(breakdown.expected, 'text-(--pos-s-ok)')}`}>
-                    {formatDrawerCurrency(breakdown.expected)}
-                  </div>
-                  <p className="mt-3 text-sm liquid-glass-modal-text-muted">
-                    {t('modals.staffShift.expectedInDrawerHelper', {
-                      defaultValue: 'Count the drawer and confirm the actual cash before closing.',
-                    })}
-                  </p>
-                </div>
+        <div className={`${checkoutSurfaceClass} shift-count`}>
+          <div className="staff-drawer-grid">
+            <div>
+              <div className="text-sm text-yellow-700 dark:text-yellow-300 font-semibold">
+                {t('modals.staffShift.expectedInDrawer', { defaultValue: 'Expected In Drawer' })}
+              </div>
+              {/* Expected cash carries the kit green when it has an amount. */}
+              <div data-expected-in-drawer className={`mt-3 text-4xl font-black tracking-tight ${checkoutAmountClass(breakdown.expected, 'text-(--pos-s-ok)')}`}>
+                {formatDrawerCurrency(breakdown.expected)}
+              </div>
+            </div>
 
-                <div className={checkoutInsetSurfaceClass}>
-                  <label className="block text-xs font-semibold liquid-glass-modal-text-muted">
-                    {t('modals.staffShift.closingCashLabel')}
-                  </label>
+            <div className="shift-count-field">
+              <label className="block text-sm font-semibold liquid-glass-modal-text">
+                {t('modals.staffShift.closingCashLabel')}
+                <span className="shift-count-value">
                   <CentsMoneyInput
                     aria-label={t('modals.staffShift.closingCashLabel')}
                     value={closingCash}
                     onValueChange={setClosingCash}
                     placeholder="0,00"
-                    className="liquid-glass-modal-input pos-glass-field min-h-[44px] mt-3 w-full text-3xl font-black text-center"
+                    className="staff-cash-value"
+                    style={{ '--count-length': Math.max(4, centsEntryDisplay(closingCash).length) } as React.CSSProperties}
                     autoFocus
                   />
-                  <p className="mt-3 text-sm liquid-glass-modal-text-muted">
-                    {t('modals.staffShift.closingCashHelper')}
-                  </p>
-                  <AnimatePresence initial={false}>
-                  {variance !== null && (
-                    <motion.div key="reveal-21" {...revealMotion} className="mt-4 flex justify-center"><ShiftRevealContent>
-                      <VarianceBadge currency={cashierDrawerCurrency} variance={variance} size="lg" showIcon />
-                    </ShiftRevealContent></motion.div>
-                  )}
-                  </AnimatePresence>
-                </div>
-              </div>
+                  <span aria-hidden="true">{cashierDrawerCurrency}</span>
+                </span>
+              </label>
+              <p className="mt-1 text-sm liquid-glass-modal-text-muted">
+                {t('modals.staffShift.closingCashHelper')}
+              </p>
             </div>
+          </div>
+          <div className="shift-count-result">
+            <AnimatePresence initial={false}>
+              {variance === null ? (
+                <p key="count-hint" className="text-sm liquid-glass-modal-text-muted">
+                  {t('modals.staffShift.expectedInDrawerHelper', {
+                    defaultValue: 'Count the drawer and confirm the actual cash before closing.',
+                  })}
+                </p>
+              ) : (
+                <motion.div key="reveal-21" {...revealMotion} className="shift-count-feedback">
+                  <ShiftRevealContent>
+                    <VarianceBadge currency={cashierDrawerCurrency} variance={variance} size="lg" showIcon />
+                  </ShiftRevealContent>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </div>
 
-            <div className={checkoutSurfaceClass}>
+        <div className="shift-close-columns">
+          <div className="space-y-3">
+            <div className={`${checkoutSurfaceClass} shift-breakdown`}>
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h3 className="text-xl font-semibold liquid-glass-modal-text">
@@ -6010,7 +6123,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 </div>
               </div>
 
-              <div className="mt-5 space-y-2">
+              <div className="shift-cash-lines">
                 {[
                   { label: t('modals.staffShift.openingCashLabel'), amount: breakdown.opening, tone: 'liquid-glass-modal-text-muted', prefix: '+' },
                   { label: t('modals.staffShift.cashOrdersLabel'), amount: breakdown.sales, tone: 'text-emerald-600 dark:text-emerald-300', prefix: '+' },
@@ -6028,7 +6141,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   .map((row) => (
                     <div
                       key={row.label}
-                      className="flex items-center justify-between px-1 py-3"
+                      className="flex items-center justify-between gap-3 py-2"
                     >
                       <span className="text-sm font-medium liquid-glass-modal-text-muted">{row.label}</span>
                       <span className={`text-lg font-black ${checkoutAmountClass(row.amount, row.tone)}`}>
@@ -6038,18 +6151,18 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   ))}
               </div>
             </div>
+            {renderTipsSummaryCard()}
           </div>
 
           <div className="space-y-3">
             {renderExpensesPanel()}
             {renderStaffPaymentsPanel()}
-            {renderTipsSummaryCard()}
           </div>
         </div>
 
         {renderAuditSection(
-          <div className="space-y-5">
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="shift-audit-body">
+            <div className="shift-audit-metrics">
               <div className={checkoutInsetSurfaceClass}>
                 <div className="text-sm liquid-glass-modal-text-muted font-semibold">
                   {t('modals.staffShift.totalOrders')}
@@ -6105,74 +6218,63 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 </span>
               </div>
 
-              <div className="mt-4 grid gap-3 xl:grid-cols-2">
+              <div className="shift-audit-list">
                 <AnimatePresence initial={false}>
-                {cashierOrders.length > 0 ? <motion.div key="reveal-23-yes" {...revealMotion}><ShiftRevealContent>{(
-                  cashierOrders.map((order: any) => (
-                    <div
-                      key={order.order_id}
-                      className="pos-glass-form-card p-4!"
-                    >
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <div className="truncate text-base font-black liquid-glass-modal-text">
-                              {formatGridOrderNumber(order)}
+                  {cashierOrders.length > 0 ? (
+                    <motion.div role="list" key="reveal-23-yes" {...revealMotion}>
+                      <ShiftRevealContent>
+                        {cashierOrders.map((order: any) => (
+                          <div key={order.order_id} role="listitem" className="shift-order">
+                            <strong className="liquid-glass-modal-text">{formatGridOrderNumber(order)}</strong>
+                            <div className="shift-order-info text-sm liquid-glass-modal-text-muted">
+                              <div className="flex flex-wrap items-baseline gap-x-2">
+                                <span>{formatTime(order.created_at)}</span>
+                                <span>{translateAuditOrderType(order.order_type)}</span>
+                                {order.table_number && (
+                                  <span>{t('modals.staffShift.tableNumber')} {order.table_number}</span>
+                                )}
+                              </div>
+                              {typeof order.customer_name === 'string' && order.customer_name.trim() ? (
+                                <div>{order.customer_name.trim()}</div>
+                              ) : null}
                             </div>
                             <span className={`inline-flex items-center text-[13px] font-semibold ${getAuditStatusBadgeClass(order.status)}`}>
                               {translateAuditStatus(order.status)}
                             </span>
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-2 text-sm liquid-glass-modal-text-muted font-semibold">
-                            <span>{formatTime(order.created_at)}</span>
-                            <span>•</span>
-                            <span>{translateAuditOrderType(order.order_type)}</span>
-                            {order.table_number && (
-                              <>
-                                <span>•</span>
-                                <span>{t('modals.staffShift.tableNumber')} {order.table_number}</span>
-                              </>
-                            )}
+                            <div className="shift-order-method flex items-center gap-1.5 text-sm font-semibold liquid-glass-modal-text-muted">
+                              {getPaymentSymbol(String(order.payment_method || 'cash'))}
+                              <span>{translateAuditPaymentMethod(order.payment_method)}</span>
                             </div>
-                            {typeof order.customer_name === 'string' && order.customer_name.trim() ? (
-                              <div className="mt-1 text-sm liquid-glass-modal-text-muted">{order.customer_name.trim()}</div>
+                            <strong className="shift-order-amount liquid-glass-modal-text">
+                              {formatCurrency(Number(order.total_amount || 0))}
+                            </strong>
+                            {Number(order.cash_amount || 0) > 0 && Number(order.card_amount || 0) > 0 ? (
+                              <div className="shift-order-split flex flex-wrap gap-x-4 text-sm">
+                                <span className="liquid-glass-modal-text-muted">
+                                  {t('modals.staffShift.cash')}{' '}
+                                  <span className="font-black text-emerald-600 dark:text-emerald-300">
+                                    {formatCurrency(Number(order.cash_amount || 0))}
+                                  </span>
+                                </span>
+                                <span className="liquid-glass-modal-text-muted">
+                                  {t('modals.staffShift.card')}{' '}
+                                  <span className="font-black liquid-glass-modal-text-muted">
+                                    {formatCurrency(Number(order.card_amount || 0))}
+                                  </span>
+                                </span>
+                              </div>
                             ) : null}
                           </div>
-
-                        <div className="text-right">
-                          <div className="text-xl font-black liquid-glass-modal-text">
-                            {formatCurrency(Number(order.total_amount || 0))}
-                          </div>
-                          <div className="mt-1 inline-flex items-center gap-1.5 text-sm font-semibold liquid-glass-modal-text-muted">
-                            {getPaymentSymbol(String(order.payment_method || 'cash'))}
-                            <span>{translateAuditPaymentMethod(order.payment_method)}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {Number(order.cash_amount || 0) > 0 && Number(order.card_amount || 0) > 0 ? (
-                        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 pt-3 text-sm">
-                          <span className="liquid-glass-modal-text-muted">
-                            {t('modals.staffShift.cash')}{' '}
-                            <span className="font-black text-emerald-600 dark:text-emerald-300">
-                              {formatCurrency(Number(order.cash_amount || 0))}
-                            </span>
-                          </span>
-                          <span className="liquid-glass-modal-text-muted">
-                            {t('modals.staffShift.card')}{' '}
-                            <span className="font-black liquid-glass-modal-text-muted">
-                              {formatCurrency(Number(order.card_amount || 0))}
-                            </span>
-                          </span>
-                        </div>
-                      ) : null}
-                    </div>
-                  ))
-                )}</ShiftRevealContent></motion.div> : (
-                  <motion.div key="reveal-23-next" {...revealMotion} className="xl:col-span-2"><ShiftRevealContent>
-                    {renderAuditEmptyState(t('modals.staffShift.noAuditOrderHistory'))}
-                  </ShiftRevealContent></motion.div>
-                )}
+                        ))}
+                      </ShiftRevealContent>
+                    </motion.div>
+                  ) : (
+                    <motion.div key="reveal-23-next" {...revealMotion}>
+                      <ShiftRevealContent>
+                        {renderAuditEmptyState(t('modals.staffShift.noAuditOrderHistory'))}
+                      </ShiftRevealContent>
+                    </motion.div>
+                  )}
                 </AnimatePresence>
               </div>
             </div>
@@ -6192,7 +6294,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 </span>
               </div>
 
-              <div className="mt-4 grid gap-4 xl:grid-cols-2">
+              <div className="shift-returns">
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="text-sm liquid-glass-modal-text-muted font-semibold">
@@ -6371,13 +6473,13 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 </span>
               </div>
 
-              <div className="mt-4 grid gap-3 xl:grid-cols-2">
+              <div className="shift-audit-list">
                 <AnimatePresence initial={false}>
                 {historicalStaffPayments.length > 0 ? <motion.div key="reveal-26-yes" {...revealMotion}><ShiftRevealContent>{(
                   historicalStaffPayments.map((payment: any) => (
                     <div
                       key={payment.id}
-                      className="pos-glass-form-card p-4!"
+                      className="shift-audit-payout"
                     >
                       <div className="flex items-start justify-between gap-4">
                         <div className="min-w-0">
@@ -6990,7 +7092,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           </div>
 
           <AnimatePresence initial={false}>
-          {hasActiveErganiPlugin && (
+          {hasActiveErganiPlugin && !loading && !directoryFailed && (
             <motion.div key="reveal-31" {...revealMotion} className="pos-glass-form-card p-4!"><ShiftRevealContent>
               <label className="block text-xs font-semibold liquid-glass-modal-text-muted">
                 {t('modals.staffShift.staffQrBadge', 'Staff QR badge')}
@@ -7040,6 +7142,11 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
               <div className="inline-block h-10 w-10 animate-spin rounded-full border-4 border-(--pos-s-border) border-t-(--pos-s-fg)" />
               <p className={`mt-4 ${checkInMutedTextClass}`}>{t('modals.staffShift.loadingStaff')}</p>
             </ShiftRevealContent></motion.div>
+          ) : directoryFailed ? (
+            <button key="retry-staff" type="button" className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
+              onClick={() => void loadStaff(true)}>
+              {t('common.retry')}
+            </button>
           ) : availableStaff.length === 0 ? (
             <motion.div key="reveal-32-next-yes" {...revealMotion} className={`${checkInSurfaceClass} py-12 text-center`}><ShiftRevealContent>
               <User className="mx-auto mb-3 h-12 w-12 liquid-glass-modal-text-muted" strokeWidth={1.6} />
@@ -7671,26 +7778,34 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         blur
         isOpen={isOpen}
         onClose={handleModalClose}
-        title={effectiveMode === 'checkin' ? t('modals.staffShift.checkIn') : t('modals.staffShift.checkOut')}
+        title={effectiveMode === 'checkin' ? t('modals.staffShift.checkIn')
+          : cashierClose ? t('shift.endShift', 'End shift') : t('modals.staffShift.checkOut')}
+        titleAccessory={cashierClose ? (
+          <div className="shift-close-tools">
+            <div className="shift-close-person">
+              <strong>{effectiveShift?.staff_name || checkoutHeaderData?.roleLabel}</strong>
+              <span>{checkoutHeaderData?.shiftWindow}</span>
+            </div>
+            {renderCheckoutBackButton()}
+          </div>
+        ) : undefined}
         size="xl"
         className={
           effectiveMode === 'checkout'
-            ? 'max-w-5xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!'
+            ? `staff-close ${cashierClose ? 'shift-close-glass' : ''} max-w-5xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!`
             : 'max-w-4xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!'
         }
         closeOnBackdrop={false}
         closeOnEscape={!isModalCloseBlocked}
       >
-        {/* Content with Scroll - the checkout pane FILLS the modal content box (flex-1) so the reconciliation
-            list scrolls beneath the floating expected-amount action bar. Internal bottom padding keeps the
-            final controls reachable above the overlay. Check-in keeps its capped max-height behaviour. */}
+        {/* The cashier rail takes its own row. Other checkouts keep bottom padding for the overlay. */}
         <div
           className={`pos-progressive-form relative flex ${effectiveMode === 'checkout' ? 'flex-1 min-h-0' : 'max-h-[84vh]'} flex-col`}
           data-testid={effectiveMode === 'checkout' ? 'staff-checkout-shell' : 'staff-checkin-shell'}
         >
           <div
             className={`pos-scroll-room flex-1 min-h-0 space-y-4 overflow-y-auto scrollbar-hide ${
-              effectiveMode === 'checkout' && checkoutFooterData ? 'pb-36' : ''
+              effectiveMode === 'checkout' && checkoutFooterData && !cashierClose ? 'pb-36' : ''
             }`}
             data-testid="staff-shift-scroll-body"
           >
@@ -9469,7 +9584,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           {effectiveMode === 'checkout' && checkoutFooterData && (
             <div
               data-testid="staff-checkout-footer"
-              className="pos-checkout-foot absolute inset-x-0 bottom-0 z-20"
+              className={`pos-checkout-foot ${cashierClose ? 'shrink-0' : 'absolute inset-x-0 bottom-0 z-20'}`}
             >
               <div className="flex flex-col gap-3 px-6 pb-5 pt-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">

@@ -106,14 +106,14 @@ test('Round 322: the decision panel shows ONE verdict + subtitle; the day picker
   assert.doesNotMatch(dayDetails, /\btitle=/);
 });
 
-test('Round 322/355/356: the single action commits in yellow and resolves actionable blockers on a neutral surface', () => {
+test('Round 322/355/356: the primary action highlights commit or a single shift and leaves other blockers neutral', () => {
   const action = slice(source, 'data-z-report-primary-action', 'data-z-report-day-details');
 
   // The button delegates to a handler that resolves blockers before native submit.
   const submits = action.match(/onClick=\{handlePrimaryAction\}/g) ?? [];
   assert.equal(submits.length, 1, 'the primary action must be wired exactly once');
   assert.match(source, /if \(canResolveZReport\) \{\s*resolveFirstBlocker\(\);\s*return;\s*\}\s*if \(canCommitZReport\) void handleSubmitReport\(\);/);
-  assert.match(action, /onClick=\{handlePrimaryAction\}[\s\S]*?bg-\(--pos-s-yellow\)/);
+  assert.match(action, /canCommitZReport \|\| singleStaffAction[\s\S]*?liquid-glass-modal-button pos-modal-primary[\s\S]*?canResolveZReport\s*\? 'pos-glass-field/);
   assert.match(action, /disabled=\{!canCommitZReport && !canResolveZReport\}/);
   assert.match(
     source,
@@ -408,7 +408,8 @@ test('Round 354: active staff disables Z-report commit with an all-staff checkou
   assert.match(source, /hasActiveStaffShifts/);
   assert.match(source, /t\('modals\.zReport\.allStaffCheckoutTitle'\)/);
   assert.match(source, /t\('modals\.zReport\.allStaffCheckoutSubtitle', \{ count: activeShiftCount \}\)/);
-  assert.match(source, /const submitButtonLabel = canResolveZReport\s*\? t\('modals\.zReport\.resolveBlockers'\)\s*: t\('modals\.zReport\.commitZReport'\);/);
+  assert.match(source, /const singleStaffAction = canResolveZReport && firstBlocker\?\.key === 'staff'[\s\S]*?activeShiftCount === 1 && closeoutIssueCount === 1/);
+  assert.match(source, /const submitButtonLabel = singleStaffAction\s*\? t\('modals\.staffShift\.manageActiveShift'\)\s*: canResolveZReport\s*\? t\('modals\.zReport\.resolveBlockers'\)\s*: t\('modals\.zReport\.commitZReport'\);/);
 
   const action = slice(source, 'data-z-report-primary-action', 'data-z-report-day-details');
   assert.match(action, /disabled=\{!canCommitZReport && !canResolveZReport\}/);

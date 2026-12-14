@@ -897,7 +897,7 @@ export const PaymentTerminalsSection: React.FC<Props> = ({
           <h3 className="pos-group__title">{t('settings.paymentTerminals.cardMachines', 'Card machines')}</h3>
           <div className="flex items-center gap-3">
             <StatusLine tone={isOnline ? 'ok' : 'bad'}>
-              {isOnline ? t('common.online', 'Online') : t('common.offline', 'Offline')}
+              {isOnline ? t('settings.paymentTerminals.tillOnline', 'Till online') : t('settings.paymentTerminals.tillOffline', 'Till offline')}
             </StatusLine>
             <button
               type="button"
@@ -914,7 +914,7 @@ export const PaymentTerminalsSection: React.FC<Props> = ({
           <div className="pos-row">
             <div className="pos-row__label">
               <span className="pos-row__title">{t('ecr.empty.title', 'No payment terminals')}</span>
-              <span className="pos-row__help">{t('ecr.empty.description', 'Add a payment terminal to accept card payments')}</span>
+              <span className="pos-row__help">{t('ecr.empty.description', 'Connect the bank terminal if you use a payment plugin. You can record a card payment manually without a terminal connection.')}</span>
             </div>
           </div>
         ) : (
@@ -979,7 +979,7 @@ export const PaymentTerminalsSection: React.FC<Props> = ({
         <div className="flex items-center gap-3">
           {/* Online Status */}
           <StatusLine tone={isOnline ? 'ok' : 'bad'}>
-            {isOnline ? t('common.online', 'Online') : t('common.offline', 'Offline')}
+            {isOnline ? t('settings.paymentTerminals.tillOnline', 'Till online') : t('settings.paymentTerminals.tillOffline', 'Till offline')}
           </StatusLine>
 
           {/* Refresh Button - 44x44 centered glass icon button with a localized accessible name
@@ -1075,7 +1075,7 @@ export const PaymentTerminalsSection: React.FC<Props> = ({
                   {t('ecr.empty.title', 'No payment terminals')}
                 </p>
                 <p className="text-xs liquid-glass-modal-text-muted">
-                  {t('ecr.empty.description', 'Add a payment terminal to accept card payments')}
+                  {t('ecr.empty.description', 'Connect the bank terminal if you use a payment plugin. You can record a card payment manually without a terminal connection.')}
                 </p>
               </div>
             ) : (

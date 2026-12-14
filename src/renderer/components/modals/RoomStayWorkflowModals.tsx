@@ -17,7 +17,7 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import { BedDouble, CalendarPlus, UserCheck, User, Phone, Mail, CreditCard } from 'lucide-react';
+import { CalendarPlus, UserCheck, Minus, Plus } from 'lucide-react';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { formatCurrency } from '../../utils/format';
 import { useHotelClock } from '../../hooks/useHotelClock';
@@ -29,6 +29,7 @@ import { getStoreCurrency } from '../../utils/store-currency';
 import { useModules } from '../../contexts/module-context';
 import { getRoomEffectiveStatus, type Room, type RoomStatus } from '../../services/RoomsService';
 import { KitDateField } from '../ui/KitDateField';
+import './room-service-windows.css';
 
 type RoomStayVariant = 'checkin' | 'reservation';
 
@@ -230,50 +231,105 @@ export const RoomStaySelectorModal: React.FC<RoomStaySelectorModalProps> = ({
 // Shared glass field primitives (light-on-glass, touch-first, no hover)
 // ---------------------------------------------------------------------------------------------
 
-const fieldClass =
-  'liquid-glass-modal-input w-full rounded-xl px-3 py-3 text-base focus:outline-hidden';
+const fieldClass = 'liquid-glass-modal-input pos-service-field w-full';
 
 const GlassInput: React.FC<{
-  icon?: React.ReactNode;
   label: string;
   value: string;
   onChange: (v: string) => void;
   type?: string;
   required?: boolean;
   readOnly?: boolean;
-}> = ({ icon, label, value, onChange, type = 'text', required, readOnly }) => (
-  <div>
-    <label className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-      {label} {required && <span className="text-red-700 dark:text-red-400">*</span>}
-    </label>
-    <div className="relative">
-      {icon && (
-        <span className="liquid-glass-modal-text-muted absolute left-3 top-1/2 -translate-y-1/2">{icon}</span>
-      )}
-      <input
-        type={type}
-        aria-label={label}
-        required={required}
-        readOnly={readOnly}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={icon ? `${fieldClass} pl-9` : fieldClass}
-      />
-    </div>
-  </div>
+}> = ({ label, value, onChange, type = 'text', required, readOnly }) => (
+  <label className="room-stay-field">
+    <span>{label} {required && <span aria-hidden="true" className="room-stay-required">*</span>}</span>
+    <input
+      type={type}
+      aria-label={label}
+      required={required}
+      readOnly={readOnly}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={fieldClass}
+    />
+  </label>
 );
 
 const RoomChip: React.FC<{ room: Room; subtitle?: string | null }> = ({ room, subtitle }) => {
   const { t } = useTranslation();
   return (
-    <div className="liquid-glass-modal-inset flex items-center gap-3 rounded-2xl px-4 py-3">
-      <BedDouble className="liquid-glass-modal-text-muted h-6 w-6 shrink-0" strokeWidth={1.6} />
-      <div className="min-w-0">
-        <p className="liquid-glass-modal-text truncate text-base font-bold">
-          {t('orderFlow.roomOrderSelectRoom', { room: room.roomNumber, defaultValue: 'Room {{room}}' })}
-        </p>
-        {subtitle && <p className="liquid-glass-modal-text-muted truncate text-xs">{subtitle}</p>}
+    <div className="room-stay-identity">
+      <strong>{t('orderFlow.roomOrderSelectRoom', { room: room.roomNumber, defaultValue: 'Room {{room}}' })}</strong>
+      {subtitle && <span className="liquid-glass-modal-text-muted">{subtitle}</span>}
+    </div>
+  );
+};
+
+const StayCount: React.FC<{
+  kind: 'guests' | 'nights';
+  value: number;
+  onChange: (value: number) => void;
+  disabled?: boolean;
+}> = ({ kind, value, onChange, disabled }) => {
+  const { t } = useTranslation();
+  const id = React.useId();
+  const guests = kind === 'guests';
+  const label = guests ? t('hotelDeskArrival.guestCount') : t('roomsView.numberOfNights');
+  return (
+    <div className="room-stay-count">
+      <label htmlFor={id}>{label}</label>
+      <div className="pos-service-stepper">
+        <button
+          type="button"
+          aria-label={guests ? t('reservationForm.decreaseGuests') : `${t('common.actions.decrease')} · ${label}`}
+          aria-controls={id}
+          disabled={disabled || value <= 1}
+          onClick={() => onChange(Math.max(1, value - 1))}
+        >
+          <Minus size={18} aria-hidden="true" />
+        </button>
+        <input
+          type="number"
+          id={id}
+          min={1}
+          step={1}
+          inputMode="numeric"
+          disabled={disabled}
+          value={value}
+          onChange={(e) => onChange(Math.max(1, parseInt(e.target.value, 10) || 1))}
+        />
+        <button
+          type="button"
+          aria-label={guests ? t('reservationForm.increaseGuests') : `${t('common.actions.increase')} · ${label}`}
+          aria-controls={id}
+          disabled={disabled}
+          onClick={() => onChange(value + 1)}
+        >
+          <Plus size={18} aria-hidden="true" />
+        </button>
       </div>
+    </div>
+  );
+};
+
+const StayEstimate: React.FC<{ nights?: number; rate: number | null; totalAmount: number }> = ({
+  nights, rate, totalAmount,
+}) => {
+  const { t } = useTranslation();
+  return (
+    <div className="room-stay-estimate" aria-live="polite" aria-atomic="true">
+      {nights !== 0 ? (
+        <>
+          <div>
+            <span className="liquid-glass-modal-text-muted">{nights == null ? t('roomsView.fields.ratePerNight') : t('roomsView.numberOfNights')}</span>
+            <strong>{nights != null && `${nights} × `}{formatCurrency(rate || 0)}</strong>
+          </div>
+          <div>
+            <span className="liquid-glass-modal-text-muted">{t('roomsView.estimatedStayCharge', { defaultValue: 'Estimated Stay Charge' })}</span>
+            <strong>{formatCurrency(totalAmount)}</strong>
+          </div>
+        </>
+      ) : <span className="room-stay-required">{t('roomWorkflow.invalidDates')}</span>}
     </div>
   );
 };
@@ -470,94 +526,17 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
       isOpen
       onClose={() => { if (!submitting) onClose(); }}
       title={t('roomsView.newCheckin', { defaultValue: 'New Check-in' })}
-      className="max-w-lg!"
+      className="pos-service-window room-stay-window"
+      closeDisabled={submitting}
       closeOnBackdrop={!submitting}
       closeOnEscape={!submitting}
-    >
-      <div className="space-y-4 p-1">
-        <RoomChip room={room} subtitle={translateRoomType(t, room.roomType)} />
-        {loadingBooking && <p role="status">{t('roomWorkflow.loadingBooking')}</p>}
-        {booking && <p className="text-sm">{t('roomWorkflow.resumeBooking', { number: booking.reservationNumber })} · {booking.checkInDate} – {booking.checkOutDate}</p>}
-        {failure && <p role="alert" className="rounded-xl border border-(--pos-s-border) p-3 text-red-500">{failure}</p>}
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <GlassInput
-            icon={<User className="h-4 w-4" />}
-            label={t('roomsView.guestName', { defaultValue: 'Guest Name' })}
-            value={name}
-            onChange={setName}
-            readOnly={Boolean(booking)}
-            required
-          />
-          <GlassInput
-            icon={<Phone className="h-4 w-4" />}
-            label={t('roomsView.phone', { defaultValue: 'Phone' })}
-            value={phone}
-            onChange={setPhone}
-            readOnly={Boolean(booking)}
-            required={requiresPhone}
-          />
-          <GlassInput
-            icon={<Mail className="h-4 w-4" />}
-            label={t('roomsView.email', { defaultValue: 'Email' })}
-            type="email"
-            value={email}
-            onChange={setEmail}
-            readOnly={Boolean(booking)}
-          />
-          {(hasGuestBilling || !booking) && <GlassInput
-            icon={<CreditCard className="h-4 w-4" />}
-            label={t('roomsView.idNumber', { defaultValue: 'ID Number' })}
-            value={idNumber}
-            onChange={setIdNumber}
-          />}
-        </div>
-
-        <div>
-          <label htmlFor="arrival-guest-count" className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-            {t('hotelDeskArrival.guestCount')}
-          </label>
-          <input
-            id="arrival-guest-count"
-            type="number"
-            disabled={Boolean(booking)}
-            min={1}
-            step={1}
-            value={guestCount}
-            onChange={(e) => setGuestCount(Math.max(1, parseInt(e.target.value, 10) || 1))}
-            className={fieldClass}
-          />
-        </div>
-
-        <div>
-          <label className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-            {t('roomsView.numberOfNights', { defaultValue: 'Number of Nights' })}
-          </label>
-          <input
-            type="number"
-            disabled={Boolean(booking)}
-            min={1}
-            value={nights}
-            onChange={(e) => setNights(Math.max(1, parseInt(e.target.value, 10) || 1))}
-            className={fieldClass}
-          />
-        </div>
-
-        {!hasGuestBilling && <p className="rounded-xl border border-(--pos-s-border) p-3 text-sm">{t('roomWorkflow.noBillingNotice')}</p>}
-
-        <div className="liquid-glass-modal-inset flex items-center justify-between rounded-2xl p-4">
-          <span className="liquid-glass-modal-text-muted text-sm">
-            {t('roomsView.estimatedStayCharge', { defaultValue: 'Estimated Stay Charge' })}
-          </span>
-          <span className="liquid-glass-modal-text text-2xl font-bold">{formatCurrency(totalAmount)}</span>
-        </div>
-
-        <div className="flex gap-3 pt-1">
+      footer={
+        <div className="pos-service-footer">
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="pos-raised flex-1 rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) py-3 font-medium text-(--pos-s-fg) transition-transform duration-150 active:scale-95 active:bg-(--pos-s-surface-2) disabled:opacity-50"
+            className="pos-service-action"
           >
             {t('common.actions.cancel', { defaultValue: 'Cancel' })}
           </button>
@@ -565,10 +544,59 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
             type="button"
             onClick={handleCheckin}
             disabled={!name.trim() || (requiresPhone && !phone.trim()) || submitting || loadingBooking}
-            className="pos-raised pos-raised--yellow flex-1 rounded-xl border border-(--pos-s-yellow) bg-(--pos-s-yellow) py-3 font-medium text-black transition-transform duration-150 active:scale-95 disabled:bg-zinc-400/20 disabled:text-zinc-400 disabled:border-zinc-400/30 disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100"
+            className="pos-service-action pos-service-primary"
           >
             {t('roomsView.completeCheckin', { defaultValue: 'Complete Check-in' })}
           </button>
+        </div>
+      }
+    >
+      <div className="room-window-stack">
+        {failure && <p role="alert" className="room-stay-alert">{failure}</p>}
+        <div className="pos-service-group room-stay-group">
+          <RoomChip room={room} subtitle={translateRoomType(t, room.roomType)} />
+          {loadingBooking && <p role="status">{t('roomWorkflow.loadingBooking')}</p>}
+          {booking && <p className="room-stay-hint">{t('roomWorkflow.resumeBooking', { number: booking.reservationNumber })} · {booking.checkInDate} – {booking.checkOutDate}</p>}
+          <div className="room-stay-columns">
+            <GlassInput
+              label={t('roomsView.guestName', { defaultValue: 'Guest Name' })}
+              value={name}
+              onChange={setName}
+              readOnly={Boolean(booking)}
+              required
+            />
+            <GlassInput
+              label={t('roomsView.phone', { defaultValue: 'Phone' })}
+              type="tel"
+              value={phone}
+              onChange={setPhone}
+              readOnly={Boolean(booking)}
+              required={requiresPhone}
+            />
+            <GlassInput
+              label={t('roomsView.email', { defaultValue: 'Email' })}
+              type="email"
+              value={email}
+              onChange={setEmail}
+              readOnly={Boolean(booking)}
+            />
+            {(hasGuestBilling || !booking) && (
+              <GlassInput
+                label={t('roomsView.idNumber', { defaultValue: 'ID Number' })}
+                value={idNumber}
+                onChange={setIdNumber}
+              />
+            )}
+          </div>
+        </div>
+
+        <div className="pos-service-group room-stay-group">
+          <div className="room-stay-columns">
+            <StayCount kind="guests" value={guestCount} onChange={setGuestCount} disabled={Boolean(booking)} />
+            <StayCount kind="nights" value={nights} onChange={setNights} disabled={Boolean(booking)} />
+          </div>
+          {!hasGuestBilling && <p className="room-stay-hint">{t('roomWorkflow.noBillingNotice')}</p>}
+          <StayEstimate rate={room.ratePerNight} totalAmount={totalAmount} />
         </div>
       </div>
     </LiquidGlassModal>
@@ -669,91 +697,17 @@ export const RoomReservationModal: React.FC<RoomStayFormBaseProps> = ({
       isOpen
       onClose={() => { if (!submitting) onClose(); }}
       title={reservation ? t('roomWorkflow.editBooking') : t('roomsView.newReservation', { defaultValue: 'New Reservation' })}
-      className="max-w-lg!"
+      className="pos-service-window room-stay-window"
+      closeDisabled={submitting}
       closeOnBackdrop={!submitting}
       closeOnEscape={!submitting}
-    >
-      <div className="space-y-4 p-1">
-        <RoomChip room={selectedRoom} subtitle={translateRoomType(t, selectedRoom.roomType)} />
-        {rooms && <label className="block text-sm">{t('roomsView.selectRoom')}<select className={fieldClass} value={selectedRoomId} onChange={(event) => setSelectedRoomId(event.target.value)}>{rooms.map((option) => <option key={option.id} value={option.id}>{option.roomNumber}</option>)}</select></label>}
-        {failure && <p role="alert" className="rounded-xl border border-(--pos-s-border) p-3 text-red-500">{failure}</p>}
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <GlassInput
-            icon={<User className="h-4 w-4" />}
-            label={t('roomsView.guestName', { defaultValue: 'Guest Name' })}
-            value={name}
-            onChange={setName}
-            required
-          />
-          <GlassInput
-            icon={<Phone className="h-4 w-4" />}
-            label={t('roomsView.phone', { defaultValue: 'Phone' })}
-            value={phone}
-            onChange={setPhone}
-            required
-          />
-        </div>
-
-        <div>
-          <label htmlFor="reservation-guest-count" className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-            {t('hotelDeskArrival.guestCount')}
-          </label>
-          <input id="reservation-guest-count" type="number" min={1} step={1} value={guestCount}
-            onChange={(e) => setGuestCount(Math.max(1, parseInt(e.target.value, 10) || 1))} className={fieldClass} />
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-              {t('roomsView.checkInDate', { defaultValue: 'Check-in Date' })}
-            </label>
-            <KitDateField
-              type="date" required
-              aria-label={t('roomsView.checkInDate', { defaultValue: 'Check-in Date' })}
-              value={checkInDate}
-              onChange={(e) => setCheckInDate(e.target.value)}
-              className={fieldClass}
-            />
-          </div>
-          <div>
-            <label className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-              {t('roomsView.checkOutDate', { defaultValue: 'Check-out Date' })}
-            </label>
-            <KitDateField
-              type="date" required
-              aria-label={t('roomsView.checkOutDate', { defaultValue: 'Check-out Date' })}
-              min={checkInDate}
-              value={checkOutDate}
-              onChange={(e) => setCheckOutDate(e.target.value)}
-              className={fieldClass}
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="liquid-glass-modal-text-muted mb-1.5 block text-sm font-medium">
-            {t('roomsView.notes', { defaultValue: 'Notes' })}
-          </label>
-          <textarea
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            rows={3}
-            className={`${fieldClass} resize-none`}
-            placeholder={t('roomsView.notesPlaceholder', { defaultValue: 'Special requests, notes...' })}
-          />
-        </div>
-
-        <div className="liquid-glass-modal-inset rounded-xl p-4" aria-live="polite">
-          {nights ? t('roomWorkflow.costPreview', { nights, rate: formatCurrency(selectedRoom.ratePerNight || 0), total: formatCurrency(nights * (selectedRoom.ratePerNight || 0)) }) : t('roomWorkflow.invalidDates')}
-        </div>
-
-        <div className="flex gap-3 pt-1">
+      footer={
+        <div className="pos-service-footer">
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="pos-raised flex-1 rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) py-3 font-medium text-(--pos-s-fg) transition-transform duration-150 active:scale-95 active:bg-(--pos-s-surface-2) disabled:opacity-50"
+            className="pos-service-action"
           >
             {t('common.actions.cancel', { defaultValue: 'Cancel' })}
           </button>
@@ -761,10 +715,84 @@ export const RoomReservationModal: React.FC<RoomStayFormBaseProps> = ({
             type="button"
             onClick={handleReservation}
             disabled={!name.trim() || !phone.trim() || !nights || submitting}
-            className="pos-raised pos-raised--yellow flex-1 rounded-xl border border-(--pos-s-yellow) bg-(--pos-s-yellow) py-3 font-medium text-black transition-transform duration-150 active:scale-95 disabled:bg-zinc-400/20 disabled:text-zinc-400 disabled:border-zinc-400/30 disabled:shadow-none disabled:cursor-not-allowed disabled:active:scale-100"
+            className="pos-service-action pos-service-primary"
           >
             {reservation ? t('common.actions.save', { defaultValue: 'Save' }) : t('roomsView.createReservation', { defaultValue: 'Create Reservation' })}
           </button>
+        </div>
+      }
+    >
+      <div className="room-window-stack">
+        {failure && <p role="alert" className="room-stay-alert">{failure}</p>}
+        <div className="pos-service-group room-stay-group">
+          <div className="room-stay-top">
+            <RoomChip room={selectedRoom} subtitle={translateRoomType(t, selectedRoom.roomType)} />
+            {rooms && (
+              <label className="room-stay-field">
+                {t('roomsView.selectRoom')}
+                <select className={fieldClass} value={selectedRoomId} onChange={(event) => setSelectedRoomId(event.target.value)}>
+                  {rooms.map((option) => <option key={option.id} value={option.id}>{option.roomNumber}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="room-stay-columns">
+            <GlassInput
+              label={t('roomsView.guestName', { defaultValue: 'Guest Name' })}
+              value={name}
+              onChange={setName}
+              required
+            />
+            <GlassInput
+              label={t('roomsView.phone', { defaultValue: 'Phone' })}
+              type="tel"
+              value={phone}
+              onChange={setPhone}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="pos-service-group room-stay-group">
+          <div className="room-stay-columns">
+            <div className="room-stay-field">
+              <span>{t('roomsView.checkInDate', { defaultValue: 'Check-in Date' })}</span>
+              <KitDateField
+                type="date" required
+                aria-label={t('roomsView.checkInDate', { defaultValue: 'Check-in Date' })}
+                value={checkInDate}
+                onChange={(e) => setCheckInDate(e.target.value)}
+                className={fieldClass}
+              />
+            </div>
+            <div className="room-stay-field">
+              <span>{t('roomsView.checkOutDate', { defaultValue: 'Check-out Date' })}</span>
+              <KitDateField
+                type="date" required
+                aria-label={t('roomsView.checkOutDate', { defaultValue: 'Check-out Date' })}
+                min={checkInDate}
+                value={checkOutDate}
+                onChange={(e) => setCheckOutDate(e.target.value)}
+                className={fieldClass}
+              />
+            </div>
+            <StayCount kind="guests" value={guestCount} onChange={setGuestCount} />
+            <label className="room-stay-field">
+              {t('roomsView.notes', { defaultValue: 'Notes' })}
+              <textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                rows={2}
+                className={`${fieldClass} resize-none`}
+                placeholder={t('roomsView.notesPlaceholder', { defaultValue: 'Special requests, notes...' })}
+              />
+            </label>
+          </div>
+          <StayEstimate
+            nights={nights}
+            rate={selectedRoom.ratePerNight}
+            totalAmount={nights * (selectedRoom.ratePerNight || 0)}
+          />
         </div>
       </div>
     </LiquidGlassModal>

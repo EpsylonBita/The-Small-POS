@@ -618,17 +618,13 @@ const GiftCardFundingPanel: React.FC<GiftCardFundingPanelProps> = ({
     error: isDark ? 'text-red-300' : 'text-red-600',
     warning: isDark ? 'text-amber-300' : 'text-amber-700',
   };
-  const sectionClass = `rounded-2xl border p-3 ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-gray-200 bg-white/70'}`;
-  const fieldClass = `h-12 w-full rounded-xl border px-3 text-base outline-hidden focus:ring-2 focus:ring-yellow-400 disabled:opacity-50 ${
-    isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100' : 'border-gray-200 bg-white text-gray-900'
-  }`;
+  const sectionClass = 'pos-glass-form-card';
+  const fieldClass = 'pos-glass-field h-12 w-full px-3 text-base disabled:opacity-50';
   const optionClass = (selected: boolean) =>
     `min-h-12 w-full rounded-2xl border px-3 py-2 text-left text-sm font-medium transition-colors disabled:opacity-50 ${
       selected
         ? 'border-(--pos-s-sel-bg) bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
-        : isDark
-          ? 'border-zinc-800 bg-zinc-900 text-zinc-100'
-          : 'border-gray-200 bg-white text-gray-800'
+        : 'pos-raised text-(--pos-s-fg)'
     }`;
 
   const statusLine = (): { tone: Tone | 'muted'; text: string; detail: string | null } => {

@@ -6,6 +6,8 @@ import path from 'node:path';
 const projectRoot = process.cwd();
 const sidebarPath = path.join(projectRoot, 'src', 'renderer', 'components', 'NavigationSidebar.tsx');
 
+const glass = readFileSync(path.join(path.dirname(sidebarPath), 'NavigationSidebar.glass.css'), 'utf8');
+
 function getLogoutBlock(source: string): string {
   const start = source.indexOf('{/* Logout Button */}');
   assert.notEqual(start, -1, 'logout button block should exist');
@@ -36,16 +38,13 @@ test('navigation sidebar hides hub-migrated modules from the rail (Round 236)', 
   );
 });
 
-test('navigation sidebar logout button uses transparent red outline without hover fill', () => {
-  const source = readFileSync(sidebarPath, 'utf8');
-  const logoutBlock = getLogoutBlock(source);
-
-  assert.match(logoutBlock, /border border-red-600 bg-transparent text-red-500/);
-  assert.match(logoutBlock, /<LogOut className="w-5 h-5 text-red-500" strokeWidth=\{2\} \/>/);
-  assert.doesNotMatch(logoutBlock, /hover:bg-red/);
-  assert.doesNotMatch(logoutBlock, /hover:border-red/);
-  assert.doesNotMatch(logoutBlock, /hover:text-red/);
-  assert.doesNotMatch(logoutBlock, /hover:scale/);
+test('logout is a red icon without a resting box or hover fill', () => {
+  const logout = getLogoutBlock(readFileSync(sidebarPath, 'utf8'));
+  assert.match(logout, /pos-nav-control pos-nav-logout/);
+  assert.match(logout, /<LogOut /);
+  assert.doesNotMatch(logout, /border|bg-|hover:/);
+  assert.match(glass, /\.pos-nav-logout\s*\{\s*color: var\(--rail-danger\);\s*\}/);
+  assert.match(glass, /\.pos-nav-control\s*\{[^}]*border: 0;[^}]*background: transparent;/);
 });
 
 test('navigation sidebar opens settings through the modal callback without shift gating', () => {
@@ -106,39 +105,28 @@ test('navigation sidebar uses aria-labels and no native title tooltips', () => {
   assert.doesNotMatch(source, /just show tooltip/);
 });
 
-// Restoration guard (round 186, updated round 190): unlocked INACTIVE nav icons are QUIET NEUTRAL --
-// black in light, a dark-safe neutral grey (text-zinc-400) in dark; ONLY the active/current route
-// gets the per-module neon color + glow. The same inactive-neutral rule applies to Check In + Settings.
-test('navigation sidebar inactive unlocked icons are neutral, only the active route uses per-module neon', () => {
+test('the inset rail uses one frosted surface with neutral ink and a yellow selection in both themes', () => {
   const source = readFileSync(sidebarPath, 'utf8');
-
-  // getNeonClass: inactive returns neutral text (grey in dark, black in light), neon only when active.
-  assert.match(source, /const getNeonClass = \(color: string, isActive: boolean, theme: string\) => \{/);
-  assert.match(
-    source,
-    /if \(!isActive\) \{[\s\S]*?return theme === 'dark' \? 'text-zinc-400' : 'text-black';/,
-  );
-
-  // ACCESSIBILITY / design: the dark inactive branch must be a dark-safe grey -- NOT literal black
-  // (invisible on the black rail) and NOT white/white-neon (too bright; only the active route glows).
-  assert.doesNotMatch(source, /if \(!isActive\) \{[\s\S]*?return theme === 'dark' \? 'text-black'/);
-  assert.doesNotMatch(source, /if \(!isActive\) \{[\s\S]*?return theme === 'dark' \? 'text-white'/);
-
-  // Active route uses the per-module colour; wave ΣΤ1 removed the coloured glow (no glows at all).
-  assert.match(source, /case 'green':\s*return 'text-green-500'/);
-  assert.match(source, /case 'orange':\s*return 'text-yellow-400'/);
-
-  // Active is the current route, and the module icon is tinted via getNeonClass(color, isActive, theme).
-  assert.match(source, /const isActive = currentView === module\.id;/);
-  assert.match(source, /getNeonClass\(color, isActive, resolvedTheme\)/);
-
-  // Check In + Settings buttons follow the SAME inactive-neutral rule via getNeonClass (not a
-  // hardcoded text-zinc-100/900), and the Settings icon has no nested color override (wrapper
-  // controls it). Logout stays its own red.
-  assert.match(source, /data-testid="check-in-btn"[\s\S]*?getNeonClass\('yellow', false, resolvedTheme\)/);
-  assert.match(source, /<Settings className="w-5 h-5" \/>/);
-  assert.doesNotMatch(source, /text-zinc-100|text-zinc-900/);
-  assert.match(source, /border border-red-600 bg-transparent text-red-500/);
+  assert.match(source, /import '\.\/NavigationSidebar\.glass\.css'/);
+  assert.match(source, /data-theme=\{resolvedTheme\}/);
+  assert.doesNotMatch(source, /pos-shell-glow-nav|getModuleColor|getNeonClass/);
+  assert.equal((glass.match(/backdrop-filter:/g) ?? []).length, 1);
+  const workspace = readFileSync(path.join(projectRoot, 'src', 'renderer', 'styles', 'workspace-glass.css'), 'utf8');
+  assert.match(workspace, /\.pos-workspace\s*\{[^}]*--panel-gap-y: clamp\(/);
+  assert.match(workspace, /\.pos-workspace-inset\s*\{[^}]*padding: var\(--panel-gap-y\)/);
+  const rail = glass.match(/\.pos-nav-rail\s*\{([^}]*)\}/)?.[1] ?? '';
+  for (const edge of ['top', 'bottom']) {
+    assert.ok(rail.includes(edge + ': calc(var(--panel-gap-y, 10px) + env(safe-area-inset-' + edge + ', 0px))'));
+  }
+  assert.match(rail, /left: 10px;\s*width: 82px;/);
+  assert.match(glass, /\.pos-nav-glass\s*\{[^}]*border-radius: 36px;/);
+  assert.match(glass, /\[data-theme="dark"\]\s*\{[^}]*--rail-ink:/);
+  assert.match(glass, /\.pos-nav-control, \.pos-nav-preview\) > svg\s*\{\s*width: 26px;\s*height: 26px;/);
+  assert.doesNotMatch(glass, /\.pos-nav-control[^{]*::before/);
+  assert.match(glass, /\[aria-current="page"\][^{]*\[aria-expanded="true"\][^{]*:not\(:disabled, \[data-locked\]\) > :is\(svg, \.pos-nav-z\),\s*\.pos-nav-preview\[data-selected\] > svg\s*\{\s*color: var\(--rail-neon\);\s*filter: drop-shadow\(/);
+  assert.match(glass, /\.pos-nav-preview\[data-selected\]\s*\{\s*background: transparent;\s*box-shadow: none;/);
+  assert.match(source, /<Clock className="shift-dial /);
+  assert.equal((source.match(/className="pos-nav-divider"/g) ?? []).length, 2);
 });
 
 // Round 201 (dashboard shell selected-state semantics, live QA): module nav buttons were plain
@@ -254,11 +242,9 @@ test('navigation sidebar pins Z Report / Settings / Logout in a persistent utili
   assert.doesNotMatch(utilityCluster, /hover:/);
   assert.doesNotMatch(source, /\btitle=\{/);
 
-  // Logout keeps its red outline inside the cluster; Settings stays neutral (getNeonClass inactive),
-  // not always-on neon.
-  assert.match(utilityCluster, /border border-red-600 bg-transparent text-red-500/);
+  assert.match(utilityCluster, /pos-nav-logout/);
   assert.match(utilityCluster, /<Settings className="w-5 h-5" \/>[\s\S]*?<\/button>/);
-  assert.match(utilityCluster, /getNeonClass\('yellow', false, resolvedTheme\)/);
+  assert.match(utilityCluster, /aria-expanded=\{!!isZReportOpen\}/);
 });
 
 // Round 232 (live QA, touch discoverability): the module rail scrolls with a hidden scrollbar, so after
@@ -307,8 +293,8 @@ test('Round 232/299: navigation sidebar shows NEUTRAL-fade scroll-hint caps (no 
   assert.doesNotMatch(frame, /h-1 w-6 rounded-full bg-amber/);
 
   // Each cap is a NEUTRAL black/white gradient edge-fade OVERLAY ONLY -- a self-closing <div> with no inner
-  // element, no amber/yellow, no off-theme colour. This is the selected-only neon rule: the inactive nav
-  // area stays neutral; only the active route icon is neon (asserted elsewhere).
+  // element, no amber/yellow, no off-theme colour. The inactive nav
+  // area stays neutral and the current route keeps its yellow selection.
   const topIdx = frame.indexOf('data-navigation-scroll-hint-top');
   const topCap = frame.slice(topIdx, frame.indexOf('/>', topIdx) + 2);
   const botIdx = frame.indexOf('data-navigation-scroll-hint-bottom');
@@ -344,7 +330,7 @@ test('Round 232/299: navigation sidebar shows NEUTRAL-fade scroll-hint caps (no 
 // is an explicit input-modality guard: focus:outline-none is ALWAYS on; the yellow ring class is attached
 // ONLY while keyboard modality is active. Window-level capture-phase listeners flip modality -- keydown ->
 // keyboard (ring), pointerdown anywhere (incl. the modal close tap) -> pointer (no ring) BEFORE focus
-// returns. No hover; active/tap feedback and the inactive/active neon-colour logic are unchanged.
+// returns. No hover; active/tap feedback and keyboard navigation remain available.
 test('Round 302: sidebar focus ring is gated by an input-modality guard (pointer/touch shows no ring; keyboard does)', () => {
   const source = readFileSync(sidebarPath, 'utf8');
 
@@ -377,40 +363,21 @@ test('Round 302: sidebar focus ring is gated by an input-modality guard (pointer
   const refs = source.match(/\$\{sidebarFocusRing\}/g) || [];
   assert.ok(refs.length >= 5, `expected the gated focus ring on >=5 sidebar buttons, found ${refs.length}`);
   assert.match(source, /data-testid="check-in-btn"[\s\S]*?\$\{sidebarFocusRing\}/, 'Check In button');
-  assert.match(source, /relative w-12 h-12[\s\S]*?\$\{sidebarFocusRing\} \$\{isComingSoon/, 'module button');
+  assert.match(source, /pos-nav-control[\s\S]*?\$\{sidebarFocusRing\} \$\{isComingSoon/, 'module button');
   assert.match(source, /onClick=\{handleOpenZ\}[\s\S]*?\$\{sidebarFocusRing\}/, 'Z Report button');
   assert.match(source, /onClick=\{handleOpenSettings\}[\s\S]*?\$\{sidebarFocusRing\}/, 'Settings button');
   assert.match(source, /onClick=\{onLogout\}[\s\S]*?\$\{sidebarFocusRing\}/, 'Logout button');
 
   // No hover utilities anywhere (touch-first); active/tap feedback stays.
   assert.doesNotMatch(source, /hover:/);
-  assert.match(source, /active:scale-95/);
-
-  // The inactive/active neon-colour logic is untouched: inactive unlocked icons stay neutral (grey in dark,
-  // black in light); only the active route gets neon. (Also covered by the inactive-neutral test above.)
-  assert.match(
-    source,
-    /if \(!isActive\) \{[\s\S]*?return theme === 'dark' \? 'text-zinc-400' : 'text-black';/,
-  );
+  assert.match(glass, /\.pos-nav-control:active:not\(:disabled, \[aria-grabbed="true"\]\)/);
 });
 
-// Round 348 (live QA regression hardening): inactive sidebar icons carry NO neon/drop-shadow; only the
-// active route glows; and the rail stays touch-first (no hover/group-hover). Source already matches; this
-// locks the inactive-no-glow + active-glow-count + no-hover contract.
-test('Round 348: sidebar inactive icons have no glow, active-only neon, no hover utilities', () => {
+test('sidebar keeps the glow on the selected glyph and only animates with motion enabled', () => {
   const source = readFileSync(sidebarPath, 'utf8');
-
-  // The getNeonClass inactive branch returns a plain neutral with NO drop-shadow glow.
-  const inactiveStart = source.indexOf('if (!isActive)', source.indexOf('const getNeonClass ='));
-  assert.notEqual(inactiveStart, -1, 'getNeonClass inactive branch must exist');
-  const inactiveBranch = source.slice(inactiveStart, source.indexOf('}', inactiveStart));
-  assert.match(inactiveBranch, /return theme === 'dark' \? 'text-zinc-400' : 'text-black';/);
-  assert.doesNotMatch(inactiveBranch, /drop-shadow/, 'inactive icons must not carry a neon glow');
-
-  // Exactly the per-module active colors carry the neon glow (green/purple/orange/amber/blue = 5).
-  assert.equal((source.match(/drop-shadow-\[/g) ?? []).length, 0, 'wave ΣΤ1: no neon glows; the active route keeps its module colour');
-
-  // Touch-first: the sidebar uses no hover/group-hover utilities anywhere.
-  assert.doesNotMatch(source, /hover:/);
-  assert.doesNotMatch(source, /group-hover:/);
+  assert.doesNotMatch(source, /drop-shadow-|hover:/);
+  assert.doesNotMatch(glass, /:hover|will-change/);
+  assert.equal((glass.match(/filter:\s*drop-shadow\(/g) ?? []).length, 1);
+  assert.match(glass, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*?transition: scale[\s\S]*?animation: pos-nav-select/);
+  assert.match(glass, /\.pos-nav-control,[\s\S]*?flex: none;[\s\S]*?block-size: var\(--rail-key\)/);
 });

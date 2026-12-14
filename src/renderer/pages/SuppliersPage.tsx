@@ -533,7 +533,7 @@ const SuppliersPage: React.FC = () => {
   const modalHeaderClass = 'flex shrink-0 items-start justify-between gap-4 border-b border-(--modal-glass-line) p-5';
   // The invoice details window records supplier payments: payment windows are outside the 01/11 pass, so it keeps
   // its own solid look (and money colours) through these constants until the founder decides on it.
-  const invoicePanelClass = isDark ? 'bg-zinc-950 border-zinc-800 text-white' : 'bg-white border-gray-200 text-gray-950';
+  const invoicePanelClass = isDark ? 'border-zinc-800 text-white' : 'border-gray-200 text-gray-950';
   const invoiceFieldClass = isDark
     ? 'bg-zinc-900 border-zinc-800 text-white placeholder:text-zinc-500'
     : 'bg-white border-gray-200 text-gray-950 placeholder:text-gray-400';
@@ -1691,7 +1691,7 @@ const SuppliersPage: React.FC = () => {
   const selectedInvoiceCanPay = Boolean(selectedInvoice && selectedInvoiceStatus !== 'paid' && selectedInvoiceStatus !== 'cancelled');
 
   return (
-    <div className="h-full min-h-0 overflow-hidden p-4 md:p-5 text-(--pos-s-fg)">
+    <div data-page-part="canvas" className="h-full min-h-0 overflow-hidden p-4 md:p-5 text-(--pos-s-fg)">
       <div className="flex h-full min-h-0 flex-col gap-4">
         <section className="pos-card shrink-0 p-4 md:p-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -1775,7 +1775,7 @@ const SuppliersPage: React.FC = () => {
             ].map(stat => {
               const Icon = stat.icon;
               return (
-                <div key={stat.label} className={tileClass}>
+                <div key={stat.label} data-page-part="inset" className={tileClass}>
                   <p className={`truncate text-sm ${subtleClass}`}>{stat.label}</p>
                   <p className={`mt-1 flex min-w-0 items-center gap-2 text-2xl font-bold ${stat.toneClass}`}>
                     <Icon className="h-5 w-5 shrink-0 text-(--pos-s-muted)" aria-hidden="true" />
@@ -1915,7 +1915,7 @@ const SuppliersPage: React.FC = () => {
                             {supplier.phone && <p className="flex items-center gap-2 truncate"><Phone className="h-4 w-4" />{supplier.phone}</p>}
                             {supplier.email && <p className="flex items-center gap-2 truncate"><Mail className="h-4 w-4" />{supplier.email}</p>}
                           </div>
-                          <div className={`mt-4 grid grid-cols-2 gap-2 text-xs ${tileClass}`}>
+                          <div data-page-part="inset" className={`mt-4 grid grid-cols-2 gap-2 text-xs ${tileClass}`}>
                             <div>
                               <p className={subtleClass}>{t('suppliers.invoices.totalSpent', 'Total spent')}</p>
                               <p className="mt-1 font-bold">{formatMoney(supplierTotal)}</p>
@@ -2047,7 +2047,7 @@ const SuppliersPage: React.FC = () => {
                   <InfoLine icon={<Mail className="h-4 w-4" />} label={t('suppliers.email', 'Email')} value={selectedSupplier.email || '-'} subtleClass={subtleClass} />
                   <InfoLine icon={<MapPin className="h-4 w-4" />} label={t('suppliers.address', 'Address')} value={selectedSupplier.address || '-'} subtleClass={subtleClass} />
                   <InfoLine icon={<Clock className="h-4 w-4" />} label={t('suppliers.paymentTerms', 'Payment terms')} value={selectedSupplier.payment_terms || '-'} subtleClass={subtleClass} />
-                  <div className={tileClass}>
+                  <div data-page-part="inset" className={tileClass}>
                     <p className={`text-sm ${subtleClass}`}>{t('suppliers.invoices.title', 'Invoices')}</p>
                     <p className="mt-2 text-2xl font-bold">
                       {invoices.filter(invoice => invoice.supplier_id === selectedSupplier.id).length}
@@ -2187,7 +2187,7 @@ const SuppliersPage: React.FC = () => {
 
       {selectedInvoice && selectedInvoiceStatus && renderModalPortal(
           <motion.div
-            className="fixed inset-0 z-1200 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+            className="fixed inset-0 pos-glass-scrim z-1200 flex items-center justify-center p-4"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -2198,12 +2198,12 @@ const SuppliersPage: React.FC = () => {
               role="dialog"
               aria-modal="true"
               aria-labelledby={invoiceTitleId}
-              initial={{ scale: 0.98, y: 16 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.98, y: 16 }}
+              initial={{ scale: 0.98 }}
+              animate={{ scale: 1 }}
+              exit={{ scale: 0.98 }}
               transition={{ type: 'spring', damping: 26, stiffness: 260 }}
               onClick={(event) => event.stopPropagation()}
-              className={`flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border shadow-2xl ${invoicePanelClass}`}
+              className={`pos-dialog-glass flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border ${invoicePanelClass}`}
             >
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-inherit p-4">
                 <div className="min-w-0">
@@ -2375,7 +2375,7 @@ const SuppliersPage: React.FC = () => {
 
       {importOpen && renderModalPortal(
           <motion.div
-            className="fixed inset-0 z-1200 flex items-center justify-end p-0 sm:p-4 md:p-6"
+            className="fixed inset-0 z-1200 flex items-center justify-center p-0 sm:p-4 md:p-6"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}

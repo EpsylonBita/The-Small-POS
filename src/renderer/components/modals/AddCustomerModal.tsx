@@ -22,6 +22,7 @@ import {
 import { Customer } from '../../../shared/types/customer';
 import { customerService } from '../../services/CustomerService';
 import { normalizeCustomerWriteResult } from '../../services/customer-write-result';
+import './customer-windows.css';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { getBridge, offEvent, onEvent } from '../../../lib';
 import {
@@ -643,6 +644,7 @@ const AddressAutocomplete: React.FC<AddressAutocompleteProps> = ({
       <div className="relative">
         <MapPin className="liquid-glass-modal-field-icon absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5" />
         <input
+          id="add-customer-address"
           ref={inputRef}
           type="text"
           value={value}
@@ -1950,6 +1952,9 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
       isOpen={isOpen}
       onClose={handleSafeClose}
       title={callerIdWorkspace ? undefined : getModalTitle()}
+      titleAccessory={isAddressOnlyMode ? (
+        <span className="customer-window-symbol" aria-hidden="true"><MapPin /></span>
+      ) : undefined}
       header={callerIdWorkspace ? (
         <div className="liquid-glass-modal-header pos-glass-header--plain">
           <h2 className="liquid-glass-modal-title">{getModalTitle()}</h2>
@@ -1977,7 +1982,8 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
       ) : undefined}
       ariaLabel={callerIdWorkspace ? getModalTitle() : undefined}
       size={callerIdWorkspace ? 'lg' : 'md'}
-      className={callerIdWorkspace ? 'max-w-4xl! [&_.liquid-glass-modal-header]:border-b-0!' : 'max-w-2xl! [&_.liquid-glass-modal-header]:border-b-0!'}
+      className={callerIdWorkspace ? 'max-w-4xl! [&_.liquid-glass-modal-header]:border-b-0!' : 'customer-window customer-form-window'}
+      contentClassName={callerIdWorkspace ? undefined : 'customer-window-scroll'}
       footer={(
         <div className="flex gap-3 px-6 pb-5 pt-2">
           <button
@@ -2087,7 +2093,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
         <div className="pos-glass-form-card space-y-3">
         {/* Address with Simple Input + Delivery Validation */}
         <div>
-          <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+          <label htmlFor="add-customer-address" className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
             {t('modals.addCustomer.addressLabel').replace(' *', '')}{!deliveryAddressOptional && <> <span className="text-red-500">*</span></>}
           </label>
           <div className="relative">
@@ -2317,7 +2323,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
         </div>
 
         {/* Floor Number */}
-        <div>
+        <div className="customer-floor">
           <FloorPresetPicker
             value={formData.floorNumber}
             onChange={(value) => handleInputChange('floorNumber', value)}
@@ -2387,12 +2393,13 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
 
         {/* Notes */}
         <div className="pos-glass-form-card">
-          <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+          <label htmlFor="add-customer-notes" className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
             {t('modals.addCustomer.notesLabel')}
           </label>
           <div className="relative">
             <FileText className="liquid-glass-modal-field-icon absolute left-3 top-3 w-5 h-5" />
             <textarea
+              id="add-customer-notes"
               value={formData.notes}
               onChange={(e) => handleInputChange('notes', e.target.value)}
               placeholder={t('modals.addCustomer.notesPlaceholder')}

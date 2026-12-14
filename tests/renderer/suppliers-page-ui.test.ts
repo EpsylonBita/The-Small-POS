@@ -60,13 +60,13 @@ test('SuppliersPage supports POS-only scan and review-first import actions', () 
   assert.match(source, /endpointUnavailable/);
 });
 
-test('SuppliersPage import drawer portals above the page container with a blurred app backdrop', () => {
+test('SuppliersPage import drawer portals above the page container with a shared app backdrop', () => {
   const source = suppliersPageSource();
 
   assert.match(source, /import \{ renderModalPortal \} from '\.\.\/utils\/render-modal-portal';/);
   assert.match(source, /\{importOpen && renderModalPortal\(\s*<motion\.div/);
   // Founder 01/11: the shared glass backdrop and shell.
-  assert.match(source, /className="fixed inset-0 z-1200 flex items-center justify-end p-0 sm:p-4 md:p-6"[\s\S]{0,400}<div className="liquid-glass-modal-backdrop" aria-hidden="true" \/>/);
+  assert.match(source, /className="fixed inset-0 z-1200 flex items-center justify-center p-0 sm:p-4 md:p-6"[\s\S]{0,400}<div className="liquid-glass-modal-backdrop" aria-hidden="true" \/>/);
   assert.doesNotMatch(source, /\{importOpen && \(\s*<motion\.div\s+className="fixed inset-0 z-50/);
   assert.doesNotMatch(source, /<AnimatePresence>[\s\S]*\{importOpen && renderModalPortal/);
 
@@ -80,7 +80,7 @@ test('SuppliersPage import drawer portals above the page container with a blurre
   );
 });
 
-test('SuppliersPage supplier detail overlays portal above the page container with a blurred app backdrop', () => {
+test('SuppliersPage supplier detail overlays portal above the page container with a shared app backdrop', () => {
   const source = suppliersPageSource();
 
   assert.match(source, /\{supplierSummary && renderModalPortal\(\s*<motion\.div/);
@@ -89,15 +89,16 @@ test('SuppliersPage supplier detail overlays portal above the page container wit
   // invoice detail, and — since invoice-scan-capture task 12.3 — the scanned
   // invoice queue, so none of them can be trapped behind the page container.
   // Founder 01/11: the summary and the queue are the shared glass window (backdrop + shell); the invoice details
-  // (payment) window keeps its own backdrop until the founder decides on it.
+  // (payment) window uses a shared scrim and glass panel.
   assert.equal(
     [...source.matchAll(/className="fixed inset-0 z-1200 flex items-center justify-center p-4"/g)].length,
     2,
   );
   assert.equal(
-    [...source.matchAll(/className="fixed inset-0 z-1200 flex items-center justify-center bg-black\/55 p-4 backdrop-blur-sm"/g)].length,
+    [...source.matchAll(/className="fixed inset-0 pos-glass-scrim z-1200 flex items-center justify-center p-4"/g)].length,
     1,
   );
+  assert.match(source, /pos-dialog-glass flex max-h-\[90vh\] w-full max-w-3xl flex-col rounded-2xl border/);
   assert.match(source, /<div className="liquid-glass-modal-backdrop" onClick=\{\(\) => setSupplierSummaryId\(null\)\} aria-hidden="true" \/>/);
   assert.match(source, /<div className="liquid-glass-modal-backdrop" onClick=\{\(\) => setCaptureQueueOpen\(false\)\} aria-hidden="true" \/>/);
   assert.match(source, /const modalShellClass = 'liquid-glass-modal-shell relative flex w-full flex-col text-\(--pos-s-fg\)';/);
@@ -281,9 +282,9 @@ test('SuppliersPage invoices-tab detail still follows the selected invoice suppl
 });
 
 // Regression contract for the unlabelled import overlay (2026-06-21 live QA): the import
-// drawer looked modal (portaled + blurred) but exposed no dialog semantics, so AT only
+// drawer looked modal (portaled with a scrim) but exposed no dialog semantics, so AT only
 // saw a heading + controls appended after the page.
-test('SuppliersPage import overlay exposes labelled dialog semantics with a blurred app backdrop', () => {
+test('SuppliersPage import overlay exposes labelled dialog semantics with a shared app backdrop', () => {
   const source = suppliersPageSource();
 
   // Stable title id from useId at the top level.
@@ -301,10 +302,10 @@ test('SuppliersPage import overlay exposes labelled dialog semantics with a blur
     /<h2 id=\{importTitleId\}[^>]*>\{t\('suppliers\.import\.title', 'Import supplier items'\)\}<\/h2>/,
   );
 
-  // Still portaled outside the page container with the standard blurred app backdrop (founder 01/11: the shared
+  // Still portaled outside the page container with the standard shared app backdrop (founder 01/11: the shared
   // glass backdrop).
   assert.match(source, /\{importOpen && renderModalPortal\(\s*<motion\.div/);
-  assert.match(source, /className="fixed inset-0 z-1200 flex items-center justify-end p-0 sm:p-4 md:p-6"/);
+  assert.match(source, /className="fixed inset-0 z-1200 flex items-center justify-center p-0 sm:p-4 md:p-6"/);
   assert.match(source, /<div className="liquid-glass-modal-backdrop" aria-hidden="true" \/>/);
 });
 
@@ -359,16 +360,16 @@ test('SuppliersPage import overlay Escape closes via the close-only path and tri
 
 // Regression contract for the invisible desktop backdrop (2026-06-21 follow-up QA): the
 // import panel used max-w-7xl (~1280px) so on a ~1282px POS desktop it covered the whole
-// app with no visible blurred backdrop. The panel must stay width-constrained on desktop
+// app with no visible shared scrim. The panel must stay width-constrained on desktop
 // while remaining full-bleed (usable) on narrow/mobile widths.
-test('SuppliersPage import overlay keeps a visible blurred backdrop on desktop (panel cannot cover the viewport)', () => {
+test('SuppliersPage import overlay keeps a visible shared scrim on desktop (panel cannot cover the viewport)', () => {
   const source = suppliersPageSource();
 
   // The backdrop reserves visible margin on desktop and is full-bleed on mobile.
-  assert.match(source, /flex items-center justify-end p-0 sm:p-4 md:p-6/);
+  assert.match(source, /flex items-center justify-center p-0 sm:p-4 md:p-6/);
 
   // The panel is full width only on small screens, then capped on desktop via a calc/min
-  // width so a blurred strip of page is always visible behind it (gap = max(100vw-72rem, 8rem)).
+  // width so a strip of the page is always visible behind it (gap = max(100vw-72rem, 8rem)).
   // Founder 01/11: the panel is the shared glass shell (w-full flex-col come from modalShellClass).
   assert.match(
     source,
@@ -563,7 +564,7 @@ test('Round 257: the desktop supplier detail aside is compacted with bottom brea
   assert.match(source, /\{selectedSupplier \? \(\s*<div className="space-y-3">/);
   // Founder 01/11: the invoice-count tile is the neutral kit tile (p-3).
   assert.match(source, /const tileClass = 'rounded-xl border border-\(--pos-s-border\) bg-\(--pos-s-surface-2\) p-3';/);
-  assert.match(source, /<div className=\{tileClass\}>\s*<p className=\{`text-sm \$\{subtleClass\}`\}>\{t\('suppliers\.invoices\.title', 'Invoices'\)\}<\/p>/);
+  assert.match(source, /<div data-page-part="inset" className=\{tileClass\}>\s*<p className=\{`text-sm \$\{subtleClass\}`\}>\{t\('suppliers\.invoices\.title', 'Invoices'\)\}<\/p>/);
   // The old roomy aside spacing that caused the bottom clip is gone (scoped to the aside, so the
   // summary modal's own p-4 / space-y-4 stay untouched).
   assert.doesNotMatch(source, /\{selectedSupplier \? \(\s*<div className="space-y-4">/);

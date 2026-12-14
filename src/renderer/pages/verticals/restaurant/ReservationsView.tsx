@@ -865,7 +865,7 @@ export const ReservationsView: React.FC = memo(() => {
   ];
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="h-full flex flex-col p-4 text-(--pos-s-fg)">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="h-full overflow-y-auto scrollbar-hide flex flex-col p-4 text-(--pos-s-fg)">
       {/* Founder 01/11: the hero pattern — title + one muted line on the left, the actions on the right (the
           refresh icon button and the one yellow primary), the stat tiles under it, then the toolbar of kit options. */}
       <motion.section
@@ -942,11 +942,11 @@ export const ReservationsView: React.FC = memo(() => {
           </div>
         </div>
 
-        <motion.div variants={pageMotionContainer} className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        <motion.div variants={pageMotionContainer} data-page-part="stats" className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
           {statTiles.map((tile) => {
             const Icon = tile.icon;
             return (
-              <motion.div variants={pageMotionItem} key={tile.key} className={tileClass}>
+              <motion.div variants={pageMotionItem} key={tile.key} data-page-part="inset" className={tileClass}>
                 <p className="truncate text-sm text-(--pos-s-muted)">{tile.label}</p>
                 <p className={`mt-1 inline-flex items-center gap-2 text-2xl font-bold ${tile.toneClass}`}>
                   <Icon className="h-5 w-5 shrink-0 text-(--pos-s-muted)" aria-hidden="true" />
@@ -958,9 +958,9 @@ export const ReservationsView: React.FC = memo(() => {
         </motion.div>
 
         {/* Toolbar: the module switch (only when more than one module is acquired) and the search field. */}
-        <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div data-page-part="lookup" className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           {availableReservationTabs.length > 1 && (
-            <motion.div variants={pageMotionContainer} className="pos-scroll-row gap-2">
+            <motion.div variants={pageMotionContainer} data-page-part="segments" className="pos-scroll-row gap-2">
               {availableReservationTabs.map((tab) => {
                 const Icon = tab === 'rooms' ? BedDouble : tab === 'services' ? Scissors : TableOrderIcon;
                 const count =
@@ -1006,8 +1006,8 @@ export const ReservationsView: React.FC = memo(() => {
         </div>
 
         {/* Toolbar: the period (kit options), the day (arrows + the kit date field) and the view (kit options). */}
-        <motion.div variants={pageMotionItem} className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <motion.div variants={pageMotionContainer} className="pos-scroll-row gap-2">
+        <motion.div variants={pageMotionItem} data-page-part="calendar" className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <motion.div variants={pageMotionContainer} data-page-part="segments" className="pos-scroll-row gap-2">
             {(['today', 'tomorrow', 'week'] as const).map(filter => (
               <motion.button
                 variants={pageMotionItem}
@@ -1052,7 +1052,7 @@ export const ReservationsView: React.FC = memo(() => {
             </button>
           </div>
 
-          <div className="flex gap-2">
+          <div data-page-part="segments" className="flex gap-2">
             <button
               type="button"
               onClick={() => setViewMode('list')}
@@ -1080,7 +1080,7 @@ export const ReservationsView: React.FC = memo(() => {
         <motion.div variants={pageMotionItem} className="pos-notice pos-notice--warn mb-4 items-center">
           <AlertTriangle className="pos-notice__icon w-5 h-5 shrink-0" aria-hidden="true" />
           <span className="font-semibold text-(--pos-s-fg)">
-            {visibleStats.pending} {t('reservationsView.pendingAlert', { defaultValue: 'reservation(s) pending confirmation' })}
+            {visibleStats.pending} {t('reservationsView.pendingAlert', { count: visibleStats.pending, defaultValue: 'reservation(s) pending confirmation' })}
           </span>
         </motion.div>
       )}

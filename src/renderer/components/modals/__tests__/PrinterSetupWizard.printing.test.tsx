@@ -1070,6 +1070,9 @@ describe('PrinterSetupWizard tracked sample workflow', () => {
     })} />)
     await enterVerificationStep()
 
+    const optionalLogo = document.querySelector<HTMLDetailsElement>('.printer-logo-options')!
+    expect(optionalLogo.open).toBe(false)
+    fireEvent.click(optionalLogo.querySelector('summary')!)
     expect(screen.getByRole('button', { name: 'Send branding sample' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Open logo settings' }))
     expect(onOpenLogoSettings).toHaveBeenCalledTimes(1)

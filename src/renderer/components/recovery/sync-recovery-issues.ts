@@ -573,7 +573,8 @@ const describeModule = (moduleType?: string | null) =>
 
 const isGenericParityFailureReason = (value?: string | null): boolean => {
   const normalized = value?.trim().toLowerCase();
-  return normalized === 'legacy sync force failed';
+  // A partial cycle names no failed record. Prefer the precise rejection from the queue.
+  return normalized === 'legacy sync force failed' || normalized === 'parity_sync_partial';
 };
 
 const isDependencyParityReason = (value?: string | null): boolean => {

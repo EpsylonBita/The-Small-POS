@@ -310,14 +310,14 @@ export const ServiceCatalogView: React.FC = memo(() => {
   // Show loading or error state
   if (!branchId || !effectiveOrgId) {
     return (
-      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfcf5] text-gray-600'}`}>
+      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className={`h-full flex items-center justify-center ${isDark ? 'bg-black text-zinc-400' : 'bg-[#fdfcf5] text-gray-600'}`}>
         {t('serviceCatalog.selectBranch', { defaultValue: 'Please select a branch to view services' })}
       </motion.div>
     );
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex flex-col p-4 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className={`h-full flex flex-col p-4 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
       <motion.div variants={pageMotionItem} className="mb-4 min-w-0">
         <h1 className={`truncate text-3xl font-bold tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
           {t('navigation.menu.service_catalog', { defaultValue: 'Services' })}
@@ -327,23 +327,23 @@ export const ServiceCatalogView: React.FC = memo(() => {
       {sale && <OrderFlow salonSale={sale} showFab={false} restoreDraftOnMount={false} onSalonClose={() => setSale(null)} />}
       {stylistPicker}
       {/* Header */}
-      <motion.div variants={pageMotionItem} className={`rounded-2xl border p-4 mb-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <motion.div variants={pageMotionItem} data-page-part="panel" className={`rounded-2xl border p-4 mb-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           {/* Stats */}
           <motion.div variants={pageMotionContainer} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border border-t-2 ${isDark ? 'bg-black border-zinc-800 border-t-zinc-500' : 'bg-white border-gray-200 border-t-zinc-400'}`}>
+            <motion.div variants={pageMotionItem} data-page-part="metric" className={`px-4 py-2 rounded-2xl border border-t-2 ${isDark ? 'bg-black border-zinc-800 border-t-zinc-500' : 'bg-white border-gray-200 border-t-zinc-400'}`}>
               <div className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
                 {t('serviceCatalog.stats.totalServices', { defaultValue: 'Total Services' })}
               </div>
               <div className={`text-xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>{stats.totalServices}</div>
             </motion.div>
-            <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border border-t-2 ${isDark ? 'bg-black border-zinc-800 border-t-emerald-400' : 'bg-white border-gray-200 border-t-emerald-500'}`}>
+            <motion.div variants={pageMotionItem} data-page-part="metric" className={`px-4 py-2 rounded-2xl border border-t-2 ${isDark ? 'bg-black border-zinc-800 border-t-emerald-400' : 'bg-white border-gray-200 border-t-emerald-500'}`}>
               <div className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
                 {t('serviceCatalog.stats.activeServices', { defaultValue: 'Active' })}
               </div>
               <div className={`text-xl font-bold ${isDark ? 'text-emerald-300' : 'text-emerald-600'}`}>{stats.activeServices}</div>
             </motion.div>
-            <motion.div variants={pageMotionItem} className={`px-4 py-2 rounded-2xl border border-t-2 ${isDark ? 'bg-black border-zinc-800 border-t-amber-400' : 'bg-white border-gray-200 border-t-amber-500'}`}>
+            <motion.div variants={pageMotionItem} data-page-part="metric" className={`px-4 py-2 rounded-2xl border border-t-2 ${isDark ? 'bg-black border-zinc-800 border-t-amber-400' : 'bg-white border-gray-200 border-t-amber-500'}`}>
               <div className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
                 {t('serviceCatalog.stats.avgPrice', { defaultValue: 'Avg Price' })}
               </div>
@@ -358,6 +358,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
               onClick={() => refetch()}
               disabled={isLoading}
               aria-label={t('common.refresh', { defaultValue: 'Refresh' })}
+              data-depth="off" data-page-part="control"
               className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-transform active:scale-95 disabled:opacity-60 ${isDark ? 'bg-zinc-900 text-zinc-300 border-zinc-700 active:bg-zinc-800' : 'bg-gray-100 text-gray-600 border-gray-300 active:bg-gray-200'}`}
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
@@ -385,13 +386,14 @@ export const ServiceCatalogView: React.FC = memo(() => {
       </motion.div>
 
       {/* Category Tabs */}
-      <motion.div variants={pageMotionContainer} className={`flex gap-1 p-1 rounded-2xl mb-4 overflow-x-auto scrollbar-hide border ${isDark ? 'bg-zinc-900 border-zinc-800' : 'bg-gray-100 border-gray-200'}`}>
+      <motion.div variants={pageMotionContainer} data-page-part="inset" className={`flex gap-1 p-1 rounded-2xl mb-4 overflow-x-auto scrollbar-hide border ${isDark ? 'bg-zinc-900 border-zinc-800' : 'bg-gray-100 border-gray-200'}`}>
         {tabs.map(tab => (
           <motion.button
             variants={pageMotionItem}
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
+            data-depth="off" data-page-part="choice"
             className={`shrink-0 px-4 py-2 rounded-xl text-sm font-medium transition-all ${
               activeTab === tab.id
                 ? 'bg-yellow-400 text-black shadow-xs'
@@ -424,6 +426,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
           <button
             type="button"
             onClick={() => refetch()}
+            data-depth="off" data-page-part="control"
             className={`mt-3 px-3 py-1.5 rounded-xl border text-sm ${
               isDark ? 'bg-zinc-900 border-zinc-700 text-zinc-200 active:bg-zinc-800' : 'bg-white border-gray-300 text-gray-700 active:bg-gray-100'
             }`}
@@ -442,6 +445,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
                 variants={pageMotionItem}
                 key={service.id}
                 onClick={() => setSelectedService(service)}
+                data-page-part="panel"
                 className={`p-4 rounded-2xl cursor-pointer transition-all border ${
                   !service.isActive ? 'opacity-60' : ''
                 } ${
@@ -495,6 +499,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
                   <button
                     type="button"
                     onClick={(event) => openEditService(service, event)}
+                    data-depth="off" data-page-part="control"
                     className={`flex-1 py-1.5 rounded-xl text-sm flex items-center justify-center gap-1 ${
                     isDark ? 'bg-zinc-900 text-zinc-300 border border-zinc-700 active:bg-zinc-800' : 'bg-gray-100 text-gray-600 border border-gray-300 active:bg-gray-200'
                   }`}
@@ -518,7 +523,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
           </motion.div>
 
           {filteredServices.length === 0 && (
-            <motion.div variants={pageMotionItem} className={`text-center py-12 rounded-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800 text-zinc-500' : 'bg-white border-gray-200 text-gray-400'}`}>
+            <motion.div variants={pageMotionItem} data-page-part="panel" className={`text-center py-12 rounded-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800 text-zinc-500' : 'bg-white border-gray-200 text-gray-400'}`}>
               <Scissors className="w-10 h-10 mx-auto mb-3 opacity-60" />
               <p>{t('serviceCatalog.noServices', { defaultValue: 'No services found' })}</p>
             </motion.div>
@@ -530,7 +535,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
         <div className="fixed inset-0 z-1200 flex items-center justify-center p-4">
           <button
             type="button"
-            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            className="absolute inset-0 pos-glass-scrim"
             aria-label={t('common.close', { defaultValue: 'Close' })}
             onClick={closeServiceModal}
           />
@@ -539,11 +544,11 @@ export const ServiceCatalogView: React.FC = memo(() => {
             role="dialog"
             aria-modal="true"
             aria-labelledby={serviceTitleId}
-            initial={{ opacity: 0, y: 12, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
             onSubmit={handleSubmitService}
-            className={`relative z-10 w-full max-w-lg rounded-2xl border shadow-2xl backdrop-blur-2xl ring-1 ${
-              isDark ? 'bg-zinc-900/70 border-white/10 ring-white/10 text-zinc-100' : 'bg-white/75 border-white/60 ring-white/50 text-gray-900'
+            className={`pos-dialog-glass relative z-10 w-full max-w-lg rounded-2xl border ring-1 ${
+              isDark ? 'border-white/10 ring-white/10 text-zinc-100' : 'border-white/60 ring-white/50 text-gray-900'
             }`}
           >
             <div className={`flex items-center justify-between border-b px-5 py-4 ${isDark ? 'border-zinc-800' : 'border-gray-200'}`}>
@@ -676,7 +681,7 @@ export const ServiceCatalogView: React.FC = memo(() => {
         <div className="fixed inset-0 z-1200 flex items-center justify-center p-4">
           <button
             type="button"
-            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            className="absolute inset-0 pos-glass-scrim"
             aria-label={t('common.close', { defaultValue: 'Close' })}
             onClick={closeDeleteModal}
           />
@@ -685,10 +690,10 @@ export const ServiceCatalogView: React.FC = memo(() => {
             role="dialog"
             aria-modal="true"
             aria-labelledby={deleteTitleId}
-            initial={{ opacity: 0, y: 12, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            className={`relative z-10 w-full max-w-md rounded-2xl border p-5 shadow-2xl backdrop-blur-2xl ring-1 ${
-              isDark ? 'bg-zinc-900/70 border-white/10 ring-white/10 text-zinc-100' : 'bg-white/75 border-white/60 ring-white/50 text-gray-900'
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className={`pos-dialog-glass relative z-10 w-full max-w-md rounded-2xl border p-5 ring-1 ${
+              isDark ? 'border-white/10 ring-white/10 text-zinc-100' : 'border-white/60 ring-white/50 text-gray-900'
             }`}
           >
             <div className="mb-2 flex items-center gap-2">

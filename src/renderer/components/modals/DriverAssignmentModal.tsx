@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
+import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { getBridge } from '../../../lib';
@@ -144,7 +145,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
       closeOnBackdrop={false}
     >
       {isChange ? (
-        <div className="mb-6 space-y-1">
+        <div className="mb-4 space-y-1">
           <p className="text-sm text-gray-600 dark:text-gray-400" data-testid="driver-change-current">
             {currentDriverName
               ? t('modals.driverAssignment.currentDriver', { name: currentDriverName })
@@ -155,7 +156,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
           </p>
         </div>
       ) : (
-        <p className="text-sm text-gray-600 dark:text-gray-400 mb-6">
+        <p className="text-[15px] liquid-glass-modal-text-muted mb-4">
           {t('modals.driverAssignment.message', { count: orderCount })}
         </p>
       )}
@@ -169,7 +170,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
 
       {/* Error State */}
       {error && (
-        <div className="bg-(--pos-s-surface-2) border border-(--pos-s-border) rounded-2xl p-4 mb-6">
+        <div className="pos-notice pos-notice--bad">
           {error}
         </div>
       )}
@@ -183,7 +184,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
 
       {/* Drivers List */}
       {!isLoading && drivers.length > 0 && (
-        <div className="space-y-3 mb-6">
+        <div className="pos-glass-form-card pos-enter divide-y divide-(--pos-glass-rule) p-0! overflow-clip shrink-0">
           {drivers.map((driver) => {
             const isCurrent = isChange && driver.id === currentDriverId;
             const isDisabled = driver.assignable === false || isCurrent || (isChange && isSaving);
@@ -196,13 +197,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
                 data-testid={`driver-option-${driver.id}`}
                 onClick={() => handleDriverSelect(driver)}
                 disabled={isDisabled}
-                className={`
-                      liquid-glass-modal-button w-full justify-start p-3 h-auto
-                      ${!isDisabled
-                    ? ''
-                    : 'opacity-50 cursor-not-allowed'
-                  }
-                    `}
+                className="flex w-full min-h-14 items-center justify-between gap-3 px-4 py-3 text-left disabled:opacity-55 enabled:active:bg-(--pos-glass-control) focus-visible:outline-2 focus-visible:-outline-offset-2"
               >
                 <div className="font-medium liquid-glass-modal-text">
                   {driver.name}
@@ -220,6 +215,7 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
                     </span>
                   )}
                 </div>
+                {!isDisabled && <ChevronRight aria-hidden="true" className="size-5 shrink-0 text-(--pos-s-muted)" />}
               </button>
             );
           })}

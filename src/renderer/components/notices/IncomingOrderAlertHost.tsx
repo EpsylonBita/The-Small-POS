@@ -40,7 +40,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { BellRing } from 'lucide-react';
+import { ArrowRight, BellRing, Clock3, Layers, Timer } from 'lucide-react';
 
 import type { Order } from '../../types/orders';
 import { useCashierOperationsLocked, useCashierRecoveryActions } from '../../contexts/cashier-gate-context';
@@ -64,9 +64,11 @@ import {
   ringIncomingOrderAlertAgain,
   useIncomingOrderAlertQueue,
 } from '../../services/incomingOrderAlertLoop';
-import { getPluginColor, getPluginName } from '../../utils/plugin-icons';
+import { getPluginName } from '../../utils/plugin-icons';
+import { OrderPlatformMark } from '../order/OrderPlatformMark';
 import { formatTime } from '../../utils/format';
-import { getOrderPluginId, isExternalPlatformOrder } from '../../../../../shared/order-approval';
+import { getOrderPluginId, isExternalPlatformOrder, isKioskOriginOrder } from '../../../../../shared/order-approval';
+import './incoming-order-alert.css';
 
 export interface IncomingOrderAlertHostProps {
   /** Where staff are, for the log: the layout's view, or the route outside it. */
@@ -105,7 +107,8 @@ const IDLE_WATCH: WatchState = {
 const NO_SKIPPED_ORDERS: ReadonlySet<string> = new Set();
 
 function platformIdOf(order: Order): string | null {
-  return isExternalPlatformOrder(order) ? getOrderPluginId(order) : null;
+  if (isExternalPlatformOrder(order)) return getOrderPluginId(order);
+  return isKioskOriginOrder(order) ? 'kiosk' : null;
 }
 
 /** The first queued order this dialog can show details for. */
@@ -403,10 +406,8 @@ export const IncomingOrderAlertHost: React.FC<IncomingOrderAlertHostProps> = ({
   }
 
   const platformId = shownOrder ? platformIdOf(shownOrder) : null;
+  const orderNumber = shownOrder ? incomingOrderHeadlineNumber(shownOrder) : null;
   const platformName = platformId ? getPluginName(platformId) : null;
-  // The kiosk badge is black (09/11/2026), which would vanish as a bell on the dark glass:
-  // the kiosk bell keeps its yellow.
-  const accentColor = platformId === 'kiosk' ? '#FACC15' : platformId ? getPluginColor(platformId) : '#FACC15';
   const title = platformName
     ? t('incomingOrderAlert.title', { platform: platformName, defaultValue: 'New {{platform}} order' })
     : t('incomingOrderAlert.titleCustomer', { defaultValue: 'New order to accept' });
@@ -439,79 +440,90 @@ export const IncomingOrderAlertHost: React.FC<IncomingOrderAlertHostProps> = ({
         data-testid="incoming-order-alert"
         data-order-id={(shownOrder ?? head).id}
         data-escalated={watch.escalated ? 'true' : 'false'}
-        className="liquid-glass-modal-shell flex max-w-md flex-col focus:outline-hidden"
+        className="liquid-glass-modal-shell incoming-alert max-w-lg focus:outline-hidden"
         onKeyDown={handleKeyDown}
       >
-        <div role="alert" className="flex items-start gap-4 px-6 pt-6">
-          {/* Founder 02/11/2026: a raised neutral tile; the platform colour is the bell and the glow behind it. */}
-          <span
-            aria-hidden="true"
-            className="pos-raised pos-raised--tint flex h-14 w-14 shrink-0 motion-safe:animate-pulse items-center justify-center rounded-2xl border"
-            style={{ '--pos-tint': accentColor, color: accentColor } as React.CSSProperties}
-          >
-            <BellRing className="h-7 w-7" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-(--pos-s-warn)">
-              {t('orderApprovalPanel.pendingApproval', { defaultValue: 'Pending Approval' })}
+        <div className="incoming-alert__body min-h-0 overflow-y-auto hide-scrollbar">
+          <div role="alert">
+            <div className="flex items-center gap-3">
+              <span
+                aria-hidden="true"
+                className="incoming-alert__mark motion-safe:animate-pulse rounded-2xl"
+              >
+                {platformId && platformId !== 'kiosk'
+                  ? <OrderPlatformMark platform={platformId} />
+                  : <BellRing className="incoming-alert__bell" size={26} />}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold liquid-glass-modal-text-muted">
+                  {t('orderApprovalPanel.pendingApproval', { defaultValue: 'Pending Approval' })}
+                </p>
+                <h2 id={titleId} className="text-2xl font-extrabold leading-tight">
+                  {title}
+                </h2>
+              </div>
+            </div>
+            {shownOrder && (
+              <div className="incoming-alert__order flex flex-wrap items-center justify-between gap-x-3 gap-y-1 tabular-nums">
+                <p className="min-w-0 font-bold">
+                  {platformId === 'kiosk'
+                    ? t('orderApprovalPanel.kioskOrderNumber', { number: orderNumber, defaultValue: 'Order {{number}}' })
+                    : t('orderApprovalPanel.orderNumber', { number: orderNumber, defaultValue: 'Order #{{number}}' })}
+                </p>
+                {receivedAt && (
+                  <span className="flex items-center gap-1.5 text-sm font-medium liquid-glass-modal-text-muted">
+                    <Clock3 size={16} className="shrink-0" aria-hidden="true" />
+                    {receivedAt}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div id={descriptionId} className="mt-3 space-y-2">
+            <p>
+              {cashierLocked
+                ? t('incomingOrderAlert.lockedExplain', { defaultValue: 'No cashier is on shift. Check in a cashier to accept this order.' })
+                : t('incomingOrderAlert.explain', { defaultValue: 'Open it to accept or decline.' })}
             </p>
-            <h2 id={titleId} className="mt-1 text-2xl font-black leading-tight liquid-glass-modal-text">
-              {title}
-            </h2>
-            {shownOrder ? (
-              <p className="mt-1 text-base font-semibold liquid-glass-modal-text">
-                {t('orderApprovalPanel.orderNumber', {
-                  number: incomingOrderHeadlineNumber(shownOrder),
-                  defaultValue: 'Order #{{number}}',
+            {watch.escalated && (
+              <p className="incoming-alert__delay flex items-center gap-2 text-sm font-semibold" data-testid="incoming-order-alert-escalated">
+                <Timer size={18} className="shrink-0" aria-hidden="true" />
+                {t('incomingOrderAlert.waitingOver', {
+                  seconds: Math.round(INCOMING_ORDER_WATCHDOG_MS / 1000),
+                  defaultValue: 'Waiting over {{seconds}} seconds without an answer',
                 })}
-                {receivedAt ? (
-                  <span className="font-normal liquid-glass-modal-text-muted">{` · ${receivedAt}`}</span>
-                ) : null}
               </p>
-            ) : null}
+            )}
+            {moreWaiting > 0 && (
+              <p className="flex items-center gap-2 text-sm font-semibold" data-testid="incoming-order-alert-more">
+                <Layers size={17} className="shrink-0" aria-hidden="true" />
+                {t('incomingOrderAlert.moreWaiting', {
+                  count: moreWaiting,
+                  defaultValue: '+{{count}} more orders waiting',
+                })}
+              </p>
+            )}
           </div>
         </div>
 
-        <div id={descriptionId} className="space-y-2 px-6 pt-4 text-sm liquid-glass-modal-text">
-          <p>
-            {cashierLocked
-              ? t('incomingOrderAlert.lockedExplain', { defaultValue: 'No cashier is on shift. Check in a cashier to accept this order.' })
-              : t('incomingOrderAlert.explain', { defaultValue: 'Open it to accept or decline.' })}
-          </p>
-          {watch.escalated && (
-            <p className="font-semibold text-(--pos-s-warn)" data-testid="incoming-order-alert-escalated">
-              {t('incomingOrderAlert.waitingOver', {
-                seconds: Math.round(INCOMING_ORDER_WATCHDOG_MS / 1000),
-                defaultValue: 'Waiting over {{seconds}} seconds without an answer',
-              })}
-            </p>
-          )}
-          {moreWaiting > 0 && (
-            <p className="font-semibold" data-testid="incoming-order-alert-more">
-              {t('incomingOrderAlert.moreWaiting', {
-                count: moreWaiting,
-                defaultValue: '+{{count}} more orders waiting',
-              })}
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-3 px-6 pb-6 pt-5 sm:flex-row-reverse">
+        <div className="incoming-alert__actions flex shrink-0 flex-col gap-3 min-[460px]:flex-row-reverse">
           <button
             type="button"
             onClick={handleOpen}
             data-testid="incoming-order-alert-open"
-            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary pos-raised--tint [--pos-tint:var(--pos-s-yellow)] min-h-touch-lg flex-1 text-lg font-bold"
+            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap pos-solid-btn--primary min-h-touch-lg min-[460px]:flex-1"
           >
             {cashierLocked
               ? t('incomingOrderAlert.checkInToAccept', { defaultValue: 'Check in a cashier' })
               : t('incomingOrderAlert.open', { defaultValue: 'Open the order' })}
+            <ArrowRight size={18} className="shrink-0" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={handleLater}
             data-testid="incoming-order-alert-later"
-            className="pos-solid-btn pos-solid-btn--md min-h-touch-lg sm:w-40"
+            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--wrap min-h-touch-lg min-[460px]:w-1/3"
           >
             {t('incomingOrderAlert.later', { defaultValue: 'Later' })}
           </button>

@@ -10,6 +10,8 @@ import { UtilityRailExpensesSlot } from './UtilityRail';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import ContentContainer from './ui/ContentContainer';
 import PageLoadMotion from './ui/PageLoadMotion';
+import '../styles/page-surfaces.css';
+import '../styles/compact-operations-pages.css';
 import { useTheme } from '../contexts/theme-context';
 import { useShift } from '../contexts/shift-context';
 import { CashierGateContext, useOperationalShift, useCashierOperationsLocked } from '../contexts/cashier-gate-context';
@@ -640,10 +642,10 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
 
   return (
     <NavigationProvider currentView={currentView} onViewChange={handleViewChange}>
-      <div className={`relative flex h-full min-h-0 transition-all duration-300 overflow-hidden safe-area-all ${resolvedTheme === 'light'
-          ? 'bg-gray-50'
-          : 'bg-black'
-        } ${className}`}>
+      <div
+        data-theme={resolvedTheme}
+        className={`pos-workspace relative flex h-full min-h-0 overflow-hidden safe-area-all ${className}`}
+      >
         {/* Navigation Sidebar */}
         <div data-cashier-navigation="true" className="contents">
         <NavigationSidebar
@@ -663,8 +665,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
         </div>
 
         {/* Main Content Area with Container */}
-        {/* Founder 31/10: the column spans the window, so the panel's glow reaches the edges and passes
-            behind both rails. The room for the rails is ContentContainer's side padding. */}
+        {/* The panel reserves room for the two floating rails. */}
         <div className="flex-1 flex flex-col overflow-hidden min-h-0">
           <ContentContainer
             className="flex-1 min-h-0 overflow-hidden relative"
@@ -705,6 +706,9 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
                 className={locksPageScroll
                   ? 'h-full min-h-0'
                   : 'h-full min-h-[400px] sm:min-h-[500px] md:min-h-[600px]'}
+                data-pos-page={['dashboard', 'settings', 'customer_display', 'kitchen_display', 'efood_partner'].includes(currentView)
+                  ? undefined
+                  : currentView}
               >
                 {/* A page that crashes stays inside its own boundary, so the
                     sidebar and the rest of the register keep working. */}

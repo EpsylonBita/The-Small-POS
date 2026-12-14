@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { AlertTriangle } from 'lucide-react';
 import { SUPPORT_PROTOCOL_VERSION } from '../../../../shared/pos/support/protocol';
-import { TillHealthButton, TillHealthWindow, type TillHealthOrderDetails } from './recovery/TillHealthWindow';
+import { healthIssueCount, TillHealthButton, TillHealthWindow, type TillHealthOrderDetails } from './recovery/TillHealthWindow';
 import { TillHealthConfirmation, TillHealthSupport } from './recovery/TillHealthSupport';
 import { useTillHealthActions } from './recovery/useTillHealthActions';
 import { useTillHealthReports } from './recovery/useTillHealthReports';
@@ -1469,10 +1469,11 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       const type = rawType === 'delivery' || rawType === 'pickup' || rawType === 'dine_in' ? rawType
         : rawType === 'takeaway' ? 'pickup' : rawType === 'dine-in' ? 'dine_in' : null;
       const amount = fields.total ?? fields.totalAmount ?? fields.total_amount;
-      const currency = fields.currency ?? fields.currency_code;
-      const total = typeof amount === 'number' && Number.isFinite(amount)
-        ? formatCurrency(amount, typeof currency === 'string' && /^[A-Z]{3}$/.test(currency) ? currency : undefined, i18n?.resolvedLanguage || i18n?.language) : null;
-      return [id, { number: safeOrderNumber(fields.orderNumber ?? fields.order_number), type, total }] as const;
+      const code = fields.currency ?? fields.currency_code;
+      const currency = typeof code === 'string' && /^[A-Z]{3}$/.test(code) ? code : undefined;
+      const totalAmount = typeof amount === 'number' && Number.isFinite(amount) ? amount : undefined;
+      const total = totalAmount === undefined ? null : formatCurrency(totalAmount, currency, i18n?.resolvedLanguage || i18n?.language);
+      return [id, { number: safeOrderNumber(fields.orderNumber ?? fields.order_number), type, total, currency }] as const;
     })).then(results => {
       if (cancelled) return;
       setOrderDetails(current => new Map([...current, ...results.flatMap(result =>
@@ -1580,7 +1581,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   return <div className={`relative flex items-center ${inRail ? 'flex-col gap-2' : 'gap-1.5'} ${className}`}>
       <button type="button" className={`till-health-launcher flex min-h-touch min-w-touch items-center justify-center p-2 ${inRail ? 'h-12 w-12 rounded-xl' : 'rounded-full'}`}
       onClick={() => { if (showDetailPanel) closeHealth(); else { setFocus(null); setShowDetailPanel(true); void loadSystemHealth(); } }}
-      aria-label={`${t('tillHealth.title')} · ${t(`tillHealth.states.${headline}.title`)}`}
+      aria-label={`${t('tillHealth.title')} · ${t(`tillHealth.states.${headline}.title`, { count: healthIssueCount(cards) })}`}
       data-heart-tone={tone === 'ok' ? 'healthy' : tone === 'bad' ? 'error' : tone === 'neutral' ? 'checking' : 'attention'} data-health-tone={tone}
       aria-haspopup="dialog" aria-expanded={showDetailPanel} aria-controls={showDetailPanel ? healthDialogId : undefined}>
       <svg className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -1593,7 +1594,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     {showDetailPanel && <TillHealthWindow id={healthDialogId} state={state} availability={healthAvailability} cards={cards} services={services}
       syncInProgress={syncStatus.syncInProgress} unsyncedChangeCount={unsyncedChangeCount}
       isShiftActive={isShiftActive} online={online} lastChecked={lastHealthCheckedAt} dayStart={endOfDayStatus.dayStartAt ?? null}
-      busy={systemLoading || actions.busy || Boolean(primaryActionBusy)} canAskSupport={availableToAsk}
+      busy={systemLoading || actions.busy || Boolean(primaryActionBusy)} refreshing={systemLoading} canAskSupport={availableToAsk}
       supportCanConnect={supportProtocolAvailable && online && !remoteSupportUnavailable}
       supportUnavailable={Boolean(remoteSupportUnavailable)} supportFlowOpen={!focus?.orderId && supportLive} focusKey={focus?.orderId} orderDetails={orderDetails}
       onClose={closeHealth} onRefresh={() => void loadSystemHealth()} onAskSupport={() => { void supportSession?.start(); }}

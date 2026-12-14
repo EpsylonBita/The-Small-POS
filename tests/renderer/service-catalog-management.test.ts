@@ -15,12 +15,13 @@ test('ServiceCatalogView management controls are wired to real handlers', () => 
   assert.match(viewSource, /event\?\.stopPropagation\(\)/);
 });
 
-test('ServiceCatalogView add/edit and delete modals portal outside the page with a blurred backdrop', () => {
+test('ServiceCatalogView add/edit and delete modals portal outside the page with a shared scrim', () => {
   assert.match(viewSource, /import \{ renderModalPortal \} from '\.\.\/\.\.\/\.\.\/utils\/render-modal-portal';/);
   const portalUsages = viewSource.match(/renderModalPortal\(/g);
   assert.ok(portalUsages && portalUsages.length >= 2, 'add/edit and delete modals should portal');
   assert.match(viewSource, /fixed inset-0 z-1200(?![\w.-])/);
-  assert.match(viewSource, /absolute inset-0 bg-black\/50 backdrop-blur-sm/);
+  assert.match(viewSource, /absolute inset-0 pos-glass-scrim/);
+  assert.equal((viewSource.match(/pos-dialog-glass relative z-10 w-full/g) ?? []).length, 2);
 });
 
 test('ServiceCatalogView submit is validated before saving', () => {
@@ -96,9 +97,9 @@ test('common.minutes is a real translation in every POS locale (Greek prevents "
 });
 
 // Regression contract for the unlabelled Services modals (2026-06-21 live QA): the
-// add/edit form modal and the delete confirmation looked modal (portaled + blurred) but
+// add/edit form modal and the delete confirmation looked modal (portaled with a scrim) but
 // exposed no role="dialog"/aria-modal/aria-labelledby, and Escape did not close them.
-test('ServiceCatalogView add/edit modal exposes labelled dialog semantics with a blurred portal backdrop', () => {
+test('ServiceCatalogView add/edit modal exposes labelled dialog semantics with a shared portal backdrop', () => {
   // Stable title id from useId at the top level.
   assert.match(viewSource, /import React, \{[^}]*\buseId\b[^}]*\} from 'react';/);
   assert.match(viewSource, /const serviceTitleId = useId\(\);/);
@@ -114,12 +115,12 @@ test('ServiceCatalogView add/edit modal exposes labelled dialog semantics with a
   assert.match(viewSource, /serviceCatalog\.editTitle/);
   assert.match(viewSource, /serviceCatalog\.addTitle/);
 
-  // Still portaled outside the page container with the blurred app backdrop.
+  // Still portaled outside the page container with the shared app backdrop.
   assert.match(viewSource, /\{serviceModalMode && renderModalPortal\(/);
-  assert.match(viewSource, /absolute inset-0 bg-black\/50 backdrop-blur-sm/);
+  assert.match(viewSource, /absolute inset-0 pos-glass-scrim/);
 });
 
-test('ServiceCatalogView delete confirmation exposes labelled dialog semantics with a blurred portal backdrop', () => {
+test('ServiceCatalogView delete confirmation exposes labelled dialog semantics with a shared portal backdrop', () => {
   assert.match(viewSource, /const deleteTitleId = useId\(\);/);
   assert.match(
     viewSource,

@@ -94,7 +94,9 @@ vi.mock('../components/RefactoredMainLayout', async () => {
 });
 vi.mock('../pages/OnboardingPage', () => ({ default: () => <div data-testid="onboarding" /> }));
 vi.mock('../pages/NewOrderPage', () => ({ default: () => null }));
-vi.mock('../components/modals/ConnectionSettingsModal', () => ({ default: () => null }));
+vi.mock('../components/modals/ConnectionSettingsModal', () => ({
+  default: ({ initialSection }: { initialSection: string }) => <div data-testid="connection-section">{initialSection}</div>,
+}));
 vi.mock('../hooks/useLocalPreparation', () => ({ LocalPreparationScopeSync: () => null }));
 vi.mock('../components/error/ErrorBoundary', () => ({ ErrorBoundary: ({ children }: Kids) => <>{children}</> }));
 vi.mock('../components/ScreenCaptureControlRequestModal', () => ({ ScreenCaptureControlRequestModal: () => null }));
@@ -110,7 +112,9 @@ vi.mock('../components/SyncStatusIndicator', () => ({ SyncStatusIndicator: () =>
 // The right utility rail (health, expenses, theme; founder 31/10) holds the health heart now.
 vi.mock('../components/UtilityRail', () => ({ UtilityRail: () => null }));
 vi.mock('../components/callerid/CallerIdCustomerSearchModalHost', () => ({ CallerIdCustomerSearchModalHost: () => null }));
-vi.mock('../components/ui/DeferredModal', () => ({ DeferredModal: () => null }));
+vi.mock('../components/ui/DeferredModal', () => ({
+  DeferredModal: ({ isOpen, children }: Kids & { isOpen: boolean }) => isOpen ? <React.Suspense fallback={null}>{children}</React.Suspense> : null,
+}));
 vi.mock('../components/ui/PageLoadMotion', () => ({ default: ({ children }: Kids) => <>{children}</> }));
 vi.mock('../components/PortaledToaster', () => ({ default: () => null }));
 vi.mock('../components/AnimatedBackground', () => ({ default: () => null }));
@@ -244,6 +248,19 @@ describe('App dedicated financial authority lifecycle', () => {
     await financialOpening.clearAuthorization();
     await new Promise((resolve) => setTimeout(resolve, 0));
     resetBridge();
+  });
+
+  it('opens the requested connection field without a second rejected config refresh', async () => {
+    await mountSignedIn();
+    bridge.terminalConfig.refresh.mockClear();
+    act(() => {
+      window.dispatchEvent(new CustomEvent('pos:recovery-route', {
+        detail: { screen: 'connectionSettings', params: { section: 'connection' } },
+      }));
+    });
+    expect((await appears('connection-section')).textContent).toBe('connection');
+    expect(bridge.terminalConfig.refresh).not.toHaveBeenCalled();
+    expect(fixture.shiftApi?.activeShift?.id).toBe('shift-1');
   });
 
   it('handleLogout starts the dedicated clear before awaiting auth.logout, fences late replies and keeps the shift', async () => {

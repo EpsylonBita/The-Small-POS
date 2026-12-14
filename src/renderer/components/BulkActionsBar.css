@@ -1,0 +1,89 @@
+/* The buttons sit directly on the orders canvas. Keep the kit's opaque
+   touch surfaces and use light along the rim to give each one depth. */
+.order-action-drops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: clamp(8px, 0.85vw, 14px);
+  row-gap: 10px;
+  padding: 9px 6px;
+  isolation: isolate;
+  --drop-light: #ffffff;
+  --drop-shade: #27272a16;
+  --drop-shadow: #27272a24;
+}
+.dark .order-action-drops {
+  --drop-light: #ffffff42;
+  --drop-shade: #0003;
+  --drop-shadow: #0007;
+}
+.order-action-drop {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.order-action-drops .pos-solid-btn,
+.order-action-count {
+  position: relative;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 650;
+  min-height: 48px;
+  box-shadow: inset 0 1px 1px var(--drop-light), inset 0 -2px 4px var(--drop-shade),
+    0 2px 3px var(--drop-shade), 0 7px 14px -6px var(--drop-shadow);
+}
+.order-action-drops .pos-solid-btn {
+  padding-inline: clamp(14px, 1.28vw, 23px);
+  border-color: color-mix(in srgb, var(--pos-s-fg) 10%, transparent);
+  background-image: linear-gradient(160deg, var(--drop-light) -45%, transparent 55%);
+}
+.order-action-drops .pos-solid-btn--primary {
+  border-color: var(--pos-s-yellow);
+  background-image: linear-gradient(168deg, #fff2a0 0%, #ffdb48 38%, #ffca18 85%);
+  box-shadow: inset 0 1px 2px #fffadd, inset 0 -2px 3px #facc1545,
+    0 2px 4px #27272a1c, 0 6px 14px -5px #e8ac0059;
+}
+.order-action-drops .pos-solid-btn:focus-visible {
+  outline: 2px solid var(--pos-s-fg);
+  outline-offset: 3px;
+}
+.order-action-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.order-action-label svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.order-action-count {
+  display: grid;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 9px;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+@container order-actions (max-width: 1110px) {
+  .order-action-drops:has(> :nth-child(7)) { column-gap: 8px; }
+  .order-action-drops:has(> :nth-child(7)) .pos-solid-btn { padding-inline: 12px; font-size: 14px; }
+}
+@container order-actions (max-width: 900px) {
+  .order-action-drops { column-gap: 8px; }
+  .order-action-drops .pos-solid-btn { padding-inline: 12px; font-size: 14px; }
+  .order-action-label { gap: 6px; }
+}
+@container order-actions (max-width: 745px) {
+  .order-action-drops:not(:has(> :nth-child(7))) .pos-solid-btn { padding-inline: 8px; }
+  .order-action-label svg { width: 16px; height: 16px; }
+}
+@container order-actions (max-width: 470px) {
+  .order-action-drops .pos-solid-btn { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .order-action-drops .pos-solid-btn { transition: none; }
+}

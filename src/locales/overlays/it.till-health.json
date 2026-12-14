@@ -7,6 +7,8 @@
     "capacity": "Si stanno accumulando modifiche. Apri lo stato della cassa.",
     "closeoutHint": "Chiudi la giornata al termine del servizio.",
     "progress": "Avanzamento",
+    "balanceDue": "Residuo",
+    "orderTotal": "Totale",
     "states": {
       "ok": {
         "title": "Tutto funziona normalmente",
@@ -17,6 +19,7 @@
       },
       "issue": {
         "title": "C’è qualcosa da verificare",
+        "title_other": "{{count}} problemi da verificare",
         "detail": "Qui sotto trovi cosa controllare e come intervenire."
       },
       "working": {
@@ -285,6 +288,14 @@
       "shiftClosed": {
         "title": "Il turno è stato chiuso su un’altra cassa",
         "detail": "Fai controllare gli importi al responsabile. Non ripetere incassi o rimborsi."
+      },
+      "shiftAlreadyActive": {
+        "title": "C’è già un turno aperto",
+        "detail": "Controlla il turno precedente dello stesso dipendente. Non aprire un altro turno."
+      },
+      "shiftSyncWaiting": {
+        "title": "La sincronizzazione è in attesa dell’inizio del turno",
+        "detail": "Le registrazioni in sospeso restano su questa cassa fino alla conferma dell’inizio del turno."
       },
       "oldOrderCorrection": {
         "title": "Una precedente correzione dell’ordine non è stata completata",

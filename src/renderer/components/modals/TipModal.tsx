@@ -1,14 +1,14 @@
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bike, HandCoins, Scissors, UserRound, WalletCards } from 'lucide-react';
+import { Bike, Check, Scissors, UserRound, WalletCards } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { formatCurrency } from '../../utils/format';
+import { MenuAmount } from '../menu/MenuAmount';
 import { roundMoney } from '@shared/utils/money';
 import { parseMoneyInputValue } from '../../utils/moneyInput';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 import type { TipSelection, TipStaffOption, TipRecipientRole } from '../../utils/tip-recipient';
-import { CashHandIcon } from '../icons/PaymentMethodIcons';
+import './payment-glass.css';
 
 export type { TipRecipientRole, TipSelection, TipStaffOption } from '../../utils/tip-recipient';
 export { tipPaymentFields, tipStaffOptionsFromItems } from '../../utils/tip-recipient';
@@ -17,6 +17,7 @@ interface TipModalProps {
   isOpen: boolean;
   onClose: () => void;
   baseAmount: number;
+  currency?: string;
   orderType?: 'pickup' | 'delivery' | 'dine-in';
   selection: TipSelection | null;
   onApply: (selection: TipSelection | null) => void;
@@ -57,6 +58,7 @@ export const TipModal: React.FC<TipModalProps> = ({
   isOpen,
   onClose,
   baseAmount,
+  currency,
   orderType,
   selection,
   onApply,
@@ -167,15 +169,50 @@ export const TipModal: React.FC<TipModalProps> = ({
       onClose={onClose}
       title={t('modals.tip.title', 'Add Tip')}
       size="sm"
-      className="max-w-md! [&_.liquid-glass-modal-header]:border-b-0!"
+      className="payment-glass tip-glass"
+      contentClassName="payment-glass-content"
+      footer={(
+        <>
+          <div className="tip-totals" role="status">
+            <div className="payment-balance text-sm liquid-glass-modal-text-muted">
+              <span>{t('modals.tip.tipAmount', 'Tip')}</span>
+              <MenuAmount amount={tipAmount} currency={currency} />
+            </div>
+            <div className="payment-balance font-bold liquid-glass-modal-text">
+              <span>{t('modals.tip.totalWithTip', 'Total with tip')}</span>
+              <MenuAmount amount={totalWithTip} currency={currency} className="payment-change-value text-emerald-700 dark:text-emerald-400" />
+            </div>
+          </div>
+          <div className="payment-glass-footer flex gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                onApply(null);
+                onClose();
+              }}
+              className="liquid-glass-modal-button flex-1 font-medium liquid-glass-modal-text"
+            >
+              {t('modals.tip.noTip', 'No tip')}
+            </button>
+            <button
+              type="button"
+              onClick={handleApply}
+              disabled={staffChoiceMissing}
+              className="liquid-glass-modal-button pos-modal-primary flex-1 disabled:cursor-not-allowed disabled:opacity-60 font-semibold"
+            >
+              {t('modals.tip.apply', 'Apply Tip')}
+            </button>
+          </div>
+        </>
+      )}
       closeOnBackdrop={false}
     >
-      <div className="space-y-3">
-        <div className="pos-glass-form-card">
-          <p className="mb-1.5 text-xs font-semibold liquid-glass-modal-text-muted">
+      <div className="tip-options">
+        <div className="payment-presets">
+          <p className="text-sm font-semibold liquid-glass-modal-text">
             {t('modals.tip.presetLabel', 'Choose a tip')}
           </p>
-          <div className="grid grid-cols-4 gap-2">
+          <div className="tip-percentages grid grid-cols-4 gap-2">
             {TIP_PERCENTAGES.map(percentage => (
               <button
                 key={percentage}
@@ -192,28 +229,24 @@ export const TipModal: React.FC<TipModalProps> = ({
               </button>
             ))}
           </div>
-          <div className="mt-3">
-          <label className="mb-1.5 block text-xs font-semibold liquid-glass-modal-text-muted">
+        </div>
+        <label className="payment-money-row">
+          <span className="text-sm font-semibold liquid-glass-modal-text">
             {t('modals.tip.manualLabel', 'Or enter an amount')}
-          </label>
-          <div className="relative">
-            <CashHandIcon className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-emerald-700 dark:text-emerald-400" />
-            <CentsMoneyInput
-              aria-label={t('modals.tip.manualLabel', 'Or enter an amount')}
-              value={manualAmount}
-              onValueChange={value => {
-                setSelectedPercentage(null);
-                setManualAmount(value);
-              }}
-              placeholder="0,00"
-              className="liquid-glass-modal-input pos-glass-field min-h-touch w-full py-2.5 pl-10! pr-4 text-lg font-bold"
-            />
-          </div>
-        </div>
-
-        </div>
-        <div className="pos-glass-form-card">
-          <p className="mb-1.5 text-xs font-semibold liquid-glass-modal-text-muted">
+          </span>
+          <CentsMoneyInput
+            aria-label={t('modals.tip.manualLabel', 'Or enter an amount')}
+            value={manualAmount}
+            onValueChange={value => {
+              setSelectedPercentage(null);
+              setManualAmount(value);
+            }}
+            placeholder="0,00"
+            className="payment-money-field liquid-glass-modal-input pos-glass-field min-h-touch"
+          />
+        </label>
+        <div className="tip-recipients">
+          <p className="mb-2 text-sm font-semibold liquid-glass-modal-text">
             {t('modals.tip.recipientLabel', 'Tip goes to')}
           </p>
           <div className="grid gap-2">
@@ -227,28 +260,25 @@ export const TipModal: React.FC<TipModalProps> = ({
                   type="button"
                   onClick={() => setRecipientRole(role)}
                   aria-pressed={isSelected}
-                  className={`flex min-h-14 items-center gap-3 p-2.5 text-left ${tipChoiceButtonBaseClass} ${
-                    isSelected
-                      ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) shadow-[var(--pos-s-depth-card)] active:translate-y-px active:shadow-[var(--pos-s-depth-press)]'
-                      : 'pos-glass-tap-card'
-                  }`}
+                  className={`tip-recipient pos-glass-tap-card flex min-h-14 items-center gap-3 text-left ${tipChoiceButtonBaseClass}`}
                 >
                   <Icon className={`h-6 w-6 shrink-0 ${TIP_RECIPIENT_ICON_CLASSES[role]}`} />
                   <span>
-                    <span className={`block font-semibold ${isSelected ? 'text-(--pos-s-sel-fg)' : 'liquid-glass-modal-text'}`}>
+                    <span className="block font-semibold liquid-glass-modal-text">
                       {recipient.label}
                     </span>
-                    <span className={`block text-xs ${isSelected ? 'text-(--pos-s-sel-fg)' : 'liquid-glass-modal-text-muted'}`}>
+                    <span className="block text-xs liquid-glass-modal-text-muted">
                       {recipient.help}
                     </span>
                   </span>
+                  {isSelected && <span className="tip-recipient-check" aria-hidden="true"><Check size={16} strokeWidth={2.5} /></span>}
                 </button>
               );
             })}
           </div>
           <AnimatePresence initial={false}>{recipientRole === 'staff' && (
             <TipStaffReveal {...revealMotion} className="mt-2">
-              <div data-testid="tip-staff-choices">
+              <div data-testid="tip-staff-choices" className="tip-staff-choices">
               <AnimatePresence initial={false}>{staffOptions.length > 1 && (
                 <motion.p {...revealMotion} className="mb-1.5 text-xs font-semibold liquid-glass-modal-text-muted">
                   {t('salonStaff.tipChooseStaff', 'Who gets the tip?')}
@@ -274,39 +304,6 @@ export const TipModal: React.FC<TipModalProps> = ({
               </div>
             </TipStaffReveal>
           )}</AnimatePresence>
-        </div>
-
-        <div className="pos-glass-form-card p-3!">
-          <div className="flex items-center justify-between text-sm liquid-glass-modal-text-muted">
-            <span>{t('modals.tip.tipAmount', 'Tip')}</span>
-            <span>{formatCurrency(tipAmount)}</span>
-          </div>
-          <div className="mt-2 flex items-center justify-between pt-2 font-bold liquid-glass-modal-text">
-            <span>{t('modals.tip.totalWithTip', 'Total with tip')}</span>
-            <span className="text-xl liquid-glass-modal-text">{formatCurrency(totalWithTip)}</span>
-          </div>
-        </div>
-
-        <div className="flex gap-3 px-6 pb-5 pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              onApply(null);
-              onClose();
-            }}
-            className="liquid-glass-modal-button flex-1 border-(--pos-s-border) bg-(--pos-s-surface) font-medium text-(--pos-s-fg) shadow-[0_10px_24px_rgba(0,0,0,0.12)] transition-all active:translate-y-px active:shadow-inner"
-          >
-            {t('modals.tip.noTip', 'No tip')}
-          </button>
-          <button
-            type="button"
-            onClick={handleApply}
-            disabled={staffChoiceMissing}
-            className="liquid-glass-modal-button pos-modal-primary flex-1 disabled:cursor-not-allowed disabled:opacity-60 font-semibold shadow-[0_10px_24px_rgba(0,0,0,0.12)] transition-all active:translate-y-px active:shadow-inner"
-          >
-            <HandCoins className="mr-2 inline h-4 w-4" />
-            {t('modals.tip.apply', 'Apply Tip')}
-          </button>
         </div>
       </div>
     </LiquidGlassModal>

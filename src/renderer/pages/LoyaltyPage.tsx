@@ -234,8 +234,8 @@ const LoyaltyPage: React.FC = () => {
 
   if (!loading && !settings?.is_active) {
     return (
-      <div className={`h-full flex items-center justify-center p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
-        <div className={`p-8 rounded-2xl text-center max-w-md border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="canvas" className={`h-full flex items-center justify-center p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
+        <div data-page-part="panel" className={`p-8 rounded-2xl text-center max-w-md border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
           <Award className={`w-16 h-16 mx-auto mb-4 ${isDark ? 'text-zinc-500' : 'text-gray-400'}`} />
           <h2 className="text-xl font-bold mb-2">{t('loyalty.programInactive', 'Loyalty Program Inactive')}</h2>
           <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
@@ -247,9 +247,9 @@ const LoyaltyPage: React.FC = () => {
   }
 
   return (
-    <div className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
+    <div data-page-part="canvas" className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
       {/* Header + Stats Card */}
-      <div className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="toolbar" className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="min-w-0">
             <h1 className="truncate text-3xl font-bold tracking-tight">
@@ -262,6 +262,7 @@ const LoyaltyPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               onClick={() => setShowScanPanel(true)}
+              data-depth="off" data-page-part="control"
               className={`h-10 px-4 rounded-xl text-sm font-semibold transition-all duration-200 inline-flex items-center justify-center gap-2 bg-transparent active:scale-95 ${isDark ? 'border border-(--pos-s-yellow) text-(--pos-s-fg) active:bg-(--pos-s-surface-2)' : 'border border-yellow-400 text-gray-950 active:bg-(--pos-s-surface-2)'}`}
             >
               <ScanLine className="w-4 h-4" />
@@ -272,6 +273,7 @@ const LoyaltyPage: React.FC = () => {
               onClick={() => void fetchData(true)}
               disabled={loading}
               aria-label={t('common.refresh', 'Refresh')}
+              data-depth="off" data-page-part="control"
               className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${loading ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
             >
               <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
@@ -284,6 +286,7 @@ const LoyaltyPage: React.FC = () => {
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
+            data-page-part="panel"
             className={`p-4 rounded-xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -300,6 +303,7 @@ const LoyaltyPage: React.FC = () => {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.1 }}
+            data-page-part="panel"
             className={`p-4 rounded-xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -316,6 +320,7 @@ const LoyaltyPage: React.FC = () => {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.2 }}
+            data-page-part="panel"
             className={`p-4 rounded-xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -332,7 +337,7 @@ const LoyaltyPage: React.FC = () => {
       </div>
 
       {/* Search */}
-      <div className={`flex items-center gap-2 px-3 py-2 rounded-xl mb-5 border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="field" className={`flex items-center gap-2 px-3 py-2 rounded-xl mb-5 border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <Search className={`w-4 h-4 ${isDark ? 'text-zinc-400' : 'text-gray-400'}`} />
         <input
           type="text"
@@ -345,7 +350,7 @@ const LoyaltyPage: React.FC = () => {
 
       {/* Customers List */}
       {filteredCustomers.length === 0 ? (
-        <div className={`p-8 rounded-xl text-center border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-8 rounded-xl text-center border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
           <Users className={`w-12 h-12 mx-auto mb-4 ${isDark ? 'text-zinc-600' : 'text-gray-400'}`} />
           <h3 className="text-lg font-semibold mb-2">{t('loyalty.noMembers', 'No Loyalty Members')}</h3>
           <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
@@ -370,6 +375,7 @@ const LoyaltyPage: React.FC = () => {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: idx * 0.05 }}
               onClick={() => setSelectedCustomer(selectedCustomer?.id === customer.id ? null : customer)}
+              data-page-part="panel"
               className={`p-4 rounded-xl cursor-pointer transition-all border ${
                 isDark ? 'bg-zinc-950 active:bg-zinc-900 border-zinc-800' : 'bg-white active:bg-gray-50 border-gray-200'
               } ${selectedCustomer?.id === customer.id ? 'ring-2 ring-(--pos-s-sel-bg)' : ''}`}

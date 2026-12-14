@@ -939,7 +939,7 @@ const UsersPage: React.FC<{ initialSearchTerm?: string }> = ({
   }, [activePage, filteredUsers]);
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="flex flex-col gap-4 p-4 md:p-5 text-(--pos-s-fg)">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="flex flex-col gap-4 p-4 md:p-5 text-(--pos-s-fg)">
       {/* Header: the kit hero — title, one muted line, the refresh as a kit icon button. */}
       <motion.div variants={pageMotionItem} className="pos-card p-4 md:p-5">
         <div className="flex items-start justify-between gap-4">
@@ -995,7 +995,7 @@ const UsersPage: React.FC<{ initialSearchTerm?: string }> = ({
                 <div className="fixed inset-0 z-1190" onClick={() => setShowFilterMenu(false)} aria-hidden="true" />
                 <div
                   role="menu"
-                  className="absolute right-0 top-full z-1200 mt-2 flex max-h-[calc(100vh-22rem)] min-h-48 w-64 flex-col rounded-2xl border border-(--pos-s-border) bg-(--pos-s-surface) p-3 text-(--pos-s-fg) shadow-xl"
+                  className="pos-option-list absolute right-0 top-full z-1200 mt-2 flex max-h-[calc(100vh-22rem)] min-h-48 w-64 flex-col p-3!"
                 >
                   <div className="-mr-1 min-h-0 flex-1 overflow-y-auto pr-1 scrollbar-hide">
                   <p className={sectionTitleClass}>

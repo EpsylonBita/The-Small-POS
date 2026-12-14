@@ -67,11 +67,11 @@ test('light theme clears a stale dark class from html and body portal roots', ()
 // UI audit wave 7 (founder-approved 30/10/2026): the shared modal surface is solid, not translucent.
 test('shared liquid-glass modals use one neutral glass shell over opaque, contrast-safe controls', () => {
   // Founder 30/10 («γυαλί σε όλα»): the «Νέο ραντεβού» glass for every shared modal.
-  assert.match(glassStyles, /--modal-glass:\s*rgba\(255, 255, 255, 0\.18\);/);
-  assert.match(glassStyles, /\.dark\s*\{[\s\S]*?--modal-glass:\s*rgba\(9, 9, 11, 0\.55\);/);
+  assert.match(glassStyles, /--modal-glass:\s*rgba\(255, 255, 255, 0\.23\);/);
+  assert.match(glassStyles, /\.dark\s*\{[\s\S]*?--modal-glass:\s*rgba\(12, 12, 15, 0\.39\);/);
   assert.match(
     glassStyles,
-    /\.liquid-glass-modal-shell\s*\{[\s\S]*?background:\s*var\(--modal-glass\)[\s\S]*?border:\s*1px solid var\(--modal-glass-border\)[\s\S]*?backdrop-filter:\s*blur\(40px\)/,
+    /\.liquid-glass-modal-shell\s*\{[\s\S]*?background:\s*var\(--modal-glass\)[\s\S]*?border:\s*1px solid var\(--modal-glass-border\)[\s\S]*?backdrop-filter:\s*var\(--modal-glass-filter\)/,
   );
   // Controls stay opaque so text and fields read the same over any page.
   assert.match(glassStyles, /--modal-surface:\s*#ffffff;/);
@@ -96,7 +96,7 @@ test('menu item customizer uses theme-aware shared search, footer, controls and 
   assert.match(menuItemModal, /className="liquid-glass-modal-inset rounded-xl/);
   // Founder 01/11/2026 («οχι ολα τα κουμπια εχουν βαθος»): the quantity steppers are the kit's raised round buttons.
   assert.match(menuItemModal, /className="pos-raised flex h-11 w-11 items-center justify-center rounded-full/);
-  assert.match(menuItemModal, /className="liquid-glass-modal-inset rounded-3xl p-5/);
+  assert.match(menuItemModal, /className="pos-dialog-glass rounded-3xl border p-5/);
   assert.doesNotMatch(menuItemModal, /className="bg-black\/40 backdrop-blur-2xl border border-white\/20 rounded-3xl/);
 });
 
@@ -120,7 +120,7 @@ test('plugin setup modal explicitly protects its heading, close control and form
 
 // founder 11/11/2026: shared semantic text and frosted panels follow both themes.
 test('Z report uses the shared glass text, panels and field tokens', () => {
-  assert.match(zReportModal, /const modalContentClassName = 'z-report-glass-content overflow-hidden! p-4! liquid-glass-modal-text';/);
+  assert.match(zReportModal, /const modalContentClassName = 'z-report-glass-content overflow-hidden! liquid-glass-modal-text';/);
   assert.match(zReportModal, /const strongTextClass = 'liquid-glass-modal-text';/);
   assert.match(zReportModal, /const mutedTextClass = 'liquid-glass-modal-text-muted';/);
   assert.match(zReportModal, /const softTextClass = 'liquid-glass-modal-text-muted';/);
@@ -128,7 +128,7 @@ test('Z report uses the shared glass text, panels and field tokens', () => {
   assert.match(zReportModal, /const glassControlClass = 'pos-glass-field';/);
   assert.match(
     glassStyles,
-    /\.liquid-glass-modal-shell\.z-report-glass-shell\s*\{[\s\S]*?background:\s*var\(--modal-glass\) !important/,
+    /\.liquid-glass-modal-shell\.z-report-glass-shell\s*\{[\s\S]*?background:\s*var\(--modal-glass-sheen\), var\(--modal-glass\) !important/,
   );
 });
 

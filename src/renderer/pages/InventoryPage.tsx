@@ -417,9 +417,9 @@ const InventoryPage: React.FC = () => {
   }, [showAdjustModal, closeAdjustModal]);
 
   return (
-    <div className={`min-h-screen p-6 ${isDark ? 'text-white' : 'text-gray-900'}`}>
+    <div data-page-part="canvas" className={`min-h-screen p-6 ${isDark ? 'text-white' : 'text-gray-900'}`}>
       {/* Header */}
-      <div className={`flex items-center justify-between mb-6 rounded-2xl border px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="toolbar" className={`flex items-center justify-between mb-6 rounded-2xl border px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <div className="min-w-0">
           <h1 className="truncate text-3xl font-bold tracking-tight">{t('inventory.title', 'Inventory')}</h1>
           <p className={`mt-1 truncate text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
@@ -430,6 +430,7 @@ const InventoryPage: React.FC = () => {
           type="button"
           onClick={() => void fetchInventory(true)}
           aria-label={t('common.refresh', 'Refresh')}
+          data-depth="off" data-page-part="control"
           className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) active:bg-(--pos-s-border) ${loading ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
         >
           <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
@@ -459,8 +460,8 @@ const InventoryPage: React.FC = () => {
       {!error && (
         <>
       {/* Stats Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-zinc-400' : 'bg-white border-gray-200 border-t-zinc-500'}`}>
+      <div data-page-part="stats" className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} data-page-part="metric" className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-zinc-400' : 'bg-white border-gray-200 border-t-zinc-500'}`}>
           <div className="flex items-center gap-3">
             <Boxes className={`w-5 h-5 shrink-0 ${isDark ? 'text-zinc-300' : 'text-zinc-600'}`} />
             <div>
@@ -469,7 +470,7 @@ const InventoryPage: React.FC = () => {
             </div>
           </div>
         </motion.div>
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-red-400' : 'bg-white border-gray-200 border-t-red-500'}`}>
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} data-page-part="metric" className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-red-400' : 'bg-white border-gray-200 border-t-red-500'}`}>
           <div className="flex items-center gap-3">
             <XCircle className={`w-5 h-5 shrink-0 ${isDark ? 'text-red-300' : 'text-red-500'}`} />
             <div>
@@ -478,7 +479,7 @@ const InventoryPage: React.FC = () => {
             </div>
           </div>
         </motion.div>
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-amber-400' : 'bg-white border-gray-200 border-t-amber-500'}`}>
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} data-page-part="metric" className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-amber-400' : 'bg-white border-gray-200 border-t-amber-500'}`}>
           <div className="flex items-center gap-3">
             <AlertTriangle className={`w-5 h-5 shrink-0 ${isDark ? 'text-amber-300' : 'text-yellow-500'}`} />
             <div>
@@ -487,7 +488,7 @@ const InventoryPage: React.FC = () => {
             </div>
           </div>
         </motion.div>
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }} className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-emerald-400' : 'bg-white border-gray-200 border-t-emerald-500'}`}>
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }} data-page-part="metric" className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-emerald-400' : 'bg-white border-gray-200 border-t-emerald-500'}`}>
           <div className="flex items-center gap-3">
             <CheckCircle className={`w-5 h-5 shrink-0 ${isDark ? 'text-emerald-300' : 'text-green-500'}`} />
             <div>
@@ -496,7 +497,7 @@ const InventoryPage: React.FC = () => {
             </div>
           </div>
         </motion.div>
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 }} className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-amber-400' : 'bg-white border-gray-200 border-t-amber-500'}`}>
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 }} data-page-part="metric" className={`p-4 rounded-xl border border-t-2 ${isDark ? 'bg-zinc-950 border-zinc-800 border-t-amber-400' : 'bg-white border-gray-200 border-t-amber-500'}`}>
           <div className="flex items-center gap-3">
             <BarChart3 className={`w-5 h-5 shrink-0 ${isDark ? 'text-amber-300' : 'text-amber-600'}`} />
             <div>
@@ -508,8 +509,8 @@ const InventoryPage: React.FC = () => {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-col md:flex-row gap-4 mb-6">
-        <div className={`relative flex-1 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="filters" className="flex flex-col md:flex-row gap-4 mb-6">
+        <div data-page-part="field" className={`relative flex-1 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
           <input
             type="text"
@@ -524,6 +525,7 @@ const InventoryPage: React.FC = () => {
             <button
               key={status}
               onClick={() => setStatusFilter(status)}
+              data-depth="off" data-page-part="choice"
               className={`px-4 py-2 rounded-2xl font-medium transition-transform active:scale-[0.98] border ${
                 status === 'all'
                   ? statusFilter === status
@@ -558,7 +560,7 @@ const InventoryPage: React.FC = () => {
 
       {/* Inventory Table */}
       {loading ? (
-        <div className={`rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} p-8`}>
+        <div data-page-part="panel" className={`rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} p-8`}>
           <div className="animate-pulse space-y-4">
             {[1, 2, 3, 4, 5].map(i => (
               <div key={i} className={`h-12 rounded-sm ${isDark ? 'bg-zinc-800' : 'bg-gray-200'}`} />
@@ -566,8 +568,8 @@ const InventoryPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className={`rounded-xl overflow-hidden border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
-          <table className="w-full">
+        <div data-page-part="panel" className={`rounded-xl overflow-hidden border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+          <table data-page-part="table" className="w-full">
             <thead className={isDark ? 'bg-zinc-900' : 'bg-gray-100'}>
               <tr>
                 <th className="px-4 py-3 text-left text-sm font-medium">{t('inventory.status', 'Status')}</th>
@@ -638,7 +640,7 @@ const InventoryPage: React.FC = () => {
 
       {/* Item History Modal */}
       {historyItem && renderModalPortal(
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-1200 p-4" onClick={closeHistoryModal}>
+        <div className="fixed inset-0 pos-glass-scrim flex items-center justify-center z-1200 p-4" onClick={closeHistoryModal}>
           <motion.div
             ref={historyDialogRef}
             role="dialog"
@@ -646,7 +648,7 @@ const InventoryPage: React.FC = () => {
             aria-labelledby={historyTitleId}
             initial={{ opacity: 0, scale: 0.96 }}
             animate={{ opacity: 1, scale: 1 }}
-            className={`flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl border shadow-2xl ${isDark ? 'bg-zinc-950 border-zinc-800 text-white' : 'bg-white border-gray-200 text-gray-950'}`}
+            className={`pos-dialog-glass flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl border ${isDark ? 'border-zinc-800 text-white' : 'border-gray-200 text-gray-950'}`}
             onClick={(e: React.MouseEvent) => e.stopPropagation()}
           >
             <div className="flex shrink-0 items-start justify-between gap-4 border-b border-inherit p-5">
@@ -796,7 +798,7 @@ const InventoryPage: React.FC = () => {
 
       {/* Adjust Stock Modal */}
       {showAdjustModal && selectedItem && renderModalPortal(
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-1200" onClick={closeAdjustModal}>
+        <div className="fixed inset-0 pos-glass-scrim flex items-center justify-center p-4 z-1200" onClick={closeAdjustModal}>
           <motion.div
             ref={adjustDialogRef}
             role="dialog"
@@ -804,7 +806,7 @@ const InventoryPage: React.FC = () => {
             aria-labelledby={adjustTitleId}
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
-            className={`p-6 rounded-2xl border shadow-xl max-h-[calc(100dvh-2rem)] overflow-y-auto ${isDark ? 'bg-zinc-950 border-white/10 text-white' : 'bg-white border-gray-200 text-gray-950'} w-full max-w-md`}
+            className={`pos-dialog-glass p-6 rounded-2xl border max-h-[calc(100dvh-2rem)] overflow-y-auto ${isDark ? 'border-white/10 text-white' : 'border-gray-200 text-gray-950'} w-full max-w-md`}
             onClick={(e: React.MouseEvent) => e.stopPropagation()}
           >
             <h3 id={adjustTitleId} className="text-xl font-bold mb-4">{t('inventory.adjustStock', 'Adjust Stock')}</h3>

@@ -8,6 +8,12 @@ import woltLogo from '../assets/plugins/wolt.png';
 import efoodLogo from '../assets/plugins/efood.png';
 import boxLogo from '../assets/plugins/box.png';
 import uberEatsLogo from '../assets/plugins/uber_eats.png';
+import glovoLogo from '../assets/plugins/glovo.jpg';
+import boltFoodLogo from '../assets/plugins/bolt_food.png';
+import justEatLogo from '../assets/plugins/just_eat_takeaway.jpg';
+import deliverooLogo from '../assets/plugins/deliveroo.png';
+import foodoraLogo from '../assets/plugins/foodora.jpg';
+import smoodLogo from '../assets/plugins/smood.svg';
 import bookingLogo from '../assets/plugins/booking.png';
 import airbnbLogo from '../assets/plugins/airbnb.png';
 import expediaLogo from '../assets/plugins/expedia.png';
@@ -133,6 +139,12 @@ const PLUGIN_LOGOS: Record<string, { url: string; label: string; kind: PluginLog
     label: 'BOX',
     kind: 'mark',
   },
+  glovo: { url: glovoLogo, label: 'Glovo', kind: 'mark' },
+  bolt_food: { url: boltFoodLogo, label: 'Bolt Food', kind: 'mark' },
+  just_eat_takeaway: { url: justEatLogo, label: 'Just Eat / Takeaway.com', kind: 'mark' },
+  deliveroo: { url: deliverooLogo, label: 'Deliveroo', kind: 'mark' },
+  foodora: { url: foodoraLogo, label: 'foodora', kind: 'mark' },
+  smood: { url: smoodLogo, label: 'Smood', kind: 'wordmark' },
   uber_eats: {
     url: uberEatsLogo,
     label: 'Uber Eats',
@@ -151,7 +163,7 @@ const PLUGIN_LOGOS: Record<string, { url: string; label: string; kind: PluginLog
   airbnb: {
     url: airbnbLogo,
     label: 'Airbnb',
-    kind: 'mark',
+    kind: 'wordmark',
   },
   expedia: {
     url: expediaLogo,

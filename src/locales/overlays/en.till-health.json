@@ -7,6 +7,8 @@
     "capacity": "Changes are building up. Open Till health.",
     "closeoutHint": "Close the day when service ends.",
     "progress": "Progress",
+    "balanceDue": "Balance due",
+    "orderTotal": "Order total",
     "states": {
       "ok": {
         "title": "Everything is working normally",
@@ -17,6 +19,7 @@
       },
       "issue": {
         "title": "Something needs your attention",
+        "title_other": "{{count}} issues need your attention",
         "detail": "See below what needs attention and what you can do."
       },
       "working": {
@@ -285,6 +288,14 @@
       "shiftClosed": {
         "title": "The shift closed on another till",
         "detail": "Ask the manager to check the figures. Do not repeat a payment or refund."
+      },
+      "shiftAlreadyActive": {
+        "title": "A shift is already open",
+        "detail": "Check this employee’s previous shift. Do not open another shift."
+      },
+      "shiftSyncWaiting": {
+        "title": "Sync is waiting for the shift to start",
+        "detail": "Pending records stay on this till until the start of the shift is confirmed."
       },
       "oldOrderCorrection": {
         "title": "An older order correction did not complete",

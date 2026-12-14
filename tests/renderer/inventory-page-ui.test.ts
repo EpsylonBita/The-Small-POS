@@ -77,7 +77,7 @@ test('InventoryPage stock-status filter labels use localized inventory.filter ke
   assert.match(source, /t\(`inventory\.filter\.\$\{status\}`/);
 });
 
-test('InventoryPage history and adjustment overlays portal above the page container with a blurred app backdrop', () => {
+test('InventoryPage history and adjustment overlays portal above the page container with a shared app backdrop', () => {
   const source = inventoryPageSource();
 
   assert.match(source, /import \{ renderModalPortal \} from '\.\.\/utils\/render-modal-portal';/);
@@ -85,11 +85,12 @@ test('InventoryPage history and adjustment overlays portal above the page contai
   assert.match(source, /\{historyItem && renderModalPortal\(\s*<div/);
   assert.match(source, /\{showAdjustModal && selectedItem && renderModalPortal\(\s*<div/);
 
-  // High-z, full-screen, blurred backdrops for both overlays.
-  const highZBlur = source.match(
-    /className="fixed inset-0 bg-black\/[0-9]+ backdrop-blur-sm[^"]*z-1200(?![\w.-])[^"]*"/g,
+  // High-z, full-screen, shared scrims for both overlays.
+  const highZScrim = source.match(
+    /className="fixed inset-0 pos-glass-scrim[^"]*z-1200(?![\w.-])[^"]*"/g,
   );
-  assert.ok(highZBlur && highZBlur.length >= 2, 'both overlays should use high-z blurred backdrops');
+  assert.ok(highZScrim && highZScrim.length >= 2, 'both overlays should use high-z shared scrims');
+  assert.equal((source.match(/pos-dialog-glass /g) ?? []).length, 2);
 
   // The old inline, page-contained z-50 overlays must be gone.
   assert.doesNotMatch(source, /\{historyItem && \(\s*<div/);
@@ -211,9 +212,9 @@ test('InventoryPage adjustment modal panel sets explicit dark/light foreground t
     source,
     /p-6 rounded-2xl border[\s\S]*?isDark \? '[^']*text-white[^']*' : '[^']*text-gray-950[^']*'[\s\S]*?w-full max-w-md/,
   );
-  // It is still portaled with the blurred backdrop (no regression).
+  // It is still portaled with the shared scrim (no regression).
   assert.match(source, /\{showAdjustModal && selectedItem && renderModalPortal\(/);
-  assert.match(source, /fixed inset-0 bg-black\/50 backdrop-blur-sm[^"]*z-1200(?![\w.-])/);
+  assert.match(source, /fixed inset-0 pos-glass-scrim[^"]*z-1200(?![\w.-])/);
 });
 
 // Round 185 (touch-first a11y): InventoryPage icon-only controls exposed native title descriptions
@@ -281,7 +282,7 @@ test('InventoryPage supervisor polish keeps controls rounded and touch-first', (
 });
 
 // Regression contract for inaccessible Inventory modals (2026-06-21 live QA): both
-// the history and the stock-adjustment overlays looked modal (portaled + blurred)
+// the history and the stock-adjustment overlays looked modal (portaled with a scrim)
 // but exposed no role="dialog"/aria-modal/aria-labelledby, so assistive tech never
 // announced them as dialogs and they could not be reasoned about as modal surfaces.
 test('Inventory history and adjustment modals expose labelled dialog semantics', () => {

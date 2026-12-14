@@ -171,7 +171,7 @@ test('Round 439: IntegrationsPage uses smooth rounded surfaces without stripping
   assert.equal(titleAttrs.length, 2, 'modal heading title props should remain the only title props');
 });
 
-test('Plugin setup modals keep light-theme text and controls readable', () => {
+test('Plugin setup modals use the shared glass and keep text and controls readable in both themes', () => {
   const pluginModalClasses = source.match(/className="plugin-setup-modal max-w-(?:lg|2xl)!"/g) ?? [];
   assert.equal(
     pluginModalClasses.length,
@@ -185,7 +185,13 @@ test('Plugin setup modals keep light-theme text and controls readable', () => {
 
   assert.match(
     glassStyles,
-    /html:not\(\.dark\) \.plugin-setup-modal\.liquid-glass-modal-shell\s*\{[\s\S]*?background:\s*rgba\(250,\s*250,\s*250,\s*0\.96\)/,
+    /\.liquid-glass-modal-shell\s*\{[^}]*background:\s*var\(--modal-glass\)[^}]*backdrop-filter:\s*var\(--modal-glass-filter\)/,
+  );
+  assert.doesNotMatch(glassStyles, /\.plugin-setup-modal\.liquid-glass-modal-shell\s*\{[^}]*background:/);
+  assert.match(glassStyles, /\.dark\s*\{[^}]*--modal-c-content:\s*#f8fafc;[^}]*--modal-control-bg:\s*#18181b;/);
+  assert.match(
+    glassStyles,
+    /html:not\(\.dark\) \.plugin-setup-modal \.liquid-glass-modal-content\s*\{[^}]*color:\s*#18181b/,
   );
   assert.match(
     glassStyles,

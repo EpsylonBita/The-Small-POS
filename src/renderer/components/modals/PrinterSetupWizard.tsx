@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'react-hot-toast'
-import { AlertTriangle, CheckCircle2, ChevronRight, Info, Printer, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronRight, Info, Printer, SlidersHorizontal, ChevronDown, RefreshCw } from 'lucide-react'
 import { liquidGlassModalButton, liquidGlassModalTone } from '../../styles/designSystem'
 import { POSGlassSwitch } from '../ui/pos-glass-components'
 import { getBridge } from '../../../lib'
@@ -16,6 +16,7 @@ import {
   verificationReducer,
   type VerificationSample,
 } from './printer-setup-verification'
+import './printer-setup-glass.css'
 
 type PrinterType = 'network' | 'bluetooth' | 'usb' | 'wifi' | 'system'
 type PaperSize = '58mm' | '80mm' | '112mm'
@@ -105,6 +106,15 @@ export interface PrinterCandidate {
   probeHints?: ProbeHints
 }
 
+// Keep virtual destinations and extra Windows copies available for explicit selection.
+const isExtraQueue = (candidate: PrinterCandidate) =>
+  candidate.type === 'system' && /\b(?:fax|pdf|onenote|xps)\b|\((?:copy|αντίγραφο|kopie|copie|copia)\s*\d+\)/iu.test(candidate.name)
+
+function discoveryRank(candidate: PrinterCandidate) {
+  if (isExtraQueue(candidate)) return 2
+  return /\b(?:pos(?:[- _]?\d+)?|receipt|thermal|esc[- /]?pos|tm[- ]?[tum]\d+|tsp\d+|mcp\d+)/i.test(candidate.name) ? 0 : 1
+}
+
 interface Props {
   existingPrinters: ExistingPrinterProfile[]
   onCancel: () => void
@@ -159,14 +169,6 @@ const normalizeVerificationStatus = (value: unknown): VerificationStatus => {
   const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (raw === 'verified' || raw === 'degraded' || raw === 'candidate') return raw
   return 'unverified'
-}
-
-const normalizeResolvedTransport = (value: unknown): ResolvedTransport | null => {
-  const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
-  if (raw === 'windows_queue' || raw === 'raw_tcp' || raw === 'serial') {
-    return raw
-  }
-  return null
 }
 
 const defaultCapabilities = (): PrinterCapabilities => ({
@@ -289,22 +291,6 @@ const connectionIdentityFromDetails = (
 const connectionIdentityFromProfile = (profile: ExistingPrinterProfile): string | null => {
   const details: ConnectionDetails = profile.connectionDetails || { type: profile.type }
   return connectionIdentityFromDetails(details, profile.type, profile.name)
-}
-
-const transportLabel = (value: unknown, t: TFunction): string => {
-  const transport = normalizeResolvedTransport(value)
-  if (transport === 'windows_queue') return t('settings.printer.transportWindowsQueue', 'Windows queue')
-  if (transport === 'raw_tcp') return t('settings.printer.transportRawTcp', 'Raw TCP')
-  if (transport === 'serial') return t('settings.printer.transportSerial', 'Serial / RFCOMM')
-  return t('settings.printer.transportUnknown', 'Not resolved')
-}
-
-const verificationLabel = (value: unknown, t: TFunction): string => {
-  const status = normalizeVerificationStatus(value)
-  if (status === 'verified') return t('settings.printer.verificationVerified', 'Verified')
-  if (status === 'degraded') return t('settings.printer.verificationDegraded', 'Degraded')
-  if (status === 'candidate') return t('settings.printer.verificationCandidate', 'Candidate')
-  return t('settings.printer.verificationUnverified', 'Needs verification')
 }
 
 const verificationTone = (value: unknown): string => {
@@ -473,7 +459,28 @@ const PrinterSetupWizard: React.FC<Props> = ({
 
   useEffect(() => () => onBusyChange?.(false), [onBusyChange])
 
-  const discoverCandidates = useCallback(async () => {
+  // A short display may place the paper question or the next test below the fold.
+  const stepRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (currentStep !== 'verify') return
+    const step = stepRef.current
+    const next = step?.querySelector<HTMLElement>(
+      '.printer-test[data-phase="awaiting_confirmation"], .printer-test[data-locked="false"]:not([data-phase="confirmed"])',
+    )
+    if (!step || !next) return
+    const delta = next.getBoundingClientRect().bottom - step.getBoundingClientRect().bottom + 20
+    if (delta > 0) step.scrollTop += Math.min(delta, Math.max(0, next.getBoundingClientRect().top - step.getBoundingClientRect().top - 14))
+  }, [currentStep, verification.transport.phase, verification.encoding.phase, verification.branding.phase])
+
+  const [showExtraQueues, setShowExtraQueues] = useState(false)
+  const choosePrinter = useCallback((candidate: PrinterCandidate) => {
+    setSelectedCandidateId(candidate.id)
+    setPaperSize(candidate.recommended.paperSize)
+    setTemplate('classic')
+    setReadability(guessReadabilityFromRecommended(candidate.recommended))
+  }, [])
+
+  const discoverCandidates = useCallback(async (previousId = '') => {
     setDiscovering(true)
     try {
       const [systemLikeResult, bluetoothResult] = await Promise.all([
@@ -551,17 +558,14 @@ const PrinterSetupWizard: React.FC<Props> = ({
           }
         }),
       )
-      enrichedCandidates.sort((a, b) => b.confidence - a.confidence || a.name.localeCompare(b.name))
+      enrichedCandidates.sort((a, b) =>
+        discoveryRank(a) - discoveryRank(b) || b.confidence - a.confidence || a.name.localeCompare(b.name),
+      )
       setCandidates(enrichedCandidates)
-      const selected = enrichedCandidates[0] || null
-      if (selected) {
-        setSelectedCandidateId(selected.id)
-        setPaperSize(selected.recommended.paperSize)
-        setTemplate('classic')
-        setReadability(guessReadabilityFromRecommended(selected.recommended))
-      }
-      if (!selected) {
-        toast(t('settings.printer.noDevicesFound', 'No printers found'), { icon: <Info className="w-4 h-4 text-amber-400" /> })
+      if (!enrichedCandidates.some(candidate => candidate.id === previousId)) {
+        const first = enrichedCandidates.find(candidate => !isExtraQueue(candidate))
+        if (first) choosePrinter(first)
+        else setSelectedCandidateId('')
       }
     } catch (error) {
       console.error('[PrinterSetupWizard] discovery failed', error)
@@ -569,7 +573,7 @@ const PrinterSetupWizard: React.FC<Props> = ({
     } finally {
       setDiscovering(false)
     }
-  }, [bridge.printer, t])
+  }, [bridge.printer, choosePrinter, t])
 
   useEffect(() => {
     void discoverCandidates()
@@ -996,12 +1000,10 @@ const PrinterSetupWizard: React.FC<Props> = ({
     && !saving
     && !requestTokenRef.current
     && canSaveVerifiedPrinter(verification, effectiveLogoConfigured)
-  const canContinue = Boolean(selectedCandidate)
+  const canContinue = Boolean(selectedCandidate) && !discovering
     && (currentStep !== 'verify' || saveAllowed)
   const stepIndex = steps.indexOf(currentStep)
   const verificationStatus = saveAllowed ? 'verified' : 'unverified'
-  const resolvedTransport = derivedCapabilities.resolvedTransport
-  const resolvedAddress = derivedCapabilities.resolvedAddress
   const defaultReceiptAllowed = saveAllowed
 
   const handleReadabilityKeyDown = (
@@ -1037,87 +1039,99 @@ const PrinterSetupWizard: React.FC<Props> = ({
     setCurrentStep(steps[stepIndex - 1])
   }
 
-  // Step 1 in plain words: pick the printer you see in the list, or enter it by hand.
-  // Technical detail (address, brand guess, confidence) stays out of the way.
-  const renderDetectStep = () => (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-base font-semibold liquid-glass-modal-text">
-            {t('settings.printer.quickWizardDetectTitle', 'Choose your printer')}
-          </h3>
-          <p className="text-sm liquid-glass-modal-text-muted">
-            {t('settings.printer.quickWizardDetectHint', 'Printers connected to this computer or found on the network appear here.')}
-          </p>
+  const renderDetectStep = () => {
+    const printers = candidates.filter(candidate => !isExtraQueue(candidate))
+    const extraQueues = candidates.filter(isExtraQueue)
+    const expanded = showExtraQueues || printers.length === 0
+    const visible = expanded ? candidates : candidates.filter(candidate =>
+      !isExtraQueue(candidate) || candidate.id === selectedCandidateId,
+    )
+    return (
+      <div className="printer-detect">
+        <div className="printer-detect-heading">
+          <div>
+            <h3>{t('settings.printer.quickWizardDetectTitle', 'Choose your printer')}</h3>
+            <p className="text-sm liquid-glass-modal-text-muted">
+              {t('settings.printer.quickWizardDetectHint', 'Match the name on your printer to the list.')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (requestTokenRef.current || saveTokenRef.current || sampleInteractionLocked) return
+              void discoverCandidates(selectedCandidateId)
+            }}
+            className={`${liquidGlassModalButton('secondary', 'sm')} min-h-touch`}
+            disabled={candidateSelectionLocked}
+          >
+            <RefreshCw aria-hidden="true" size={16} className={discovering ? 'motion-safe:animate-spin' : ''} />
+            {discovering ? t('settings.printer.scanning', 'Scanning...') : t('settings.printer.searchAgain', 'Search again')}
+          </button>
         </div>
+
+        {candidates.length === 0 ? (
+          <div className="printer-empty" role="status">
+            <Printer size={30} aria-hidden="true" />
+            <strong>{discovering ? t('settings.printer.scanning', 'Scanning...') : t('settings.printer.noDevicesFound', 'No printers found')}</strong>
+            {!discovering && <p>{t('settings.printer.checkPower', 'Turn on the printer, check the cable or Wi-Fi, then search again.')}</p>}
+          </div>
+        ) : (
+          <div className="printer-results" aria-busy={discovering}>
+            {visible.map(candidate => {
+              const selected = candidate.id === selectedCandidateId
+              return (
+                <button
+                  key={candidate.id}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={candidateSelectionLocked}
+                  onClick={() => {
+                    if (candidateSelectionLocked || requestTokenRef.current || saveTokenRef.current) return
+                    if (!selected) choosePrinter(candidate)
+                  }}
+                  className="printer-result min-h-14"
+                >
+                  <span className="printer-symbol"><Printer size={21} aria-hidden="true" /></span>
+                  <span className="min-w-0">
+                    <span className="block font-semibold">{candidate.name}</span>
+                    <span className="block text-sm liquid-glass-modal-text-muted">
+                      {plainPrinterTypeLabel(candidate.type, t)}
+                      {candidate.isConfigured && <> · {t('settings.printer.quickWizardAlreadySetUp', 'Already set up')}</>}
+                    </span>
+                  </span>
+                  <span className="printer-check">{selected && <CheckCircle2 size={22} aria-hidden="true" />}</span>
+                </button>
+              )
+            })}
+            {extraQueues.length > 0 && printers.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                className="printer-more min-h-touch"
+                disabled={candidateSelectionLocked}
+                onClick={() => setShowExtraQueues(!expanded)}
+              >
+                {t('settings.printer.otherPrinters', 'Other printers')} ({extraQueues.length})
+                <ChevronDown size={16} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
         <button
           type="button"
+          disabled={saving}
           onClick={() => {
-            if (requestTokenRef.current || saveTokenRef.current || sampleInteractionLocked) return
-            void discoverCandidates()
+            if (!saveTokenRef.current) onOpenExpert()
           }}
-          className={`${liquidGlassModalButton('secondary', 'sm')} min-h-touch shrink-0`}
-          disabled={discovering || sampleInteractionLocked}
+          className="printer-manual min-h-touch"
         >
-          {discovering ? t('settings.printer.scanning', 'Scanning...') : t('settings.printer.searchAgain', 'Search again')}
+          <SlidersHorizontal size={17} aria-hidden="true" />
+          {t('settings.printer.quickWizardManualEntry', 'Add a printer manually')}
+          <ChevronRight size={16} aria-hidden="true" />
         </button>
       </div>
-
-      {candidates.length === 0 ? (
-        <div className={`p-4 rounded-2xl border text-sm ${liquidGlassModalTone('neutral')}`}>
-          {discovering ? t('settings.printer.scanning', 'Scanning...') : t('settings.printer.noDevicesFound', 'No printers found')}
-        </div>
-      ) : (
-        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-          {candidates.map(candidate => {
-            const selected = candidate.id === selectedCandidateId
-            return (
-              <button
-                key={candidate.id}
-                type="button"
-                aria-pressed={selected}
-                disabled={candidateSelectionLocked}
-                onClick={() => {
-                  if (candidateSelectionLocked || requestTokenRef.current || saveTokenRef.current) return
-                  setSelectedCandidateId(candidate.id)
-                  setPaperSize(candidate.recommended.paperSize)
-                  setTemplate('classic')
-                  setReadability(guessReadabilityFromRecommended(candidate.recommended))
-                }}
-                className={`pos-choice-card min-h-14${selected ? ' is-selected' : ''}`}
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <Printer className="h-5 w-5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="font-semibold liquid-glass-modal-text">{candidate.name}</div>
-                      <div className="text-sm liquid-glass-modal-text-muted">{plainPrinterTypeLabel(candidate.type, t)}</div>
-                    </div>
-                  </div>
-                  {candidate.isConfigured && (
-                    <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${liquidGlassModalTone('success')}`}>
-                      {t('settings.printer.quickWizardAlreadySetUp', 'Already set up')}
-                    </span>
-                  )}
-                </div>
-              </button>
-            )
-          })}
-        </div>
-      )}
-
-      <button
-        type="button"
-        disabled={saving}
-        onClick={() => {
-          if (!saveTokenRef.current) onOpenExpert()
-        }}
-        className={`${liquidGlassModalButton('secondary', 'md')} min-h-touch w-full`}
-      >
-        {t('settings.printer.quickWizardManualEntry', "I can't see my printer: enter it by hand")}
-      </button>
-    </div>
-  )
+    )
+  }
 
   const renderVerificationCard = (
     stage: {
@@ -1151,8 +1165,8 @@ const PrinterSetupWizard: React.FC<Props> = ({
         : t('settings.printer.quickWizardSendBrandingSample', 'Send branding sample')
 
     return (
-      <div key={stage.kind} className={`rounded-2xl border p-3 space-y-3 ${liquidGlassModalTone('neutral')}`}>
-        <div className="flex items-start justify-between gap-3">
+      <div key={stage.kind} data-phase={state.phase} data-locked={disabled} className={`printer-test rounded-2xl border p-3 space-y-3 ${liquidGlassModalTone('neutral')}`}>
+        <div className="printer-test-heading flex items-start justify-between gap-3">
           <div>
             <div className="font-medium liquid-glass-modal-text">
               {t(stage.titleKey, stage.defaultTitle)}
@@ -1162,28 +1176,24 @@ const PrinterSetupWizard: React.FC<Props> = ({
                 </span>
               )}
             </div>
-            <p className="text-xs liquid-glass-modal-text-muted mt-1">
-              {t(stage.bodyKey, stage.defaultBody)}
-            </p>
+            {!disabled && state.phase !== 'confirmed' && (
+              <p className="text-sm liquid-glass-modal-text-muted mt-1">
+                {t(stage.bodyKey, stage.defaultBody)}
+              </p>
+            )}
           </div>
           <button
             type="button"
             aria-label={sendLabel}
             disabled={disabled || !canStart || saving || discovering || Boolean(submittingKind) || sampleActionBusy}
             onClick={() => void handleRunVerification(stage.kind)}
-            className={`${liquidGlassModalButton('secondary', 'sm')} min-h-touch min-w-touch`}
+            className={`${liquidGlassModalButton(canStart && !disabled && state.phase !== 'confirmed' ? 'primary' : 'secondary', 'sm')} min-h-touch min-w-touch`}
           >
             {submittingKind === stage.kind
               ? t('settings.printer.testing', 'Testing...')
               : t('settings.printer.quickWizardSendSample', 'Send sample')}
           </button>
         </div>
-
-        {disabled && (
-          <div className="text-xs liquid-glass-modal-text-muted">
-            {t('settings.printer.quickWizardVerifyLockedHint', 'Confirm the basic transport sample first.')}
-          </div>
-        )}
 
         {(state.phase === 'queued' || state.phase === 'printing' || state.phase === 'cancelled') && (
           <div
@@ -1436,14 +1446,22 @@ const PrinterSetupWizard: React.FC<Props> = ({
           )}
 
           {sampleKinds.map(stage => {
-            const disabled = stage.kind === 'encoding'
-              ? verification.transport.phase !== 'confirmed'
-              : stage.kind === 'branding'
-                ? verification.encoding.phase !== 'confirmed'
-                  || !logoSettingsLoaded
-                  || !effectiveLogoConfigured
-                : false
-            return renderVerificationCard(stage, disabled)
+            if (stage.kind === 'encoding' && verification.transport.phase !== 'confirmed') return null
+            if (stage.kind === 'branding') {
+              if (!logoSettingsLoaded) return null
+              if (!effectiveLogoConfigured) {
+                return (
+                  <details key={stage.kind} className="printer-logo-options">
+                    <summary className="min-h-touch">
+                      {t(stage.titleKey, stage.defaultTitle)} · {t('settings.printer.optional', 'Optional')}
+                    </summary>
+                    {renderVerificationCard(stage, true)}
+                  </details>
+                )
+              }
+              if (verification.encoding.phase !== 'confirmed') return null
+            }
+            return renderVerificationCard(stage, false)
           })}
 
           {renderLogoSettingsRecovery()}
@@ -1504,8 +1522,8 @@ const PrinterSetupWizard: React.FC<Props> = ({
             >
               <span className="block text-sm font-semibold">
                 {value === 'classic'
-                  ? t('settings.printer.receiptTemplateClassic', 'Classic')
-                  : t('settings.printer.receiptTemplateModern', 'Modern')}
+                  ? t('settings.printer.previewTemplateClassic', 'Classic')
+                  : t('settings.printer.previewTemplateModern', 'Modern')}
               </span>
               <span className="block text-xs opacity-80">
                 {value === 'classic'
@@ -1534,11 +1552,7 @@ const PrinterSetupWizard: React.FC<Props> = ({
               tabIndex={readability === size ? 0 : -1}
               onClick={() => setReadability(size)}
               onKeyDown={event => handleReadabilityKeyDown(event, size)}
-              className={`min-h-touch min-w-touch rounded-lg border px-3 py-2 text-sm ${
-                readability === size
-                  ? liquidGlassModalTone('warning')
-                  : liquidGlassModalTone('neutral')
-              }`}
+              className={`pos-choice min-h-touch min-w-touch${readability === size ? ' is-selected' : ''}`}
             >
               {t(`settings.printer.quickWizardReadability.${size}`, size.charAt(0).toUpperCase() + size.slice(1))}
             </button>
@@ -1551,15 +1565,16 @@ const PrinterSetupWizard: React.FC<Props> = ({
           {t('settings.printer.quickWizardLivePreview', 'Live style preview')}
         </div>
         <div
-          className="bg-white text-black rounded-sm px-3 py-2"
+          className="printer-paper"
+          data-template={template}
           style={{
             fontSize: readability === 'small' ? 12 : readability === 'large' ? 16 : 14,
             lineHeight: readability === 'small' ? '1.2' : readability === 'large' ? '1.45' : '1.3',
           }}
         >
-          <div style={{ fontWeight: 700 }}>ΠΑΡΑΓΓΕΛΙΑ #0019</div>
-          <div>1 x Βάφλα .......... 9,20</div>
-          <div style={{ fontWeight: 700 }}>ΣΥΝΟΛΟ ........ {formatCurrency(17.7)}</div>
+          <strong>{t('modals.orderDetails.orderNumber', 'Order')} #0019</strong>
+          <div><span>1 × {t('modals.orderDetails.item', 'Item')}</span><span>{formatCurrency(9.2)}</span></div>
+          <div><strong>{t('settings.printer.total', 'Total')}</strong><strong>{formatCurrency(9.2)}</strong></div>
         </div>
       </div>
 
@@ -1583,21 +1598,25 @@ const PrinterSetupWizard: React.FC<Props> = ({
       <div className={`rounded-2xl border p-3 ${verificationTone(verificationStatus)}`}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="font-medium">
+            <div className="font-semibold">
               {saveAllowed
                 ? t('settings.printer.quickWizardReadyVerifiedTitle', 'Ready to save as verified')
                 : t('settings.printer.quickWizardVerificationRequired', 'Verification is incomplete')}
             </div>
-            <div className="text-xs mt-1">
+            <div className="text-sm mt-1">
               {saveAllowed
-                ? t('settings.printer.quickWizardReadyVerifiedBody', 'Transport and encoding are confirmed for this printer.')
+                ? t('settings.printer.quickWizardSaveSummary', {
+                    defaultValue: '{{name}}, {{paper}}, {{style}}',
+                    name: selectedCandidate?.name || '',
+                    paper: paperSize.replace('mm', ' mm'),
+                    style: template === 'modern'
+                      ? t('settings.printer.previewTemplateModern', 'Modern')
+                      : t('settings.printer.previewTemplateClassic', 'Classic'),
+                  })
                 : t('settings.printer.quickWizardEncodingRequired', 'Confirm both Transport and Encoding before saving this printer.')}
             </div>
           </div>
-          <div className="text-right text-xs">
-            <div>{verificationLabel(verificationStatus, t)}</div>
-            <div className="mt-1">{transportLabel(resolvedTransport, t)}</div>
-          </div>
+          {saveAllowed && <CheckCircle2 size={22} aria-hidden="true" className="shrink-0" />}
         </div>
       </div>
 
@@ -1630,63 +1649,38 @@ const PrinterSetupWizard: React.FC<Props> = ({
           </div>
         ))}
       </div>
-
-      <div className={`rounded-2xl border p-3 text-sm ${liquidGlassModalTone('neutral')}`}>
-        {t('settings.printer.quickWizardSaveSummary', {
-          defaultValue: 'Saved as: {{name}}, {{paper}}, {{style}}',
-          name: selectedCandidate?.name || '',
-          paper: paperSize.replace('mm', ' mm'),
-          style: template === 'modern'
-            ? t('settings.printer.receiptTemplateModern', 'Modern')
-            : t('settings.printer.receiptTemplateClassic', 'Classic'),
-        })}
-      </div>
     </div>
   )
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ol className={`inline-flex rounded-lg border p-1 ${liquidGlassModalTone('neutral')}`}>
-          {steps.map(step => {
-            const active = step === currentStep
-            const passed = steps.indexOf(step) < stepIndex
-            return (
-              <li key={step}>
-                <button
-                  type="button"
-                  aria-current={active ? 'step' : undefined}
-                  disabled={saving}
-                  onClick={() => {
-                    if (!saving && !saveTokenRef.current) setCurrentStep(step)
-                  }}
-                  className={`pos-choice min-h-touch min-w-touch${active ? ' is-selected' : ''}${!active && passed ? ' text-emerald-800 dark:text-emerald-200' : ''}`}
-                >
-                  <span aria-hidden="true">{passed ? '✓ ' : `${steps.indexOf(step) + 1} `}</span>
-                  {t(`settings.printer.quickWizardStep.${step}`, step)}
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-        <button disabled={saving} onClick={() => {
-          if (!saveTokenRef.current) onOpenExpert()
-        }} className={`${liquidGlassModalButton('secondary', 'sm')} min-h-touch min-w-touch`} type="button">
-          <span className="inline-flex items-center justify-center gap-1">
-            <SlidersHorizontal className="w-4 h-4 shrink-0" />
-            {t('settings.printer.quickWizardAdvanced', 'Expert Settings')}
-          </span>
-        </button>
-      </div>
+    <div className="printer-setup">
+      <ol className="printer-progress">
+        {steps.map((step, index) => (
+          <li key={step}>
+            <button
+              type="button"
+              aria-current={step === currentStep ? 'step' : undefined}
+              disabled={saving}
+              onClick={() => {
+                if (!saving && !saveTokenRef.current) setCurrentStep(step)
+              }}
+              className={`pos-choice min-h-touch${step === currentStep ? ' is-selected' : ''}`}
+            >
+              <span aria-hidden="true">{index + 1}</span>
+              {t(`settings.printer.quickWizardStep.${step}`, step)}
+            </button>
+          </li>
+        ))}
+      </ol>
 
-      <div key={currentStep} className="pos-enter">
+      <div ref={stepRef} key={currentStep} className="printer-step pos-enter overflow-y-auto scrollbar-hide">
         {currentStep === 'detect' && renderDetectStep()}
         {currentStep === 'verify' && renderVerifyStep()}
         {currentStep === 'style' && renderStyleStep()}
         {currentStep === 'save' && renderSaveStep()}
       </div>
 
-      <div className="flex items-center justify-between border-t border-slate-200 pt-2 dark:border-zinc-700">
+      <div className="printer-actions">
         <button disabled={saving} onClick={() => {
           if (!saveTokenRef.current) onCancel()
         }} className={`${liquidGlassModalButton('secondary', 'md')} min-h-touch min-w-touch`} type="button">
@@ -1706,7 +1700,6 @@ const PrinterSetupWizard: React.FC<Props> = ({
               type="button"
             >
               <span className="inline-flex items-center justify-center gap-1">
-                <Wand2 className="w-4 h-4 shrink-0" />
                 {t('common.actions.next', 'Next')}
                 <ChevronRight className="w-4 h-4 shrink-0" />
               </span>

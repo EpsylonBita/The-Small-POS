@@ -64,7 +64,7 @@ test('Round 253: OrderDetailsModal loading spinner uses the POS yellow/amber acc
 test('Round 284: OrderDetailsModal natural-language section labels are normal case (no uppercase/tracking)', () => {
   // The shared eyebrow class (Order Information / Order Type / Created / Payment Method / Total) is now
   // normal-case (no uppercase, no tracking-[...]).
-  assert.match(modalSource, /const mutedEyebrowClass =\s*'text-\[11px\] font-semibold liquid-glass-modal-text-muted';/);
+  assert.match(modalSource, /const mutedEyebrowClass =\s*'text-sm font-semibold liquid-glass-modal-text-muted';/);
 
   // The section headers (Customer / Delivery Address / Delivery Fulfillment / Service Notes / Items) are
   // normal-case (font-bold + muted) -- the old uppercase + tracking-[0.2x em] treatment is gone.

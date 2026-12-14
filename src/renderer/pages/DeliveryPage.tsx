@@ -340,6 +340,7 @@ const DeliveryCard = memo<DeliveryCardProps>(({
   return (
     <motion.div
       variants={pageMotionItem}
+      data-page-part="panel"
       className={`rounded-2xl border overflow-hidden ${
         isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'
       }`}
@@ -436,7 +437,7 @@ const DeliveryCard = memo<DeliveryCardProps>(({
 
         {/* Driver Info (if assigned) */}
         {delivery.driverName && (
-          <div className={`flex items-center gap-2 mb-3 px-3 py-2 rounded-2xl ${isDark ? 'bg-zinc-900 border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+          <div data-page-part="inset" className={`flex items-center gap-2 mb-3 px-3 py-2 rounded-2xl ${isDark ? 'bg-zinc-900 border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
             <DeliveryScooterIcon className={`h-5 w-5 ${isDark ? 'text-zinc-300' : 'text-gray-700'}`} />
             <span className={`text-sm font-medium ${isDark ? 'text-zinc-200' : 'text-gray-800'}`}>{delivery.driverName}</span>
           </div>
@@ -530,7 +531,7 @@ export const DriverAssignmentModal = memo<DriverAssignmentModalProps>(({
   return renderModalPortal(
     <div className="fixed inset-0 z-1200 flex items-center justify-center">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={close} />
+      <div className="absolute inset-0 pos-glass-scrim" onClick={close} />
 
       {asked && selectedDriver && (
         <DriverDutyQuestion
@@ -546,8 +547,8 @@ export const DriverAssignmentModal = memo<DriverAssignmentModalProps>(({
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
-        className={`relative w-full max-w-lg mx-4 rounded-2xl shadow-2xl shadow-black/40 max-h-[80vh] flex flex-col backdrop-blur-2xl ring-1 ${
-          isDark ? 'bg-zinc-950 border border-zinc-800' : 'bg-white border border-gray-200'
+        className={`pos-dialog-glass relative w-full max-w-lg mx-4 rounded-2xl max-h-[80vh] flex flex-col ring-1 ${
+          isDark ? 'border border-zinc-800' : 'border border-gray-200'
         }`}
       >
         {/* Header */}
@@ -919,7 +920,7 @@ const DeliveryPage: React.FC = () => {
   // Loading state
   if (isLoading) {
     return (
-      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
+      <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className={`h-full flex items-center justify-center ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
         <motion.div variants={pageMotionItem} className="text-center">
           <div className={`animate-spin w-12 h-12 border-4 border-t-transparent rounded-full mx-auto mb-4 ${isDark ? 'border-zinc-300' : 'border-gray-700'}`} />
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -931,9 +932,9 @@ const DeliveryPage: React.FC = () => {
   }
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className={`h-full flex flex-col ${isDark ? 'bg-black' : 'bg-[#fdfcf5]'}`}>
       {/* Header */}
-      <motion.div variants={pageMotionItem} className={`mx-6 mt-4 mb-4 px-4 py-4 rounded-2xl border flex items-center justify-between ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <motion.div variants={pageMotionItem} data-page-part="toolbar" className={`mx-6 mt-4 mb-4 px-4 py-4 rounded-2xl border flex items-center justify-between ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <div className="min-w-0">
           <h1 className={`truncate text-3xl font-bold tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
             {t('delivery.title', 'Deliveries')}
@@ -946,7 +947,7 @@ const DeliveryPage: React.FC = () => {
         {/* Actions */}
         <div className="flex items-center gap-3">
           {/* Search */}
-          <div className={`relative ${isDark ? 'bg-zinc-900' : 'bg-white'} rounded-xl border ${isDark ? 'border-zinc-700' : 'border-gray-200'}`}>
+          <div data-page-part="field" className={`relative ${isDark ? 'bg-zinc-900' : 'bg-white'} rounded-xl border ${isDark ? 'border-zinc-700' : 'border-gray-200'}`}>
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
             <input
               type="text"
@@ -965,6 +966,7 @@ const DeliveryPage: React.FC = () => {
             onClick={handleRefresh}
             disabled={isRefreshing}
             aria-label={t('common.refresh', 'Refresh')}
+            data-depth="off" data-page-part="control"
             className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) ${isRefreshing ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
           >
             <RefreshCw className={`w-5 h-5 ${isRefreshing ? 'animate-spin' : ''}`} />
@@ -975,19 +977,19 @@ const DeliveryPage: React.FC = () => {
       {/* Stats Row */}
       <motion.div variants={pageMotionItem} className="px-6 pb-4">
         <motion.div variants={pageMotionContainer} className="pos-scroll-row gap-3">
-          <motion.div variants={pageMotionItem} className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
             <div className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('delivery.stats.total', 'Total')}</div>
             <div className={`text-xl font-bold ${isDark ? 'text-zinc-100' : 'text-gray-900'}`}>{stats.total}</div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
             <div className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('delivery.stats.pending', 'Pending')}</div>
             <div className={`text-xl font-bold ${isDark ? 'text-zinc-100' : 'text-gray-900'}`}>{stats.pending}</div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
             <div className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('delivery.stats.inTransit', 'In Transit')}</div>
             <div className={`text-xl font-bold ${isDark ? 'text-zinc-100' : 'text-gray-900'}`}>{stats.inTransit}</div>
           </motion.div>
-          <motion.div variants={pageMotionItem} className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
+          <motion.div variants={pageMotionItem} data-page-part="panel" className={`px-4 py-2.5 rounded-2xl ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} border`}>
             <div className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('delivery.stats.availableDrivers', 'Available Drivers')}</div>
             <div className={`text-xl font-bold ${isDark ? 'text-zinc-100' : 'text-gray-900'}`}>{stats.availableDrivers}</div>
           </motion.div>
@@ -996,12 +998,13 @@ const DeliveryPage: React.FC = () => {
 
       {/* Filter Tabs */}
       <motion.div variants={pageMotionItem} className="px-6 pb-4">
-        <motion.div variants={pageMotionContainer} className={`flex gap-1 p-1 rounded-2xl ${isDark ? 'bg-zinc-900 border border-zinc-800' : 'bg-gray-100'}`}>
+        <motion.div variants={pageMotionContainer} data-page-part="inset" className={`flex gap-1 p-1 rounded-2xl ${isDark ? 'bg-zinc-900 border border-zinc-800' : 'bg-gray-100'}`}>
           {FILTER_TABS.map(tab => (
             <motion.button
               variants={pageMotionItem}
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
+              data-depth="off" data-page-part="choice"
               className={`flex-1 px-3 py-2 rounded-2xl text-sm font-medium transition-transform active:scale-[0.98] ${
                 activeTab === tab.id
                   ? isDark ? 'bg-zinc-100 text-black shadow-sm' : 'bg-black text-white shadow-sm'

@@ -17,6 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   orders: [] as Record<string, unknown>[],
   hasTablesModule: true,
+  resolvedTheme: 'light',
+  searchTerm: '',
 }));
 
 vi.mock('react-i18next', async () => {
@@ -28,7 +30,7 @@ vi.mock('react-i18next', async () => {
 });
 
 vi.mock('../../contexts/theme-context', () => ({
-  useTheme: () => ({ theme: 'dark', resolvedTheme: 'dark', setTheme: () => {} }),
+  useTheme: () => ({ theme: 'auto', resolvedTheme: mocks.resolvedTheme, setTheme: () => {} }),
 }));
 
 vi.mock('../../../lib', () => ({
@@ -49,7 +51,7 @@ vi.mock('../order/OrderStatusControls', () => ({
 vi.mock('../../hooks/useOrderStore', () => ({
   useOrderStore: () => ({
     orders: mocks.orders,
-    filter: { status: 'all', orderType: 'all', searchTerm: '' },
+    filter: { status: 'all', orderType: 'all', searchTerm: mocks.searchTerm },
     isLoading: false,
   }),
 }));
@@ -66,6 +68,8 @@ import OrderGrid from '../OrderGrid';
 afterEach(() => cleanup());
 beforeEach(() => {
   mocks.hasTablesModule = true;
+  mocks.resolvedTheme = 'light';
+  mocks.searchTerm = '';
 });
 
 const createdAt = new Date(Date.now() - 5 * 60_000).toISOString();
@@ -108,6 +112,49 @@ function renderTab(activeTab: 'orders' | 'delivered' | 'canceled') {
 }
 
 describe('Orders tab and the tables module', () => {
+  it('switches both Pip sources in place when the automatic theme changes', () => {
+    mocks.orders = [];
+    const { container, rerender } = renderTab('orders');
+    const picture = container.querySelector('[data-empty-orders-pip]');
+    const image = picture?.querySelector('img');
+    const heading = screen.getByText('No active orders');
+    for (const theme of ['dark', 'light']) {
+      mocks.resolvedTheme = theme;
+      rerender(<OrderGrid selectedOrders={[]} onToggleOrderSelection={() => {}} activeTab="orders" />);
+      const name = theme === 'dark' ? 'pip-night' : 'pip';
+      expect(container.querySelector('[data-empty-orders-pip]')).toBe(picture);
+      expect(screen.getByText('No active orders')).toBe(heading);
+      expect(picture?.querySelector('source')?.srcset).toContain(name + '-poses.webp');
+      expect(picture?.querySelector('img')).toBe(image);
+      expect(image?.src).toContain(name + '.webp');
+    }
+  });
+
+  it('shows Pip with a still fallback only on an empty, unfiltered active lane', () => {
+    mocks.orders = [];
+    const { container, rerender } = renderTab('orders');
+    expect(screen.getByText('No active orders')).toBeInTheDocument();
+    expect(screen.queryByText('New orders will appear here.')).toBeNull();
+    const pip = container.querySelector('[data-empty-orders-pip]');
+    expect(pip).toHaveAttribute('aria-hidden', 'true');
+    expect(pip?.querySelector('source')).toHaveAttribute('media', '(prefers-reduced-motion: no-preference)');
+    expect(pip?.querySelector('source')?.srcset).toContain('pip-poses.webp');
+    expect(pip?.querySelector('img')?.src).toContain('pip.webp');
+    expect(container.querySelector('[data-empty-orders-bench], .waiting-speech')).toBeNull();
+
+    for (const tab of ['delivered', 'canceled', 'orders'] as const) {
+      mocks.searchTerm = tab === 'orders' ? 'unmatched' : '';
+      rerender(<OrderGrid selectedOrders={[]} onToggleOrderSelection={() => {}} activeTab={tab} />);
+      expect(screen.getByText('No orders found')).toBeInTheDocument();
+      expect(container.querySelector('[data-empty-orders-pip]')).toBeNull();
+    }
+
+    mocks.searchTerm = '';
+    mocks.orders = [deliveryWithTableNote];
+    rerender(<OrderGrid selectedOrders={[]} onToggleOrderSelection={() => {}} activeTab="orders" />);
+    expect(container.querySelector('[data-orders-empty]')).toBeNull();
+  });
+
   it('keeps a pickup whose note mentions a table on the tab, module or not', () => {
     mocks.orders = [deliveryWithTableNote];
 
@@ -146,7 +193,7 @@ describe('Orders tab and the tables module', () => {
 
     renderTab('orders');
     expect(screen.queryByText(/#00070/)).toBeNull();
-    expect(screen.getByText('No orders found')).toBeInTheDocument();
+    expect(screen.getByText('No active orders')).toBeInTheDocument();
 
     cleanup();
     mocks.hasTablesModule = false;
@@ -196,7 +243,7 @@ describe('Orders tab and the tables module', () => {
     // A settled or cancelled check is never dragged back into the active lane:
     // the statuses a closed Z leaves behind stay where they were.
     renderTab('orders');
-    expect(screen.getByText('No orders found')).toBeInTheDocument();
+    expect(screen.getByText('No active orders')).toBeInTheDocument();
 
     cleanup();
     renderTab('delivered');

@@ -129,8 +129,8 @@ const DeliveryZonesPage: React.FC = () => {
   }
 
   return (
-    <div className={`h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
-      <div className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+    <div data-page-part="canvas" className={`h-full overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
+      <div data-page-part="toolbar" className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
         <div className="flex items-center justify-between mb-4">
           <div className="min-w-0">
             <h1 className="truncate text-3xl font-bold tracking-tight">{t('deliveryZones.title', 'Delivery Zones')}</h1>
@@ -142,6 +142,7 @@ const DeliveryZonesPage: React.FC = () => {
             type="button"
             onClick={() => void fetchData()}
             aria-label={t('common.refresh', 'Refresh')}
+            data-depth="off" data-page-part="control"
             className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all border border-(--pos-s-border) bg-(--pos-s-surface-2) text-(--pos-s-fg) ${loading ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
           >
             <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
@@ -152,6 +153,7 @@ const DeliveryZonesPage: React.FC = () => {
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
+            data-page-part="panel"
             className={`p-4 rounded-2xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -168,6 +170,7 @@ const DeliveryZonesPage: React.FC = () => {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.05 }}
+            data-page-part="panel"
             className={`p-4 rounded-2xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -184,6 +187,7 @@ const DeliveryZonesPage: React.FC = () => {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.1 }}
+            data-page-part="panel"
             className={`p-4 rounded-2xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -200,6 +204,7 @@ const DeliveryZonesPage: React.FC = () => {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15 }}
+            data-page-part="panel"
             className={`p-4 rounded-2xl border ${isDark ? 'bg-black border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-3">
@@ -216,7 +221,7 @@ const DeliveryZonesPage: React.FC = () => {
       </div>
 
       {zones.length === 0 ? (
-        <div className={`p-8 rounded-2xl text-center border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-8 rounded-2xl text-center border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
           <MapPin className="w-12 h-12 mx-auto mb-4 text-gray-400" />
           <h3 className="text-lg font-semibold mb-2">{t('deliveryZones.noZones', 'No Delivery Zones')}</h3>
           <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
@@ -236,6 +241,7 @@ const DeliveryZonesPage: React.FC = () => {
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: idx * 0.04 }}
                   onClick={() => setSelectedZoneId(zone.id)}
+                  data-page-part="panel"
                   className={`p-4 rounded-2xl cursor-pointer transition-all duration-150 active:scale-[0.99] border ${
                     isDark ? 'bg-zinc-950 active:bg-zinc-900 border-zinc-800' : 'bg-white active:bg-gray-50 border-gray-200'
                   } ${
@@ -254,7 +260,7 @@ const DeliveryZonesPage: React.FC = () => {
                     </div>
                     <span className={`text-xs font-semibold ${
                       zone.is_active
-                        ? 'text-green-500'
+                        ? 'text-(--pos-s-ok)'
                         : isDark ? 'text-zinc-500' : 'text-gray-500'
                     }`}>
                       {zone.is_active ? t('common.active', 'Active') : t('common.inactive', 'Inactive')}
@@ -262,21 +268,21 @@ const DeliveryZonesPage: React.FC = () => {
                   </div>
 
                   <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="flex items-center gap-2">
                         <DollarSign className="w-4 h-4 text-green-500" />
                         <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.fee', 'Delivery Fee')}</p>
                       </div>
                       <p className="font-semibold mt-1">{zone.delivery_fee === 0 ? t('common.free', 'Free') : formatMoney(zone.delivery_fee)}</p>
                     </div>
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="flex items-center gap-2">
                         <Activity className="w-4 h-4 text-yellow-400" />
                         <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.validations', 'Validations')}</p>
                       </div>
                       <p className="font-semibold mt-1">{zoneAnalytics?.totalValidations || 0}</p>
                     </div>
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <div className="flex items-center gap-2">
                         <Clock className="w-4 h-4 text-amber-500" />
                         <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.estimatedTime', 'Est. Time')}</p>
@@ -288,19 +294,19 @@ const DeliveryZonesPage: React.FC = () => {
                   </div>
 
                   <div className="mt-3 grid grid-cols-1 sm:grid-cols-4 gap-2 text-sm">
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.minOrder', 'Min Order')}</p>
                       <p className="font-semibold mt-1">{formatMoney(zone.min_order_amount)}</p>
                     </div>
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.successRate', 'Success Rate')}</p>
                       <p className="font-semibold mt-1">{(zoneAnalytics?.successRate || 0).toFixed(1)}%</p>
                     </div>
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.orders', 'Orders')}</p>
                       <p className="font-semibold mt-1">{zoneAnalytics?.totalOrders || 0}</p>
                     </div>
-                    <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                    <div data-page-part="inset" className={`rounded-xl px-3 py-2 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                       <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.revenue', 'Revenue')}</p>
                       <p className="font-semibold mt-1">{formatMoney(zoneAnalytics?.totalRevenue || 0)}</p>
                     </div>
@@ -322,6 +328,7 @@ const DeliveryZonesPage: React.FC = () => {
           <motion.div
             initial={{ opacity: 0, x: 20 }}
             animate={{ opacity: 1, x: 0 }}
+            data-page-part="panel"
             className={`h-fit rounded-2xl border p-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}
           >
             <div className="flex items-center gap-2 mb-4">
@@ -333,7 +340,7 @@ const DeliveryZonesPage: React.FC = () => {
 
             {selectedZone && selectedZoneAnalytics ? (
               <div className="space-y-3">
-                <div className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                <div data-page-part="inset" className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                   <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.validationTotals', 'Validation Totals')}</p>
                   <p className="text-2xl font-bold mt-1">{selectedZoneAnalytics.totalValidations}</p>
                   <p className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
@@ -341,14 +348,14 @@ const DeliveryZonesPage: React.FC = () => {
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  <div className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                  <div data-page-part="inset" className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                     <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.overrideRate', 'Override Rate')}</p>
                     <p className="text-xl font-bold mt-1">{selectedZoneAnalytics.overrideRate.toFixed(1)}%</p>
                     <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>
                       {selectedZoneAnalytics.overrideApprovals}/{selectedZoneAnalytics.overrideRequests} {t('deliveryZones.approved', 'approved')}
                     </p>
                   </div>
-                  <div className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                  <div data-page-part="inset" className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                     <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.averageOrder', 'Average Order')}</p>
                     <p className="text-xl font-bold mt-1">{formatMoney(selectedZoneAnalytics.averageOrderValue)}</p>
                     <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>
@@ -356,7 +363,7 @@ const DeliveryZonesPage: React.FC = () => {
                     </p>
                   </div>
                 </div>
-                <div className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                <div data-page-part="inset" className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                   <div className="flex items-center justify-between">
                     <div>
                       <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-gray-500'}`}>{t('deliveryZones.deliveryPerformance', 'Delivery Performance')}</p>
@@ -368,7 +375,7 @@ const DeliveryZonesPage: React.FC = () => {
                     </div>
                   </div>
                 </div>
-                <div className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
+                <div data-page-part="inset" className={`rounded-xl px-3 py-3 ${isDark ? 'bg-black border border-zinc-800' : 'bg-gray-50 border border-gray-200'}`}>
                   <div className="flex items-center gap-2 mb-2">
                     <AlertTriangle className="w-4 h-4 text-amber-500" />
                     <p className="font-medium">{t('deliveryZones.mapSignals', 'Map Signals')}</p>
@@ -379,7 +386,7 @@ const DeliveryZonesPage: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className={`rounded-xl px-3 py-4 ${isDark ? 'bg-black border border-zinc-800 text-zinc-400' : 'bg-gray-50 border border-gray-200 text-gray-600'}`}>
+              <div data-page-part="inset" className={`rounded-xl px-3 py-4 ${isDark ? 'bg-black border border-zinc-800 text-zinc-400' : 'bg-gray-50 border border-gray-200 text-gray-600'}`}>
                 {t('deliveryZones.selectZonePrompt', 'Select a zone to view validation and delivery metrics.')}
               </div>
             )}
@@ -391,6 +398,7 @@ const DeliveryZonesPage: React.FC = () => {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ delay: 0.3 }}
+        data-page-part="panel"
         className={`mt-6 p-4 rounded-2xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}
       >
         <div className="flex items-start gap-3">

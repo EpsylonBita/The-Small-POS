@@ -677,6 +677,7 @@
       "tablistLabel": "Schede di stato degli ordini"
     },
     "noOrders": "Nessun ordine trovato",
+    "noActiveOrders": "Nessun ordine attivo",
     "ordersWillAppear": "Gli ordini appariranno qui quando verranno creati"
   },
   "forms": {
@@ -1259,7 +1260,8 @@
       "manualDiscount": "Sconto manuale",
       "removeDiscount": "Rimuovi sconto",
       "applyDiscount": "Applica sconto",
-      "selectedCount": "{{count}} selezionati",
+      "selectedCount_one": "{{count}} selezionato",
+      "selectedCount_other": "{{count}} selezionati",
       "exitSelection": "Esci dalla selezione",
       "clearSelection": "Cancella selezione",
       "selectAll": "Seleziona tutto",
@@ -1271,7 +1273,8 @@
       "lineDiscountCleared": "Sconti degli articoli selezionati cancellati",
       "lineDiscountBadge": "Sconto riga",
       "lineDiscountTitle": "Sconto articoli selezionati",
-      "lineDiscountSelectionSummary": "{{count}} articoli - {{amount}}",
+      "lineDiscountSelectionSummary_one": "{{count}} articolo · {{amount}}",
+      "lineDiscountSelectionSummary_other": "{{count}} articoli · {{amount}}",
       "ghostModeBanner": "Ordine fantasma attivato. Questo carrello verrà solo stampato, resterà nascosto nel POS e sarà salvato come ordine di riferimento fantasma.",
       "ghostModeHint": "Inserisci nome X e prezzo 1 per attivare la modalità fantasma solo per il carrello corrente.",
       "manualDeliveryFeePlaceholder": "0,00",
@@ -2398,7 +2401,16 @@
       "unsavedAnyHelp": "Alcune modifiche in questa schermata non sono state salvate. Scartarle?",
       "unsavedAnyTitle": "Modifiche non salvate",
       "hardwareSavedPlain": "Impostazioni dei dispositivi salvate.",
-      "hardwareUnknownPlain": "Lo stato dei dispositivi non è disponibile al momento."
+      "hardwareUnknownPlain": "Lo stato dei dispositivi non è disponibile al momento.",
+      "deviceChoosePort": "Scegli la porta o scrivi il nome",
+      "deviceFindPorts": "Cerca di nuovo",
+      "deviceNoPorts": "Nessuna porta trovata. Controlla il cavo e cerca di nuovo.",
+      "deviceNetworkHelp": "Trovi l’indirizzo IP nelle impostazioni di rete del display.",
+      "deviceScannerHelp": "Se il codice appare già quando lo scansioni, lascia questa opzione disattivata. Attivala solo per la porta COM.",
+      "deviceLoyaltyTitle": "Lettore di carte fedeltà",
+      "deviceLoyaltyHelp": "Per i lettori che inseriscono il numero della carta come una tastiera.",
+      "deviceLoyaltyRunning": "Pronto per il numero della carta. La connessione NFC non viene verificata.",
+      "deviceConnectSaves": "La connessione salva tutte le modifiche ai dispositivi."
     },
     "platforms": {
       "efoodPartner": {
@@ -2486,7 +2498,9 @@
         "daily": "Configurazione quotidiana",
         "device": "Dispositivo",
         "system": "Sistema"
-      }
+      },
+      "find": "Cerca impostazione",
+      "noMatch": "Nessuna impostazione trovata. Prova un’altra parola."
     },
     "waiterDevices": {
       "savedMany": "Telefoni dei camerieri aggiornati",
@@ -2719,7 +2733,9 @@
       "title": "Terminali di pagamento",
       "label": "Terminali di pagamento",
       "helpText": "Terminali per i pagamenti con carta di questa cassa",
-      "configureButton": "Configura"
+      "configureButton": "Configura",
+      "tillOnline": "Cassa online",
+      "tillOffline": "Cassa offline"
     },
     "printQueue": {
       "emptyFailed": "Tutte le stampe sono uscite.",
@@ -3005,8 +3021,8 @@
       "quickWizardEncodingRejectedHelp": "Se le lettere accentate o il € escono sbagliati, la stampante ha bisogno dello stile «scontrino come immagine». Un tecnico lo imposta in «Impostazioni per tecnici».",
       "quickWizardTransportRejectedHelp": "Controllate che la stampante sia accesa, abbia carta e sia collegata, poi ristampate la prova.",
       "quickWizardTestsPending": "Completate le prove qui sopra per continuare.",
-      "quickWizardVerifyIntro": "Ogni prova stampa un breve foglietto. Guardatelo e diteci com’è uscito. Nulla viene salvato prima dell’ultimo passaggio.",
-      "quickWizardManualEntry": "Non vedo la mia stampante: inserirla a mano",
+      "quickWizardVerifyIntro": "Stampa ogni prova e controlla il risultato sul foglio.",
+      "quickWizardManualEntry": "Aggiungi una stampante manualmente",
       "quickWizardAlreadySetUp": "Già configurata",
       "searchAgain": "Cerca di nuovo",
       "typeShort": {
@@ -3063,7 +3079,7 @@
       "discoveredNotPrintable": "Rilevato, ma non ancora stampabile. Esegui la procedura guidata per verificare un percorso funzionante.",
       "quickWizardAdvanced": "Per tecnici",
       "quickWizardDetectTitle": "Scegliete la vostra stampante",
-      "quickWizardDetectHint": "Qui compaiono le stampanti collegate a questo computer o trovate in rete.",
+      "quickWizardDetectHint": "Cerca nell’elenco il nome sulla stampante.",
       "quickWizardDraftOnlyHint": "Configurazione orientata alla compatibilità: la procedura guidata testa trasporto e codifica usando un profilo bozza non salvato. Non vengono creati profili stampante temporanei.",
       "transportWindowsQueue": "Coda Windows",
       "transportRawTcp": "TCP diretto",
@@ -3418,7 +3434,9 @@
         "newTriggersLabel": "Nuove azioni automatiche"
       },
       "bodyBoldness": "Spessore del testo",
-      "bodyBoldnessHint": "Regola quanto è marcato il testo principale sugli scontrini stampati."
+      "bodyBoldnessHint": "Regola quanto è marcato il testo principale sugli scontrini stampati.",
+      "otherPrinters": "Altre stampanti",
+      "checkPower": "Accendi la stampante, controlla il cavo o il Wi-Fi e ripeti la ricerca."
     },
     "display": {
       "efoodMuteHelp": "Nella pagina efood dentro il POS",
@@ -3559,7 +3577,7 @@
         "connected": "Collegato"
       },
       "title": "Periferiche",
-      "helpText": "Configura i dispositivi hardware esterni",
+      "helpText": "Attiva il dispositivo da collegare.",
       "saved": "Impostazioni periferiche salvate",
       "saveFailed": "Impossibile salvare le impostazioni periferiche",
       "saveButton": "Salva periferiche",
@@ -3593,7 +3611,7 @@
         "disconnect": "Disconnetti"
       },
       "scanner": {
-        "title": "Lettore codici a barre seriale",
+        "title": "Lettore di codici a barre",
         "port": "Porta COM",
         "baudRate": "Velocità baud",
         "start": "Avvia",
@@ -5614,6 +5632,8 @@
         "details": "Dettagli"
       },
       "shiftsOverview": "Panoramica turni",
+      "openShifts": "Turni aperti",
+      "closedShifts": "Turni chiusi",
       "totalShifts": "Turni totali",
       "cashierShifts": "Turni cassiere",
       "driverShifts": "Turni fattorino",
@@ -5986,15 +6006,15 @@
       "paymentChanged": "Il pagamento è cambiato. Chiudi la finestra e seleziona di nuovo Annulla per verificare l’importo attuale.",
       "drawerUnavailable": "È necessaria una cassa aperta per registrare un rimborso in contanti.",
       "returnChannel": "Come è stato restituito il denaro?",
-      "returnRecorded": "{{amount}} saranno registrati come già restituiti. Non verrà eseguito alcun pagamento.",
+      "returnRecorded": "Il rimborso è già avvenuto. La cassa lo registrerà senza effettuare un pagamento.",
       "cashDrawer": "Cassa",
       "bank": "Banca",
       "originalReturnRequired": "L’ordine {{orderNumber}} richiede il rimborso originale o uno stato di connessione verificato prima dell’annullamento.",
       "mixedCurrencies": "Annulla separatamente gli ordini con valute diverse.",
       "currencyMismatch": "Le valute registrate non corrispondono. Verifica il pagamento originale e la valuta della cassa prima di annullare.",
       "title": "Annulla ordini",
-      "message_one": "Stai per annullare {{count}} ordine. Fornisci un motivo per l'annullamento.",
-      "message_other": "Stai per annullare {{count}} ordini. Fornisci un motivo per l'annullamento.",
+      "message_one": "{{count}} ordine selezionato",
+      "message_other": "{{count}} ordini selezionati",
       "reasonLabel": "Motivo annullamento *",
       "reasonPlaceholder": "Inserisci il motivo dell'annullamento...",
       "characterCount": "{{current}}/{{max}} caratteri",
@@ -6138,16 +6158,16 @@
     },
     "editOptions": {
       "title": "Opzioni di modifica",
-      "message_one": "Scegli cosa modificare per {{count}} ordine selezionato.",
-      "message_other": "Scegli cosa modificare per {{count}} ordini selezionati.",
-      "editCustomerInfo": "Modifica info cliente",
-      "editCustomerInfoDesc": "Aggiorna nome, telefono, indirizzo del cliente",
-      "editOrderItems": "Modifica articoli ordine",
-      "editOrderItemsDesc": "Modifica articoli, quantità, note",
-      "editPaymentMethod": "Modifica metodo di pagamento",
+      "message_one": "{{count}} ordine selezionato",
+      "message_other": "{{count}} ordini selezionati",
+      "editCustomerInfo": "Dati del cliente",
+      "editCustomerInfoDesc": "Nome, telefono e indirizzo",
+      "editOrderItems": "Articoli dell’ordine",
+      "editOrderItemsDesc": "Articoli, quantità e note",
+      "editPaymentMethod": "Metodo di pagamento",
       "editPaymentMethodDesc": "Cambia tra contanti e carta",
       "changeOrderType": "Cambia tipo di ordine",
-      "changeOrderTypeDesc": "Ricalcola l'ordine con i prezzi per asporto, consegna o in loco",
+      "changeOrderTypeDesc": "I prezzi saranno ricalcolati in base al nuovo tipo di ordine.",
       "cancel": "Annulla",
       "changeDriver": "Cambia fattorino",
       "changeDriverCurrent": "Fattorino attuale: {{name}}",
@@ -6759,12 +6779,15 @@
     "terminalDeleted": "Questo terminale è stato eliminato dal pannello di amministrazione. Riconfiguralo.",
     "terminalInactive": "Questo terminale è stato disattivato nel pannello di amministrazione. Contatta un operatore o ripristina l'accesso.",
     "factoryReset": "Comando di ripristino di fabbrica ricevuto dal pannello di amministrazione.",
-    "remoteAuthPaused": "La sincronizzazione remota è in pausa perché l'identità del terminale salvata non è allineata. Aggiorna le impostazioni del terminale o riapri le impostazioni di connessione.",
-    "remoteAuthPausedWithIds": "La sincronizzazione remota è in pausa perché l'identità del terminale salvata non è allineata. È stato richiesto {{requestedTerminalId}}, ma è atteso {{canonicalTerminalId}}.",
+    "remoteAuthPausedTitle": "Sincronizzazione in pausa",
+    "remoteAuthPaused": "Prova ad aggiornare le impostazioni. Se hai cambiato la chiave, inserisci il nuovo codice nelle impostazioni di connessione.",
+    "remoteAuthPausedWithIds": "La cassa {{requestedTerminalId}} non corrisponde a {{canonicalTerminalId}}. Controlla il codice di connessione.",
+    "remoteAuthPausedRefreshing": "Verifica della connessione…",
+    "remoteAuthPausedOffline": "Connessione non riuscita. Controlla la rete e riprova.",
     "remoteAuthPausedRefresh": "Aggiorna impostazioni",
     "remoteAuthPausedSettings": "Impostazioni connessione",
     "remoteAuthPausedRefreshSuccess": "Le impostazioni del terminale sono state aggiornate. La sincronizzazione remota può riprendere.",
-    "remoteAuthPausedRefreshFailed": "Aggiornamento delle impostazioni del terminale non riuscito. Apertura delle impostazioni di connessione."
+    "remoteAuthPausedRefreshFailed": "Connessione non confermata. Controlla il codice di connessione."
   },
   "orderFlow": {
     "walkInCustomer": "Cliente occasionale",
@@ -7932,6 +7955,8 @@
     "createServiceInAppointments": "Crea prenotazioni di servizi dagli Appuntamenti",
     "createServiceTitle": "Crea prenotazione servizio",
     "refresh": "Aggiorna",
+    "pendingAlert_one": "prenotazione in attesa di conferma",
+    "pendingAlert_other": "prenotazioni in attesa di conferma",
     "pendingAlert": "prenotazione/i in attesa di conferma",
     "loading": "Caricamento prenotazioni...",
     "walkInCustomer": "Cliente senza prenotazione",
@@ -9094,7 +9119,7 @@
     },
     "empty": {
       "title": "Nessun terminale di pagamento",
-      "description": "Aggiungi un terminale di pagamento per accettare pagamenti con carta"
+      "description": "Collega il terminale bancario se usi un modulo di pagamento. Per registrare manualmente un pagamento con carta non serve il collegamento."
     },
     "discoverTerminals": "Cerca terminali",
     "discovery": {

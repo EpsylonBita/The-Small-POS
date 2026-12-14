@@ -99,11 +99,11 @@ test('Appointment modal renders above the floating action button and hides nativ
   assert.ok(fabBlock.includes('<FloatingActionButton'), 'appointments FAB render block should exist');
   assert.ok(fabBlock.includes('!embedded && !showCreateModal && !showCustomerSearch'), 'FAB should be hidden while embedded or modal stack is open');
   // Keep the modal layer high for non-portal content as well.
-  // Founder 11/11/2026: the dialog is anchored to the top and grows downward as its stages reveal.
-  assert.match(viewSource, /className=\{`fixed inset-0 z-1000 flex items-start justify-center backdrop-blur-xl/);
+  // Recenter the dialog whenever a new stage is revealed.
+  assert.match(viewSource, /className="fixed inset-0 pos-glass-scrim z-1000 flex items-center justify-center p-3 sm:p-6/);
   // Founder 11/11/2026: the shell is content-sized inside the padded overlay; `max-h-full` keeps it
   // inside the viewport, so the pinned footer still never clips.
-  assert.match(viewSource, /px-3 pb-3 pt-\[4vh\] sm:px-6 sm:pb-6/);
+  assert.match(viewSource, /items-center justify-center p-3 sm:p-6/);
   assert.match(viewSource, /w-full max-w-3xl rounded-3xl border ring-1 [^`]*max-h-full flex flex-col overflow-hidden/);
   assert.doesNotMatch(viewSource, /className="fixed inset-0 z-50 flex items-center justify-center/);
   // Native white scrollbars are hidden while preserving scroll behavior.
@@ -187,11 +187,11 @@ test('Appointment create modal closes on Escape via the topmost-dialog close-onl
   // Escape never submits/creates the appointment.
   assert.doesNotMatch(viewSource, /event\.preventDefault\(\);\s*(void )?handleCreateAppointment/);
 
-  // Portal/blur preserved: still portaled to body with the full-screen blurred backdrop,
+  // The shared scrim spans the viewport and the booking dialog stays portaled,
   // and the X close button still calls onClose.
   assert.match(viewSource, /return renderModalPortal\(/);
-  assert.match(viewSource, /fixed inset-0 z-1000(?![\w.-])[^`]*backdrop-blur-xl/);
-  assert.match(viewSource, /isDark \? 'bg-black\/55' : 'bg-black\/22'/);
+  assert.match(viewSource, /fixed inset-0 pos-glass-scrim z-1000(?![\w.-])/);
+  assert.match(viewSource, /\bpos-dialog-glass\b/);
   assert.match(viewSource, /onClick=\{onClose\}/);
 
   // Staff + service selection paths remain intact (selection behavior unchanged).
@@ -437,11 +437,10 @@ test('Round 240: the New Appointment modal is a glass progressive booking flow w
   // The scroll body reserves footer space and can shrink/scroll (min-h-0) so nothing is clipped.
   assert.match(viewSource, /p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 scrollbar-hide/);
 
-  // Translucent, blurred glass dialog (not an opaque slab) in both themes. Round 355 made the shell more
-  // translucent still (bg-zinc-950/55 dark, bg-white/18 light) to match the shared POS glass modal system.
-  assert.match(viewSource, /bg-zinc-950\/55 backdrop-blur-2xl/);
-  assert.match(viewSource, /bg-white\/18 backdrop-blur-2xl/);
-  assert.match(viewSource, /isDark \? 'bg-black\/55' : 'bg-black\/22'/);
+  // Use the shared theme-aware glass and keep the rest of the till sharp.
+  assert.match(viewSource, /role="dialog"[\s\S]*?pos-dialog-glass/);
+  assert.doesNotMatch(viewSource, /fixed inset-0 [^\n]*backdrop-blur/);
+  assert.match(viewSource, /\bpos-glass-scrim\b/);
 
   // Sectioned glass panels (translucent + blur) — the five form sections (Round 355: lighter, blur-xl).
   // founder 11/11/2026: shared frosted cards replace per-panel colour classes.
@@ -463,7 +462,7 @@ test('Round 240: the New Appointment modal is a glass progressive booking flow w
   assert.match(viewSource, /pos-progressive-form px-4 sm:px-6 pb-5 pt-2 shrink-0/);
   // Founder 11/11/2026: the shell is content-sized inside the padded overlay; `max-h-full` keeps it
   // inside the viewport, so the pinned footer still never clips.
-  assert.match(viewSource, /px-3 pb-3 pt-\[4vh\] sm:px-6 sm:pb-6/);
+  assert.match(viewSource, /items-center justify-center p-3 sm:p-6/);
   assert.match(viewSource, /w-full max-w-3xl rounded-3xl border ring-1 [^`]*max-h-full flex flex-col overflow-hidden/);
 
   // Touch POS: still no hover-only effects and no native title tooltips after the polish.
@@ -478,11 +477,11 @@ test('Round 240: the New Appointment modal is a glass progressive booking flow w
 test('Round 355: the appointment modal is an animated translucent glass dialog with neutral Cancel + yellow Create', () => {
   // founder 11/11/2026: reduced-motion opening and solid neutral/yellow actions.
   // The dialog panel is a motion.div with a subtle scale + fade-in open animation (matches LiquidGlassModal feel).
-  // Founder 11/11/2026: like every glass window it grows out of the control that was pressed, from
-  // the same small start as the shared keyframes, and is solid early so the growth is what shows.
+  // Match the centred scale transition of the shared shell.
+  assert.doesNotMatch(viewSource, /applyModalOrigin|--modal-origin-[xy]/);
   assert.match(
     viewSource,
-    /<motion\.div\s*\n\s*ref=\{dialogRef\}[\s\S]*?initial=\{reduceMotion \? false : \{ opacity: 0, scale: 0\.6 \}\}[\s\S]*?transformOrigin: 'var\(--modal-origin-x, 50%\) var\(--modal-origin-y, 50%\)'[\s\S]*?animate=\{\{ opacity: 1, scale: 1 \}\}/,
+    /<motion\.div\s*\n\s*ref=\{dialogRef\}[\s\S]*?initial=\{reduceMotion \? false : \{ opacity: 0, scale: 0\.6 \}\}[\s\S]*?animate=\{\{ opacity: 1, scale: 1 \}\}/,
     'the appointment dialog panel must animate open (scale + fade)',
   );
   assert.match(
@@ -491,11 +490,11 @@ test('Round 355: the appointment modal is an animated translucent glass dialog w
     'the appointment dialog opens on the shared 180 ms modal timing',
   );
   // The window reports when it is in the page, so the hub can hold the backdrop until then.
-  assert.match(viewSource, /if \(dialogRef\.current\) applyModalOrigin\(dialogRef\.current\);\s*onShownRef\.current\?\.\(\);/);
+  assert.match(viewSource, /onShownRef\.current\?\.\(\);/);
   assert.match(viewSource, /onShown=\{handleCreateModalShown\}/);
   assert.match(viewSource, /if \(zoneError && showCreateModal\) onCreateRequestSettledRef\.current\?\.\(\);/);
   // Rounded + ringed translucent blurred glass shell.
-  assert.match(viewSource, /role="dialog"[\s\S]*?rounded-3xl border ring-1[\s\S]*?backdrop-blur-2xl/);
+  assert.match(viewSource, /role="dialog"[\s\S]*?pos-dialog-glass w-full max-w-3xl rounded-3xl border ring-1/);
 
   // Cancel reads as soft destructive RED in both themes.
   assert.match(
@@ -716,7 +715,7 @@ test('Round 255: the New Appointment Date & Time section is a side-by-side calen
 
 test('Round 278: the light New Appointment modal is warm glass (transparent shell, glass panels, normal-case headers)', () => {
   // Light shell is translucent glass, not the old bg-white/85 flat slab.
-  assert.match(viewSource, /bg-white\/18 backdrop-blur-2xl border-white\/70 ring-white\/45/);
+  assert.match(viewSource, /pos-dialog-glass[^\n]*border-white\/70 ring-white\/45/);
   assert.doesNotMatch(viewSource, /bg-white\/85/, 'the opaque light slab is gone');
 
   // The five form section panels use warm white glass (translucent + blur + white border), not the
@@ -787,7 +786,7 @@ test('Round 279: light modal header/footer are plain and close remains touch-saf
   assert.doesNotMatch(viewSource, /'bg-gray-50 border-gray-300 text-gray-700 active:bg-gray-100'/);
 
   // Dark theme header/footer glass is intact.
-  assert.match(viewSource, /bg-zinc-950\/55 backdrop-blur-2xl border-white\/10/);
+  assert.match(viewSource, /pos-dialog-glass[^\n]*border-white\/10/);
 
   // Close button stays a 44x44 centered touch control with its accessible name.
   assert.match(
@@ -962,7 +961,7 @@ test('Round 308: GlassSelect is a touch-first glass listbox (aria, 44px, truncat
   assert.match(glass, /shrink-0/, 'the chevron stays a fixed-size sibling beside the truncating label');
 
   // The popup is an in-modal blurred glass surface (not portaled to body, not an OS dropdown).
-  assert.match(glass, /role="listbox"[\s\S]*?backdrop-blur-2xl/);
+  assert.match(glass, /role="listbox"[\s\S]*?className="pos-option-list absolute/);
   assert.doesNotMatch(glass, /renderModalPortal|createPortal/, 'the dropdown stays inside the modal DOM');
 
   // Escape closes the open dropdown via a capture-phase listener that stops propagation (so the modal's

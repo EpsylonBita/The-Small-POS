@@ -35,10 +35,11 @@ interface MenuItemCardProps {
   orderType?: 'pickup' | 'delivery' | 'dine-in';
   onSelect: () => void;
   onQuickAdd?: (item: MenuItem, quantity: number) => void;
-  onPreview?: (item: MenuItem, anchorRect: DOMRect) => void;
+  previewId?: string;
+  onPreview?: (card: HTMLElement) => void;
 }
 
-export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onSelect, onQuickAdd, onPreview }) => {
+export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onSelect, onQuickAdd, previewId, onPreview }) => {
   const { t } = useTranslation();
   const { resolvedTheme } = useTheme();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -54,14 +55,18 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onSelect, onQu
     }
   };
 
-  const handlePointerDown = () => {
+  React.useEffect(() => () => {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+  }, []);
+
+  const handlePointerDown = (event: React.PointerEvent) => {
     clearHoldTimer();
+    if (event.button !== 0 || !onPreview) return;
     suppressNextClickRef.current = false;
     holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
       suppressNextClickRef.current = true;
-      if (cardRef.current) {
-        onPreview?.(item, cardRef.current.getBoundingClientRect());
-      }
+      if (cardRef.current) onPreview(cardRef.current);
     }, 550);
   };
 
@@ -119,20 +124,20 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onSelect, onQu
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
       onPointerLeave={handlePointerEnd}
-      className={`p-3 rounded-xl border cursor-pointer transition-colors duration-150 active:scale-[0.98] flex flex-col touch-feedback min-h-[132px] sm:min-h-[144px] relative ${
-        item.is_customizable
-          ? 'pos-neon-card bg-(--pos-s-surface) border-(--pos-s-border) active:bg-(--pos-s-surface-2)'
-          : resolvedTheme === 'dark'
-            ? 'bg-gray-700/30 border-(--pos-s-border) active:bg-gray-600/50'
-            : 'bg-white border-(--pos-s-border) active:bg-slate-50'
-      }`}
+      data-customizable={item.is_customizable || undefined}
+      aria-describedby={previewId}
+      onContextMenu={event => event.preventDefault()}
+      className="menu-product relative flex flex-col cursor-pointer"
       role="button"
       tabIndex={0}
       aria-label={`Select ${item.name}`}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          handleCardClick();
+          if (!previewId) {
+            suppressNextClickRef.current = false;
+            handleCardClick();
+          }
         }
       }}
     >
@@ -193,49 +198,26 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onSelect, onQu
         </div>
       )}
 
-      {/* Customizable indicator */}
-      {item.is_customizable && (
-        <div className="mb-1.5">
-          <span
-            className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border shadow-xs ${
-              resolvedTheme === 'dark'
-                ? 'border-(--pos-s-border) bg-(--pos-s-surface-2) text-yellow-800 dark:text-yellow-200'
-                : 'border-(--pos-s-border) bg-(--pos-s-surface-2) text-amber-900'
-            }`}
-            role="img"
-            aria-label={t('menu.item.customizable')}
-            title={t('menu.item.customizable')}
-          >
-            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </div>
-      )}
-
-      {/* Item Name - Larger and Clearer */}
-      <h3 className={`text-lg font-bold mb-1.5 line-clamp-2 leading-tight antialiased ${
-        resolvedTheme === 'dark' ? 'text-white' : 'text-gray-900'
-      }`}>
-        {item.name}
-      </h3>
-
-      {/* Item Description */}
+      <h3 className="menu-product-name line-clamp-2 font-bold">{item.name}</h3>
       {item.description && (
-        <p className={`text-sm font-semibold leading-snug line-clamp-2 mb-1.5 antialiased ${
-          'text-(--pos-s-muted)'
-        }`}>
+        <p className="mt-1 line-clamp-2 text-sm leading-snug text-(--pos-s-muted)">
           {item.description}
         </p>
       )}
 
-      {/* Spacer to push price to bottom */}
-      <div className="flex-1 min-h-1" />
-
-      {/* Price Section - Clear and Readable */}
-      <div className="mt-auto flex justify-end">
-        <span className={`text-lg font-extrabold tracking-tight antialiased text-right ${
-          resolvedTheme === 'dark' ? 'text-emerald-400' : 'text-emerald-800'
-        }`}>
-          {item.is_customizable ? t('menu.item.from') : ''}{formatCurrency(item.price)}
+      <div className="mt-auto flex items-center justify-between gap-1.5 pt-2">
+        <span className="menu-product-price tabular-nums">
+          {item.is_customizable && <span className="text-sm font-medium">{t('menu.item.from')}</span>}
+          {formatCurrency(item.price)}
+        </span>
+        <span
+          className="menu-product-action"
+          role="img"
+          aria-label={item.is_customizable ? t('menu.item.customizable') : t('common.actions.add')}
+        >
+          {item.is_customizable
+            ? <Settings2 size={17} aria-hidden="true" />
+            : <Plus size={18} aria-hidden="true" />}
         </span>
       </div>
     </div>

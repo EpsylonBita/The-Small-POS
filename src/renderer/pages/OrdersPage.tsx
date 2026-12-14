@@ -697,7 +697,7 @@ const OrdersPage: React.FC = () => {
 
   if (loading && orders.length === 0) {
     return (
-      <div className={`flex items-center justify-center h-full ${isDark ? 'bg-black text-zinc-200' : 'bg-[#fdfcf5] text-gray-800'}`}>
+      <div data-page-part="canvas" className={`flex items-center justify-center h-full ${isDark ? 'bg-black text-zinc-200' : 'bg-[#fdfcf5] text-gray-800'}`}>
         <div className="text-center">
           <RefreshCw className={`w-12 h-12 animate-spin mx-auto mb-4 ${isDark ? 'text-yellow-300' : 'text-yellow-600'}`} />
           <p className={isDark ? 'text-zinc-300' : 'text-gray-700'}>
@@ -709,10 +709,10 @@ const OrdersPage: React.FC = () => {
   }
 
   return (
-    <div className={`h-full flex flex-col ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
+    <div data-page-part="canvas" className={`h-full flex flex-col ${isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'}`}>
       {/* Header */}
-      <div className={isDark ? 'bg-black' : 'bg-[#fffdf1]'}>
-        <div className="p-6 md:p-8">
+      <div data-page-part="clear" className={isDark ? 'bg-black' : 'bg-[#fffdf1]'}>
+        <div data-page-part="headspace" className="p-6 md:p-8">
           <div className="flex items-center justify-between mb-6">
             <div>
               <h1 className={`text-3xl font-bold tracking-tight mb-1 ${isDark ? 'text-white' : 'text-gray-900'}`}>{t('orders.title', 'Orders')}</h1>
@@ -724,6 +724,7 @@ const OrdersPage: React.FC = () => {
               onClick={fetchOrders}
               disabled={syncing}
               aria-label={refreshLabel}
+              data-depth="off" data-page-part="control"
               className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all shadow-xs ${isDark ? 'border border-white/80 bg-white text-black active:bg-zinc-200' : 'border border-black bg-black text-white active:bg-zinc-800'} ${syncing ? 'opacity-60 cursor-not-allowed' : 'active:scale-95'}`}
             >
               <RefreshCw className={`w-5 h-5 ${syncing ? 'animate-spin' : ''}`} />
@@ -732,7 +733,7 @@ const OrdersPage: React.FC = () => {
 
           {/* Search and Filters */}
           <div className="space-y-3">
-            <div className={`flex items-center gap-2 px-4 py-3 rounded-xl border ${isDark ? 'bg-zinc-900/90 border-zinc-800 focus-within:border-(--pos-s-yellow)' : 'bg-[#fffef8] border-(--pos-s-border) focus-within:border-(--pos-s-yellow)'}`}>
+            <div data-page-part="field" className={`flex items-center gap-2 px-4 py-3 rounded-xl border ${isDark ? 'bg-zinc-900/90 border-zinc-800 focus-within:border-(--pos-s-yellow)' : 'bg-[#fffef8] border-(--pos-s-border) focus-within:border-(--pos-s-yellow)'}`}>
               <Search className={`w-5 h-5 ${isDark ? 'text-zinc-500' : 'text-gray-400'}`} />
               <input
                 type="text"
@@ -775,7 +776,7 @@ const OrdersPage: React.FC = () => {
                   exit={{ height: 0, opacity: 0 }}
                   className="overflow-hidden"
                 >
-                  <div className={`grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-[#fffef8] border-(--pos-s-border)'}`}>
+                  <div data-page-part="panel" className={`grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-[#fffef8] border-(--pos-s-border)'}`}>
                     <div>
                       <label className="text-xs mb-1 block opacity-70">
                         {t('orders.filters.status', { defaultValue: 'Status' })}
@@ -848,7 +849,7 @@ const OrdersPage: React.FC = () => {
       </div>
 
       {/* Orders List */}
-      <div className={`flex-1 overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-linear-to-b from-black via-black to-zinc-950/80' : 'bg-[#fdfcf5]'}`}>
+      <div data-page-part="clear" className={`flex-1 overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-linear-to-b from-black via-black to-zinc-950/80' : 'bg-[#fdfcf5]'}`}>
         {orders.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center">
             <ShoppingBag className={`w-16 h-16 mb-4 ${isDark ? 'text-zinc-700' : 'text-gray-400'}`} />
@@ -886,6 +887,7 @@ const OrdersPage: React.FC = () => {
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
                     data-order-status={orderStatus}
+                    data-page-part="ticket"
                     className={`p-5 rounded-xl border cursor-pointer transition-all ${orderStatus === 'cancelled' ? 'pos-neon-bad ' : ''}${
                       order.is_test
                         ? isDark
@@ -980,7 +982,7 @@ const OrdersPage: React.FC = () => {
 
       {/* Pagination */}
       {totalPages > 1 && (
-        <div className={`border-t p-4 ${isDark ? 'border-zinc-800 bg-zinc-950/90' : 'border-(--pos-s-border) bg-[#fffdf1]'}`}>
+        <div data-page-part="footer" className={`border-t p-4 ${isDark ? 'border-zinc-800 bg-zinc-950/90' : 'border-(--pos-s-border) bg-[#fffdf1]'}`}>
           <div className="flex items-center justify-between">
             <div className={`text-sm ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>
               {t('orders.pageOf', {

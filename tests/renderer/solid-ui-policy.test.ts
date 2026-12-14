@@ -3,13 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-// UI audit wave 7 (founder-approved 30/10/2026): settings and dialogs are solid and calm.
-// No translucent fills, no glass blur, one yellow primary, a real red for delete, and
-// every settings form asks before unsaved changes are dropped.
+// Coloured light passes through the window. Controls and selected actions stay solid.
 const rendererRoot = path.join(process.cwd(), 'src', 'renderer');
 const read = (...parts: string[]) => readFileSync(path.join(rendererRoot, ...parts), 'utf8');
 
-test('modals are neutral glass (founder 30/10) over opaque controls; glass never carries a colour', () => {
+test('modal glass preserves colour behind the window with clear surroundings and opaque controls', () => {
   const css = read('styles', 'glassmorphism.css');
   // Controls: opaque in both themes.
   for (const token of ['--modal-surface', '--modal-surface-elevated', '--modal-surface-subtle', '--modal-border', '--modal-border-strong', '--modal-control-bg', '--modal-control-bg-active']) {
@@ -17,20 +15,26 @@ test('modals are neutral glass (founder 30/10) over opaque controls; glass never
     assert.ok(values.length >= 2, `${token} is defined for light and dark`);
     for (const value of values) assert.match(value, /^#[0-9a-f]{6}$/i, `${token} must be an opaque colour, got ${value}`);
   }
-  // Glass: white, black or zinc frost only, never a hue. Founder 01/11: a window's panel in dark is the zinc-800
-  // frost (39, 39, 42), a step lighter than the window, so it reads raised on black.
+  // The tint itself stays neutral in both themes.
   for (const token of ['--modal-glass', '--modal-glass-border', '--modal-glass-card', '--modal-glass-card-border', '--modal-glass-line', '--modal-backdrop']) {
     const values = [...css.matchAll(new RegExp(`${token}: ([^;]+);`, 'g'))].map(m => m[1].trim());
     assert.ok(values.length >= 2, `${token} is defined for light and dark`);
-    for (const value of values) assert.match(value, /^rgba\((?:255, 255, 255|0, 0, 0|9, 9, 11|24, 24, 27|39, 39, 42), 0?\.\d+\)$/, `${token} must be a neutral frost, got ${value}`);
+    for (const value of values) assert.match(value, /^rgba\((?:255, 255, 255|0, 0, 0|12, 12, 15|32, 32, 36), 0?\.\d+\)$/, `${token} must be a neutral frost, got ${value}`);
   }
   const shell = css.slice(css.indexOf('.liquid-glass-modal-shell {\n  position: relative;'), css.indexOf('/* Hide scrollbar while keeping scroll functional */'));
   assert.ok(shell.length > 100, 'found the modal shell rule');
   assert.match(shell, /background: var\(--modal-glass\);/);
-  assert.match(shell, /backdrop-filter: blur\(40px\) grayscale\(1\);/);
-  assert.match(shell, /border-radius: 16px;/);
-  const backdrop = css.slice(css.indexOf('.liquid-glass-modal-backdrop {'), css.indexOf('.dark .liquid-glass-modal-backdrop {'));
-  assert.match(backdrop, /backdrop-filter: blur\(24px\) grayscale\(1\);/);
+  assert.match(shell, /backdrop-filter: var\(--modal-glass-filter\);/);
+  assert.match(shell, /border-radius: var\(--modal-glass-radius\);/);
+  assert.match(css, /--modal-glass-filter: blur\(18px\) saturate\(155%\);/);
+  assert.doesNotMatch(css, /backdrop[^;{}]*grayscale\(/);
+  for (const selector of ['.liquid-glass-modal-backdrop', '.pos-glass-scrim']) {
+    const rule = css.split(selector + ' {')[1].split('}')[0];
+    assert.match(rule, /backdrop-filter: none;/);
+    assert.match(rule, /background: var\(--modal-backdrop\);/);
+  }
+  assert.match(css, /\.pos-dialog-glass \{[^}]*backdrop-filter: var\(--modal-glass-filter\)/);
+  assert.match(css, /prefers-reduced-transparency: reduce[\s\S]*?background: var\(--modal-solid\) !important;/);
   // Inside a modal the kit's cards are frosted too; its buttons (choice cards included) stay solid and raised
   // (founder 01/11: the depth comes from the shadow, never from glass), and the segmented well stays sunken.
   assert.match(css, /:is\(\.liquid-glass-modal-shell, \.pos-glass-panel\) :is\(\.pos-group, \.pos-card, \.pos-checks, \.pos-choice-row:not\(\.is-selected\)\) \{ border-color: var\(--modal-glass-card-border\); background: var\(--modal-glass-card\); \}/);
@@ -71,7 +75,9 @@ test('the solid settings kit carries the approved rules', () => {
   assert.match(kit, /\.pos-solid-btn--md \{ min-height: 48px;/);
   assert.match(kit, /\.pos-solid-btn--sm \{ min-height: 44px;/);
   assert.match(kit, /\.pos-seg__opt \{[^}]*min-height: 44px;/);
-  assert.match(kit, /\.pos-seg__opt\.is-selected \{ background: var\(--pos-s-sel-bg\);/);
+  assert.match(kit, /\.pos-seg__opt\.is-selected \{ color: var\(--pos-s-sel-fg\);/);
+  const surfaces = read('styles', 'liquid-surfaces.css');
+  assert.match(surfaces, /\.pos-seg__indicator \{[^}]*background: var\(--pos-glass-gold\), var\(--pos-s-sel-bg\);/);
   assert.match(kit, /\.pos-check \{[^}]*min-height: 48px;/);
   assert.doesNotMatch(kit.replace(/\/\*[\s\S]*?\*\//g, ''), /rgba\(|backdrop-filter|:hover|box-shadow: 0 0/);
 });
@@ -136,7 +142,7 @@ test('the settings shell and the parts it moved are fully solid', () => {
     assert.deepEqual(read(...parts).match(ANY_TRANSLUCENT) ?? [], [], `${parts[parts.length - 1]} must stay solid`);
   }
   const shell = read('components', 'modals', 'ConnectionSettingsModal.tsx');
-  const rail = shell.slice(shell.indexOf('{settingsNavGroups.map((group) => ('), shell.indexOf('</nav>'));
+  const rail = shell.slice(shell.indexOf('<motion.nav'), shell.indexOf('</motion.nav>'));
   assert.ok(rail.length > 200, 'found the rail');
   assert.deepEqual(rail.match(ANY_TRANSLUCENT) ?? [], [], 'the rail must stay solid');
   const status = shell.slice(shell.indexOf('id="settings-section-status"'), shell.indexOf("activeSettingsSection === 'security'"));
@@ -375,19 +381,15 @@ test('Wave ΣΤ4: payment choices are glass cards with depth and the kit focus o
   assert.doesNotMatch(footer, /staff-checkout-footer-panel \{[^}]*background: rgba?\(/);
 });
 
-// Founder 31/10 («ο κρυφός φωτισμός … μου άρεσε»): the warm light behind the navigation rail and the main
-// panel came back. It lives in one named block (pos-shell-glow) with exactly two classes; the scan skips only
-// that block, and the block may hold nothing else.
-const SHELL_GLOW = /\/\* pos-shell-glow:start[\s\S]*?pos-shell-glow:end \*\//;
-test('Wave ΣΤ6: the shared stylesheets carry no coloured translucent rgba', () => {
+test('shared stylesheets and the glass shell have no legacy yellow backlight', () => {
   for (const file of [['styles', 'glassmorphism.css'], ['styles', 'globals.css'], ['components', 'AppWindowFrame.css']]) {
-    assert.deepEqual(colouredTranslucentUses(read(...file).replace(SHELL_GLOW, '')), [], `${file.join('/')} still has a coloured wash or glow`);
+    assert.deepEqual(colouredTranslucentUses(read(...file)), [], `${file.join('/')} still has a coloured wash or glow`);
   }
-  const glow = read('styles', 'glassmorphism.css').match(SHELL_GLOW)?.[0] ?? '';
-  const selectors = [...glow.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim());
-  assert.deepEqual(selectors, ['.pos-shell-glow-nav', '.dark .pos-shell-glow-nav', '.pos-shell-glow-panel', '.dark .pos-shell-glow-panel']);
-  assert.match(read('components', 'NavigationSidebar.tsx'), /pos-shell-glow-nav/);
-  assert.match(read('components', 'ui', 'ContentContainer.tsx'), /pos-shell-glow-panel/);
+  for (const file of ['NavigationSidebar.tsx', 'UtilityRail.tsx', 'ui/ContentContainer.tsx']) {
+    assert.doesNotMatch(read('components', file), /pos-shell-glow/);
+  }
+  assert.match(read('components', 'NavigationSidebar.tsx'), /pos-nav-glass/);
+  assert.match(read('components', 'ui', 'ContentContainer.tsx'), /pos-workspace-panel/);
 });
 
 // Wave ΣΤ7 (coordinator 31/10, founder rules): in every form the save / confirm action is the yellow
@@ -482,11 +484,11 @@ test('Wave ΣΤ8b: menu modal and leftover selections use the kit selection, nev
 test('Wave ΣΤ8b: product cards carry a neutral kit border and a muted description', () => {
   const card = read('components', 'menu', 'MenuItemCard.tsx');
   assert.doesNotMatch(card, /border-\(--pos-s-yellow\)|border-yellow-\d00/);
-  // Founder 31/10: a customizable card is the neon card (yellow glow from the edges inward), not a yellow border class.
-  assert.match(card, /'pos-neon-card bg-\(--pos-s-surface\) border-\(--pos-s-border\) active:bg-\(--pos-s-surface-2\)'/);
-  assert.match(read('styles', 'glassmorphism.css'), /\.pos-neon-card \{ border-color: #facc15 !important; box-shadow: inset 0 0 3px #facc15, inset 0 0 16px #facc15; \}/);
+  assert.doesNotMatch(card, /pos-neon-card/);
+  const menuCss = read('components', 'menu', 'menu-workspace.css');
+  assert.match(menuCss, /\.menu-product, \.menu-cart-action \{[^}]*var\(--modal-glass-card-border\)[^}]*var\(--modal-glass-card\)/);
   assert.doesNotMatch(read('components', 'menu', 'MenuItemGrid.tsx'), /'text-yellow-800'/);
-  assert.match(card, /line-clamp-2 mb-1\.5 antialiased \$\{\s*'text-\(--pos-s-muted\)'/);
+  assert.match(card, /line-clamp-2 [^"]*text-\(--pos-s-muted\)/);
 });
 
 test('Wave ΣΤ8b: menu modal text and icons reach AA on light (no light amber-600/700, no yellow-500/600/700 ink)', () => {
@@ -497,11 +499,11 @@ test('Wave ΣΤ8b: menu modal text and icons reach AA on light (no light amber-6
   assert.deepEqual(hits, []);
 });
 
-// Wave ΣΤ8 (coordinator 31/10): a selected menu category / subcategory tab is the kit selection.
-test('Wave ΣΤ8: selected menu category tabs use the kit selection, not yellow', () => {
+test('menu category tabs share the dashboard selection style', () => {
   const tabs = read('components', 'menu', 'MenuCategoryTabs.tsx');
   assert.doesNotMatch(tabs, /bg-yellow-400/);
-  assert.equal(tabs.match(/border-\(--pos-s-sel-bg\) bg-\(--pos-s-sel-bg\) text-\(--pos-s-sel-fg\)/g)?.length, 4);
+  assert.equal(tabs.match(/<DashboardTabStrip\s+scrollRow/g)?.length, 2);
+  assert.match(read('components', 'OrderTabsBar.tsx'), /order-tab-gold absolute inset-0/);
   assert.match(tabs, /data-testid="menu-categories"/);
 });
 

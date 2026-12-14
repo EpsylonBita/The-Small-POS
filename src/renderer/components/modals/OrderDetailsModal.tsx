@@ -2,7 +2,8 @@ import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "re
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../../contexts/theme-context';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
-import { Package, MapPin, User, Clock, CreditCard, ChevronRight, X, Printer, Phone, FileText, History, Smartphone, RotateCcw, Split, Copy, Edit3, Mail, Loader2 } from 'lucide-react';
+import { ReceiptText, Package, MapPin, User, Clock, CreditCard, ChevronRight, X, Printer, Phone, FileText, History, Smartphone, RotateCcw, Split, Copy, Edit3, Mail, Loader2 } from 'lucide-react';
+import './order-details.css';
 import { DeliveryScooterIcon, PickupHandBagIcon } from '../icons/OrderTypeGlyphs';
 import { toast } from 'react-hot-toast';
 import { getOrderStatusBadgeClasses } from '../../utils/orderStatus';
@@ -1140,7 +1141,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const insetPanelClass =
     'rounded-2xl border border-[var(--modal-glass-card-border)] bg-[var(--modal-glass-card)]';
   const mutedEyebrowClass =
-    'text-[11px] font-semibold liquid-glass-modal-text-muted';
+    'text-sm font-semibold liquid-glass-modal-text-muted';
 
   // Parse customizations/ingredients with prices
   // Edge Case Handling (Requirements 5.3, 5.5):
@@ -1409,17 +1410,6 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     orderId: readOrderDetailsString(displayOrder.supabase_id, displayOrder.supabaseId) || null,
     clientOrderId: readOrderDetailsString(displayOrder.client_order_id, displayOrder.clientOrderId, displayOrder.id, orderId) || null,
   };
-  const footerButtonCount =
-    (canIssueSaleInvoice ? 1 : 0) +
-    (onPrintReceipt ? 1 : 0) +
-    (canSplitPayment ? 1 : 0) +
-    (showRefundEntry ? 1 : 0) +
-    (canCancelReturnedOrder ? 1 : 0) +
-    1; // Close button is always shown
-  const footerGridCols =
-    footerButtonCount >= 4 ? 'grid-cols-4' :
-    footerButtonCount === 3 ? 'grid-cols-3' :
-    'grid-cols-2';
 
   /** Called when split payment finishes -- reload order data to reflect updated payment status. */
   const handleSplitComplete = (_result: SplitPaymentResult) => {
@@ -1521,66 +1511,64 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   };
 
   const modalFooter = (
-    <div className="shrink-0 px-6 py-4">
-      <div className={`grid gap-3 ${footerGridCols}`}>
-        {onPrintReceipt && (
-          <button
-            onClick={onPrintReceipt}
-            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-zinc-200/70 bg-white/90 px-4 text-sm font-semibold text-zinc-900 transition active:bg-white dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:active:bg-white/8"
-          >
-            <Printer className="h-4 w-4" />
-            {t('modals.orderDetails.printReceipt') || 'Print Receipt'}
-          </button>
-        )}
-        {canIssueSaleInvoice && (
-          <button
-            type="button"
-            data-testid="order-details-sale-invoice"
-            onClick={() => setShowSaleInvoice(true)}
-            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-zinc-200/70 bg-white/90 px-4 text-sm font-semibold text-zinc-900 transition active:bg-white dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:active:bg-white/8"
-          >
-            <FileText className="h-4 w-4" />
-            {t('saleInvoice.action', { defaultValue: 'Invoice' })}
-          </button>
-        )}
-        {canSplitPayment && (
-          <button
-            onClick={() => setShowSplitPaymentModal(true)}
-            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-(--pos-s-border) bg-amber-50 px-4 text-sm font-semibold text-amber-700 transition active:bg-amber-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-amber-200 dark:active:bg-zinc-800"
-          >
-            <Split className="h-4 w-4" />
-            {t('payment.split.title', { defaultValue: 'Split Payment' })}
-          </button>
-        )}
-        {canCancelReturnedOrder && (
-          <button data-testid="order-details-cancel-returned" data-intent="destructive" disabled={giftRefreshBlocked} onClick={() => void requestCancellation(orderId).catch(error => {
-            console.error('Returned order cancellation failed', error);
-            toast.error(t('orderDashboard.cancelFailed'));
-          })}
-            className="flex min-h-[52px] w-full items-center justify-center rounded-2xl border border-(--pos-s-border) bg-red-50 px-4 text-sm font-semibold text-red-700 transition active:bg-red-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-red-200 dark:active:bg-zinc-800">
-            {t('orders.actions.cancel', { defaultValue: 'Cancel order' })}
-          </button>
-        )}
-        {showRefundEntry && (
-          <button
-            data-testid="order-details-void-refund"
-            onClick={() => setShowRefundModal(true)}
-            disabled={giftRefreshBlocked}
-            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-(--pos-s-border) bg-red-50 px-4 text-sm font-semibold text-red-700 transition active:bg-red-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-red-200 dark:active:bg-zinc-800"
-          >
-            <RotateCcw className="h-4 w-4" />
-            {canRefund
-              ? t('modals.orderDetails.voidRefund', { defaultValue: 'Void / Refund' })
-              : t('modals.refund.gift.action', { defaultValue: 'Return to gift card' })}
-          </button>
-        )}
+    <div className="order-details-actions">
+      {onPrintReceipt && (
         <button
-          onClick={onClose}
-          className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-zinc-300/80 bg-zinc-100 px-4 text-sm font-semibold text-zinc-700 transition active:bg-zinc-200 dark:border-white/10 dark:bg-zinc-900/80 dark:text-zinc-100 dark:active:bg-zinc-800"
+          onClick={onPrintReceipt}
+          className="order-details-action"
         >
-          {t('common.actions.close') || 'Close'}
+          <Printer className="h-4 w-4" />
+          {t('modals.orderDetails.printReceipt') || 'Print Receipt'}
         </button>
-      </div>
+      )}
+      {canIssueSaleInvoice && (
+        <button
+          type="button"
+          data-testid="order-details-sale-invoice"
+          onClick={() => setShowSaleInvoice(true)}
+          className="order-details-action"
+        >
+          <FileText className="h-4 w-4" />
+          {t('saleInvoice.action', { defaultValue: 'Invoice' })}
+        </button>
+      )}
+      {canSplitPayment && (
+        <button
+          onClick={() => setShowSplitPaymentModal(true)}
+          className="order-details-action order-details-action--payment"
+        >
+          <Split className="h-4 w-4" />
+          {t('payment.split.title', { defaultValue: 'Split Payment' })}
+        </button>
+      )}
+      {canCancelReturnedOrder && (
+        <button data-testid="order-details-cancel-returned" data-intent="destructive" disabled={giftRefreshBlocked} onClick={() => void requestCancellation(orderId).catch(error => {
+          console.error('Returned order cancellation failed', error);
+          toast.error(t('orderDashboard.cancelFailed'));
+        })}
+          className="order-details-action order-details-action--danger">
+          {t('orders.actions.cancel', { defaultValue: 'Cancel order' })}
+        </button>
+      )}
+      {showRefundEntry && (
+        <button
+          data-testid="order-details-void-refund"
+          onClick={() => setShowRefundModal(true)}
+          disabled={giftRefreshBlocked}
+          className="order-details-action order-details-action--danger"
+        >
+          <RotateCcw className="h-4 w-4" />
+          {canRefund
+            ? t('modals.orderDetails.voidRefund', { defaultValue: 'Void / Refund' })
+            : t('modals.refund.gift.action', { defaultValue: 'Return to gift card' })}
+        </button>
+      )}
+      <button
+        onClick={onClose}
+        className="order-details-action order-details-action--close"
+      >
+        {t('common.actions.close') || 'Close'}
+      </button>
     </div>
   );
 
@@ -1592,21 +1580,33 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       size="lg"
-      className="w-[92vw]! max-w-6xl! max-h-[96vh]!"
-      contentClassName="p-0 pt-0! overflow-hidden"
+      className="order-details-window w-[94vw]! max-w-5xl! max-h-[96dvh]!"
+      contentClassName="order-details-scroll p-0! overflow-y-auto"
       ariaLabel={t('modals.orderDetails.title', { defaultValue: 'Order Details' })}
+      header={
+        <header className="order-details-header">
+          <span className="order-details-symbol" aria-hidden="true"><ReceiptText /></span>
+          <div className="min-w-0">
+            <p className={mutedEyebrowClass}>
+              {t('modals.orderDetails.orderInformation', { defaultValue: 'Order Information' })}
+            </p>
+            <h2>{displayOrderNumber}</h2>
+          </div>
+          {!loading && (
+            <span className={`order-details-status rounded-full border ${getStatusColor(displayStatus)}`}>
+              {displayStatusLabel}
+            </span>
+          )}
+          <button type="button" onClick={onClose} className="liquid-glass-modal-close" aria-label={t('common.actions.close')}>
+            <X aria-hidden="true" />
+          </button>
+        </header>
+      }
       footer={modalFooter}
     >
-      <div className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pt-16 pb-24 scroll-pb-24 scrollbar-hide">
+      <div className="order-details-body">
         <OrderSyncNotice orderId={orderId} />
         <TillHealthOrderEntry orderId={orderId} />
-        <button
-          onClick={onClose}
-          className="liquid-glass-modal-close absolute right-4 top-3 z-20 shrink-0"
-          aria-label={t('common.actions.close')}
-        >
-          <X className="h-5 w-5" aria-hidden="true" />
-        </button>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className={`h-12 w-12 animate-spin rounded-full border-2 ${
@@ -1617,22 +1617,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
-
-            <section className={`${shellPanelClass} overflow-hidden p-5`}>
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className={mutedEyebrowClass}>
-                    {t('modals.orderDetails.orderInformation', { defaultValue: 'Order Information' })}
-                  </div>
-                  <h3 className="mt-2 text-2xl font-bold tracking-tight liquid-glass-modal-text">
-                    {displayOrderNumber}
-                  </h3>
-                </div>
-                <span className={`inline-flex items-center rounded-full border px-4 py-2 text-sm font-semibold ${getStatusColor(displayStatus)}`}>
-                  {displayStatusLabel}
-                </span>
-              </div>
-
+            <section className="order-details-panel">
               {isCancelledOrder ? (
                 <div className="mb-5 rounded-2xl border border-red-600 bg-black px-6 py-7 text-center shadow-[0_18px_50px_rgba(0,0,0,0.28)]">
                   <div className="flex items-center justify-center gap-2 text-sm font-bold text-red-400">
@@ -1672,8 +1657,8 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </div>
               ) : null}
 
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                <div className={`${insetPanelClass} px-4 py-3`}>
+              <div className="order-details-facts">
+                <div className="order-details-fact">
                   <div className="flex items-center gap-3">
                     <span className={`flex h-7 w-7 shrink-0 items-center justify-center ${
                       isDeliveryOrder
@@ -1690,7 +1675,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   </div>
                 </div>
 
-                <div className={`${insetPanelClass} px-4 py-3`}>
+                <div className="order-details-fact">
                   <div className="flex items-center gap-3">
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center text-slate-600 dark:text-slate-300">
                       <Clock className="h-5 w-5" />
@@ -1702,7 +1687,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   </div>
                 </div>
 
-                <div className={`${insetPanelClass} px-4 py-3`}>
+                <div className="order-details-fact">
                   <div className="flex items-center gap-3">
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center text-emerald-600 dark:text-emerald-300">
                       {getPaymentMethodIcon(paymentMethodPresentation)}
@@ -1710,7 +1695,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     <div className="min-w-0">
                       <div className={mutedEyebrowClass}>{t('modals.orderDetails.paymentMethod', { defaultValue: 'Payment Method' })}</div>
                       <div className="mt-1 text-lg font-semibold liquid-glass-modal-text">{incompleteWolt ? '—' : getPaymentMethodLabel(paymentMethodPresentation)}</div>
-                      <div className="text-sm capitalize liquid-glass-modal-text-muted">
+                      <div className="order-details-payment" data-paid={paymentStatus === 'paid' || paymentStatus === 'completed'}>
                         {t('modals.orderDetails.paymentStatus', { defaultValue: 'Payment status' })}: {getPaymentStatusLabel(paymentStatus)}
                       </div>
                       {hasGiftPaymentRow && (
@@ -1756,7 +1741,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   />
                 </div>
 
-                <div className={`${insetPanelClass} px-4 py-3`}>
+                <div className="order-details-fact">
                   <div className="flex items-center gap-3">
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center text-slate-600 dark:text-slate-300">
                       <Package className="h-5 w-5" />
@@ -1764,9 +1749,6 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     <div className="min-w-0">
                       <div className={mutedEyebrowClass}>{t('modals.orderDetails.total', { defaultValue: 'Total' })}</div>
                       <div className="mt-1 text-2xl font-bold tracking-tight liquid-glass-modal-text">{incompleteWolt ? '—' : formatCurrency(total)}</div>
-                      <div className="text-sm liquid-glass-modal-text-muted">
-                        {totalItemCount} {t('modals.orderDetails.orderItems', { defaultValue: 'Items' })}
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -1907,24 +1889,21 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               ) : null}
             </section>
 
-            <section className={`${shellPanelClass} flex flex-col p-5`}>
-                  <div className="mb-5 flex items-center justify-between gap-3">
-                    <h4 className="flex items-center gap-2 text-sm font-bold liquid-glass-modal-text-muted">
-                      <Package className="w-4 h-4" />
-                      {t('modals.orderDetails.orderItems') || 'Items'}
-                    </h4>
-                    <span className="rounded-full border border-[var(--modal-glass-card-border)] bg-[var(--modal-glass-card)] px-3 py-1 text-xs font-semibold liquid-glass-modal-text">
-                      {totalItemCount}
-                    </span>
-                  </div>
-
-                  <div className="flex-1 overflow-y-auto space-y-3 scrollbar-hide">
+            <section className="order-details-panel order-details-products">
+                  <h3>
+                    <Package size={19} aria-hidden="true" />
+                    {t('modals.orderDetails.orderItems') || 'Items'}
+                    <span>{totalItemCount}</span>
+                  </h3>
+                  <div className="order-details-lines max-h-[52dvh] overflow-y-auto scrollbar-hide">
                     {items.length > 0 ? (
                       items.map((item: any, index: number) => {
                         const customizations = parseCustomizations(
                           item.customizations ?? item.modifiers ?? item.ingredients ?? item.selectedIngredients
                         );
                         const categoryPath = resolveCategoryPath(item);
+                        const lineAmount = formatCurrency(item.total_price || item.price || 0);
+                        const unitAmount = formatCurrency(item.unit_price || item.price || 0);
                         const itemNotes = resolveItemNotes(item);
                         const itemIndex = item.itemIndex ?? item.item_index ?? index;
                         const itemPayments = itemPaymentBreakdownByIndex.get(itemIndex) ?? [];
@@ -1940,22 +1919,19 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                         return (
                           <div
                             key={item.id || index}
-                            className={`rounded-[24px] border px-4 py-4 transition-colors ${
-                              shouldShowItemPaymentState && isItemPaid
-                                ? 'border-(--pos-s-border) bg-(--pos-s-surface-2)'
-                                : 'border-[var(--modal-glass-card-border)] bg-[var(--modal-glass-card)]'
-                            }`}
+                            className="order-details-line"
+                            data-paid={shouldShowItemPaymentState && isItemPaid}
                           >
                             {/* Item Header */}
-                            <div className="flex items-start justify-between mb-2">
-                              <div className="flex items-start gap-3 flex-1">
-                                <div className="min-w-8 shrink-0 pt-0.5 text-sm font-bold text-orange-600 dark:text-orange-200">
+                            <div className="order-details-line-main">
+                              <div className="flex min-w-0 items-start gap-3">
+                                <div className="order-details-quantity">
                                   {item.quantity || 1}x
                                 </div>
-                                <div className="flex-1">
+                                <div className="min-w-0 flex-1">
                                   {/* Category name above item */}
                                   {categoryPath && (
-                                    <div className="text-[10px] font-medium mb-0.5 liquid-glass-modal-text-muted">
+                                    <div className="text-sm font-medium mb-0.5 liquid-glass-modal-text-muted">
                                       {categoryPath}
                                     </div>
                                   )}
@@ -2013,11 +1989,11 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                               </div>
                               <div className="text-right">
                                 <div className="text-lg font-semibold liquid-glass-modal-text">
-                                  {formatCurrency(item.total_price || item.price || 0)}
+                                  {lineAmount}
                                 </div>
-                                <div className="text-xs liquid-glass-modal-text-muted">
-                                  {formatCurrency(item.unit_price || item.price || 0)}
-                                </div>
+                                {(Number(item.quantity || 1) !== 1 || lineAmount !== unitAmount) && (
+                                  <div className="text-sm liquid-glass-modal-text-muted">{unitAmount}</div>
+                                )}
                               </div>
                             </div>
 
@@ -2071,14 +2047,14 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                           <div
                             key={`box-line-${index}`}
                             data-testid="order-details-box-display-line"
-                            className="rounded-[24px] border border-[var(--modal-glass-card-border)] bg-[var(--modal-glass-card)] px-4 py-4"
+                            className="order-details-line"
                           >
-                            <div className="flex items-start justify-between mb-2">
-                              <div className="flex items-start gap-3 flex-1">
-                                <div className="min-w-8 shrink-0 pt-0.5 text-sm font-bold text-orange-600 dark:text-orange-200">
+                            <div className="order-details-line-main">
+                              <div className="flex min-w-0 items-start gap-3">
+                                <div className="order-details-quantity">
                                   {line.quantity}x
                                 </div>
-                                <div className="flex-1 text-lg font-semibold liquid-glass-modal-text">
+                                <div className="min-w-0 flex-1 text-lg font-semibold liquid-glass-modal-text">
                                   {line.name}
                                 </div>
                               </div>
@@ -2086,9 +2062,9 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                 <div className="text-lg font-semibold liquid-glass-modal-text">
                                   {formatCurrency(line.total_price)}
                                 </div>
-                                <div className="text-xs liquid-glass-modal-text-muted">
-                                  {formatCurrency(line.unit_price)}
-                                </div>
+                                {(line.quantity !== 1 || line.total_price !== line.unit_price) && (
+                                  <div className="text-sm liquid-glass-modal-text-muted">{formatCurrency(line.unit_price)}</div>
+                                )}
                               </div>
                             </div>
                             {added.length > 0 || removed.length > 0 ? (
@@ -2129,7 +2105,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   </div>
 
                   {/* Totals Section */}
-                  <div className={`${insetPanelClass} mt-4 space-y-2 px-5 py-4`}>
+                  <div className="order-details-totals space-y-2">
                     <div className="flex justify-between text-sm liquid-glass-modal-text-muted">
                       <span>{t('modals.orderDetails.subtotal') || 'Subtotal'}</span>
                       <div className="flex items-center gap-2">
@@ -2160,7 +2136,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                         <span className={Math.abs(discountAmount) < 0.005 ? 'liquid-glass-modal-text-muted' : undefined}>-{formatCurrency(discountAmount)}</span>
                       </div>
                     )}
-                    <div className="flex justify-between items-end border-t border-dashed border-zinc-300 pt-3 dark:border-white/10">
+                    <div className="order-details-grand-total">
                       <span className="text-lg font-bold liquid-glass-modal-text">
                         {t('modals.orderDetails.total') || 'Total'}
                       </span>
@@ -2172,7 +2148,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
             </section>
 
-            <section className={`${shellPanelClass} p-5`}>
+            <section className="order-details-panel order-details-history" data-empty={!normalizedCustomerPhone}>
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <History className="h-4 w-4 liquid-glass-modal-text-muted" />
@@ -2245,7 +2221,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-2xl border border-dashed border-zinc-200 px-4 py-5 text-sm liquid-glass-modal-text-muted dark:border-white/10">
+                <div className="text-sm liquid-glass-modal-text-muted">
                   {t('modals.orderDetails.noCustomerHistory', { defaultValue: 'No customer history available' })}
                 </div>
               )}

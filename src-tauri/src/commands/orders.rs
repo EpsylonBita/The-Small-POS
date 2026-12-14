@@ -9186,6 +9186,15 @@ pub(crate) async fn save_remote_order(
 
     {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        // Check under the insertion lock: a sync page may just have confirmed
+        // the Z. A historical pickup here would have no local payment mirror.
+        if sync::remote_order_import_z_closed(&conn, &remote_id, &order_data) {
+            return Ok(serde_json::json!({
+                "success": true,
+                "ignored": true,
+                "reason": "already_z_closed"
+            }));
+        }
         // W4c dual-write: 6 monetary REAL columns mirror onto cents siblings.
         let total_amount_cents = Cents::round_half_even(total_amount).as_i64();
         let tax_amount_cents = Cents::round_half_even(tax_amount).as_i64();
@@ -16323,6 +16332,73 @@ mod transition_tests {
             params![order_id, status],
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn remote_order_import_skips_z_history_on_a_fresh_till() {
+        use serde_json::json;
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        // A sync page carries the closure, then the Orders list offers the
+        // same pickup without those fields. This till has no local Z yet.
+        let closed = json!({"id":"old-pickup","is_closed":true,"z_report_id":"previous-z"});
+        assert_eq!(
+            sync::apply_remote_orders_page_for_test(&db.conn.lock().unwrap(), vec![closed]),
+            None
+        );
+        for order in [
+            json!({"id":"old-pickup","order_type":"pickup","status":"pending"}),
+            json!({"id":"direct","is_closed":true}),
+            json!({"id":"reported","z_report_id":"previous-z"}),
+        ] {
+            let result = save_remote_order(
+                Some(json!({"orderData":order,"suppressAutoPrint":true,
+                    "recoverySource":"orders_page_admin_recovery"})),
+                &db,
+                &crate::print::NoopPrintQueueInvalidator,
+                |_| panic!("closed history must not emit order_created"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["ignored"], true);
+            assert_eq!(result["reason"], "already_z_closed");
+        }
+        let count: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM orders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn remote_order_import_preserves_active_and_existing_identity() {
+        use serde_json::json;
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let mut order = json!({"id":"live-pickup","order_type":"pickup","status":"pending",
+            "items":[],"total_amount":12.0,"tax_amount":0.0,"suppressAutoPrint":true});
+        let saved = save_remote_order(
+            Some(order.clone()),
+            &db,
+            &crate::print::NoopPrintQueueInvalidator,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(saved["orderId"].is_string());
+        order["is_closed"] = json!(true);
+        let existing = save_remote_order(
+            Some(order),
+            &db,
+            &crate::print::NoopPrintQueueInvalidator,
+            |_| panic!("existing row must not emit order_created"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(existing["alreadyExists"], true);
+        assert_eq!(existing["orderId"], saved["orderId"]);
     }
 
     fn room_charge_snapshot_fixture(db: &db::DbState) -> RoomChargeApprovalSnapshot {

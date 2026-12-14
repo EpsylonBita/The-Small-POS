@@ -1,0 +1,306 @@
+/* Keep the menu behind the shared glass visible. Section dots carry category colour. */
+.menu-item-customizer-modal > .liquid-glass-modal-content {
+  overflow: hidden;
+  padding: 0;
+}
+
+.menu-item-customizer-modal [data-ingredients-layout] h3 {
+  font-size: clamp(1.125rem, 2vw, 1.35rem);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.menu-item-customizer-modal [data-ingredients-layout] input {
+  height: 46px;
+  padding-inline: 2.4rem 2.8rem;
+  font-size: 1rem;
+}
+
+.menu-item-customizer-modal [data-ingredients-count],
+.menu-item-customizer-modal [data-ingredients-layout] [role='group'],
+.menu-item-customizer-modal [data-ingredients-selection],
+.menu-item-customizer-modal .customizer-notes,
+.menu-item-customizer-modal .ingredient-choice {
+  background: var(--modal-glass-card);
+  border: 1px solid var(--modal-glass-card-border);
+  color: var(--modal-c-content);
+}
+
+.menu-item-customizer-modal [role='group'] button[aria-pressed='true'] > span[aria-hidden],
+.menu-item-customizer-modal .customizer-footer .menu-item-cart-action {
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  color: var(--pos-s-sel-fg);
+}
+
+.menu-item-customizer-modal [data-ingredients-scroll] {
+  overscroll-behavior: contain;
+  padding-block: 4px 14px;
+}
+
+.menu-item-customizer-modal .ingredient-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: 9px;
+}
+
+.menu-item-customizer-modal .ingredient-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 8px;
+  min-height: 78px;
+  padding: 6px 9px 6px 12px;
+  border-radius: 16px;
+  box-shadow: 0 2px 5px rgb(0 0 0 / 4%);
+  border: 2px solid var(--ingredient-color, var(--modal-glass-card-border));
+  background-color: color-mix(in srgb, var(--ingredient-color) 7%, var(--modal-glass-card));
+  transition: box-shadow 130ms ease-out;
+}
+
+.menu-item-customizer-modal .ingredient-choice[data-ingredient-selected] {
+  background-color: color-mix(in srgb, var(--ingredient-color) 11%, var(--modal-glass-card));
+  box-shadow: inset 0 1px 0 var(--modal-glass-card-border), 0 3px 8px rgb(0 0 0 / 9%);
+}
+
+.menu-item-customizer-modal .ingredient-toggle {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  text-align: start;
+  border-radius: 9px;
+}
+
+/* Selected cards give the label the full width. Controls never cover the name or price. */
+.menu-item-customizer-modal [data-ingredient-selected='yes'] .ingredient-toggle,
+.menu-item-customizer-modal .ingredient-stepper {
+  grid-column: 1 / -1;
+}
+
+.menu-item-customizer-modal .ingredient-name {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.24;
+  overflow-wrap: anywhere;
+}
+
+.menu-item-customizer-modal .ingredient-name svg {
+  display: inline;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 5px;
+  vertical-align: -0.12em;
+  stroke-width: 2.6;
+}
+
+.menu-item-customizer-modal .ingredient-name small {
+  margin-inline-start: 5px;
+  font-size: .875rem;
+}
+
+.menu-item-customizer-modal [data-ingredient-selected='without'] .ingredient-name > span {
+  text-decoration: line-through;
+}
+
+.menu-item-customizer-modal [data-ingredient-selected='without'] :is(svg, .ingredient-price) {
+  color: var(--pos-s-bad);
+}
+
+.menu-item-customizer-modal .ingredient-price {
+  font-size: .875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  opacity: .85;
+}
+
+.menu-item-customizer-modal .ingredient-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Quiet touch targets use the same raised glass as the menu tiles. */
+.menu-item-customizer-modal :is([data-ingredients-jump] button, .ingredient-control, .customizer-controls .pos-raised, .customizer-notes, .liquid-glass-modal-close) {
+  border: 1px solid var(--modal-glass-card-border);
+  background: var(--modal-glass-sheen), var(--modal-glass-card);
+  box-shadow: inset 0 1px 0 var(--modal-glass-line), 0 2px 4px #1513180a;
+}
+
+.menu-item-customizer-modal :is([data-ingredients-jump] button, .ingredient-control, .customizer-controls .pos-raised, .customizer-notes, .liquid-glass-modal-close):active {
+  background-color: var(--field-glass);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 9%);
+}
+
+.menu-item-customizer-modal .ingredient-control {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  color: var(--modal-c-content);
+}
+
+.menu-item-customizer-modal .ingredient-choice button:focus-visible {
+  outline: 2px solid var(--pos-focus-ring, currentColor);
+  outline-offset: 2px;
+}
+
+.menu-item-customizer-modal .customizer-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(13rem, 32%);
+  align-items: center;
+  gap: 9px 18px;
+  padding-block: 10px 14px;
+  background: var(--modal-glass-card);
+  border-color: var(--modal-glass-card-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.menu-item-customizer-modal [data-ingredients-selection] {
+  grid-column: 1 / -1;
+}
+
+.menu-item-customizer-modal [data-ingredients-selection] ul {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  max-height: clamp(72px, 20dvh, 15rem);
+  overscroll-behavior: contain;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.menu-item-customizer-modal [data-ingredients-selection] ul::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.menu-item-customizer-modal [data-ingredient-entry] {
+  font-size: .825rem;
+}
+
+.menu-item-customizer-modal .customizer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.menu-item-customizer-modal .customizer-notes {
+  min-height: 44px;
+  border-radius: 14px;
+}
+
+.menu-item-customizer-modal .customizer-total {
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.2rem, 2.3vw, 1.5rem);
+}
+
+.menu-item-customizer-modal .customizer-footer .menu-item-cart-action {
+  min-height: 52px;
+  border-radius: 16px;
+  border-color: var(--modal-glass-card-border);
+}
+
+/* The animation lives above the modal, outside both lists and their fade masks. */
+.menu-item-customizer-modal .ingredient-flight-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+  overflow: clip;
+  contain: strict;
+}
+
+.menu-item-customizer-modal .ingredient-flight {
+  position: absolute;
+  transition: none;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 var(--modal-glass-line), 0 9px 20px rgb(0 0 0 / 14%);
+}
+
+@media (max-width: 800px) {
+  .liquid-glass-modal-shell.menu-item-customizer-modal {
+    padding: 0;
+  }
+
+  .menu-item-customizer-modal .customizer-footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .menu-item-customizer-modal [data-ingredients-layout] [role='group'] button {
+    padding-inline: .7rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .menu-item-customizer-modal :is([data-ingredients-layout], [data-ingredients-scroll], .customizer-footer) {
+    padding-inline: 12px;
+  }
+
+  .menu-item-customizer-modal [data-ingredients-layout] > :not(:last-child) {
+    margin-bottom: 6px;
+  }
+
+  .menu-item-customizer-modal [data-ingredients-layout] [role='group'] button {
+    padding-inline: .35rem;
+    font-size: .8125rem;
+  }
+
+  .menu-item-customizer-modal [data-ingredients-count] {
+    display: none;
+  }
+
+  .menu-item-customizer-modal .customizer-controls {
+    gap: 6px;
+  }
+
+  .menu-item-customizer-modal .customizer-notes {
+    padding-inline: 12px;
+  }
+
+  .menu-item-customizer-modal .customizer-notes .customizer-notes-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .menu-item-customizer-modal [data-ingredients-selection] {
+    padding: 6px 10px;
+  }
+}
+
+@media (max-height: 720px) {
+  .menu-item-customizer-modal [data-ingredients-layout] {
+    padding-block: 8px 4px;
+  }
+
+  .menu-item-customizer-modal .customizer-footer {
+    padding-block: 7px 10px;
+    row-gap: 6px;
+  }
+
+  .menu-item-customizer-modal [data-ingredients-selection] {
+    padding-block: 5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-item-customizer-modal .ingredient-choice,
+  .menu-item-customizer-modal .ingredient-choice button {
+    transition: none;
+  }
+
+  .menu-item-customizer-modal .ingredient-flight-layer {
+    display: none;
+  }
+}

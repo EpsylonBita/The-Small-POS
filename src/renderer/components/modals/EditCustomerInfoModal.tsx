@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle, Clock, MapPin } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { AlertTriangle, Check, CheckCircle, Clock, MapPin } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
@@ -72,10 +72,7 @@ interface AddressSelectionDetails {
 }
 
 const editCustomerInputClass =
-  'liquid-glass-modal-input pos-glass-field min-h-touch w-full px-4 py-2.5';
-
-const editCustomerSaveButtonClass =
-  'liquid-glass-modal-button liquid-glass-modal-success flex-1 rounded-xl disabled:opacity-50 disabled:saturate-0 disabled:cursor-not-allowed';
+  'liquid-glass-modal-input pos-glass-field min-h-touch w-full px-4 py-2.5 pos-service-field';
 
 export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
   isOpen,
@@ -85,6 +82,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
   onClose,
 }) => {
   const { t, i18n } = useTranslation();
+  const fieldId = useId();
   // Presentation only: preserve every existing reveal condition (founder 11/11/2026).
   const reduceMotion = useReducedMotion();
   const revealMotion = {
@@ -635,14 +633,14 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
       onClose={handleClose}
       title={t('modals.editCustomer.title')}
       size="xl"
-      className="max-w-3xl! pos-progressive-form [&_.liquid-glass-modal-header]:border-b-0!"
+      className="max-w-3xl! pos-progressive-form pos-service-window customer-edit-window"
       footer={(
         /* Fixed action bar: rendered below the scroll body so Save/Cancel stay visible without scrolling. */
-        <div className="flex gap-3 px-6 pb-5 pt-2">
+        <div className="pos-service-footer">
           <button
             type="button"
             onClick={handleClose}
-            className="liquid-glass-modal-button liquid-glass-modal-error flex-1 rounded-xl"
+            className="pos-service-action"
           >
             {t('modals.editCustomer.cancel')}
           </button>
@@ -650,25 +648,27 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
             type="button"
             onClick={handleSave}
             disabled={isSaving || isValidatingDelivery}
-            className={editCustomerSaveButtonClass}
+            className="pos-service-action pos-service-primary"
           >
+            <Check size={18} aria-hidden="true" />
             {isSaving ? t('modals.editCustomer.saving') : t('modals.editCustomer.saveChanges')}
           </button>
         </div>
       )}
     >
-        <p className="text-sm liquid-glass-modal-text-muted mb-4">
-          {t('modals.editCustomer.updateMessage', { count: orderCount })}
-        </p>
+      <p className="text-sm liquid-glass-modal-text-muted mb-3">
+        {t('modals.editCustomer.updateMessage', { count: orderCount })}
+      </p>
 
-        <div className="space-y-3 pb-1">
-          <div className="pos-glass-form-card grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="space-y-3 shrink-0">
+        <div className="pos-service-group grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+            <label htmlFor={`${fieldId}-name`} className="block text-sm font-semibold mb-1.5">
               {t('modals.editCustomer.customerName')}
             </label>
             <input
               type="text"
+              id={`${fieldId}-name`}
               value={customerInfo.name}
               onChange={(e) => handleInputChange('name', e.target.value)}
               placeholder={t('modals.editCustomer.customerNamePlaceholder')}
@@ -677,74 +677,95 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+            <label htmlFor={`${fieldId}-phone`} className="block text-sm font-semibold mb-1.5">
               {t('modals.editCustomer.phoneNumber')}
             </label>
             <input
               type="tel"
+              id={`${fieldId}-phone`}
               value={customerInfo.phone}
               onChange={(e) => handleInputChange('phone', e.target.value)}
               placeholder={t('modals.editCustomer.phoneNumberPlaceholder')}
               className={editCustomerInputClass}
             />
           </div>
+        </div>
+        <div className="pos-service-group space-y-3">
+          <div className="customer-edit-address">
+            <div className="relative min-w-0">
+              <label htmlFor={`${fieldId}-address`} className="block text-sm font-semibold mb-1.5">
+                {t('modals.editCustomer.address')}
+              </label>
+              <div className="relative">
+                <MapPin className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 liquid-glass-modal-field-icon" />
+                <input
+                  type="text"
+                  id={`${fieldId}-address`}
+                  value={customerInfo.address}
+                  onChange={(e) => handleInputChange('address', e.target.value)}
+                  placeholder={
+                    hasDeliveryPro
+                      ? t('modals.addCustomer.streetPlaceholder')
+                      : t('modals.editCustomer.manualAddressPlaceholder')
+                  }
+                  className={`${editCustomerInputClass} customer-edit-street`}
+                />
+                {hasDeliveryPro && isLoadingAddresses && (
+                  <div className="absolute right-3 top-1/2 transform -translate-y-1/2">
+                    <div className="w-4 h-4 border-2 border-(--pos-s-border) border-t-amber-500 rounded-full animate-spin"></div>
+                  </div>
+                )}
+              </div>
 
-          </div>
-          <div className="pos-glass-form-card space-y-3">
-          <div className="relative">
-            <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
-              {t('modals.editCustomer.address')}
-            </label>
-            <div className="relative">
-              <MapPin className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 liquid-glass-modal-field-icon" />
-              <input
-                type="text"
-                value={customerInfo.address}
-                onChange={(e) => handleInputChange('address', e.target.value)}
-                placeholder={
-                  hasDeliveryPro
-                    ? t('modals.editCustomer.addressPlaceholder')
-                    : t('modals.editCustomer.manualAddressPlaceholder')
-                }
-                className={`${editCustomerInputClass} pl-10 pr-4`}
-              />
-              {hasDeliveryPro && isLoadingAddresses && (
-                <div className="absolute right-3 top-1/2 transform -translate-y-1/2">
-                  <div className="w-4 h-4 border-2 border-(--pos-s-border) border-t-amber-500 rounded-full animate-spin"></div>
+              {!hasDeliveryPro && (
+                <p className="mt-2 text-xs liquid-glass-modal-text-muted">
+                  {t('modals.editCustomer.manualAddressEntryHint')}
+                </p>
+              )}
+
+              {hasDeliveryPro && addressSuggestions.length > 0 && (
+                <div className="absolute z-9999 w-full mt-1 pos-glass-form-card customer-edit-suggestions p-2! space-y-2 shadow-lg max-h-48 overflow-y-auto scrollbar-hide">
+                  {addressSuggestions.map((suggestion, index) => (
+                    <button
+                      key={suggestion.place_id || index}
+                      onClick={() => handleAddressSuggestionClick(suggestion)}
+                      className="pos-glass-tap-card min-h-touch w-full px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-yellow-400"
+                    >
+                      <div className="flex items-start gap-2">
+                        <MapPin className="w-4 h-4 text-gray-400 mt-1 shrink-0" />
+                        <div>
+                          <p className="text-sm font-medium liquid-glass-modal-text">
+                            {getSuggestionStreetLabel(suggestion)}
+                          </p>
+                          <p className="text-xs liquid-glass-modal-text-muted">
+                            {suggestion.secondary_text || suggestion.formatted_address}
+                            {formatAddressDistance(suggestion.distance_meters, i18n?.resolvedLanguage || i18n?.language) && ` · ${formatAddressDistance(suggestion.distance_meters, i18n?.resolvedLanguage || i18n?.language)}`}
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
 
-            {!hasDeliveryPro && (
-              <p className="mt-2 text-xs liquid-glass-modal-text-muted">
-                {t('modals.editCustomer.manualAddressEntryHint')}
-              </p>
-            )}
-
-            {hasDeliveryPro && addressSuggestions.length > 0 && (
-              <div className="absolute z-9999 w-full mt-1 pos-glass-form-card p-2! space-y-2 shadow-lg max-h-48 overflow-y-auto scrollbar-hide">
-                {addressSuggestions.map((suggestion, index) => (
-                  <button
-                    key={suggestion.place_id || index}
-                    onClick={() => handleAddressSuggestionClick(suggestion)}
-                    className="pos-glass-tap-card min-h-touch w-full px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-yellow-400"
-                  >
-                    <div className="flex items-start gap-2">
-                      <MapPin className="w-4 h-4 text-gray-400 mt-1 shrink-0" />
-                      <div>
-                        <p className="text-sm font-medium liquid-glass-modal-text">
-                          {getSuggestionStreetLabel(suggestion)}
-                        </p>
-                        <p className="text-xs liquid-glass-modal-text-muted">
-                          {suggestion.secondary_text || suggestion.formatted_address}
-                          {formatAddressDistance(suggestion.distance_meters, i18n?.resolvedLanguage || i18n?.language) && ` · ${formatAddressDistance(suggestion.distance_meters, i18n?.resolvedLanguage || i18n?.language)}`}
-                        </p>
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+            <div>
+              <label htmlFor={`${fieldId}-postal_code`} className="block text-sm font-semibold mb-1.5">
+                {t('modals.editCustomer.postalCode')}
+                {customerInfo.postal_code && (
+                  <span className="text-green-600 dark:text-green-400 text-xs ml-2">{t('modals.editCustomer.autoFilled')}</span>
+                )}
+              </label>
+              <input
+                type="text"
+                id={`${fieldId}-postal_code`}
+                value={customerInfo.postal_code || ''}
+                onChange={(e) => handleInputChange('postal_code', e.target.value)}
+                placeholder={t('modals.editCustomer.postalCodePlaceholder')}
+                className={editCustomerInputClass}
+              />
+              {providerPostalCode && <p className="mt-1 text-xs liquid-glass-modal-text-muted">{t('modals.addCustomer.mapPostalCodeDiffers', { code: providerPostalCode })}</p>}
+            </div>
           </div>
 
           {mapStreetName && <p className="mt-1 text-xs liquid-glass-modal-text-muted">{t('modals.addCustomer.mapStreetNameDiffers', { street: mapStreetName })}</p>}
@@ -813,30 +834,14 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
             )}
           </AnimatePresence>
 
-          <div>
-            <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
-              {t('modals.editCustomer.postalCode')}
-              {customerInfo.postal_code && (
-                <span className="text-green-600 dark:text-green-400 text-xs ml-2">{t('modals.editCustomer.autoFilled')}</span>
-              )}
-            </label>
-            <input
-              type="text"
-              value={customerInfo.postal_code || ''}
-              onChange={(e) => handleInputChange('postal_code', e.target.value)}
-              placeholder={t('modals.editCustomer.postalCodePlaceholder')}
-              className={editCustomerInputClass}
-            />
-            {providerPostalCode && <p className="mt-1 text-xs liquid-glass-modal-text-muted">{t('modals.addCustomer.mapPostalCodeDiffers', { code: providerPostalCode })}</p>}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+              <label htmlFor={`${fieldId}-delivery_floor`} className="block text-sm font-semibold mb-1.5">
                 {t('modals.addCustomer.floorLabel')}
               </label>
               <input
                 type="text"
+                id={`${fieldId}-delivery_floor`}
                 value={customerInfo.delivery_floor || ''}
                 onChange={(e) => handleInputChange('delivery_floor', e.target.value)}
                 placeholder={t('modals.addCustomer.floorPlaceholder')}
@@ -847,11 +852,12 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+              <label htmlFor={`${fieldId}-name_on_ringer`} className="block text-sm font-semibold mb-1.5">
                 {t('modals.addCustomer.nameOnRingerLabel')}
               </label>
               <input
                 type="text"
+                id={`${fieldId}-name_on_ringer`}
                 value={customerInfo.name_on_ringer || ''}
                 onChange={(e) => handleInputChange('name_on_ringer', e.target.value)}
                 placeholder={t('modals.addCustomer.nameOnRingerPlaceholder')}
@@ -862,21 +868,21 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
             </div>
           </div>
 
-          </div>
-          <div className="pos-glass-form-card">
-            <label className="block text-xs font-semibold liquid-glass-modal-text-muted mb-1.5">
+          <div>
+            <label htmlFor={`${fieldId}-notes`} className="block text-sm font-semibold mb-1.5">
               {t('modals.editCustomer.specialNotes')}
             </label>
             <textarea
+              id={`${fieldId}-notes`}
               value={customerInfo.notes || ''}
               onChange={(e) => handleInputChange('notes', e.target.value)}
               placeholder={t('modals.editCustomer.specialNotesPlaceholder')}
-              rows={3}
+              rows={2}
               className={`${editCustomerInputClass} resize-none`}
             />
           </div>
         </div>
-
+      </div>
     </LiquidGlassModal>
   );
 };

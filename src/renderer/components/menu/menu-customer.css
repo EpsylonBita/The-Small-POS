@@ -1,0 +1,84 @@
+.liquid-glass-modal-shell.menu-customer {
+  --customer-inset: clamp(16px, 4vw, 24px);
+  max-width: 480px;
+  padding: 0;
+}
+
+.menu-customer .liquid-glass-modal-header {
+  padding: 16px var(--customer-inset) 10px;
+  border-bottom: 0;
+}
+
+.menu-customer .liquid-glass-modal-title {
+  font-size: 20px;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.menu-customer .menu-customer-fields {
+  gap: 14px;
+  padding: 6px var(--customer-inset) 12px;
+  overscroll-behavior: contain;
+}
+
+.menu-customer .menu-customer-fields label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--modal-c-content);
+}
+
+.menu-customer .menu-customer-fields input {
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.menu-customer .menu-customer-find {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 8px;
+  min-height: 46px;
+  padding: 8px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--modal-glass-card-border);
+  background: var(--modal-glass-sheen), var(--modal-glass-card);
+  box-shadow: inset 0 1px 0 var(--modal-glass-line), 0 2px 4px rgb(0 0 0 / 4%);
+  color: var(--modal-c-content);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.menu-customer .menu-customer-find:active {
+  background-color: var(--field-glass);
+}
+
+.menu-customer .menu-customer-footer {
+  padding: 10px var(--customer-inset) 22px;
+}
+
+.menu-customer .menu-customer-footer .pos-modal-primary {
+  min-height: 50px;
+  border-radius: 16px;
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  color: var(--pos-s-sel-fg);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+@media (max-height: 560px) {
+  .menu-customer .liquid-glass-modal-header,
+  .menu-customer .menu-customer-footer {
+    padding-block: 8px;
+  }
+
+  .menu-customer .menu-customer-fields {
+    gap: 9px;
+  }
+}

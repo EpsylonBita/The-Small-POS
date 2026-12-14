@@ -92,7 +92,7 @@ describe('EditCustomerInfoModal map street name note', () => {
     mocks.resolveAddressSuggestion.mockResolvedValue(details);
     mocks.locateTypedAddress.mockResolvedValue({ located: true, details });
     render(<EditCustomerInfoModal isOpen orderCount={1} initialCustomerInfo={baseInfo} onSave={vi.fn()} onClose={vi.fn()} />);
-    const input = screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder');
+    const input = screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder');
     const noteKey = 'modals.addCustomer.mapStreetNameDiffers';
     fireEvent.change(input, { target: { value: street } });
     if (source === 'pick') fireEvent.click(await screen.findByText('Suggested street'));
@@ -172,7 +172,7 @@ describe('EditCustomerInfoModal order coordinates', () => {
     mocks.validateAddressForDelivery.mockResolvedValue({ success: true, isValid: false, deliveryAvailable: false, validation_status: 'requires_selection' })
     const onSave = vi.fn()
     render(<EditCustomerInfoModal isOpen orderCount={1} initialCustomerInfo={{ ...baseInfo, coordinates: { lat: 40.6, lng: 22.9 } }} onSave={onSave} onClose={vi.fn()} />)
-    fireEvent.change(screen.getByPlaceholderText(field === 'address' ? 'modals.editCustomer.addressPlaceholder' : 'modals.editCustomer.postalCodePlaceholder'), { target: { value: field === 'address' ? 'Other street 50' : '54321' } })
+    fireEvent.change(screen.getByPlaceholderText(field === 'address' ? 'modals.addCustomer.streetPlaceholder' : 'modals.editCustomer.postalCodePlaceholder'), { target: { value: field === 'address' ? 'Other street 50' : '54321' } })
     fireEvent.click(screen.getByText('modals.editCustomer.saveChanges'))
     await waitFor(() => expect(mocks.validateAddressForDelivery).toHaveBeenCalledTimes(1))
     expect(mocks.validateAddressForDelivery.mock.calls[0][1].coordinates).toBeUndefined()
@@ -184,13 +184,13 @@ describe('EditCustomerInfoModal order coordinates', () => {
     mocks.validateAddressForDelivery.mockReturnValue(new Promise(resolve => { finish = resolve }))
     const onSave = vi.fn()
     render(<EditCustomerInfoModal isOpen orderCount={1} initialCustomerInfo={baseInfo} onSave={onSave} onClose={vi.fn()} />)
-    fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Changed 20' } })
+    fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Changed 20' } })
     fireEvent.click(screen.getByText('modals.editCustomer.saveChanges'))
     await waitFor(() => expect(mocks.validateAddressForDelivery).toHaveBeenCalledTimes(1))
-    fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Latest 30' } })
+    fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Latest 30' } })
     await act(async () => { finish({ success: true, validation_status: 'in_zone', coordinates: { lat: 40.6, lng: 22.9 } }) })
     expect(onSave).not.toHaveBeenCalled()
-    expect(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder')).toHaveValue('Latest 30')
+    expect(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder')).toHaveValue('Latest 30')
   })
 
   it('ignores delayed suggestion resolution after editing another destination', async () => {
@@ -198,12 +198,12 @@ describe('EditCustomerInfoModal order coordinates', () => {
     let finish!: (value: any) => void
     mocks.resolveAddressSuggestion.mockReturnValue(new Promise(resolve => { finish = resolve }))
     render(<EditCustomerInfoModal isOpen orderCount={1} initialCustomerInfo={baseInfo} onSave={vi.fn()} onClose={vi.fn()} />)
-    fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Changed 20' } })
+    fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Changed 20' } })
     fireEvent.click(await screen.findByText('Suggested street'))
     await waitFor(() => expect(mocks.resolveAddressSuggestion).toHaveBeenCalledTimes(1))
-    fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Latest 30' } })
+    fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Latest 30' } })
     await act(async () => { finish({ streetAddress: 'Old resolved 20', coordinates: { lat: 40.6, lng: 22.9 } }) })
-    expect(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder')).toHaveValue('Latest 30')
+    expect(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder')).toHaveValue('Latest 30')
     expect(mocks.validateAddressForDelivery).not.toHaveBeenCalled()
   })
 
@@ -213,12 +213,12 @@ describe('EditCustomerInfoModal order coordinates', () => {
     mocks.resolveAddressSuggestion.mockReturnValue(new Promise(resolve => { finish = resolve }))
     const onSave = vi.fn()
     render(<EditCustomerInfoModal isOpen orderCount={1} initialCustomerInfo={baseInfo} onSave={onSave} onClose={vi.fn()} />)
-    fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Changed 20' } })
+    fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Changed 20' } })
     fireEvent.click(await screen.findByText('Suggested street'))
     await waitFor(() => expect(mocks.resolveAddressSuggestion).toHaveBeenCalledTimes(1))
     fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.floorPlaceholder'), { target: { value: '5' } })
     await act(async () => { finish({ streetAddress: 'Resolved 20', postalCode: '54321', coordinates: { lat: 40.6, lng: 22.9 } }) })
-    await waitFor(() => expect(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder')).toHaveValue('Resolved 20'))
+    await waitFor(() => expect(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder')).toHaveValue('Resolved 20'))
     expect(screen.queryByText('modals.addCustomer.validatingAddress')).toBeNull()
     fireEvent.click(screen.getByText('modals.editCustomer.saveChanges'))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
@@ -270,7 +270,7 @@ describe('EditCustomerInfoModal typed address correction', () => {
     mocks.validateAddressForDelivery.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     fireEvent.change(postal(), { target: { value: '546 40' } });
     await waitFor(() => expect(mocks.validateAddressForDelivery).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Later Street 80' } });
+    fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Later Street 80' } });
     await act(async () => { finish({ success: true, isValid: true, validation_status: 'in_zone', coordinates: point }); });
     expect(screen.queryByText('modals.addCustomer.deliveryAvailable')).toBeNull();
     expect(screen.getByText('Select a real address from suggestions to validate delivery.')).toBeInTheDocument();
@@ -281,7 +281,7 @@ describe('EditCustomerInfoModal typed address correction', () => {
     mocks.locateTypedAddress.mockResolvedValue({ located: false, reason: 'imprecise' });
     if (kind === 'error') mocks.locateTypedAddress.mockRejectedValue(new Error('400'));
     if (kind === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-    if (kind === 'no_number') fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Street Only' } });
+    if (kind === 'no_number') fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Street Only' } });
     vi.useFakeTimers();
     fireEvent.change(postal(), { target: { value: '546 40' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
@@ -300,7 +300,7 @@ describe('EditCustomerInfoModal typed address correction', () => {
     expect(screen.getByText('modals.addCustomer.validatingAddress')).toBeInTheDocument();
     if (kind === 'street' || kind === 'pick') {
       mocks.searchAddressSuggestions.mockResolvedValue([{ place_id: 'later', secondary_text: 'City', distance_meters: 80 }]);
-      fireEvent.change(screen.getByPlaceholderText('modals.editCustomer.addressPlaceholder'), { target: { value: 'Later Street 80' } });
+      fireEvent.change(screen.getByPlaceholderText('modals.addCustomer.streetPlaceholder'), { target: { value: 'Later Street 80' } });
       if (kind === 'pick') {
         mocks.resolveAddressSuggestion.mockResolvedValue({ ...located.details, placeId: 'later', streetAddress: 'Later Street 80' });
         fireEvent.click(await screen.findByText(/City.*80 m/));

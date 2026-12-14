@@ -440,6 +440,31 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
     expect(bridge.reports.resolvePaymentBlocker).toHaveBeenCalledTimes(approval ? 2 : 1);
   });
 
+  it('keeps a single order ledger with split tenders and leaves the checkout actions outside the scroll area', async () => {
+    const order = { created_at: '2026-12-14T12:00:00Z', status: 'completed', order_type: 'takeaway' };
+    bridge.shifts.getSummary.mockResolvedValue({ success: true, data: {
+      ...summary(100), currency: 'EUR',
+      cashierOrders: [
+        { ...order, order_id: 'one', order_number: '121', payment_method: 'cash', total_amount: 19, cash_amount: 19 },
+        { ...order, order_id: 'two', order_number: '122', payment_method: 'split', total_amount: 21.5,
+          cash_amount: 10, card_amount: 11.5, customer_name: 'Sample guest' },
+      ],
+    } });
+    render(<StaffShiftModal {...props} />);
+    const audit = (await screen.findByText('Audit Details')).closest('details')!;
+    fireEvent.click(within(audit).getByText('Audit Details'));
+    const rows = within(audit).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(/121/);
+    expect(rows[0]).toHaveTextContent(/19[,.]00/);
+    expect(rows[1]).toHaveTextContent('Sample guest');
+    for (const amount of [/21[,.]50/, /10[,.]00/, /11[,.]50/]) expect(rows[1]).toHaveTextContent(amount);
+    const scroller = screen.getByTestId('staff-shift-scroll-body');
+    expect(scroller).toContainElement(audit);
+    expect(scroller).not.toContainElement(screen.getByTestId('staff-checkout-footer'));
+    expect(bridge.shifts.close).not.toHaveBeenCalled();
+  });
+
   it('shows net collections with real tenders and tips, preserving expected cash', async () => {
     bridge.shifts.getSummary.mockResolvedValue({ success: true, data: {
       ...summary(100), currency: 'EUR',

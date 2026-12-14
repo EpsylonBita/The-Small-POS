@@ -175,6 +175,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
         initial={false}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.9 }}
+        data-page-part="kitchen"
         className={`p-4 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} ${order.priority === 'rush' ? 'ring-2 ring-red-500' : isReady ? 'ring-2 ring-(--pos-s-fg)' : ''}`}
       >
         <div className="mb-3 flex items-start justify-between gap-3">
@@ -205,7 +206,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
         </div>
         <div className="space-y-2 mb-4">
           {order.items.map((item) => (
-            <div key={item.id} className={`flex items-center justify-between gap-2 p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}>
+            <div key={item.id} data-page-part="inset" className={`flex items-center justify-between gap-2 p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}>
               <div className="flex min-w-0 items-center gap-2">
                 <StationIcon station={item.station} />
                 <span className="font-medium">{item.quantity}x</span>
@@ -249,10 +250,10 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
   };
 
   return (
-    <div className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${externalWindow || isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'} ${externalWindow ? 'h-screen' : ''}`}>
+    <div data-pos-page={externalWindow ? undefined : "kitchen_display"} data-page-part="canvas" className={`h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide p-4 md:p-5 ${externalWindow || isDark ? 'bg-black text-zinc-100' : 'bg-[#fdfcf5] text-gray-900'} ${externalWindow ? 'h-screen' : ''}`}>
       {/* Header + Stats Card */}
-      <div className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
-      <div className="flex items-center justify-between mb-4">
+      <div data-page-part="toolbar" className={`rounded-2xl border mb-5 px-4 py-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+      <div data-page-part="header" className="flex items-center justify-between mb-4">
         <div className="min-w-0">
           <h1 className="truncate text-3xl font-bold tracking-tight">
             {t('kitchen.title', 'Kitchen Display')}
@@ -280,6 +281,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
                   type="button"
                   onClick={() => void openExternalDisplay()}
                   disabled={isDisplayBusy || !displayCapabilities?.supported || freeExternalDisplays.length === 0}
+                  data-depth={externalWindow ? undefined : 'off'}
+                  data-page-part="primary"
                   className={`p-3 rounded-xl border transition-all active:scale-95 disabled:opacity-60 disabled:active:scale-100 ${isDark ? 'border-(--pos-s-border) bg-(--pos-s-surface-2) text-amber-800 dark:text-amber-200 active:bg-(--pos-s-surface-2)' : 'border-(--pos-s-border) bg-(--pos-s-surface-2) text-amber-800 active:bg-(--pos-s-surface-2)'}`}
                   aria-label={t('kitchen.externalDisplay.open', 'Open on connected display')}
                 >
@@ -292,6 +295,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             type="button"
             onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}
             aria-label={viewMode === 'grid' ? t('kitchen.view.list', 'List view') : t('kitchen.view.grid', 'Grid view')}
+            data-depth={externalWindow ? undefined : 'off'}
+            data-page-part="control"
             className={`p-3 rounded-xl border transition-all active:scale-95 ${isDark ? 'bg-zinc-900 border-zinc-700 active:bg-zinc-800' : 'bg-white border-gray-300 active:bg-gray-100'}`}
           >
             {viewMode === 'grid' ? <List className="w-5 h-5" /> : <LayoutGrid className="w-5 h-5" />}
@@ -300,6 +305,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             type="button"
             onClick={() => setSoundEnabled(!soundEnabled)}
             aria-label={soundEnabled ? t('kitchen.sound.disable', 'Mute sound') : t('kitchen.sound.enable', 'Enable sound')}
+            data-depth={externalWindow ? undefined : 'off'}
+            data-page-part="control"
             className={`p-3 rounded-xl border transition-all active:scale-95 ${isDark ? 'bg-zinc-900 border-zinc-700 active:bg-zinc-800' : 'bg-white border-gray-300 active:bg-gray-100'}`}
           >
             {soundEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
@@ -308,6 +315,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             type="button"
             onClick={() => setAutoRefresh(!autoRefresh)}
             aria-label={autoRefresh ? t('kitchen.autoRefresh.pause', 'Pause live refresh') : t('kitchen.autoRefresh.resume', 'Resume live refresh')}
+            data-depth={externalWindow ? undefined : 'off'}
+            data-page-part="choice"
             className={`p-3 rounded-xl border transition-all active:scale-95 ${isDark ? 'bg-zinc-900 border-zinc-700 active:bg-zinc-800' : 'bg-white border-gray-300 active:bg-gray-100'} ${autoRefresh ? 'text-green-500' : ''}`}
           >
             {autoRefresh ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
@@ -323,6 +332,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             }}
             disabled={loading}
             aria-label={t('common.refresh', 'Refresh')}
+            data-depth={externalWindow ? undefined : 'off'}
+            data-page-part="control"
             className={`h-12 w-12 rounded-xl inline-flex items-center justify-center transition-all shadow-xs active:scale-95 ${
               isDark
                 ? 'border border-white/80 bg-white text-black active:bg-zinc-200'
@@ -336,7 +347,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
 
       {/* Stats */}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
-        <div className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <div className="flex items-center gap-3">
             <div className={`p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}><AlertTriangle className="w-5 h-5 text-yellow-500" /></div>
             <div>
@@ -345,7 +356,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             </div>
           </div>
         </div>
-        <div className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <div className="flex items-center gap-3">
             <div className={`p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}><ChefHat className="w-5 h-5 text-amber-500" /></div>
             <div>
@@ -354,7 +365,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             </div>
           </div>
         </div>
-        <div className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <div className="flex items-center gap-3">
             <div className={`p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}><BellRing className="w-5 h-5 text-emerald-500" /></div>
             <div>
@@ -363,7 +374,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             </div>
           </div>
         </div>
-        <div className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <div className="flex items-center gap-3">
             <div className={`p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}><CheckCircle className="w-5 h-5 text-green-500" /></div>
             <div>
@@ -372,7 +383,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             </div>
           </div>
         </div>
-        <div className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-4 rounded-xl ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <div className="flex items-center gap-3">
             <div className={`p-2 rounded-xl ${isDark ? 'bg-zinc-800' : 'bg-gray-100'}`}><Timer className="w-5 h-5 text-slate-500" /></div>
             <div>
@@ -385,7 +396,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
       </div>
 
       {!externalWindow && displayCapabilities?.supported && (
-        <div className={`rounded-2xl border mb-5 p-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
+        <div data-page-part="panel" className={`rounded-2xl border mb-5 p-4 ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'}`}>
           <div className="mb-3 flex items-center gap-2">
             <Monitor className="h-5 w-5 text-amber-400" />
             <h2 className="font-bold">
@@ -461,6 +472,8 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
           <button
             key={station.id}
             onClick={() => setStationFilter(station.id === 'all' ? 'all' : station.id)}
+            data-depth={externalWindow ? undefined : 'off'}
+            data-page-part="choice"
             className={`px-4 py-2 rounded-xl font-medium whitespace-nowrap transition-all border active:scale-[0.98] ${stationFilter === (station.id === 'all' ? 'all' : station.id) ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)' : isDark ? 'bg-zinc-950 text-zinc-300 border-zinc-800 active:bg-zinc-900' : 'bg-white text-gray-600 border-gray-200 active:bg-gray-100'}`}
           >
             {station.id === 'all' ? t('kitchen.allStations', 'All') : station.name}
@@ -472,7 +485,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map(i => (
-            <div key={i} className={`p-6 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} animate-pulse`}>
+            <div key={i} data-page-part="panel" className={`p-6 rounded-xl border ${isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-gray-200'} animate-pulse`}>
               <div className={`h-6 rounded-sm w-1/2 mb-4 ${isDark ? 'bg-zinc-800' : 'bg-gray-200'}`} />
               <div className="space-y-2">
                 <div className={`h-10 rounded-sm ${isDark ? 'bg-zinc-800' : 'bg-gray-200'}`} />
@@ -483,7 +496,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
           ))}
         </div>
       ) : showMissingContext ? (
-        <div className={`p-12 rounded-xl text-center ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-12 rounded-xl text-center ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <AlertTriangle className="w-16 h-16 mx-auto mb-4 text-amber-500 opacity-75" />
           <h3 className="text-xl font-semibold mb-2">
             {t('kitchen.contextMissing.title', 'Kitchen context is missing')}
@@ -507,7 +520,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
           </button>
         </div>
       ) : error ? (
-        <div className={`p-12 rounded-xl text-center ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-12 rounded-xl text-center ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <AlertTriangle className="w-16 h-16 mx-auto mb-4 text-red-500 opacity-75" />
           <h3 className="text-xl font-semibold mb-2 text-red-500">{t('kitchen.loadError', 'Unable to Load Orders')}</h3>
           <p className={`mb-4 ${isDark ? 'text-zinc-400' : 'text-gray-600'}`}>{error}</p>
@@ -522,7 +535,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
           </button>
         </div>
       ) : orders.length === 0 ? (
-        <div className={`p-12 rounded-xl text-center ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
+        <div data-page-part="panel" className={`p-12 rounded-xl text-center ${isDark ? 'bg-black border border-zinc-800' : 'bg-white border border-gray-200'}`}>
           <ChefHat className="w-16 h-16 mx-auto mb-4 text-gray-400 opacity-50" />
           <h3 className="text-xl font-semibold mb-2">{t('kitchen.noOrders', 'No Active Orders')}</h3>
           <p className={isDark ? 'text-zinc-400' : 'text-gray-600'}>{t('kitchen.noOrdersDesc', 'New orders will appear here automatically')}</p>

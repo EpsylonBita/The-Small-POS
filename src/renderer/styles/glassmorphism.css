@@ -1,3 +1,6 @@
+@import './liquid-surfaces.css';
+@import './service-windows.css';
+
 /* ===== POS GLASSMORPHISM DESIGN SYSTEM ===== */
 /* Optimized for touch interfaces and larger screens */
 
@@ -90,9 +93,13 @@
   --modal-border-strong: #71717a;
   --modal-control-bg: #ffffff;
   --modal-control-bg-active: #e4e4e7;
-  /* Glass modals (founder 30/10, «Νέο ραντεβού»): neutral frost only, never a colour. */
+  /* The frost is neutral. Only the window samples and softens the colours behind it. */
   --modal-backdrop: rgba(0, 0, 0, 0.22);
-  --modal-glass: rgba(255, 255, 255, 0.18);
+  --modal-glass: rgba(255, 255, 255, 0.23);
+  --modal-glass-sheen: linear-gradient(132deg, rgb(255 255 255 / 18%), transparent 48%, rgb(255 255 255 / 8%));
+  --modal-glass-filter: blur(18px) saturate(155%);
+  --modal-glass-radius: 1.9rem;
+  --modal-glass-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 1px 1px var(--modal-glass-line), 0 24px 70px rgb(0 0 0 / 24%);
   /* Notification toasts (founder 11/11): the same neutral frost, denser so a short line stays readable over any screen. */
   --toast-glass: rgba(255, 255, 255, 0.62);
   --toast-glass-border: rgba(255, 255, 255, 0.8);
@@ -104,7 +111,7 @@
   --field-glass-fg: #18181b;
   --field-glass-placeholder: #52525b;
   --modal-glass-border: rgba(255, 255, 255, 0.7);
-  --modal-glass-card: rgba(255, 255, 255, 0.14);
+  --modal-glass-card: rgba(255, 255, 255, 0.32);
   --modal-glass-card-border: rgba(255, 255, 255, 0.5);
   --modal-glass-line: rgba(255, 255, 255, 0.35);
   --modal-glass-selected: #ffffff;
@@ -161,7 +168,9 @@
   --modal-control-bg: #18181b;
   --modal-control-bg-active: #27272a;
   --modal-backdrop: rgba(0, 0, 0, 0.55);
-  --modal-glass: rgba(9, 9, 11, 0.55);
+  --modal-glass: rgba(12, 12, 15, 0.39);
+  --modal-glass-sheen: linear-gradient(132deg, rgb(255 255 255 / 7%), transparent 48%, rgb(255 255 255 / 3%));
+  --modal-glass-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 1px 1px var(--modal-glass-line), 0 24px 70px rgb(0 0 0 / 36%);
   --toast-glass: rgba(24, 24, 27, 0.6);
   --toast-glass-border: rgba(255, 255, 255, 0.16);
   --toast-glass-text: #fafafa;
@@ -171,7 +180,7 @@
   --field-glass-fg: #fafafa;
   --field-glass-placeholder: #a1a1aa;
   --modal-glass-border: rgba(255, 255, 255, 0.1);
-  --modal-glass-card: rgba(39, 39, 42, 0.62);
+  --modal-glass-card: rgba(32, 32, 36, 0.38);
   --modal-glass-card-border: rgba(255, 255, 255, 0.1);
   --modal-glass-line: rgba(255, 255, 255, 0.08);
   --modal-glass-selected: #27272a;
@@ -657,15 +666,7 @@
 }
 
 .liquid-glass-modal-viewport {
-  position: fixed;
-  top: var(--app-window-frame-height, 2rem);
-  right: 0;
-  bottom: 0;
-  left: 0;
   z-index: 20000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 16px;
 }
 
@@ -685,12 +686,10 @@ body.pos-modal-open [data-till-notices] > [data-rht-toaster] > * > :not(button, 
   position: absolute;
   inset: 0;
   background: var(--modal-backdrop);
-  /* Glass modals (founder 30/10): the page behind is dimmed and blurred. In grey: yellow
-     under a dark blur reads as brown (founder 07/12: no brown anywhere). */
-  backdrop-filter: blur(24px) grayscale(1);
-  -webkit-backdrop-filter: blur(24px) grayscale(1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   z-index: 0;
-  transition: backdrop-filter 180ms cubic-bezier(0.4, 0, 0.2, 1), background 180ms cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background 180ms cubic-bezier(0.4, 0, 0.2, 1);
   animation: backdropEnter var(--pos-motion-base, 180ms) var(--pos-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
 }
 
@@ -704,16 +703,16 @@ body.pos-modal-open [data-till-notices] > [data-rht-toaster] > * > :not(button, 
   max-height: 92vh;
   width: 100%;
   padding: 0;
-  border-radius: 16px;
-  /* Glass modals (founder 30/10): a frosted neutral shell, a light rim and one soft shadow. */
+  border-radius: var(--modal-glass-radius);
   background: var(--modal-glass);
+  background-image: var(--modal-glass-sheen);
   border: 1px solid var(--modal-glass-border);
-  backdrop-filter: blur(40px) grayscale(1);
-  -webkit-backdrop-filter: blur(40px) grayscale(1);
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.35);
+  backdrop-filter: var(--modal-glass-filter);
+  -webkit-backdrop-filter: var(--modal-glass-filter);
+  box-shadow: var(--modal-glass-shadow);
   transition: transform 180ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms cubic-bezier(0.4, 0, 0.2, 1);
   animation: liquidModalEnter var(--pos-motion-base, 180ms) var(--pos-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
-  transform-origin: var(--modal-origin-x, 50%) var(--modal-origin-y, 50%);
+  transform-origin: center;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -722,13 +721,6 @@ body.pos-modal-open [data-till-notices] > [data-rht-toaster] > * > :not(button, 
 /* Hide scrollbar while keeping scroll functional */
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
-}
-
-/* Dark theme - Liquid Glass */
-.dark .liquid-glass-modal-shell {
-  background: var(--modal-glass);
-  border: 1px solid var(--modal-glass-border);
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55);
 }
 
 /* Opaque variant keeps frequently opened staff workflows off the backdrop
@@ -745,20 +737,8 @@ body.pos-modal-open [data-till-notices] > [data-rht-toaster] > * > :not(button, 
   background: var(--modal-solid);
 }
 
-/* Plugin configuration forms contain dense credential and device controls.
-   Give those two modals an opaque, high-contrast light surface so text,
-   inputs and secondary actions cannot disappear into the page behind them. */
-html:not(.dark) .plugin-setup-modal.liquid-glass-modal-shell {
-  background: rgba(250, 250, 250, 0.96);
-  border-color: rgba(24, 24, 27, 0.16);
-  box-shadow:
-    0 24px 70px rgba(24, 24, 27, 0.22),
-    0 8px 24px rgba(24, 24, 27, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
-}
-
+/* Keep plugin labels and credential fields legible on the shared glass. */
 html:not(.dark) .plugin-setup-modal .liquid-glass-modal-content {
-  background: rgba(250, 250, 250, 0.72);
   color: #18181b;
 }
 
@@ -842,24 +822,89 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   isolation: auto;
 }
 
-/* Founder 31/10 («δεν είναι γυαλί»): the order type cards are glass — a milky neutral frost over the
-   blurred page, a light rim and one soft shadow; the type colours stay on the icon and the title. */
+}
+
+/* A fading parent isolates the glass from the dashboard in WebView2.
+   Keep the press origin and scale on the transparent shell, with no opacity animation. */
+@keyframes orderTypeEnter {
+  from { transform: scale(.6); }
+  to { transform: scale(1); }
+}
+@keyframes orderTypeExit {
+  from { transform: scale(1); }
+  to { transform: scale(.9); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .order-type-transparent-modal.liquid-glass-modal-shell:not(.leaving) { animation-name: orderTypeEnter; }
+  .order-type-transparent-modal.liquid-glass-modal-shell.leaving { animation-name: orderTypeExit; }
+  .order-type-transparent-modal.leaving [data-order-type-card] {
+    animation: backdropExit var(--pos-motion-base, 180ms) var(--pos-ease, ease-out) forwards;
+  }
+}
+
+/* All order types share the same glass. Colour stays on the artwork. */
+.order-type-transparent-modal.liquid-glass-modal-shell { padding: 0; }
+.order-type-transparent-modal .order-type-scroll {
+  min-height: 0;
+  max-height: calc(100dvh - 70px);
+  overflow: visible;
+}
 .order-type-transparent-modal [data-order-type-card] {
-  /* Top-aligned content: every icon and title sits on the same line across the row. */
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  border-color: rgba(255, 255, 255, 0.8);
-  background: rgba(255, 255, 255, 0.55);
-  backdrop-filter: blur(24px) saturate(1.2);
-  -webkit-backdrop-filter: blur(24px) saturate(1.2);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  min-width: 0;
+  padding: 26px 18px 22px;
+  border: 1px solid var(--modal-glass-border);
+  border-radius: 26px;
+  background: var(--modal-glass-sheen), var(--modal-glass);
+  backdrop-filter: var(--modal-glass-filter);
+  -webkit-backdrop-filter: var(--modal-glass-filter);
+  box-shadow: inset 0 1px 1px var(--modal-glass-line), 0 2px 4px #0001, 0 10px 24px -8px #15151b38;
 }
-.dark .order-type-transparent-modal [data-order-type-card] {
-  border-color: rgba(255, 255, 255, 0.14);
-  background: rgba(24, 24, 27, 0.55);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+.order-type-transparent-modal [data-order-type-card] h3 { color: var(--pos-s-fg); }
+.order-type-transparent-modal [data-order-type-card] p { color: var(--pos-s-muted); text-wrap: balance; }
+
+/* The table is a bitmap mask, so the shadow belongs to the icon wrapper. */
+.order-type-transparent-modal [data-order-type-card="delivery"] { --glyph: #ffcd00; --glyph-dark: #ffda38; }
+.order-type-transparent-modal [data-order-type-card="pickup"] { --glyph: #007e55; --glyph-dark: #55e6ab; }
+.order-type-transparent-modal [data-order-type-card="table"] { --glyph: #214dd3; --glyph-dark: #83b6ff; }
+.order-type-transparent-modal [data-order-type-card="room"] { --glyph: #831abe; --glyph-dark: #d491ff; }
+.order-type-transparent-modal [data-order-type-card="service"] { --glyph: #00748c; --glyph-dark: #55d4ed; }
+.order-type-transparent-modal [data-order-type-card="repair"] { --glyph: #18181b; --glyph-dark: #facc15; }
+.order-type-transparent-modal [data-order-type-card="retail"] { --glyph: #9b1756; --glyph-dark: #ff9ccc; }
+.order-type-transparent-modal [data-order-type-card] > div > div:first-child {
+  color: var(--glyph, #00675d);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, currentColor 32%, transparent));
 }
+.dark .order-type-transparent-modal [data-order-type-card] > div > div:first-child {
+  color: var(--glyph-dark, #6ffff1);
+}
+.order-type-transparent-modal [data-order-type-card] > div > div:first-child > :is(svg, span) { color: inherit; }
+.order-type-transparent-modal [data-order-type-card]:focus-visible { outline: 2px solid var(--pos-s-fg); outline-offset: 3px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .order-type-transparent-modal [data-order-type-card] > div > div:first-child { transition: transform 160ms ease-out; }
+  .order-type-transparent-modal [data-order-type-card]:is(:active, [data-pressed]):enabled > div > div:first-child { transform: scale(.92); }
+}
+@media (max-width: 1023px), (max-height: 580px) {
+  .order-type-transparent-modal .order-type-scroll { overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
+  .order-type-transparent-modal [data-order-type-card] { padding: 18px 12px; }
+}
+@media (max-width: 639px) {
+  .order-type-transparent-modal .order-type-scroll > .grid { grid-template-columns: minmax(0, 1fr); }
+  .order-type-transparent-modal [data-order-type-card] { padding: 14px 16px; border-radius: 22px; }
+  .order-type-transparent-modal [data-order-type-card] > div {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1fr);
+    align-items: center;
+  }
+  .order-type-transparent-modal [data-order-type-card] > div > div:first-child { width: 46px; height: 46px; justify-self: center; }
+  .order-type-transparent-modal [data-order-type-card] .text-center { text-align: left; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .order-type-transparent-modal [data-order-type-card] > div > div:first-child { filter: none; }
 }
 
 @keyframes modalEnter {
@@ -884,15 +929,14 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   }
 }
 
-/* A window grows out of the control that opened it (founder 11/11/2026): the shell's transform
-   origin is the press point (modal-origin.ts sets --modal-origin-x/y; the centre without one). */
+/* Grow about the centre of the window, independent of the triggering control. */
 @keyframes liquidModalEnter {
   from {
     opacity: 0;
     transform: scale(0.6);
   }
 
-  /* Solid early, so the growth out of the pressed control is what the eye sees, not a fade. */
+  /* Become solid early in the scale transition. */
   55% {
     opacity: 1;
   }
@@ -953,7 +997,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
    (ModalBackdropBridge). Below every window, so the next one opens over it. */
 .liquid-glass-modal-backdrop.modal-backdrop-bridge {
   position: fixed;
-  inset: var(--app-window-frame-height, 2rem) 0 0 0;
+  inset: var(--pos-modal-top) 0 0 0;
   z-index: 999;
 }
 
@@ -983,8 +1027,6 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
      16 call-sites already set explicitly; harmless for text-only buttons). */
   gap: 0.5rem;
   box-shadow: var(--pos-s-depth);
-  /* Prevent scale transform from causing overflow */
-  will-change: transform;
 }
 
 .liquid-glass-modal-button:active {
@@ -1180,14 +1222,14 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 1.5rem 2rem;
-  border-bottom: 1px solid var(--modal-glass-line);
+  padding: var(--pos-glass-pad-y) var(--pos-glass-gutter);
+  border-bottom: 1px solid var(--pos-glass-rule);
   background: transparent !important;
   flex-shrink: 0;
 }
 
 .dark .liquid-glass-modal-header {
-  border-bottom: 1px solid var(--modal-glass-line);
+  border-bottom: 1px solid var(--pos-glass-rule);
   background: transparent !important;
 }
 
@@ -1197,17 +1239,12 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
 .liquid-glass-modal-title {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 1.625rem;
+  font-size: clamp(1.25rem, 1.8vw, 1.375rem);
   font-weight: 700;
-  color: #0f172a !important;  /* Slate-900 - vivid dark */
+  line-height: 1.22;
+  color: var(--pos-s-fg);
   letter-spacing: 0;
   text-rendering: geometricPrecision;
-  -webkit-font-smoothing: subpixel-antialiased;
-}
-
-.dark .liquid-glass-modal-title {
-  color: #f8fafc !important;  /* Slate-50 - crisp white */
-  text-shadow: 0 0 1px rgba(255, 255, 255, 0.1);
 }
 
 /* The one close button of every window (founder 01/11: «όλα τα Χ κουμπιά κλεισίματος να είναι ίδια σε όλα τα
@@ -1244,7 +1281,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
 
 .liquid-glass-modal-content {
   color: var(--modal-c-content);
-  padding: 2rem;
+  padding: var(--pos-glass-pad-y) var(--pos-glass-gutter) var(--pos-glass-gutter);
   overflow-y: auto;
   flex: 1;
   min-height: 0;
@@ -1312,13 +1349,8 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   gap: 1rem;
 }
 
-/* Scrollbar styling for POS glassmorphism */
-.pos-scrollbar-glass {
-  scrollbar-width: thin;
-  scrollbar-color: var(--pos-scroll-thumb) transparent;
-}
-
 /* Utility to hide scrollbars but keep scrolling enabled */
+.pos-scrollbar-glass,
 .scrollbar-hide {
   -ms-overflow-style: none;
   /* IE and Edge */
@@ -1329,23 +1361,6 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
 .scrollbar-hide::-webkit-scrollbar {
   display: none;
   /* Chrome, Safari */
-}
-
-.pos-scrollbar-glass::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.pos-scrollbar-glass::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.pos-scrollbar-glass::-webkit-scrollbar-thumb {
-  /* Touch-first: no hover brighten state; neutral interactive glass at rest. */
-  background-color: var(--pos-scroll-thumb);
-  border-radius: 9999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 /* Responsive adjustments for different POS screen sizes */
@@ -1369,7 +1384,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   .liquid-glass-modal-shell {
     max-width: 95vw;
     max-height: 95vh;
-    padding: 1.5rem;
+    padding: 0;
   }
 }
 
@@ -2119,21 +2134,6 @@ html[data-app-intro] [data-login-logo] {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
-/* Modal title - extra vivid */
-.liquid-glass-modal-title {
-  font-size: 1.625rem;
-  font-weight: 700;
-  color: #0f172a !important;  /* Slate-900 */
-  letter-spacing: 0;
-  text-rendering: geometricPrecision;
-  -webkit-font-smoothing: subpixel-antialiased;
-}
-
-.dark .liquid-glass-modal-title {
-  color: #ffffff !important;
-  text-shadow: 0 0 1px rgba(255, 255, 255, 0.2);
-}
-
 /* Flavor type tabs - solid active state (on-palette: yellow / amber / grey), no coloured glow */
 .menu-item-customizer-modal .bg-blue-500 {
   background-color: #eab308 !important;
@@ -2212,11 +2212,11 @@ html[data-app-intro] [data-login-logo] {
    frost shell, light rim and one soft shadow (the modal tokens follow the theme). The content layer adds
    no second frost; its cards are the frost cards (--modal-glass-card). */
 .liquid-glass-modal-shell.z-report-glass-shell {
-  background: var(--modal-glass) !important;
-  backdrop-filter: blur(40px) grayscale(1) !important;
-  -webkit-backdrop-filter: blur(40px) grayscale(1) !important;
+  background: var(--modal-glass-sheen), var(--modal-glass) !important;
+  backdrop-filter: var(--modal-glass-filter) !important;
+  -webkit-backdrop-filter: var(--modal-glass-filter) !important;
   border-color: var(--modal-glass-border);
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--modal-glass-shadow);
 }
 
 .liquid-glass-modal-content.z-report-glass-content {
@@ -2548,10 +2548,212 @@ html.dark {
 
 /* Glass layer (founder 30/10): inside a modal, or a portaled glass panel, the kit's surfaces
    are frosted like the shell; controls keep the kit's solid colours. */
-/* Dark scrims written with utilities blur in grey too, for the same reason as the modal backdrop. */
-.inset-0[class*="bg-black/"][class*="backdrop-blur"] { --tw-backdrop-grayscale: grayscale(100%); }
-.pos-glass-scrim { background: var(--modal-backdrop); backdrop-filter: blur(24px) grayscale(1); -webkit-backdrop-filter: blur(24px) grayscale(1); }
-.pos-glass-panel { border-color: var(--modal-glass-border); background: var(--modal-glass); backdrop-filter: blur(40px) grayscale(1); -webkit-backdrop-filter: blur(40px) grayscale(1); }
+/* Single-choice lists share the same glass, checked row and entrance across
+   WebView2 pickers and custom touch controls. Keep native select semantics. */
+:root, .dark {
+  --pos-list-fill: linear-gradient(135deg, var(--modal-glass-line), transparent 60%),
+    color-mix(in srgb, var(--pos-s-surface) 54%, var(--modal-glass));
+  --pos-list-shadow: inset 0 1px 0 var(--modal-glass-line), 0 5px 12px rgb(0 0 0 / 9%), 0 16px 42px rgb(0 0 0 / 18%);
+  --pos-glass-gold: linear-gradient(170deg, #fff2a0, #ffdb48 37%, #ffca18 85%);
+  --pos-list-filter: var(--modal-glass-filter);
+  --pos-list-motion: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root, .dark { --pos-list-motion: pos-list-open 175ms cubic-bezier(.2,.78,.24,1); }
+}
+@keyframes pos-list-open {
+  from { opacity: .25; translate: 0 var(--list-enter-from, -5px); scale: .985; }
+  to { opacity: 1; translate: 0; scale: 1; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root, .dark { --pos-list-fill: var(--pos-s-surface); --pos-list-filter: none; }
+}
+
+/* Only the material is shared. Each opener owns its position and dismissal. */
+.pos-option-list,
+.table-workspace .table-workspace-select [role='listbox'] {
+  padding: 6px;
+  border: 1px solid var(--modal-glass-border);
+  border-radius: 20px;
+  background: var(--pos-list-fill);
+  color: var(--pos-s-fg);
+  box-shadow: var(--pos-list-shadow);
+  backdrop-filter: var(--pos-list-filter);
+  -webkit-backdrop-filter: var(--pos-list-filter);
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  animation: var(--pos-list-motion);
+}
+.pos-option-list [role='menuitemradio'],
+.pos-option-list [role='option'],
+.table-workspace .table-workspace-select [role='option'] {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pos-s-fg);
+  font-size: 15px;
+  line-height: 1.25;
+  font-weight: 550;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.pos-option-list [role='menuitemradio'][aria-checked='true'],
+.pos-option-list [role='option'][aria-selected='true'],
+.table-workspace .table-workspace-select [role='option'][aria-selected='true'] {
+  color: var(--pos-s-sel-fg);
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  font-weight: 700;
+  box-shadow: inset 0 1px 1px #fff9, 0 2px 5px #facc1529;
+}
+.pos-option-list [role='option']:active:not([aria-selected='true']),
+.table-workspace .table-workspace-select [role='option']:active:not([aria-selected='true']) {
+  background: var(--modal-glass-card);
+}
+.pos-option-list [role='option']:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.pos-option-list [role='option'] > svg { width: 18px; height: 18px; flex: none; }
+
+@supports (appearance: base-select) {
+  select:not([multiple], [size]),
+  select:not([multiple], [size])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple], [size]) {
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+  /* A field drawn full width as a block keeps its arrow at the far end. */
+  select:not([multiple], [size]).block { display: flex; }
+  /* The arrow is a thin chevron (the lucide one used across the till), not the default filled triangle. */
+  select:not([multiple], [size])::picker-icon {
+    content: '';
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin-inline-start: auto;
+    background-color: currentColor;
+    opacity: 0.7;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: rotate 160ms ease;
+  }
+  select:not([multiple], [size]):open::picker-icon { rotate: 180deg; }
+  @media (prefers-reduced-motion: reduce) {
+    select:not([multiple], [size])::picker-icon { transition: none; }
+  }
+  select:not([multiple], [size])::picker(select) {
+    margin-block: 6px;
+    padding: 6px;
+    border: 1px solid var(--modal-glass-border);
+    border-radius: 20px;
+    color: var(--pos-s-fg);
+    background: var(--pos-list-fill);
+    box-shadow: var(--pos-list-shadow);
+    backdrop-filter: var(--pos-list-filter);
+    max-block-size: min(60vh, 420px);
+    max-inline-size: calc(100vw - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    animation: var(--pos-list-motion);
+  }
+  select:not([multiple], [size]) option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-block-size: 44px;
+    padding: 8px 12px;
+    border-radius: 14px;
+    overflow-wrap: anywhere;
+    background: transparent;
+    color: var(--pos-s-fg);
+    font-size: 15px;
+    font-weight: 500;
+    white-space: normal;
+  }
+  select:not([multiple], [size]) option::checkmark { order: 1; margin-inline-start: auto; }
+  select:not([multiple], [size]) option:active:not(:checked, :disabled) { background: var(--pos-s-surface-2); }
+  select:not([multiple], [size]) option:checked {
+    background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+    box-shadow: inset 0 1px 1px #fff9, 0 2px 5px #facc1529;
+    color: var(--pos-s-sel-fg);
+    font-weight: 650;
+  }
+  select:not([multiple], [size]) option:focus-visible { outline: 2px solid var(--pos-s-fg); outline-offset: -2px; }
+  select:not([multiple], [size]) option:disabled { opacity: 0.45; }
+  select:not([multiple], [size]) optgroup {
+    padding-block: 6px 2px;
+    color: var(--pos-s-muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+
+/* Use the application content rectangle, including in fullscreen. Standalone
+   portals use the same geometry as LiquidGlassModal. Match direct panels only:
+   date popovers, dropdowns and anchored ingredient previews keep their anchors. */
+:root {
+  --pos-modal-top: calc(var(--app-window-frame-height, 2rem) + var(--pos-support-banner-height, 0px));
+}
+.liquid-glass-modal-viewport,
+.fixed.inset-0:is(.pos-glass-scrim, :has(> :is(.liquid-glass-modal-shell, .pos-dialog-glass, [aria-modal="true"]))) {
+  position: fixed;
+  inset: var(--pos-modal-top) 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fixed.inset-0:has(> .pos-glass-scrim) {
+  top: var(--pos-modal-top);
+}
+.fixed.inset-0 > :is(.liquid-glass-modal-shell, .pos-dialog-glass, [aria-modal="true"]) {
+  min-height: 0;
+  max-height: 100%;
+  transform-origin: center;
+}
+.fixed.inset-0 > .pos-dialog-glass:not(.flex-col) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+dialog.pos-dialog-glass:modal {
+  top: var(--pos-modal-top);
+  max-height: calc(100% - var(--pos-modal-top) - 32px);
+  margin: auto;
+}
+
+/* Standalone windows keep their own focus and animation. */
+.pos-glass-scrim { background: var(--modal-backdrop); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.pos-glass-panel,
+.pos-dialog-glass {
+  border-color: var(--modal-glass-border);
+  background: var(--modal-glass-sheen), var(--modal-glass);
+  backdrop-filter: var(--modal-glass-filter);
+  -webkit-backdrop-filter: var(--modal-glass-filter);
+}
+.pos-dialog-glass {
+  border-radius: var(--modal-glass-radius);
+  box-shadow: var(--modal-glass-shadow);
+}
+:is(.liquid-glass-modal-shell, .pos-dialog-glass) :is(.liquid-glass-modal-card, .liquid-glass-modal-inset) {
+  border-color: var(--modal-glass-card-border);
+  background: var(--modal-glass-card);
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .liquid-glass-modal-shell:not(.order-type-transparent-modal), .pos-dialog-glass,
+  .pos-glass-panel, .order-type-transparent-modal [data-order-type-card] {
+    background: var(--modal-solid) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
 .pos-glass-footer { border-color: var(--modal-glass-line); background: var(--modal-glass-card); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
 :is(.liquid-glass-modal-shell, .pos-glass-panel) :is(.pos-group, .pos-card, .pos-checks, .pos-choice-row:not(.is-selected)) { border-color: var(--modal-glass-card-border); background: var(--modal-glass-card); }
 /* Founder 01/11: the opaque (no blur) shell has nothing to frost, so its kit surfaces stay solid. */
@@ -2559,21 +2761,7 @@ html.dark {
 .liquid-glass-modal-viewport--solid :is(.pos-row, .pos-disclosure) { border-color: var(--pos-s-border); }
 /* A status card keeps its own words colour (tone) and frosts only inside a glass modal (Health, founder 31/10). */
 :is(.liquid-glass-modal-shell, .pos-glass-panel) .pos-frost { border-color: var(--modal-glass-card-border); background: var(--modal-glass-card); }
-/* pos-shell-glow:start — Founder 31/10 («ο κρυφός φωτισμός που είχαν τα navbar και το κεντρικό τετράγωνο
-   μου άρεσε»): the warm light behind the navigation rail and the main content panel, exactly as before
-   Wave ΣΤ1 (4e200e17a). Static shadows on two fixed shells: painted once, nothing animates or repaints
-   while lists scroll inside. The one coloured glow the solid UI guard allows, and only inside this block. */
-.pos-shell-glow-nav { box-shadow: 0 8px 32px 0 rgba(255, 221, 0, 0.34); border-color: rgba(253, 230, 138, 0.7); }
-.dark .pos-shell-glow-nav { box-shadow: 0 8px 32px 0 rgba(255, 221, 0, 0.6); border-color: rgba(250, 204, 21, 0.25); }
-.pos-shell-glow-panel { box-shadow: 0 0 64px rgba(255, 221, 0, 0.34), 0 10px 36px rgba(15, 23, 42, 0.08); border-color: rgba(253, 230, 138, 0.7); }
-.dark .pos-shell-glow-panel { box-shadow: 0 0 80px rgba(255, 221, 0, 0.58), 0 0 120px rgba(255, 238, 88, 0.36); border-color: rgba(250, 204, 21, 0.25); }
-/* pos-shell-glow:end */
-/* Founder 31/10: a customizable menu product glows in the brand yellow from its edges inward and fades
-   out towards the middle, like a neon behind glass. Opaque yellow; the blur of the inset shadow is the fade. */
-.pos-neon-card { border-color: #facc15 !important; box-shadow: inset 0 0 3px #facc15, inset 0 0 16px #facc15; }
-.dark .pos-neon-card { box-shadow: inset 0 0 3px #facc15, inset 0 0 20px #facc15; }
-/* Founder 01/11: the same neon in a state colour — red for what is wrong or pressing (a cancelled order, a high
-   housekeeping priority), bordeaux for an urgent one; a low priority glows in the yellow above. */
+/* A state-coloured edge distinguishes cancelled orders and housekeeping priorities. */
 .pos-neon-bad { border-color: #ef4444 !important; box-shadow: inset 0 0 3px #ef4444, inset 0 0 16px #ef4444; }
 .pos-neon-wine { border-color: #9f1239 !important; box-shadow: inset 0 0 3px #9f1239, inset 0 0 16px #9f1239; }
 .dark .pos-neon-bad { box-shadow: inset 0 0 3px #ef4444, inset 0 0 20px #ef4444; }
@@ -2701,7 +2889,7 @@ html.dark {
 .pos-seg__opt { display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 12px; white-space: nowrap; border: 0; border-radius: 8px; background: transparent; color: var(--pos-s-fg); font-size: 15px; font-weight: 500; }
 .pos-seg--grid { display: grid; grid-template-columns: repeat(var(--pos-seg-cols, 3), minmax(0, 1fr)); }
 @media (max-width: 640px) { .pos-seg--grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.pos-seg__opt.is-selected { background: var(--pos-s-sel-bg); box-shadow: var(--pos-s-depth-yellow); color: var(--pos-s-sel-fg); font-weight: 650; }
+.pos-seg__opt.is-selected { color: var(--pos-s-sel-fg); font-weight: 650; }
 .pos-seg__opt:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .pos-checks { overflow: hidden; border: 1px solid var(--pos-s-control); border-radius: 12px; background: var(--pos-s-surface); }
@@ -2817,81 +3005,6 @@ html.dark {
 .pos-icon-btn:is(:active, [data-pressed]) { background: var(--pos-s-raised-press); }
 .pos-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-/* Dropdown lists (founder 01/11: «τα αναδυόμενα που δείχνουν επιλογές ... είναι τα παλιά στυλ Windows XP, θέλω
-   να τα κάνεις μοντέρνα όλα», the whole app). Chromium's customizable select (WebView2 135+): each field keeps
-   its own look from its classes; the list it opens is the kit's, a solid rounded panel with 44 px rows, the
-   chosen row in the kit selection yellow with dark words. Touch only: a row lights while pressed; the
-   rows' own transparent fill already outranks the browser's hover tint, so no hover rule is needed.
-   Without base-select support the native list stays. */
-@supports (appearance: base-select) {
-  select:not([multiple], [size]),
-  select:not([multiple], [size])::picker(select) {
-    appearance: base-select;
-  }
-  select:not([multiple], [size]) {
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-  }
-  /* A field drawn full width as a block keeps its arrow at the far end. */
-  select:not([multiple], [size]).block { display: flex; }
-  /* The arrow is a thin chevron (the lucide one used across the till), not the default filled triangle. */
-  select:not([multiple], [size])::picker-icon {
-    content: '';
-    flex: none;
-    width: 18px;
-    height: 18px;
-    margin-inline-start: auto;
-    background-color: currentColor;
-    opacity: 0.7;
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
-    transition: rotate 160ms ease;
-  }
-  select:not([multiple], [size]):open::picker-icon { rotate: 180deg; }
-  select:not([multiple], [size])::picker(select) {
-    margin-block: 6px;
-    padding: 6px;
-    border: 1px solid var(--pos-s-border);
-    border-radius: 14px;
-    background: var(--pos-s-surface);
-    color: var(--pos-s-fg);
-    box-shadow: 0 18px 48px rgb(0 0 0 / 0.18);
-    max-block-size: min(60vh, 420px);
-    overflow-y: auto;
-    scrollbar-width: thin;
-  }
-  html.dark select:not([multiple], [size])::picker(select) { box-shadow: 0 18px 48px rgb(0 0 0 / 0.55); }
-  select:not([multiple], [size]) option {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-block-size: 44px;
-    padding-inline: 12px;
-    border-radius: 10px;
-    background: transparent;
-    color: var(--pos-s-fg);
-    font-size: 15px;
-    font-weight: 500;
-    white-space: normal;
-  }
-  select:not([multiple], [size]) option::checkmark { display: none; }
-  select:not([multiple], [size]) option:active:not(:checked, :disabled) { background: var(--pos-s-surface-2); }
-  select:not([multiple], [size]) option:checked {
-    background: var(--pos-s-sel-bg);
-    color: var(--pos-s-sel-fg);
-    font-weight: 650;
-  }
-  select:not([multiple], [size]) option:focus-visible { outline: 2px solid var(--pos-s-fg); outline-offset: -2px; }
-  select:not([multiple], [size]) option:disabled { opacity: 0.45; }
-  select:not([multiple], [size]) optgroup {
-    padding-block: 6px 2px;
-    color: var(--pos-s-muted);
-    font-size: 13px;
-    font-weight: 600;
-  }
-}
-
 /* Founder 01/11 («και τα κοντέινερ μέσα σε κοντέινερ, δηλαδή τα ξεχωριστά παράθυρα, πρέπει να έχουν λίγο βάθος για
    να δένουν με τα κουμπιά»): the kit's panels — cards, groups and the frosted sections of a window — sit a little
    raised. In the components layer with no specificity, so a card's state glow (.pos-neon-*) and a page's own
@@ -2924,7 +3037,7 @@ html.dark {
    (a coloured state border stays) and sinks while pressed; a yellow or coloured fill keeps its colour and gains the
    depth. A rounded, bordered card on a neutral surface gets the softer panel depth. Kit classes, state glows and
    anything under [data-depth='off'] keep their own look. Unlayered, so it outranks the utilities it reads. */
-:is(button, [role='button'], [role='tab']):is([class^='bg-white'], [class*=' bg-white'], [class^='bg-(--pos-s-surface'], [class*=' bg-(--pos-s-surface'], [class^='bg-(--pos-s-raised'], [class*=' bg-(--pos-s-raised'], [class^='bg-(--modal-control-bg'], [class*=' bg-(--modal-control-bg'], [class^='bg-(--modal-surface'], [class*=' bg-(--modal-surface'], [class^='bg-(--modal-glass-card'], [class*=' bg-(--modal-glass-card'], [class^='bg-[#fff'], [class*=' bg-[#fff'], [class~='bg-gray-50'], [class^='bg-gray-50/'], [class*=' bg-gray-50/'], [class~='bg-gray-100'], [class^='bg-gray-100/'], [class*=' bg-gray-100/'], [class~='bg-gray-800'], [class^='bg-gray-800/'], [class*=' bg-gray-800/'], [class~='bg-gray-900'], [class^='bg-gray-900/'], [class*=' bg-gray-900/'], [class~='bg-zinc-50'], [class^='bg-zinc-50/'], [class*=' bg-zinc-50/'], [class~='bg-zinc-100'], [class^='bg-zinc-100/'], [class*=' bg-zinc-100/'], [class~='bg-zinc-800'], [class^='bg-zinc-800/'], [class*=' bg-zinc-800/'], [class~='bg-zinc-900'], [class^='bg-zinc-900/'], [class*=' bg-zinc-900/'], [class~='bg-slate-50'], [class^='bg-slate-50/'], [class*=' bg-slate-50/'], [class~='bg-slate-100'], [class^='bg-slate-100/'], [class*=' bg-slate-100/'], [class~='bg-slate-800'], [class^='bg-slate-800/'], [class*=' bg-slate-800/'], [class~='bg-slate-900'], [class^='bg-slate-900/'], [class*=' bg-slate-900/'], [class~='bg-neutral-50'], [class^='bg-neutral-50/'], [class*=' bg-neutral-50/'], [class~='bg-neutral-100'], [class^='bg-neutral-100/'], [class*=' bg-neutral-100/'], [class~='bg-neutral-800'], [class^='bg-neutral-800/'], [class*=' bg-neutral-800/'], [class~='bg-neutral-900'], [class^='bg-neutral-900/'], [class*=' bg-neutral-900/'], [class~='bg-stone-50'], [class^='bg-stone-50/'], [class*=' bg-stone-50/'], [class~='bg-stone-100'], [class^='bg-stone-100/'], [class*=' bg-stone-100/'], [class~='bg-stone-800'], [class^='bg-stone-800/'], [class*=' bg-stone-800/'], [class~='bg-stone-900'], [class^='bg-stone-900/'], [class*=' bg-stone-900/']):not(.pos-solid-btn, .pos-icon-btn, .pos-choice, .pos-choice-card, .pos-raised, .pos-select, .pos-seg__opt, .pos-fab, .pos-fab-halo, .liquid-glass-modal-close, .liquid-glass-modal-button, [class*='pos-neon'], [class*='pos-glow-'], [data-depth='off'], [data-depth='off'] *, [data-kit-date-field], .kit-date-picker *) { background-color: var(--pos-s-raised); box-shadow: var(--pos-s-depth); }
+:is(button, [role='button'], [role='tab']):is([class^='bg-white'], [class*=' bg-white'], [class^='bg-(--pos-s-surface'], [class*=' bg-(--pos-s-surface'], [class^='bg-(--pos-s-raised'], [class*=' bg-(--pos-s-raised'], [class^='bg-(--modal-control-bg'], [class*=' bg-(--modal-control-bg'], [class^='bg-(--modal-surface'], [class*=' bg-(--modal-surface'], [class^='bg-(--modal-glass-card'], [class*=' bg-(--modal-glass-card'], [class^='bg-[#fff'], [class*=' bg-[#fff'], [class~='bg-gray-50'], [class^='bg-gray-50/'], [class*=' bg-gray-50/'], [class~='bg-gray-100'], [class^='bg-gray-100/'], [class*=' bg-gray-100/'], [class~='bg-gray-800'], [class^='bg-gray-800/'], [class*=' bg-gray-800/'], [class~='bg-gray-900'], [class^='bg-gray-900/'], [class*=' bg-gray-900/'], [class~='bg-zinc-50'], [class^='bg-zinc-50/'], [class*=' bg-zinc-50/'], [class~='bg-zinc-100'], [class^='bg-zinc-100/'], [class*=' bg-zinc-100/'], [class~='bg-zinc-800'], [class^='bg-zinc-800/'], [class*=' bg-zinc-800/'], [class~='bg-zinc-900'], [class^='bg-zinc-900/'], [class*=' bg-zinc-900/'], [class~='bg-slate-50'], [class^='bg-slate-50/'], [class*=' bg-slate-50/'], [class~='bg-slate-100'], [class^='bg-slate-100/'], [class*=' bg-slate-100/'], [class~='bg-slate-800'], [class^='bg-slate-800/'], [class*=' bg-slate-800/'], [class~='bg-slate-900'], [class^='bg-slate-900/'], [class*=' bg-slate-900/'], [class~='bg-neutral-50'], [class^='bg-neutral-50/'], [class*=' bg-neutral-50/'], [class~='bg-neutral-100'], [class^='bg-neutral-100/'], [class*=' bg-neutral-100/'], [class~='bg-neutral-800'], [class^='bg-neutral-800/'], [class*=' bg-neutral-800/'], [class~='bg-neutral-900'], [class^='bg-neutral-900/'], [class*=' bg-neutral-900/'], [class~='bg-stone-50'], [class^='bg-stone-50/'], [class*=' bg-stone-50/'], [class~='bg-stone-100'], [class^='bg-stone-100/'], [class*=' bg-stone-100/'], [class~='bg-stone-800'], [class^='bg-stone-800/'], [class*=' bg-stone-800/'], [class~='bg-stone-900'], [class^='bg-stone-900/'], [class*=' bg-stone-900/']):not(.pos-solid-btn, .pos-icon-btn, .pos-choice, .pos-choice-card, .pos-raised, .pos-select, .pos-seg__opt, .pos-fab, .pos-fab-halo, .liquid-glass-modal-close, .liquid-glass-modal-button, [class*='pos-neon'], [class*='pos-glow-'], [data-depth='off'], [data-depth='off'] *, [data-kit-date-field], .kit-date-picker *) { background-color: var(--pos-neutral-fill, var(--pos-s-raised)); box-shadow: var(--pos-neutral-depth, var(--pos-s-depth)); }
 :is(button, [role='button'], [role='tab']):is([class^='bg-white'], [class*=' bg-white'], [class^='bg-(--pos-s-surface'], [class*=' bg-(--pos-s-surface'], [class^='bg-(--pos-s-raised'], [class*=' bg-(--pos-s-raised'], [class^='bg-(--modal-control-bg'], [class*=' bg-(--modal-control-bg'], [class^='bg-(--modal-surface'], [class*=' bg-(--modal-surface'], [class^='bg-(--modal-glass-card'], [class*=' bg-(--modal-glass-card'], [class^='bg-[#fff'], [class*=' bg-[#fff'], [class~='bg-gray-50'], [class^='bg-gray-50/'], [class*=' bg-gray-50/'], [class~='bg-gray-100'], [class^='bg-gray-100/'], [class*=' bg-gray-100/'], [class~='bg-gray-800'], [class^='bg-gray-800/'], [class*=' bg-gray-800/'], [class~='bg-gray-900'], [class^='bg-gray-900/'], [class*=' bg-gray-900/'], [class~='bg-zinc-50'], [class^='bg-zinc-50/'], [class*=' bg-zinc-50/'], [class~='bg-zinc-100'], [class^='bg-zinc-100/'], [class*=' bg-zinc-100/'], [class~='bg-zinc-800'], [class^='bg-zinc-800/'], [class*=' bg-zinc-800/'], [class~='bg-zinc-900'], [class^='bg-zinc-900/'], [class*=' bg-zinc-900/'], [class~='bg-slate-50'], [class^='bg-slate-50/'], [class*=' bg-slate-50/'], [class~='bg-slate-100'], [class^='bg-slate-100/'], [class*=' bg-slate-100/'], [class~='bg-slate-800'], [class^='bg-slate-800/'], [class*=' bg-slate-800/'], [class~='bg-slate-900'], [class^='bg-slate-900/'], [class*=' bg-slate-900/'], [class~='bg-neutral-50'], [class^='bg-neutral-50/'], [class*=' bg-neutral-50/'], [class~='bg-neutral-100'], [class^='bg-neutral-100/'], [class*=' bg-neutral-100/'], [class~='bg-neutral-800'], [class^='bg-neutral-800/'], [class*=' bg-neutral-800/'], [class~='bg-neutral-900'], [class^='bg-neutral-900/'], [class*=' bg-neutral-900/'], [class~='bg-stone-50'], [class^='bg-stone-50/'], [class*=' bg-stone-50/'], [class~='bg-stone-100'], [class^='bg-stone-100/'], [class*=' bg-stone-100/'], [class~='bg-stone-800'], [class^='bg-stone-800/'], [class*=' bg-stone-800/'], [class~='bg-stone-900'], [class^='bg-stone-900/'], [class*=' bg-stone-900/']):not(.pos-solid-btn, .pos-icon-btn, .pos-choice, .pos-choice-card, .pos-raised, .pos-select, .pos-seg__opt, .pos-fab, .pos-fab-halo, .liquid-glass-modal-close, .liquid-glass-modal-button, [class*='pos-neon'], [class*='pos-glow-'], [data-depth='off'], [data-depth='off'] *, [data-kit-date-field], .kit-date-picker *):not([class^='border-yellow'], [class*=' border-yellow'], [class*='dark:border-yellow'], [class^='border-amber'], [class*=' border-amber'], [class*='dark:border-amber'], [class^='border-orange'], [class*=' border-orange'], [class*='dark:border-orange'], [class^='border-red'], [class*=' border-red'], [class*='dark:border-red'], [class^='border-rose'], [class*=' border-rose'], [class*='dark:border-rose'], [class^='border-green'], [class*=' border-green'], [class*='dark:border-green'], [class^='border-emerald'], [class*=' border-emerald'], [class*='dark:border-emerald'], [class^='border-blue'], [class*=' border-blue'], [class*='dark:border-blue'], [class^='border-(--pos-s-sel'], [class*=' border-(--pos-s-sel'], [class*='dark:border-(--pos-s-sel'], [class^='border-(--pos-s-yellow'], [class*=' border-(--pos-s-yellow'], [class*='dark:border-(--pos-s-yellow'], [class^='border-(--pos-s-bad'], [class*=' border-(--pos-s-bad'], [class*='dark:border-(--pos-s-bad'], [class^='border-(--pos-s-ok'], [class*=' border-(--pos-s-ok'], [class*='dark:border-(--pos-s-ok'], [class^='border-(--pos-s-warn'], [class*=' border-(--pos-s-warn'], [class*='dark:border-(--pos-s-warn'], [class~='border-dashed']) { border-color: transparent; }
 :is(button, [role='button'], [role='tab']):is([class^='bg-white'], [class*=' bg-white'], [class^='bg-(--pos-s-surface'], [class*=' bg-(--pos-s-surface'], [class^='bg-(--pos-s-raised'], [class*=' bg-(--pos-s-raised'], [class^='bg-(--modal-control-bg'], [class*=' bg-(--modal-control-bg'], [class^='bg-(--modal-surface'], [class*=' bg-(--modal-surface'], [class^='bg-(--modal-glass-card'], [class*=' bg-(--modal-glass-card'], [class^='bg-[#fff'], [class*=' bg-[#fff'], [class~='bg-gray-50'], [class^='bg-gray-50/'], [class*=' bg-gray-50/'], [class~='bg-gray-100'], [class^='bg-gray-100/'], [class*=' bg-gray-100/'], [class~='bg-gray-800'], [class^='bg-gray-800/'], [class*=' bg-gray-800/'], [class~='bg-gray-900'], [class^='bg-gray-900/'], [class*=' bg-gray-900/'], [class~='bg-zinc-50'], [class^='bg-zinc-50/'], [class*=' bg-zinc-50/'], [class~='bg-zinc-100'], [class^='bg-zinc-100/'], [class*=' bg-zinc-100/'], [class~='bg-zinc-800'], [class^='bg-zinc-800/'], [class*=' bg-zinc-800/'], [class~='bg-zinc-900'], [class^='bg-zinc-900/'], [class*=' bg-zinc-900/'], [class~='bg-slate-50'], [class^='bg-slate-50/'], [class*=' bg-slate-50/'], [class~='bg-slate-100'], [class^='bg-slate-100/'], [class*=' bg-slate-100/'], [class~='bg-slate-800'], [class^='bg-slate-800/'], [class*=' bg-slate-800/'], [class~='bg-slate-900'], [class^='bg-slate-900/'], [class*=' bg-slate-900/'], [class~='bg-neutral-50'], [class^='bg-neutral-50/'], [class*=' bg-neutral-50/'], [class~='bg-neutral-100'], [class^='bg-neutral-100/'], [class*=' bg-neutral-100/'], [class~='bg-neutral-800'], [class^='bg-neutral-800/'], [class*=' bg-neutral-800/'], [class~='bg-neutral-900'], [class^='bg-neutral-900/'], [class*=' bg-neutral-900/'], [class~='bg-stone-50'], [class^='bg-stone-50/'], [class*=' bg-stone-50/'], [class~='bg-stone-100'], [class^='bg-stone-100/'], [class*=' bg-stone-100/'], [class~='bg-stone-800'], [class^='bg-stone-800/'], [class*=' bg-stone-800/'], [class~='bg-stone-900'], [class^='bg-stone-900/'], [class*=' bg-stone-900/']):not(.pos-solid-btn, .pos-icon-btn, .pos-choice, .pos-choice-card, .pos-raised, .pos-select, .pos-seg__opt, .pos-fab, .pos-fab-halo, .liquid-glass-modal-close, .liquid-glass-modal-button, [class*='pos-neon'], [class*='pos-glow-'], [data-depth='off'], [data-depth='off'] *, [data-kit-date-field], .kit-date-picker *):is(:active, [data-pressed]):not(:disabled) { background-color: var(--pos-s-raised-press); box-shadow: var(--pos-s-depth-press); translate: 0 1px; }
 :is(button, [role='button'], [role='tab']):is([class~='bg-yellow-300'], [class^='bg-yellow-300/'], [class*=' bg-yellow-300/'], [class~='bg-yellow-400'], [class^='bg-yellow-400/'], [class*=' bg-yellow-400/'], [class~='bg-yellow-500'], [class^='bg-yellow-500/'], [class*=' bg-yellow-500/'], [class~='bg-amber-400'], [class^='bg-amber-400/'], [class*=' bg-amber-400/'], [class~='bg-(--pos-s-yellow)'], [class^='bg-(--pos-s-yellow)/'], [class*=' bg-(--pos-s-yellow)/'], [class~='bg-(--pos-s-sel-bg)'], [class^='bg-(--pos-s-sel-bg)/'], [class*=' bg-(--pos-s-sel-bg)/']):not(.pos-solid-btn, .pos-icon-btn, .pos-choice, .pos-choice-card, .pos-raised, .pos-select, .pos-seg__opt, .pos-fab, .pos-fab-halo, .liquid-glass-modal-close, .liquid-glass-modal-button, [class*='pos-neon'], [class*='pos-glow-'], [data-depth='off'], [data-depth='off'] *, [data-kit-date-field], .kit-date-picker *) { border-color: transparent; box-shadow: var(--pos-s-depth-yellow); }

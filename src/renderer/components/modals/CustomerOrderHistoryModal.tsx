@@ -1,7 +1,8 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import React, { useState, useEffect } from "react";
 import { useTranslation } from 'react-i18next';
-import { History, X, Package, Store, ChevronRight, RefreshCw } from 'lucide-react';
+import { Package, Store, ChevronRight, RefreshCw } from 'lucide-react';
+import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { DeliveryScooterIcon, PickupHandBagIcon } from '../icons/OrderTypeGlyphs';
 import { toast } from 'react-hot-toast';
 import { formatCurrency, formatDateTime } from '../../utils/format';
@@ -116,61 +117,34 @@ const CustomerOrderHistoryModal: React.FC<CustomerOrderHistoryModalProps> = ({
     const totalOrders = orders.length;
 
     return (
-        <>
-            {/* Backdrop */}
-            <div
-                className="liquid-glass-modal-backdrop fixed inset-0 z-1100"
-                onClick={onClose}
-            />
-
-            {/* Modal Container */}
-            <div className="liquid-glass-modal-shell fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-2xl max-h-[80vh] z-1150 flex flex-col">
-
-                {/* Header */}
-                <div className="shrink-0 px-6 py-4">
-                    <div className="flex justify-between items-center">
-                        <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-2xl liquid-glass-modal-text-muted">
-                                <History className="w-5 h-5" />
-                            </div>
-                            <div>
-                                <h2 className="text-xl font-bold liquid-glass-modal-text">
-                                    {t('modals.customerHistory.title') || 'Order History'}
-                                </h2>
-                                <p className="text-sm liquid-glass-modal-text-muted">
-                                    {customerName || customerPhone}
-                                </p>
-                            </div>
-                        </div>
-                        <button
-                            onClick={onClose}
-                            className="liquid-glass-modal-close"
-                            aria-label={t('common.actions.close')}
-                        >
-                            <X className="h-5 w-5" aria-hidden="true" />
-                        </button>
-                    </div>
-                </div>
-
+        <LiquidGlassModal
+            isOpen={isOpen}
+            onClose={onClose}
+            title={t('modals.customerHistory.title') || 'Order History'}
+            className="max-w-2xl! max-h-[92dvh]!"
+            contentClassName="p-0! overflow-hidden!"
+        >
                 {/* Stats Bar */}
-                <div className="pos-glass-form-card shrink-0 mx-6 p-3!">
-                    <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-6">
+                <div className="pos-glass-form-card shrink-0 mx-6 p-3! mt-4">
+                    <div className="flex items-center gap-4">
+                        <div className="min-w-0 flex-1 truncate font-semibold liquid-glass-modal-text">{customerName || customerPhone}</div>
+                        <div className="flex min-w-0 items-center gap-6">
                             <div>
-                                <div className="text-xs liquid-glass-modal-text-muted uppercase">
+                                <div className="text-xs liquid-glass-modal-text-muted">
                                     {t('modals.customerHistory.totalOrders') || 'Total Orders'}
                                 </div>
                                 <div className="text-lg font-bold liquid-glass-modal-text">{totalOrders}</div>
                             </div>
                             <div>
-                                <div className="text-xs liquid-glass-modal-text-muted uppercase">
+                                <div className="text-xs liquid-glass-modal-text-muted">
                                     {t('modals.customerHistory.totalSpent') || 'Total Spent'}
                                 </div>
-                                <div className="text-lg font-bold liquid-glass-modal-text">{totalSpent}</div>
+                                <div className="text-lg font-bold text-(--pos-s-ok) tabular-nums break-words">{totalSpent}</div>
                             </div>
                         </div>
                         <button
                             onClick={loadCustomerOrders}
+                            aria-label={t('common.actions.refresh')}
                             disabled={loading}
                             className="pos-glass-field flex min-h-touch min-w-touch items-center justify-center p-2"
                         >
@@ -217,7 +191,7 @@ const CustomerOrderHistoryModal: React.FC<CustomerOrderHistoryModalProps> = ({
                                                         #{order.order_number}
                                                     </span>
                                                     <span className={`text-xs px-2 py-0.5 font-semibold ${getStatusColor(order.status)}`}>
-                                                        {order.status}
+                                                        {t(`orders.status.${order.status === 'out_for_delivery' ? 'outForDelivery' : order.status}`, { defaultValue: order.status })}
                                                     </span>
                                                 </div>
                                                 <div className="text-xs liquid-glass-modal-text-muted">
@@ -233,7 +207,7 @@ const CustomerOrderHistoryModal: React.FC<CustomerOrderHistoryModalProps> = ({
                                                 </div>
                                                 {order.items_count && (
                                                     <div className="text-xs liquid-glass-modal-text-muted">
-                                                        {order.items_count} {order.items_count === 1 ? 'item' : 'items'}
+                                                        {t('orders.itemsCount', { count: order.items_count })}
                                                     </div>
                                                 )}
                                             </div>
@@ -258,9 +232,7 @@ const CustomerOrderHistoryModal: React.FC<CustomerOrderHistoryModalProps> = ({
                         {t('common.actions.close') || 'Close'}
                     </button>
                 </div>
-
-            </div>
-        </>
+        </LiquidGlassModal>
     );
 };
 

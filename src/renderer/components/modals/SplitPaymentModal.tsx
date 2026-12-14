@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { roundMoney } from '@shared/utils/money';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence, useReducedMotion, useIsPresent } from 'framer-motion';
-import { BadgePercent, Check, ChevronDown, CreditCard, Loader2, Plus, ShoppingCart, Split, Trash2, Users } from 'lucide-react';
+import { BadgePercent, Check, CircleAlert, Copy, CreditCard, Loader2, Plus, ReceiptText, ShoppingCart, Split, Trash2, Users } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { paymentRefusalMessage } from '../../utils/paymentRefusalMessage';
 
@@ -14,6 +14,8 @@ import { usePaymentPrintPrompt } from '../../hooks/usePaymentPrintPrompt';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 import { createInFlightGuard, settleDraftPortions, settleTerminalPortion, toTerminalCardPortion, type InFlightGuard, type SplitOrderFinancials, type TerminalSettlementResult } from '../../utils/splitPaymentSettlement';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
+import { MenuAmount } from '../menu/MenuAmount';
+import '../OrderTabsBar.css';
 import './split-payment-modal.css';
 import { PlatformHeldPaymentNotice, usePlatformHeldNoticeForOrderId } from '../ui/PlatformHeldPaymentNotice';
 import { formatCurrency } from '../../utils/format';
@@ -296,7 +298,6 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
   const [completedPayments, setCompletedPayments] = useState<any[]>([]);
   const [paidItemIndices, setPaidItemIndices] = useState<number[]>([]);
   const [itemAssignments, setItemAssignments] = useState<Record<number, string>>({});
-  const [openAssignmentItemIndex, setOpenAssignmentItemIndex] = useState<number | null>(null);
   const [orderFinancials, setOrderFinancials] = useState<OrderFinancialState>({ totalAmount: round2(orderTotal), subtotal: round2(orderTotal), discountAmount: 0, discountPercentage: 0, taxAmount: 0, deliveryFee: 0, tipAmount: 0 });
   const [isInitializing, setIsInitializing] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -423,7 +424,6 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     setActiveTab(mode);
     setReceiptMode('combined');
     setItemAssignments({});
-    setOpenAssignmentItemIndex(null);
     setDiscountEditorPortionId(null);
     setDiscountDraftValue('');
   }, [personLabel, withCollectionDefaults, initialTender]);
@@ -540,7 +540,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
   const setPortionCollectedBy = useCallback((portionId: string, collectedBy: 'cashier_drawer' | 'driver_shift') => updatePortion(portionId, (portion) => portion.status !== 'draft' ? portion : { ...portion, collectedBy }), [updatePortion]);
   const openDiscountEditor = useCallback((portionId: string) => { const portion = getPortion(portionId); if (!portion || portion.status !== 'draft' || portion.grossAmount <= 0.009) return; const requested = portion.requestedDiscountAmount ?? portion.discountAmount; setDiscountEditorPortionId(portionId); setDiscountDraftValue(requested ? requested.toFixed(2) : ''); }, [getPortion]);
   const saveDiscount = useCallback((portionId: string) => { const portion = getPortion(portionId); if (!portion || portion.status !== 'draft') return; updatePortion(portionId, (current) => applyPortionFinancials(current, current.grossAmount, round2(Number.parseFloat(discountDraftValue) || 0))); setDiscountEditorPortionId(null); setDiscountDraftValue(''); }, [discountDraftValue, getPortion, updatePortion]);
-  const assignItem = useCallback((itemIndex: number, portionId: string | null) => { setItemAssignments((current) => { const next = { ...current }; if (portionId) next[itemIndex] = portionId; else delete next[itemIndex]; return next; }); setOpenAssignmentItemIndex(null); }, []);
+  const assignItem = useCallback((itemIndex: number, portionId: string | null) => { setItemAssignments((current) => { const next = { ...current }; if (portionId) next[itemIndex] = portionId; else delete next[itemIndex]; return next; }); }, []);
 
   const appendCompletedPayment = useCallback((portion: SplitPortion, paymentId: string, paymentOrigin: PaymentOrigin, transactionRef?: string, terminalDeviceId?: string, tipAmount?: number) => {
     const createdAt = new Date().toISOString();
@@ -988,33 +988,54 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     }
   }), [supportPayment, activeTab, applySplitStateSnapshot, bridge, canConfirm, collectionScope, completeAndClose, ensureLatestOutstanding, fetchLatestSplitState, isOpen, orderFinancials, orderId, ordinaryRefusalText, persistFinancials, portions, readDraftSale, receiptMode, recordPortionPayment, safePrintSplitReceipt, settleOrdinaryDrafts, t, unsaved]);
 
-  const MethodToggle: React.FC<{ portion: SplitPortion }> = ({ portion }) => {
+  const renderMethodToggle = (portion: SplitPortion) => {
     const locked = portion.status !== 'draft' || isProcessing || isTerminalChargeInFlight || isReconciliationPending || platformHeld;
     return (
-      <div className="split-payment-methods" role="group" aria-label={portion.label}>
-        <button
-          type="button"
-          disabled={locked}
-          aria-pressed={portion.method === 'cash'}
-          onClick={() => setPortionMethod(portion.id, 'cash')}
-          className="split-payment-method"
-        >
-          <CashHandIcon className="h-3.5 w-3.5" />
-          {t('splitPayment.cash', 'Cash')}
-        </button>
-        <button
-          type="button"
-          disabled={locked}
-          aria-pressed={portion.method === 'card'}
-          onClick={() => void handleTerminalCardPayment(portion.id)}
-          className="split-payment-method"
-        >
-          {portion.status === 'processing' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CreditCard className="h-3.5 w-3.5" />}
-          {t('splitPayment.card', 'Card')}
-        </button>
-      </div>
+      <MethodToggle
+        portion={portion}
+        locked={locked}
+        onCash={() => setPortionMethod(portion.id, 'cash')}
+        onCard={() => void handleTerminalCardPayment(portion.id)}
+      />
     );
   };
+
+  const renderPersonHeader = (portion: SplitPortion) => (
+    <div className="split-person-heading">
+      <span className="split-person-name">
+        <Users size={17} aria-hidden="true" />
+        {portion.label}
+      </span>
+      <span className="split-payment-payable">
+        <span>{t('splitPayment.payable', { defaultValue: 'Payable' })}</span>
+        <MenuAmount amount={portion.amount} currency={currency} />
+      </span>
+      {portions.length > 2 && portion.status === 'draft' && (
+        <button
+          type="button"
+          onClick={() => removePerson(portion.id)}
+          aria-label={t('splitPayment.removePerson', 'Remove person')}
+          className="pos-icon-btn pos-icon-btn--danger"
+        >
+          <Trash2 size={16} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+
+  const addPersonButton = (
+    <button
+      type="button"
+      onClick={addPerson}
+      disabled={Boolean(processingPortionId) || isProcessing || isTerminalChargeInFlight}
+      className="split-add-person"
+    >
+      <Plus size={18} aria-hidden="true" />
+      {t('splitPayment.addPerson', 'Add Person')}
+    </button>
+  );
+
+
   const renderCollectionOwner = (portion: SplitPortion) => {
     if (!collectionMode?.enabled) {
       return null;
@@ -1058,9 +1079,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     );
   };
   const renderPortionDetails = (portion: SplitPortion) => {
-    // A zero-discount portion has Subtotal == Payable, so the Subtotal/Discount rows are suppressed and only
-    // the Payable line shows -- keeps the default by-amount person cards compact enough to clear the fixed
-    // footer on first open. The rows return as soon as a discount is applied (discount logic is unchanged).
+    // The payable amount is always visible in the person heading.
     const hasDiscount = portion.discountAmount > 0.009;
     return (
     <div className="split-payment-details">
@@ -1076,10 +1095,6 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
           </div>
         </>
       )}
-      <div className="split-payment-payable flex items-center justify-between text-sm font-semibold">
-        <span>{t('splitPayment.payable', { defaultValue: 'Payable' })}</span>
-        <span>{formatCurrency(portion.amount)}</span>
-      </div>
       <AnimatePresence initial={false}>
 
         {portion.status === 'paid' ? (
@@ -1104,7 +1119,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
                   type="button"
                   disabled={portion.grossAmount <= 0.009}
                   onClick={() => openDiscountEditor(portion.id)}
-                  className="pos-glass-field inline-flex min-h-touch items-center justify-center gap-2 px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-55"
+                  className="split-discount pos-glass-field inline-flex min-h-touch items-center justify-center gap-2 px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   <BadgePercent className="h-3.5 w-3.5" />
                   {t('splitPayment.discount', { defaultValue: 'Discount' })}
@@ -1112,8 +1127,8 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
                 <AnimatePresence initial={false}>
 
                   {discountEditorPortionId === portion.id ? (
-                    <motion.div key="discounteditorportionid-portion-id" {...revealMotion} className="pos-glass-form-card flex items-center gap-2 p-2!">
-                      <div className="relative flex-1">
+                    <motion.div key="discounteditorportionid-portion-id" {...revealMotion} className="split-discount-editor pos-glass-form-card flex items-center gap-2 p-2!">
+                      <div className="relative min-w-0 flex-1">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-(--pos-s-muted)">{currency ?? getStoreCurrency() ?? '—'}</span>
                         <SplitAmountInput
                           amount={Number(discountDraftValue) || 0}
@@ -1164,60 +1179,45 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     );
   };
   const renderByAmountTab = () => (
-    <div className="space-y-3">
-      <div className="flex gap-2">
+    <div className="split-amounts">
+      <div className="split-presets">
         <button type="button" onClick={() => {
           const half = round2(adjustedDue / 2);
           setPortions([createPortion(personLabel(0), half), createPortion(personLabel(1), round2(adjustedDue - half))]);
-        }} className="pos-glass-field min-h-touch flex-1 px-4 py-2 text-sm font-medium">
+        }} className="split-preset">
           {t('splitPayment.halfHalf', '50 / 50')}
         </button>
         <button type="button" onClick={() => {
           const third = round2(adjustedDue / 3);
           setPortions([createPortion(personLabel(0), third), createPortion(personLabel(1), third), createPortion(personLabel(2), round2(adjustedDue - third * 2))]);
-        }} className="pos-glass-field min-h-touch flex-1 px-4 py-2 text-sm font-medium">
+        }} className="split-preset">
           {t('splitPayment.threeWay', '3-Way Equal')}
         </button>
         <button type="button" onClick={() => setPortions([createPortion(personLabel(0), 0), createPortion(personLabel(1), 0)])}
-          className="pos-glass-field min-h-touch flex-1 px-4 py-2 text-sm font-medium">
+          className="split-preset">
           {t('splitPayment.custom', 'Custom')}
         </button>
       </div>
-      <div className="space-y-3">
+      <div className="split-amount-people">
         <AnimatePresence initial={false}>
           {portions.map((portion) => (
-              <motion.div key={portion.id} {...revealMotion}
-                className="pos-glass-form-card px-4! py-3! space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-sm font-semibold liquid-glass-modal-text">
-                    <Users className="h-4 w-4 text-(--pos-s-muted)" />{portion.label}
-                  </span>
-                  {portions.length > 2 && portion.status === 'draft' && (
-                    <button type="button" onClick={() => removePerson(portion.id)}
-                      aria-label={t('splitPayment.removePerson', 'Remove person')}
-                      className="pos-icon-btn pos-icon-btn--danger">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
+            <motion.div key={portion.id} {...revealMotion} className="pos-glass-form-card split-person">
+              {renderPersonHeader(portion)}
+              <div className="split-payment-amount-row">
+                <div className="relative min-w-0 flex-1">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-medium text-(--pos-s-muted)">{currency ?? getStoreCurrency() ?? '—'}</span>
+                  <SplitAmountInput amount={portion.grossAmount} label={portion.label}
+                    disabled={portion.status !== 'draft' || isProcessing || isTerminalChargeInFlight}
+                    onAmountChange={(amount) => updatePortionGrossAmount(portion.id, amount)} />
                 </div>
-                <div className="split-payment-amount-row flex items-center gap-3">
-                  <div className="relative min-w-0 flex-1">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-medium text-(--pos-s-muted)">{currency ?? getStoreCurrency() ?? '—'}</span>
-                    <SplitAmountInput amount={portion.grossAmount} label={portion.label}
-                      disabled={portion.status !== 'draft' || isProcessing || isTerminalChargeInFlight}
-                      onAmountChange={(amount) => updatePortionGrossAmount(portion.id, amount)} />
-                  </div>
-                  <MethodToggle portion={portion} />
-                </div>
-                {renderPortionDetails(portion)}
-              </motion.div>
-            ))}
+                {renderMethodToggle(portion)}
+              </div>
+              {renderPortionDetails(portion)}
+            </motion.div>
+          ))}
         </AnimatePresence>
       </div>
-      <button type="button" onClick={addPerson} disabled={Boolean(processingPortionId) || isProcessing || isTerminalChargeInFlight}
-        className="pos-solid-btn pos-solid-btn--sm w-full gap-2">
-        <Plus className="h-4 w-4" />{t('splitPayment.addPerson', 'Add Person')}
-      </button>
+      {addPersonButton}
     </div>
   );
   const renderByItemsTab = () => {
@@ -1225,25 +1225,20 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
       (item) => itemAssignments[Number(item.itemIndex ?? 0)] === undefined,
     ).length;
     return (
-      <div className="split-payment-items-grid grid grid-cols-2 gap-4">
-        <div className="space-y-3">
-          <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-(--pos-s-muted)">
-            <ShoppingCart className="h-3.5 w-3.5" />
+      <div className="split-payment-items-grid">
+        <div className="split-column">
+          <h4>
+            <ShoppingCart size={17} aria-hidden="true" />
             {t("splitPayment.orderItems", "Order Items")}
+            <span className="split-count">{availableItems.length}</span>
           </h4>
           {availableItems.map((item) => {
             const itemIndex = Number(item.itemIndex ?? 0);
             const assignedTo = itemAssignments[itemIndex];
-            const assignedPortion = portions.find(
-              (portion) => portion.id === assignedTo,
-            );
             return (
-              <div
-                key={itemIndex}
-                className="pos-glass-form-card p-2.5!"
-              >
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="flex-1 truncate text-sm font-medium liquid-glass-modal-text">
+              <div key={itemIndex} className="pos-glass-form-card split-product">
+                <div className="split-product-heading">
+                  <span>
                     {item.quantity > 1 && (
                       <span className="mr-1 text-(--pos-s-muted)">
                         {item.quantity}x
@@ -1251,57 +1246,25 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
                     )}
                     {item.name}
                   </span>
-                  <span className="ml-2 whitespace-nowrap text-sm font-semibold text-emerald-500 dark:text-emerald-400">
+                  <span className="split-product-price">
                     {formatCurrency(item.totalPrice)}
                   </span>
                 </div>
-                <div className="space-y-1.5">
-                  <button
-                    type="button"
-                    aria-expanded={openAssignmentItemIndex === itemIndex}
-                    onClick={() =>
-                      setOpenAssignmentItemIndex((current) =>
-                        current === itemIndex ? null : itemIndex,
-                      )
-                    }
-                    className="pos-glass-field min-h-touch flex w-full items-center justify-between gap-2 px-3 py-2.5 text-sm"
-                  >
-                    <span
-                      className={`truncate ${assignedPortion ? "liquid-glass-modal-text" : "liquid-glass-modal-text-muted"}`}
-                    >
-                      {assignedPortion?.label ||
-                        t("splitPayment.unassigned", "-- Unassigned --")}
-                    </span>
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 liquid-glass-modal-text-muted transition-transform ${openAssignmentItemIndex === itemIndex ? "rotate-180" : ""}`}
-                    />
-                  </button>
-                  {openAssignmentItemIndex === itemIndex && (
-                    <div className="pos-glass-form-card space-y-1 p-1!">
-                      <button
-                        type="button"
-                        aria-pressed={!assignedTo}
-                        onClick={() => assignItem(itemIndex, null)}
-                        className={`min-h-touch w-full rounded-xl px-3 py-2 text-left text-xs transition-colors ${!assignedTo ? "bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) shadow-(--pos-s-depth-card) active:shadow-(--pos-s-depth-press)" : "pos-glass-tap-card"}`}
-                      >
-                        {t("splitPayment.unassigned", "-- Unassigned --")}
-                      </button>
-                      {portions
-                        .filter((portion) => portion.status !== "paid")
-                        .map((portion) => (
-                          <button
-                            key={portion.id}
-                            type="button"
-                            aria-pressed={assignedTo === portion.id}
-                            onClick={() => assignItem(itemIndex, portion.id)}
-                            className={`min-h-touch w-full rounded-xl px-3 py-2 text-left text-xs transition-colors ${assignedTo === portion.id ? "bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) shadow-(--pos-s-depth-card) active:shadow-(--pos-s-depth-press)" : "pos-glass-tap-card"}`}
-                          >
-                            {portion.label}
-                          </button>
-                        ))}
-                    </div>
-                  )}
-                </div>
+                <select
+                  aria-label={item.name}
+                  className="split-payment-assignment pos-glass-field"
+                  value={assignedTo ?? ''}
+                  onKeyDown={event => {
+                    // Let Escape dismiss the open picker without closing the payment window.
+                    if (event.key === 'Escape' && event.currentTarget.matches(':open')) event.stopPropagation();
+                  }}
+                  onChange={event => assignItem(itemIndex, event.target.value || null)}
+                >
+                  <option value="">{t("splitPayment.unassigned", "Unassigned")}</option>
+                  {portions.filter(portion => portion.status !== 'paid').map(portion => (
+                    <option key={portion.id} value={portion.id}>{portion.label}</option>
+                  ))}
+                </select>
               </div>
             );
           })}
@@ -1322,8 +1285,9 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
           <AnimatePresence initial={false}>
 
             {availableItems.length > 0 && unassignedCount > 0 && (
-              <motion.div key="splitleft" {...revealMotion} className="pos-glass-form-card p-2! text-center">
-                <span className="text-xs font-medium text-amber-500 dark:text-amber-400">
+              <motion.div key="splitleft" {...revealMotion} className="split-unassigned" role="status">
+                <CircleAlert size={16} aria-hidden="true" />
+                <span>
                   {t("splitPayment.unassignedWarning", {
                     count: unassignedCount,
                   })}
@@ -1333,172 +1297,90 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
 
           </AnimatePresence>
         </div>
-        <div className="space-y-3">
-          <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-(--pos-s-muted)">
-            <Users className="h-3.5 w-3.5" />
+        <div className="split-column">
+          <h4>
+            <Users size={17} aria-hidden="true" />
             {t("splitPayment.people", "People")}
+            <span className="split-count">{portions.length}</span>
           </h4>
           {portions.map((portion) => (
-            <div
-              key={portion.id}
-              className="pos-glass-form-card space-y-2 p-2.5!"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold liquid-glass-modal-text">
-                  {portion.label}
-                </span>
-                {portions.length > 2 && portion.status === "draft" && (
-                  <button
-                    type="button"
-                    onClick={() => removePerson(portion.id)}
-                    aria-label={t("splitPayment.removePerson", "Remove person")}
-                    className="pos-icon-btn pos-icon-btn--danger"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              {isEmptyByItemsPortion(portion) ? (
-                <>
-                  <p className="split-payment-empty text-xs">
-                    {t("splitPayment.noItems", "No items assigned")}
-                  </p>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-bold text-emerald-500 dark:text-emerald-400">
-                      {formatCurrency(portion.amount)}
-                    </span>
-                    <MethodToggle portion={portion} />
-                  </div>
-                </>
+            <div key={portion.id} className="pos-glass-form-card split-person">
+              {renderPersonHeader(portion)}
+              {portion.items.length > 0 ? (
+                <ul className="split-person-items">
+                  {portion.items.map((item) => (
+                    <li key={`${portion.id}-${item.itemIndex}`}>
+                      <span>{item.quantity > 1 && `${item.quantity}x `}{item.name}</span>
+                      <span>{formatCurrency(item.totalPrice)}</span>
+                    </li>
+                  ))}
+                </ul>
               ) : (
-                <>
-                  <AnimatePresence initial={false}>
-
-                    {portion.items.length > 0 ? (
-                      <ul className="space-y-0.5">
-                        {portion.items.map((item) => (
-                          <li
-                            key={`${portion.id}-${item.itemIndex}`}
-                            className="flex justify-between text-xs liquid-glass-modal-text-muted"
-                          >
-                            <span className="truncate">
-                              {item.quantity > 1 && `${item.quantity}x `}
-                              {item.name}
-                            </span>
-                            <span className="ml-1 whitespace-nowrap">
-                              {formatCurrency(item.totalPrice)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <motion.p key="portion-items-length-0-alternative" {...revealMotion} className="split-payment-empty text-xs">
-                        {t("splitPayment.noItems", "No items assigned")}
-                      </motion.p>
-                    )}
-
-                  </AnimatePresence>
-                  <div className="pt-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-sm font-bold text-emerald-500 dark:text-emerald-400">
-                        {formatCurrency(portion.amount)}
-                      </span>
-                      <MethodToggle portion={portion} />
-                    </div>
-                    {renderPortionDetails(portion)}
-                  </div>
-                </>
+                <p className="split-payment-empty">{t("splitPayment.noItems", "No items assigned")}</p>
               )}
+              {renderMethodToggle(portion)}
+              {!isEmptyByItemsPortion(portion) && renderPortionDetails(portion)}
             </div>
           ))}
-          <button
-            type="button"
-            onClick={addPerson}
-            disabled={
-              Boolean(processingPortionId) ||
-              isProcessing ||
-              isTerminalChargeInFlight
-            }
-            className="pos-solid-btn pos-solid-btn--sm w-full gap-2"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {t("splitPayment.addPerson", "Add Person")}
-          </button>
+          {addPersonButton}
         </div>
       </div>
     );
   };
   const footer = (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 bg-(--pos-s-surface) px-6 pb-5 pt-2">
-      <div className="flex gap-2">
+    <div className="split-payment-footer">
+      {(alreadyPaidAmount > 0 || activeDiscountTotal > 0 || pendingTip > 0) && (
+        <div className="split-adjustments">
+          {alreadyPaidAmount > 0 && (
+            <span>{t("splitPayment.alreadyPaid", "Already Paid")} <MenuAmount amount={alreadyPaidAmount} currency={currency} /></span>
+          )}
+          {activeDiscountTotal > 0 && (
+            <span>{t("modals.orderDetails.discount", { defaultValue: "Discount" })} -{formatCurrency(activeDiscountTotal)}</span>
+          )}
+          {pendingTip > 0 && (
+            <span data-testid="split-tip-row">
+              {t("splitPayment.tip", "Tip")} <MenuAmount amount={pendingTip} currency={currency} />
+              {activeTab !== "by-items" && (
+                <span> · {t("splitPayment.tipWithFirstPortion", "goes with the first payment that covers it")}</span>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+      <div className="split-switch split-receipts">
         <button
           type="button"
+          aria-pressed={receiptMode === "combined"}
           onClick={() => setReceiptMode("combined")}
-          className={`min-h-touch rounded-2xl px-3 py-1.5 text-xs font-medium transition-all ${receiptMode === "combined" ? "border-(--pos-s-sel-bg) bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) split-payment-segment-selected" : "pos-glass-field"}`}
         >
+          <ReceiptText size={17} aria-hidden="true" />
           {t("splitPayment.receiptCombined", "All Together")}
         </button>
         <button
           type="button"
+          aria-pressed={receiptMode === "individual"}
           onClick={() => setReceiptMode("individual")}
-          className={`min-h-touch rounded-2xl px-3 py-1.5 text-xs font-medium transition-all ${receiptMode === "individual" ? "border-(--pos-s-sel-bg) bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) split-payment-segment-selected" : "pos-glass-field"}`}
         >
+          <Copy size={16} aria-hidden="true" />
           {t("splitPayment.receiptIndividual", "Separate")}
         </button>
       </div>
-      <div className="split-payment-summary text-xs">
-        {alreadyPaidAmount > 0 && (
-          <span className="liquid-glass-modal-text-muted">
-            {t("splitPayment.alreadyPaid", "Already Paid")}:{" "}
-            <span className="font-bold text-emerald-700 dark:text-emerald-400">
-              {formatCurrency(alreadyPaidAmount)}
-            </span>
-          </span>
-        )}
-        {activeDiscountTotal > 0 && (
-          <span className="liquid-glass-modal-text-muted">
-            {t("modals.orderDetails.discount", { defaultValue: "Discount" })}:{" "}
-            <span className="font-bold text-green-700 dark:text-green-300">
-              -{formatCurrency(activeDiscountTotal)}
-            </span>
-          </span>
-        )}
-        <span className="liquid-glass-modal-text-muted">
-          {t("splitPayment.outstanding", "Due")}:{" "}
-          <span className="font-bold liquid-glass-modal-text">
-            {formatCurrency(persistedOutstanding)}
-          </span>
-        </span>
-        <span className="liquid-glass-modal-text-muted">
-          {t("splitPayment.total", "Total")}:{" "}
-          <span className="font-bold liquid-glass-modal-text">
-            {formatCurrency(orderFinancials.totalAmount)}
-          </span>
-        </span>
-        <span className="liquid-glass-modal-text-muted">
-          {t("splitPayment.assigned", "Assigned")}:{" "}
-          <span className="font-bold text-emerald-700 dark:text-emerald-400">
-            {formatCurrency(assignedDraftAmount)}
-          </span>
-        </span>
-        {pendingTip > 0 && (
-          <span className="liquid-glass-modal-text-muted" data-testid="split-tip-row">
-            {t("splitPayment.tip", "Tip")}:{" "}
-            <span className="font-bold liquid-glass-modal-text">{formatCurrency(pendingTip)}</span>
-            {activeTab !== "by-items" && (
-              <span> · {t("splitPayment.tipWithFirstPortion", "goes with the first payment that covers it")}</span>
-            )}
-          </span>
-        )}
-        <span className="liquid-glass-modal-text-muted">
-          {t("splitPayment.remaining", "Remaining")}:{" "}
-          <span
-            className={`font-bold ${Math.abs(remaining) < 0.01 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}
-          >
-            {formatCurrency(remaining)}
-          </span>
-        </span>
-      </div>
+      <dl className="split-payment-summary">
+        <div>
+          <dt>{t("splitPayment.outstanding", "Due")}</dt>
+          <dd><MenuAmount amount={persistedOutstanding} currency={currency} /></dd>
+        </div>
+        <div>
+          <dt>{t("splitPayment.assigned", "Assigned")}</dt>
+          <dd><MenuAmount amount={assignedDraftAmount} currency={currency} /></dd>
+        </div>
+        <div>
+          <dt>{t("splitPayment.remaining", "Remaining")}</dt>
+          <dd className={Math.abs(remaining) < 0.01 ? "split-settled" : "split-remaining"}>
+            <MenuAmount amount={remaining} currency={currency} />
+          </dd>
+        </div>
+      </dl>
       <button
         type="button"
         onClick={handleConfirm}
@@ -1525,17 +1407,23 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
         isOpen={isOpen}
         onClose={onClose}
         title={t("splitPayment.title", "Split Payment")}
+        titleAccessory={(
+          <div className="split-payment-total">
+            <span>{t("splitPayment.orderTotal", "Order Total")}</span>
+            <MenuAmount amount={orderFinancials.totalAmount} currency={currency} />
+          </div>
+        )}
         size="xl"
-        className="split-payment-modal max-w-4xl! max-h-[96vh]! [&>.liquid-glass-modal-header]:border-b-0!"
+        className="split-payment-modal split-payment-glass [&>.liquid-glass-modal-header]:border-b-0!"
         closeMode="request"
         closeDisabled={isCloseLocked}
         closeOnBackdrop={false}
         closeOnEscape={!isCloseLocked}
         footer={footer}
-        contentClassName="flex min-h-0 flex-col overflow-hidden px-6! py-3!"
+        contentClassName="split-content flex min-h-0 flex-col overflow-hidden"
       >
           <div
-            className="relative flex min-h-0 flex-1 flex-col space-y-3"
+            className="split-body relative flex min-h-0 flex-1 flex-col"
             aria-busy={isReconciliationPending}
             inert={isReconciliationPending ? true : undefined}
           >
@@ -1585,27 +1473,6 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
             isSaving={unsaved.isSaving}
             className="shrink-0"
           />
-          <div className="split-payment-total shrink-0">
-            <p className="mb-0.5 text-sm liquid-glass-modal-text-muted">
-              {t("splitPayment.orderTotal", "Order Total")}
-            </p>
-            <p className="text-2xl font-bold tracking-tight text-emerald-500 dark:text-emerald-400">
-              {formatCurrency(orderFinancials.totalAmount)}
-            </p>
-            <AnimatePresence initial={false}>
-
-              {alreadyPaidAmount > 0 && (
-                <motion.p key="alreadypaidamount-0" {...revealMotion} className="mt-2 text-sm liquid-glass-modal-text-muted">
-                  {t("splitPayment.alreadyPaidSummary", {
-                    defaultValue: "Already paid {{paid}}. Remaining due {{due}}",
-                    paid: formatCurrency(alreadyPaidAmount),
-                    due: formatCurrency(persistedOutstanding),
-                  })}
-                </motion.p>
-              )}
-
-            </AnimatePresence>
-          </div>
           <AnimatePresence initial={false}>
 
             {isInitializing ? (
@@ -1625,25 +1492,27 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
               </motion.div>
             ) : (
               <>
-                <div className="flex shrink-0 gap-2">
+                <div className="order-tab-strip split-switch split-modes" role="group" aria-label={t("splitPayment.title", "Split Payment")}>
                   <button
                     type="button"
                     onClick={() => setActiveTab("by-amount")}
-                    className={`flex flex-1 min-h-touch items-center justify-center gap-2 rounded-2xl py-2 text-sm font-medium transition-all ${activeTab === "by-amount" ? "bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) shadow-xs split-payment-segment-selected" : "pos-glass-field"}`}
+                    aria-pressed={activeTab === "by-amount"}
+                    className="order-tab"
                   >
-                    <Split className="h-4 w-4" />
+                    <Split size={17} aria-hidden="true" />
                     {t("splitPayment.byAmount", "By Amount")}
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveTab("by-items")}
-                    className={`flex flex-1 min-h-touch items-center justify-center gap-2 rounded-2xl py-2 text-sm font-medium transition-all ${activeTab === "by-items" ? "bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) shadow-xs split-payment-segment-selected" : "pos-glass-field"}`}
+                    aria-pressed={activeTab === "by-items"}
+                    className="order-tab"
                   >
-                    <ShoppingCart className="h-4 w-4" />
+                    <ShoppingCart size={17} aria-hidden="true" />
                     {t("splitPayment.byItems", "By Items")}
                   </button>
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto scrollbar-hide pb-24 scroll-pb-24">
+                <div className="split-scroll min-h-0 flex-1 overflow-y-auto scrollbar-hide">
                   {activeTab === "by-amount"
                     ? renderByAmountTab()
                     : renderByItemsTab()}
@@ -1656,5 +1525,41 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
       </LiquidGlassModal>
       {paymentPrintPromptModal}
     </>
+  );
+};
+
+interface MethodToggleProps {
+  portion: SplitPortion;
+  locked: boolean;
+  onCash: () => void;
+  onCard: () => void;
+}
+
+// Keep the buttons mounted when the portion changes, including while typing an amount.
+const MethodToggle = ({ portion, locked, onCash, onCard }: MethodToggleProps) => {
+  const { t } = useTranslation();
+  return (
+    <div className="split-switch split-payment-methods" role="group" aria-label={portion.label}>
+      <button
+        type="button"
+        disabled={locked}
+        aria-pressed={portion.method === 'cash'}
+        onClick={onCash}
+        className="split-payment-method"
+      >
+        <CashHandIcon className="h-5 w-5" />
+        {t('splitPayment.cash', 'Cash')}
+      </button>
+      <button
+        type="button"
+        disabled={locked}
+        aria-pressed={portion.method === 'card'}
+        onClick={onCard}
+        className="split-payment-method"
+      >
+        {portion.status === 'processing' ? <Loader2 className="h-5 w-5 animate-spin" /> : <CreditCard size={18} aria-hidden="true" />}
+        {t('splitPayment.card', 'Card')}
+      </button>
+    </div>
   );
 };

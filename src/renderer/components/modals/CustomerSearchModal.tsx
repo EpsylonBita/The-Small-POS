@@ -19,6 +19,8 @@ import {
   StickyNote,
   Trash2,
   User,
+  UserRoundPlus,
+  ChevronRight,
   X,
 } from 'lucide-react';
 import { DeliveryScooterIcon, PickupHandBagIcon } from '../icons/OrderTypeGlyphs';
@@ -26,6 +28,7 @@ import TableOrderIcon from '../icons/TableOrderIcon';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { posApiDelete, posApiGet } from '../../utils/api-helpers';
+import './customer-windows.css';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { formatDate } from '../../utils/format';
@@ -835,6 +838,10 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
 
   if (isOpen && callerIdWorkspace?.minimized) return null;
 
+  const customerMissing = error === t('modals.customerSearch.customerNotFound');
+  const showAddCustomer = !callerIdWorkspace && Boolean(onAddNewCustomer) && lookupQuery.length >= 3
+    && !isSearching && ((!lookupOnly && Boolean(customer)) || customerMissing);
+
   return (
     <LiquidGlassModal
       isOpen={isOpen}
@@ -867,8 +874,8 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
       ) : undefined}
       ariaLabel={callerIdWorkspace ? t('modals.customerSearch.title') : undefined}
       size={callerIdWorkspace ? 'xl' : 'sm'}
-      className={callerIdWorkspace ? 'max-w-6xl! max-h-[90vh]! pos-progressive-form [&_.liquid-glass-modal-header]:border-b-0!' : 'max-w-md! pos-progressive-form [&_.liquid-glass-modal-header]:border-b-0!'}
-      contentClassName={callerIdWorkspace ? 'px-6! pb-6!' : undefined}
+      className={callerIdWorkspace ? 'max-w-6xl! max-h-[90vh]! pos-progressive-form [&_.liquid-glass-modal-header]:border-b-0!' : 'customer-window customer-search-window pos-progressive-form'}
+      contentClassName={callerIdWorkspace ? 'px-6! pb-6!' : 'customer-window-scroll'}
       closeOnBackdrop={true}
       closeOnEscape={true}
       initialFocusRef={searchInputRef}
@@ -880,7 +887,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
       />
 
       {/* Search Input */}
-      <div className="pos-glass-form-card mb-3">
+      <div className={callerIdWorkspace ? 'pos-glass-form-card mb-3' : 'customer-search-field'}>
         <label
           htmlFor={searchInputId}
           className="block text-xs font-semibold mb-1.5 liquid-glass-modal-text-muted"
@@ -925,8 +932,8 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
 
       {/* Error Message */}
       <AnimatePresence initial={false}>
-        {error && (!callerIdWorkspace || error !== t('modals.customerSearch.customerNotFound')) && (
-        <motion.div {...revealMotion} key="reveal-1" className="pos-glass-form-card mb-3 p-3! text-red-800 dark:text-red-400 text-sm">
+        {error && !(customerMissing && (callerIdWorkspace || showAddCustomer)) && (
+        <motion.div {...revealMotion} key="reveal-1" role="alert" className="pos-glass-form-card mb-3 p-3! text-red-800 dark:text-red-400 text-sm">
           {error}
         </motion.div>
         )}
@@ -960,7 +967,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
           <p className="text-sm liquid-glass-modal-text-muted mb-2">
             {t('modals.customerSearch.multipleResults', { count: customers.length })}
           </p>
-          <div className="max-h-60 overflow-y-auto space-y-3 pr-1 scrollbar-hide">
+          <div className="customer-search-matches max-h-60 overflow-y-auto space-y-3 pr-1 scrollbar-hide">
             {customers.map((c) => (
               <button
                 type="button"
@@ -991,6 +998,7 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
                       </p>
                     )}
                   </div>
+                  {!callerIdWorkspace && <ChevronRight className="h-5 w-5 shrink-0" aria-hidden="true" />}
                 </div>
               </button>
             ))}
@@ -1474,19 +1482,20 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
 
       {/* Add New Customer Option - only after an authoritative not-found result in Caller ID mode. */}
       <AnimatePresence initial={false}>
-        {!callerIdWorkspace && Boolean(onAddNewCustomer) && lookupQuery.length >= 3 && !isSearching && ((!lookupOnly && customer) || error === t('modals.customerSearch.customerNotFound')) && (
+        {showAddCustomer && (
         <motion.div {...revealMotion} key="reveal-8" className="pos-glass-form-card">
-          <p className="mb-3 text-sm text-(--pos-s-muted)">
+          <p role="status" className="mb-3 text-sm text-(--pos-s-muted)">
             {customer
               ? t('modals.customerSearch.differentPersonPrompt')
               : t('modals.customerSearch.notFoundPrompt')
             }
           </p>
           <button
+            type="button"
             onClick={handleAddNewCustomer}
             className={`pos-solid-btn pos-solid-btn--md w-full gap-2 ${customer ? '' : `pos-solid-btn--primary pos-raised--tint [--pos-tint:var(--pos-s-yellow)]`}`}
           >
-            <User className="h-5 w-5" aria-hidden="true" />
+            <UserRoundPlus className="h-5 w-5" aria-hidden="true" />
             {t('modals.customerSearch.addNewCustomer')}
           </button>
         </motion.div>

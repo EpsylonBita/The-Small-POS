@@ -30,10 +30,10 @@ test('MenuItemCard renders the price via formatCurrency, not hardcoded € + toF
   assert.doesNotMatch(cardSource, /€\{item\.price\.toFixed\(2\)\}/);
 });
 
-test('MenuItemGrid preview renders the price via formatCurrency, not hardcoded € + toFixed(2)', () => {
-  assert.match(gridSource, /import \{ formatCurrency \} from '\.\.\/\.\.\/utils\/format';/);
-  assert.match(gridSource, /\{formatCurrency\(preview\.item\.price\)\}/);
-  assert.doesNotMatch(gridSource, /€\{preview\.item\.price\.toFixed\(2\)\}/);
+test('MenuItemGrid hold preview shows just the ingredients, keeping price on the card', () => {
+  const bubble = gridSource.slice(gridSource.lastIndexOf('role="tooltip"'), gridSource.indexOf('document.body,'));
+  assert.match(bubble, /\{preview\.ingredients\}/);
+  assert.doesNotMatch(bubble, /formatCurrency|\.price|\.name|<button|<h[1-6]|<X\b/);
 });
 
 test('menu item prices format locale-aware: Greek "18,50 €", not "€18.50"', () => {

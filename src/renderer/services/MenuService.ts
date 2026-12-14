@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { configuredStoreCurrency } from '../utils/store-currency';
 import { supabase, isSupabaseConfigured } from '../../shared/supabase';
 import { ErrorFactory, ErrorHandler, withTimeout, withRetry, POSError } from '../../shared/utils/error-handler';
@@ -27,6 +28,29 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function ingredientDisplayNames(entries: unknown[]): string[] | undefined {
+  const language = (i18n.language || 'en').split(/[-_]/)[0];
+  const names: string[] = [];
+  for (const entry of entries) {
+    const row = asRecord(entry);
+    const ingredient = asRecord(row?.ingredient) ?? asRecord(row?.ingredients) ?? row;
+    const localized = asRecord(ingredient?.name);
+    const candidates = [
+      entry, ingredient?.[`name_${language}`], localized?.[language], ingredient?.name, row?.ingredient_name,
+      ingredient?.name_en, localized?.en, ingredient?.name_el, localized?.el,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string') continue;
+      const name = candidate.trim();
+      if (!name || /^\d+$|^(?:ing(?:redient)?|id)[_:-][\w-]+$/i.test(name)) continue;
+      if (/^[a-f\d]{8}-?(?:[a-f\d]{4}-?){3}[a-f\d]{12}$/i.test(name)) continue;
+      names.push(name);
+      break;
+    }
+  }
+  return names.length ? names : undefined;
 }
 
 function readNumber(value: unknown, fallback: number): number {
@@ -210,6 +234,7 @@ export interface MenuItem {
   calories?: number | null; // DB field (nullable)
   allergens?: string[] | null; // DB field (nullable array)
   ingredients?: string[] | null; // Not in DB - for future use
+  readonly ingredientDisplayNames?: string[];
   is_available?: boolean | null; // DB field (NOT NULL, default true)
   is_featured?: boolean; // DB field (NOT NULL, default false)
   is_customizable?: boolean; // DB field (nullable, default false)
@@ -754,7 +779,7 @@ class MenuService {
    * Handles field mapping, fallbacks, and default values
    */
   private normalizeMenuItem(raw: RawMenuItem): MenuItem {
-    return {
+    const item: MenuItem = {
       id: raw.id,
       category_id: raw.category_id, // NOT NULL in DB
       name: raw.name, // Single field in subcategories table
@@ -785,6 +810,15 @@ class MenuService {
       // Compatibility fields
       category: raw.category_id, // Deprecated: use category_id
     };
+    const embedded = raw.ingredients;
+    if (Array.isArray(embedded) && embedded.length) {
+      // Look up names in the current language on hold. Keep them out of cart spreads and order JSON.
+      Object.defineProperty(item, 'ingredientDisplayNames', {
+        enumerable: false,
+        get: () => ingredientDisplayNames(embedded),
+      });
+    }
+    return item;
   }
 
   /**

@@ -2315,7 +2315,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         className={`${orderTypeModalWidthClass} order-type-transparent-modal`}
         contentClassName="p-0! overflow-visible!"
       >
-        <div className="p-2">
+        <div className="p-2 order-type-scroll overflow-y-auto">
           {(
             <div className={`grid gap-4 sm:gap-5 ${orderTypeGridColsClass}`}>
               {/* Delivery Button - Yellow (only if Delivery module acquired) */}
@@ -2325,7 +2325,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
                   data-order-type-card="delivery"
                   onClick={() => handleSelectOrderType('delivery')}
                   aria-label={composeOrderTypeAriaLabel(deliveryTitle, deliveryDescription)}
-                  className="pos-raised relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95"
+                  className="transition-transform duration-150 active:scale-95"
                 >
                   <div className="flex flex-col items-center gap-3">
                     <div className="w-16 h-16 flex items-center justify-center">
@@ -2350,7 +2350,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
                 data-order-type-card="pickup"
                 onClick={() => handleSelectOrderType('pickup')}
                 aria-label={composeOrderTypeAriaLabel(pickupTitle, pickupDescription)}
-                className="pos-raised relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95"
+                className="transition-transform duration-150 active:scale-95"
               >
                 <div className="flex flex-col items-center gap-3">
                   <div className="w-16 h-16 flex items-center justify-center">
@@ -2374,7 +2374,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
                   data-order-type-card="table"
                   onClick={() => handleSelectOrderType('dine-in')}
                   aria-label={composeOrderTypeAriaLabel(tableTitle, tableDescription)}
-                  className="pos-raised relative p-6 rounded-2xl border-2 border-(--pos-s-border) bg-(--pos-s-surface) transition-transform duration-150 active:scale-95"
+                  className="transition-transform duration-150 active:scale-95"
                 >
                   <div className="flex flex-col items-center gap-3">
                     <div className="w-16 h-16 flex items-center justify-center">

@@ -278,7 +278,9 @@ export const KitDateField: React.FC<KitDateFieldProps> = ({
                     ref={panelRef}
                     id={panelId}
                     popover={popover ? 'auto' : undefined}
-                    role="dialog"
+                    // A closed popover stays mounted as the button's target. Only an open
+                    // calendar should capture Escape ahead of its parent window.
+                    role={open ? 'dialog' : undefined}
                     aria-label={type === 'time' ? t('common.datePicker.selectTime', 'Select a time') : t('common.datePicker.selectDate', 'Select a date')}
                     data-testid="kit-date-picker"
                     style={anchored ? anchorStyle : undefined}
@@ -291,7 +293,7 @@ export const KitDateField: React.FC<KitDateFieldProps> = ({
                         }
                     }}
                     className={cn(
-                        'kit-date-picker z-[2147483600] rounded-2xl border border-(--pos-s-border) bg-(--pos-s-surface) p-3 text-(--pos-s-fg) shadow-2xl',
+                        'kit-date-picker pos-dialog-glass z-[2147483600] border p-3 text-(--pos-s-fg)',
                         popover ? (anchored ? 'kit-date-picker--anchored' : 'fixed inset-auto m-0') : 'absolute m-0',
                         hasDate && hasTime ? 'w-[min(92vw,640px)]' : hasDate ? 'w-[min(92vw,340px)]' : 'w-[min(92vw,320px)]',
                     )}

@@ -134,22 +134,6 @@ vi.mock('../../ui/pos-glass-components', () => ({
     ) : null,
 }));
 
-vi.mock('../../../utils/plugin-icons', () => {
-  const names: Record<string, string> = { box: 'BOX', efood: 'efood' };
-  const pluginKey = (plugin?: unknown) => String(plugin ?? '').trim().toLowerCase();
-  const isExternal = (plugin?: unknown) =>
-    Object.prototype.hasOwnProperty.call(names, pluginKey(plugin));
-  const pluginName = (plugin?: unknown) =>
-    isExternal(plugin) ? names[pluginKey(plugin)] : String(plugin ?? 'Unknown');
-  return {
-    isExternalPlugin: isExternal,
-    isExternalPlatform: isExternal,
-    getPluginName: pluginName,
-    getPlatformName: pluginName,
-    getPluginColor: () => '#6b7280',
-  };
-});
-
 vi.mock('../../../utils/format', () => ({
   formatCurrency: (value: number) => `EUR ${Number(value || 0).toFixed(2)}`,
   formatDate: () => '01/10/2026',
@@ -262,6 +246,8 @@ describe('OrderStatusControls — pending BOX order', () => {
     fireEvent.click(controlButton('orders.actions.approve'));
     expect(screen.getByRole('dialog', { name: REVIEW_DIALOG })).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: DECLINE_DIALOG })).toBeNull();
+
+    expect(within(screen.getByRole('dialog', { name: REVIEW_DIALOG })).getByRole('img', { name: 'BOX' })).toBeVisible();
 
     // Dismiss without deciding, then take the decline path.
     fireEvent.click(screen.getByRole('button', { name: t('common.actions.close') }));
@@ -408,7 +394,7 @@ describe('OrderStatusControls — platform ready notification', () => {
 
   it.each(READY_STAGES)('still offers it for a %s efood order', (status, extra, baseButtons) => {
     renderControls(efoodOrder({ status, ...extra }));
-    expect(screen.getByRole('button', { name: notifyReadyLabel('efood') })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: notifyReadyLabel('Efood') })).toBeInTheDocument();
     expect(screen.getAllByRole('button')).toHaveLength(baseButtons + 1);
   });
 });

@@ -66,21 +66,20 @@ test('ReservationForm clears a field validation error as soon as it is edited', 
 test('ReservationForm renders through an app-level portal above the sidebar and FAB', () => {
   // The form previously rendered inline at z-50, leaving the sidebar/FAB visible
   // and the footer clipped. It must portal to document.body on the app-modal
-  // layer with a full-screen backdrop/blur, and a constrained, scrollable body.
+  // layer with a full-screen scrim, and a constrained, scrollable body.
   assert.match(source, /import \{ renderModalPortal \} from '\.\.\/\.\.\/utils\/render-modal-portal';/);
   assert.match(source, /return renderModalPortal\(\s*<div/);
-  // founder 11/11/2026: content-sized and anchored at the top (it no longer opens as a tall,
-  // mostly empty window, and it grows downward when the notes reveal), on the shared backdrop.
-  assert.match(source, /className="fixed inset-0 z-1200 flex items-start justify-center px-3 pb-3 pt-\[4vh\] sm:px-6 sm:pb-6"/);
-  assert.match(source, /className="absolute inset-0 bg-\(--modal-backdrop\) backdrop-blur-xl"/);
+  // Symmetric insets keep the content-sized dialog centered as notes appear.
+  assert.match(source, /className="fixed inset-0 z-1200 flex items-center justify-center p-3 sm:p-6"/);
+  assert.match(source, /className="absolute inset-0 pos-glass-scrim"/);
   // The old inline z-50 overlay (clipped by the dashboard container) is gone.
   assert.doesNotMatch(source, /fixed inset-0 z-50/);
   // Body is height-constrained and scrolls so header/footer never clip.
-  assert.match(source, /liquid-glass-modal-shell relative flex w-full max-w-3xl max-h-full flex-col/);
+  assert.match(source, /liquid-glass-modal-shell relative flex w-full max-h-full flex-col pos-service-window/);
   assert.doesNotMatch(source, /h-\[min\(820px,90vh\)\]/);
   assert.match(source, /flex-1 min-h-0 overflow-y-auto/);
   // founder 11/11/2026: the plain footer still reserves its own space.
-  assert.match(source, /justify-between gap-3 px-6 pb-5 pt-2 shrink-0/);
+  assert.match(source, /pos-service-footer pos-progressive-form reservation-footer shrink-0/);
   assert.doesNotMatch(source.slice(source.indexOf('{/* Action Buttons')), /border-t|backdrop-blur/);
 });
 
@@ -366,19 +365,16 @@ test('ReservationForm is touch-first: no hover utilities, no native title toolti
   assert.match(source, /aria-label=\{t\('common\.actions\.close'/);
 });
 
-test('ReservationForm uses semantic action colours (cancel red, create green) and no purple control styling', () => {
-  // The old purple focus/save styling is gone entirely.
-  assert.doesNotMatch(source, /purple/);
-  // Cancel button is red; submit/create button is green.
-  // Wave ΣΤ3: a solid neutral surface with a red line and AA red words.
-  assert.match(source, /flex-1 inline-flex min-h-touch(?![\w.-])[^"]*border-\(--pos-s-border\) bg-\(--pos-s-surface-2\)[^"]*text-\(--pos-s-fg\)/);
-  // Wave ΣΤ3: white on green reaches AA one shade darker.
-  assert.match(source, /type="submit"[\s\S]*?bg-\(--pos-s-yellow\) text-black active:bg-yellow-500/);
+test('ReservationForm uses a glass cancel action and the primary service action for create and edit', () => {
+  const footer = source.slice(source.indexOf('{/* Action Buttons'));
+  assert.match(footer, /onClick=\{handleCancel\}\s+className="pos-service-action"/);
+  assert.match(footer, /type="submit"\s+disabled=\{isSubmitting \|\| capacityWarning \|\| showConflictWarning\}\s+className="pos-service-action pos-service-primary"/);
+  assert.doesNotMatch(footer, /purple|shadow-lg/);
 });
 
 test('ReservationForm guest steppers are centered 44px touch targets with active feedback + lucide icons', () => {
-  // founder 11/11/2026: the frosted field supplies the radius; 44px targets, names and press remain.
-  const stepperHits = source.match(/pos-glass-field inline-flex h-11 w-11 items-center justify-center[^"]*active:scale-95/g) || [];
+  assert.match(source, /className="pos-service-stepper"/);
+  const stepperHits = source.match(/inline-flex h-11 w-11 items-center justify-center[^"]*active:scale-95/g) || [];
   assert.ok(stepperHits.length >= 2, `guest steppers must be h-11 w-11 active-scale touch targets (found ${stepperHits.length})`);
   assert.match(source, /<Minus className="h-4 w-4" \/>/);
   assert.match(source, /<Plus className="h-4 w-4" \/>/);

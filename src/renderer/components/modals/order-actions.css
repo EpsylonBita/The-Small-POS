@@ -1,0 +1,204 @@
+.liquid-glass-modal-shell.order-action-window {
+  --action-pad: clamp(14px, 3vw, 22px);
+  --action-line: color-mix(in srgb, var(--pos-s-fg) 13%, transparent);
+  --action-fill: rgb(255 255 255 / 48%);
+  --action-rim: inset 0 1px 0 var(--modal-glass-line), 0 2px 8px rgb(0 0 0 / 6%);
+  width: min(100%, 36rem);
+  max-width: 36rem;
+  padding: 0;
+  color: var(--pos-s-fg);
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.dark .order-action-window { --action-fill: rgb(70 70 78 / 54%); }
+
+.order-action-window .liquid-glass-modal-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "icon title close" "icon count close";
+  gap: 2px 12px;
+  padding: 16px var(--action-pad);
+  border-bottom: 1px solid var(--action-line);
+}
+.order-action-window .liquid-glass-modal-title {
+  grid-area: title;
+  font-size: 1.35rem;
+  line-height: 1.25;
+  letter-spacing: -.02em;
+  font-weight: 750;
+}
+.order-action-count { grid-area: count; color: var(--pos-s-muted); font-size: .9rem; }
+.order-action-window .liquid-glass-modal-close { grid-area: close; }
+.order-action-emblem, .order-edit-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  background: var(--action-fill);
+  box-shadow: var(--action-rim);
+  border: 1px solid var(--modal-glass-card-border);
+  border-radius: 50%;
+}
+.order-action-emblem { grid-area: icon; width: 48px; height: 48px; }
+.order-cancel-window .order-action-emblem { color: var(--pos-s-bad); }
+
+.order-action-window .order-action-scroll {
+  padding: 0;
+  overscroll-behavior: contain;
+  scroll-padding-block: 32px;
+}
+.order-action-body, .order-cancel-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.order-action-body { flex: none; padding: 16px var(--action-pad) var(--action-pad); }
+.order-action-panel {
+  min-width: 0;
+  border-radius: 20px;
+  background: var(--modal-glass-card);
+  border: 1px solid var(--modal-glass-card-border);
+  box-shadow: var(--action-rim);
+  padding: 16px;
+}
+.order-action-hint {
+  display: block;
+  color: var(--pos-s-muted);
+  font-size: .9rem;
+  font-weight: 400;
+  line-height: 1.4;
+  margin-top: 3px;
+}
+.order-action-window :is(h3, strong, legend, label) { font-weight: 700; font-size: 1.025rem; }
+.order-edit-list { padding: 0; overflow: hidden; }
+.order-edit-list > * + * { border-top: 1px solid var(--action-line); }
+.order-edit-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 14px 16px;
+  color: var(--pos-s-fg);
+  min-height: 64px;
+}
+.order-edit-row > svg { width: 19px; color: var(--pos-s-muted); }
+.order-edit-icon > .lucide { width: 21px; height: 21px; stroke-width: 1.85; }
+.order-edit-items { color: var(--pos-s-ok); }
+.order-edit-payment { color: #18181b; }
+.dark .order-edit-payment { color: #fcd34d; }
+.order-edit-row:disabled { cursor: not-allowed; color: var(--pos-s-muted); }
+.order-edit-row:disabled .order-edit-icon { color: inherit; box-shadow: none; }
+.order-edit-row:is(:active, [data-pressed]):enabled { background: var(--action-fill); }
+.order-edit-type h3 { display: flex; align-items: center; gap: 10px; }
+.order-edit-type h3 svg, .order-action-choices svg, .order-platform-reasons svg {
+  flex: none;
+  width: 19px;
+  height: 19px;
+}
+
+/* Match the dashboard strip. These are explicit choices, not navigation tabs. */
+.order-tab-strip.order-action-choices {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 100%;
+  min-width: 0;
+  margin-top: 14px;
+  padding: 5px;
+  border-radius: 20px;
+}
+.order-action-choices .order-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  min-height: 48px;
+  font-weight: 650;
+  font-size: .95rem;
+  line-height: 1.25;
+  border-radius: 15px;
+  color: var(--pos-s-fg);
+  white-space: normal;
+}
+.order-action-choices .order-tab[aria-pressed="true"],
+.order-platform-reasons button[aria-pressed="true"] {
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  box-shadow: inset 1px 1px 2px #fffcde, inset -1px -1px 2px #facc155e, 0 2px 5px #facc1529;
+  color: var(--pos-s-sel-fg);
+  opacity: 1;
+}
+.order-action-window :is(.order-tab, .order-edit-row, .order-platform-reasons button):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+/* Float the legend into its fieldset so the glass rim stays continuous. */
+.order-return legend {
+  float: left;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  width: 100%;
+  margin-bottom: 6px;
+}
+.order-return legend strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.order-return p { clear: both; }
+.order-cancel-notice { font-size: .95rem; }
+.order-platform-reasons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-block: 12px;
+}
+.order-platform-reasons button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 46px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: var(--action-fill);
+  box-shadow: var(--action-rim);
+  text-align: left;
+  font-size: .92rem;
+  font-weight: 550;
+}
+.order-cancel-reason { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.order-cancel-reason span { margin-left: auto; font-size: .825rem; font-variant-numeric: tabular-nums; }
+.order-cancel-reason textarea { min-width: 0; border-radius: 16px; padding: 13px 14px; line-height: 1.4; }
+.order-cancel-window .order-cancel-actions { padding: 0 var(--action-pad) var(--action-pad); }
+.order-cancel-window .order-cancel-actions button {
+  min-width: 0;
+  padding: 10px;
+  min-height: 52px;
+  font-size: .95rem;
+  line-height: 1.3;
+  font-weight: 650;
+  border-radius: 16px;
+}
+.order-cancel-window .order-cancel-actions .liquid-glass-modal-secondary { background: var(--action-fill); }
+.order-cancel-window .order-cancel-actions button:disabled { color: var(--pos-s-muted); opacity: .72; box-shadow: var(--action-rim); }
+@media (prefers-reduced-motion: no-preference) {
+  .order-edit-row { transition: background-color 140ms ease; }
+  .order-edit-row > svg { transition: transform 150ms ease; }
+  .order-edit-row:is(:active, [data-pressed]):enabled > svg { transform: translateX(3px); }
+  .order-action-window :is(.order-tab, .order-platform-reasons button) { transition: transform 140ms ease, box-shadow 160ms ease; }
+  .order-action-window :is(.order-tab, .order-platform-reasons button):is(:active, [data-pressed]):enabled { transform: scale(.97); }
+}
+@media (max-width: 520px) {
+  .order-action-window .liquid-glass-modal-header { padding-block: 12px; gap: 2px 9px; }
+  .order-action-window .liquid-glass-modal-title { font-size: 1.14rem; }
+  .order-action-emblem, .order-edit-icon { width: 38px; height: 38px; }
+  .order-action-panel:not(.order-edit-list) { padding: 12px; }
+  .order-edit-row { padding: 12px; gap: 9px; }
+  .order-platform-reasons { grid-template-columns: minmax(0, 1fr); }
+  .order-action-choices .order-tab { font-size: .875rem; padding-inline: 3px; }
+  .order-cancel-window .order-cancel-actions { gap: 8px; }
+  .order-cancel-window .order-cancel-actions button { font-size: .875rem; padding-inline: 5px; }
+}
+@media (max-width: 410px) {
+  .order-edit-type .order-tab-strip { grid-auto-flow: row; }
+}

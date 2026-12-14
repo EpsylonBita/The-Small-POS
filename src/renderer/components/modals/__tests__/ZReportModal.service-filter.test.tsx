@@ -105,6 +105,32 @@ describe('ZReportModal «Υπηρεσίες» order-type chip', () => {
     expect(screen.queryByText('#02')).toBeNull();
   });
 
+  it('keeps tender and type filters independent and exposes the visible order count', async () => {
+    await openOrdersTab(withOrders([
+      { ...baseOrder, id: 'pickup-cash', orderNumber: 'PICKUP-1', orderType: 'pickup', paymentMethod: 'cash' },
+      { ...baseOrder, id: 'pickup-card', orderNumber: 'PICKUP-2', orderType: 'pickup', paymentMethod: 'card' },
+      { ...baseOrder, id: 'table-card', orderNumber: 'TABLE-3', orderType: 'dine-in', paymentMethod: 'card' },
+    ]));
+    const table = await screen.findByRole('table', { name: 'modals.zReport.orderDetails' });
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(6);
+    expect(within(table).getAllByRole('rowheader')).toHaveLength(3);
+    const types = screen.getByRole('group', { name: 'modals.zReport.type' });
+    const payments = screen.getByRole('group', { name: 'modals.zReport.payment' });
+    const pickup = within(types).getByRole('button', { name: 'modals.zReport.filters.pickup' });
+    const card = within(payments).getByRole('button', { name: 'modals.zReport.filters.card' });
+    fireEvent.click(pickup);
+    expect(screen.getByText('2 / 3')).toBeInTheDocument();
+    fireEvent.click(card);
+    expect(pickup).toHaveAttribute('aria-pressed', 'true');
+    expect(card).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('1 / 3')).toBeInTheDocument();
+    expect(within(table).getAllByRole('rowheader')).toHaveLength(1);
+    expect(within(table).getByRole('rowheader')).toHaveTextContent('#02');
+    fireEvent.click(within(payments).getByRole('button', { name: 'modals.zReport.filters.platform' }));
+    expect(screen.getByText('0 / 3')).toBeInTheDocument();
+    expect(screen.getByText('modals.zReport.noOrdersMatchFilter')).toBeInTheDocument();
+  });
+
   it('keeps the chips of a day without service sales unchanged', async () => {
     await openOrdersTab(withOrders([{ ...baseOrder, id: 'o-pickup', orderNumber: 'ORD-PICKUP-1', orderType: 'pickup' }]));
     await screen.findByRole('button', { name: 'modals.zReport.filters.pickup' });

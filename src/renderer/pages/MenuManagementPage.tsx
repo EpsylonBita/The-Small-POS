@@ -574,7 +574,7 @@ export const MenuManagementPage: React.FC = () => {
   };
 
   return (
-    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} className="p-6">
+    <motion.div initial="hidden" animate="show" variants={pageMotionContainer} data-page-part="canvas" className="p-6">
       <motion.div variants={pageMotionItem} className="mb-6 flex items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold text-(--pos-s-fg)">

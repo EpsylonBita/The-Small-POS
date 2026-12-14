@@ -1,0 +1,196 @@
+/* Shared controls for cashier pages and portaled windows. Only the outer
+   sheet samples the scene. A field or a row never creates another blur layer. */
+:root, .dark {
+  --pos-glass-gutter: clamp(16px, 2vw, 22px);
+  --pos-glass-rule: color-mix(in srgb, var(--pos-s-fg) 13%, transparent);
+  --pos-glass-rim: inset 0 1px 0 var(--modal-glass-line), 0 2px 8px rgb(0 0 0 / 6%);
+  --pos-glass-depth: inset 0 1px 0 var(--modal-glass-line),
+    0 1px 2px rgb(24 21 16 / 6%), 0 5px 11px -4px rgb(24 21 16 / 15%);
+  --pos-glass-gold-depth: inset 1px 1px 2px #fffcde, inset -1px -1px 2px #facc155e,
+    0 2px 5px #facc1529, 0 4px 11px #facc1538;
+  --pos-glass-pad-y: clamp(10px, 2vh, 16px);
+}
+:root {
+  --pos-glass-control: rgb(255 255 255 / 50%);
+  --pos-glass-track: rgb(255 255 255 / 30%);
+  --pos-glass-input: rgb(255 255 255 / 56%);
+}
+.dark {
+  --pos-glass-control: rgb(75 75 84 / 54%);
+  --pos-glass-track: rgb(15 15 19 / 34%);
+  --pos-glass-input: rgb(18 18 22 / 44%);
+  --pos-glass-depth: inset 0 1px 0 var(--modal-glass-line), 0 4px 10px rgb(0 0 0 / 20%);
+}
+
+/* Same optical weight as the order tabs, even in windows reached via a portal. */
+:root :is(.pos-solid-btn, .pos-choice, .pos-icon-btn, .liquid-glass-modal-button) {
+  border-radius: 15px;
+  font-weight: 650;
+  line-height: 1.28;
+}
+:root :is(.pos-solid-btn, .pos-icon-btn, .pos-choice, .pos-choice-card, .liquid-glass-modal-button,
+    .liquid-glass-modal-close, .pos-raised):where(:enabled, [role="button"]):not(:active, [data-pressed], [aria-pressed="true"],
+    .pos-raised--tint, .is-selected, .pos-raised--yellow, .pos-solid-btn--primary, .pos-modal-primary,
+    .liquid-glass-modal-primary, .liquid-glass-modal-error, .liquid-glass-modal-success) {
+  background-color: var(--pos-glass-control);
+  border-color: var(--modal-glass-card-border);
+  box-shadow: var(--pos-glass-depth);
+}
+
+:root :is(.pos-solid-btn--primary, .pos-raised--yellow, .pos-choice.is-selected,
+    .liquid-glass-modal-button[aria-pressed="true"],
+    .liquid-glass-modal-button.pos-modal-primary, .liquid-glass-modal-button.liquid-glass-modal-primary):where(:enabled):not(:active, [data-pressed]) {
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  color: var(--pos-s-sel-fg);
+  border-color: transparent;
+  box-shadow: var(--pos-glass-gold-depth);
+}
+:root :is(.liquid-glass-modal-button, .pos-solid-btn, .pos-choice, .pos-icon-btn, .pos-choice-card, .pos-raised):disabled {
+  box-shadow: none;
+  cursor: not-allowed;
+}
+:root :is(.liquid-glass-modal-close, .liquid-glass-modal-button, .pos-solid-btn, .pos-choice,
+    .pos-icon-btn, .pos-choice-card, .pos-glass-tap-card, .pos-seg__opt, .pos-raised):focus-visible {
+  outline: 2px solid var(--pos-s-fg);
+  outline-offset: 2px;
+}
+
+/* The shared kit also appears outside dialog markup in embedded tools. */
+:root :is(.pos-group, .pos-card, .pos-checks, .pos-choice-row, .pos-glass-form-card,
+    .pos-glass-tap-card, .liquid-glass-modal-card, .liquid-glass-modal-inset):where(:not(.is-selected, .pos-group--ok, [data-pressed], :active)) {
+  box-shadow: var(--pos-glass-rim);
+}
+:root :is(.pos-group, .pos-card, .pos-checks, .pos-choice-card) {
+  border-radius: 20px;
+}
+:root :is(.pos-group, .pos-checks) :where(.pos-row, .pos-check, .pos-disclosure, .pos-group__head) {
+  border-color: var(--pos-glass-rule);
+}
+:root :is(.pos-group, .pos-checks) :is(.pos-choice-row, .pos-choice-card).is-selected {
+  background: color-mix(in srgb, var(--pos-s-sel-bg) 12%, var(--modal-glass-card));
+  border-color: var(--pos-s-sel-bg);
+}
+
+:root .pos-seg {
+  position: relative;
+  isolation: isolate;
+  background: var(--pos-glass-track);
+  border: 1px solid var(--modal-glass-card-border);
+  border-radius: 19px;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 8%);
+}
+:root .pos-seg__opt {
+  position: relative;
+  min-width: 0;
+  padding: 6px 12px;
+  border-radius: 15px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.pos-seg__indicator {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--pos-glass-gold), var(--pos-s-sel-bg);
+  box-shadow: var(--pos-glass-gold-depth);
+}
+
+/* Inner glass is deliberately quiet. Status notices and sticky checkout
+   summaries retain their own contrast and the original semantic colours. */
+:where(.pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel) :is(.liquid-glass-modal-input, .pos-glass-input) {
+  border-radius: 14px;
+  background: var(--pos-glass-input);
+  color: var(--field-glass-fg);
+  border-color: var(--field-glass-border);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 4%);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:where(.pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel) :is(.liquid-glass-modal-input, .pos-glass-input):focus {
+  border-color: var(--pos-s-yellow);
+  outline: 2px solid var(--pos-s-yellow);
+  outline-offset: 1px;
+}
+:where(.pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel) :is(.liquid-glass-modal-input, .pos-glass-input)::placeholder {
+  color: var(--field-glass-placeholder);
+}
+:root :is(.pos-dialog-glass, .liquid-glass-modal-shell) .liquid-glass-modal-card {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root :is(.pos-dialog-glass, .liquid-glass-modal-shell) :where(.pos-glass-footer, .liquid-glass-modal-footer):not(.sticky) {
+  border-color: var(--pos-glass-rule);
+  background: var(--modal-glass-card);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+
+/* Tool windows and the register share the same neutral material. Leave
+   receipts, the scanning area, popovers and pressed/selected states alone. */
+:root :is(.pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel)
+  :is(.pos-group, .pos-checks, .pos-card, .pos-choice-row, .pos-choice-card):not(.is-selected, .pos-group--ok, button:active, [data-pressed]) {
+  border-color: var(--modal-glass-card-border);
+  background-color: var(--modal-glass-card);
+}
+:root :is(.pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel)
+  :is(.pos-select, [data-kit-date-field]):enabled:not(:active, [data-pressed]) {
+  border-color: var(--modal-glass-card-border);
+  background-color: var(--pos-glass-control);
+  box-shadow: var(--pos-glass-rim);
+}
+
+/* Existing utility buttons and inline notices can appear both inside a
+   glass window and on a separate customer-facing screen. */
+:is([data-pos-page], .pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel) {
+  --pos-neutral-fill: var(--pos-glass-control);
+  --pos-neutral-depth: var(--pos-glass-depth);
+}
+:is([data-pos-page], .pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel)
+  .pos-notice:not(.pos-notice--warn, .pos-notice--bad, .pos-notice--ok) {
+  background: var(--pos-glass-track);
+  border-color: var(--modal-glass-card-border);
+}
+@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+  :is([data-pos-page], .pos-dialog-glass, .liquid-glass-modal-shell) .pos-notice--warn {
+    background-color: color-mix(in srgb, var(--pos-s-warn-bg) 55%, var(--pos-glass-track));
+  }
+}
+
+/* Older forms express their neutral insets with utility classes. A raised,
+   floating surface or a notice needs its own contrast. */
+:is([data-pos-page], .pos-dialog-glass, .liquid-glass-modal-shell, .pos-glass-panel)
+  :where(div, section, article, aside, li, fieldset).border:is(
+    [class~="bg-(--pos-s-surface)"], [class~="bg-(--pos-s-surface-2)"],
+    [class~="bg-(--modal-surface)"], [class~="bg-(--modal-surface-subtle)"],
+    .bg-gray-50, .bg-zinc-50, .bg-gray-100, .bg-zinc-100, .bg-zinc-900, .bg-gray-900,
+    .bg-white.border-gray-200, .bg-white.border-zinc-200
+  ):where(:not([data-page-part], .sticky, .fixed, .absolute, .is-selected, [role], [data-depth="off"],
+    [aria-selected="true"], .ring-2, .border-dashed, .kit-date-picker *, [data-order-grid] *,
+    .liquid-glass-modal-viewport--solid *, [class*="pos-neon-"])) {
+  background-color: var(--pos-glass-track);
+}
+.pos-dialog-glass.kit-date-picker {
+  background: var(--pos-list-fill);
+  border-radius: 20px;
+  box-shadow: var(--pos-list-shadow);
+  animation: var(--pos-list-motion);
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root, .dark {
+    --pos-glass-control: var(--pos-s-raised);
+    --pos-glass-input: var(--modal-control-bg);
+    --pos-glass-track: var(--pos-s-surface-2);
+    --pos-glass-depth: none;
+    --pos-glass-rim: none;
+  }
+}
+@media (forced-colors: active) {
+  :root .pos-seg__opt.is-selected { outline: 2px solid Highlight; outline-offset: -3px; }
+  .pos-seg__indicator { display: none; }
+}

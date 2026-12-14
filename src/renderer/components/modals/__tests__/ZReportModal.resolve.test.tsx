@@ -147,13 +147,33 @@ describe('Z report primary blocker action', () => {
     try {
       mocks.bridge.reports.generateZReport.mockResolvedValue(report(changes));
       renderModal();
-      fireEvent.click(await resolve());
+      const action = 'staffReports' in changes
+        ? await screen.findByRole('button', { name: en.modals.staffShift.manageActiveShift })
+        : await resolve();
+      if ('staffReports' in changes) {
+        expect(action).toBe(primary());
+        await waitFor(() => expect(document.querySelector('[data-z-blocker-row="staff"]')).toBeNull());
+        expect(screen.getAllByText(i18n.t('modals.zReport.allStaffCheckoutSubtitle', { count: 1 }))).toHaveLength(1);
+      }
+      fireEvent.click(action);
       expect(openStaff).toHaveBeenCalledOnce();
       expect(mocks.close).toHaveBeenCalledOnce();
       expect(mocks.bridge.reports.submitZReport).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener(PHONE_SHIFT_STAFF_OPEN_EVENT, openStaff);
     }
+  });
+
+  it('keeps separate staff and payment actions when both need attention', async () => {
+    mocks.bridge.reports.generateZReport.mockResolvedValue(report({
+      staffReports: [{ staffId: 'cashier', staffName: 'Cashier', shiftStatus: 'active' }],
+      integrity: { findings: [{ ...blocker, orderStatus: 'pending' }] },
+    }));
+    renderModal();
+    expect(await resolve()).toBe(primary());
+    expect(document.querySelector('[data-z-blocker-row="staff"] button')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: en.modals.staffShift.manageActiveShift })).toBeNull();
+    expect(mocks.bridge.reports.submitZReport).not.toHaveBeenCalled();
   });
 
   it('opens cashier check-in for an order while the day gate blocks access', async () => {

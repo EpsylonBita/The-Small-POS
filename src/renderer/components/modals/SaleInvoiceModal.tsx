@@ -224,7 +224,7 @@ export const SaleInvoiceModal: React.FC<SaleInvoiceModalProps> = ({ isOpen, onCl
         {(step === 'confirm' || step === 'issuing') && (
           <>
             <h3 className="text-base font-bold">{say('confirmTitle')}</h3>
-            <div data-testid="sale-invoice-summary" className="rounded-2xl border border-zinc-300 bg-white p-4 text-base leading-6 text-black dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100">
+            <div data-testid="sale-invoice-summary" className="pos-glass-form-card text-base leading-6 text-(--pos-s-fg)">
               {summary.map((line, index) => <div key={index} className={index === 0 ? 'font-bold' : ''}>{line}</div>)}
             </div>
             <p className="text-sm text-zinc-600 dark:text-zinc-300">{say('confirmText')}</p>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../contexts/i18n-context', () => ({
@@ -11,35 +11,13 @@ vi.mock('../../../hooks/useBlockerRegistration', () => ({
 }));
 
 import { LiquidGlassModal } from '../pos-glass-components';
-import { notePressForTests, resetModalOriginForTests } from '../modal-origin';
+import { resetModalOriginForTests } from '../modal-origin';
 
-// Founder, 11/11/2026: a window grows out of the control that was pressed, and a window that
-// replaces a closing one keeps the blurred backdrop (the page behind flashed sharp in between).
-
-let restoreRect: (() => void) | null = null;
-
-beforeEach(() => {
-  resetModalOriginForTests();
-  // jsdom performs no layout: give every shell a real box so the origin can be measured.
-  const originalRect = HTMLElement.prototype.getBoundingClientRect;
-  const originalWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
-  const originalHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
-  HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
-    return { left: 400, top: 150, width: 800, height: 500, right: 1200, bottom: 650, x: 400, y: 150, toJSON: () => ({}) } as DOMRect;
-  };
-  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 800 });
-  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 500 });
-  restoreRect = () => {
-    HTMLElement.prototype.getBoundingClientRect = originalRect;
-    if (originalWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalWidth);
-    if (originalHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalHeight);
-  };
-});
+beforeEach(() => resetModalOriginForTests());
 
 afterEach(() => {
   cleanup();
-  restoreRect?.();
-  restoreRect = null;
+  vi.restoreAllMocks();
 });
 
 const shellOf = (id: string) => document.getElementById(id) as HTMLElement;
@@ -47,16 +25,41 @@ const backdropOf = (id: string) =>
   shellOf(id).parentElement?.querySelector('.liquid-glass-modal-backdrop') as HTMLElement;
 
 describe('LiquidGlassModal opening', () => {
-  it('points the shell at the press that opened it', () => {
-    notePressForTests(1500, 900);
-    render(
-      <LiquidGlassModal isOpen onClose={vi.fn()} title="Picker" modalId="picker">
-        <p>content</p>
-      </LiquidGlassModal>,
-    );
+  it.each(['pointer', 'Enter', ' '])('leaves the origin centered when opened with %j', async input => {
+    const Host = () => {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Open picker</button>
+          <LiquidGlassModal isOpen={open} onClose={() => setOpen(false)} title="Picker" modalId="picker">
+            <input aria-label="Search" autoFocus />
+          </LiquidGlassModal>
+        </>
+      );
+    };
+    const view = render(<Host />);
+    const trigger = view.getByRole('button', { name: 'Open picker' });
+    trigger.focus();
+    // Supply a nonzero box so a regression cannot pass due to jsdom's zero-size layout.
+    const measurement = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(400, 150, 800, 500));
+    if (input === 'pointer') {
+      fireEvent.pointerDown(trigger, { clientX: 1500, clientY: 900 });
+    } else {
+      fireEvent.keyDown(trigger, { key: input });
+      fireEvent.keyUp(trigger, { key: input });
+    }
+    // jsdom does not generate an activation click for Enter or Space.
+    fireEvent.click(trigger);
     const shell = shellOf('picker');
-    expect(shell.style.getPropertyValue('--modal-origin-x')).toBe('1100px');
-    expect(shell.style.getPropertyValue('--modal-origin-y')).toBe('750px');
+    await waitFor(() => expect(view.getByLabelText('Search')).toHaveFocus());
+    expect(measurement.mock.instances).not.toContain(trigger);
+    expect(measurement.mock.instances).not.toContain(shell);
+    expect(shell).not.toHaveAttribute('data-modal-origin');
+    expect(shell.style.getPropertyValue('--modal-origin-x')).toBe('');
+    expect(shell.style.getPropertyValue('--modal-origin-y')).toBe('');
+    expect(shell.style.transformOrigin).toBe('');
+    expect(shell.style.animation).toBe('');
   });
 
   it('keeps the backdrop when one window replaces another, and fades it in over a window that stays', async () => {

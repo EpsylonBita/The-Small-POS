@@ -141,6 +141,28 @@ describe('StaffShiftModal check-in without a connection', () => {
     expect(fixture.refreshActiveShift).toHaveBeenCalledWith(fixture.staffId);
   });
 
+  it.each(['already active', 'reply lost'] as const)('resumes the same cashier without another opening (%s)', async stage => {
+    staff(['cashier']);
+    const held = {
+      id: 'existing', status: 'active', role_type: 'cashier', staff_id: fixture.staffId,
+      branch_id: fixture.scope.branchId, terminal_id: fixture.scope.terminalId,
+      organization_id: fixture.scope.organizationId, opening_cash_amount: 17,
+    };
+    bridge.shifts.getActiveCashierByTerminal.mockResolvedValue(held);
+    if (stage === 'reply lost') {
+      bridge.shifts.getActiveCashierByTerminal.mockResolvedValueOnce(null);
+      bridge.shifts.open.mockRejectedValue(new Error('IPC reply lost'));
+    }
+    render(<StaffShiftModal {...props} />);
+    await enterPin();
+    await chooseRole('cashierRoleHelper');
+    await waitFor(() => expect(screen.queryByText('modals.staffShift.financialOpeningChecking')).toBeNull());
+    await cash();
+    await waitFor(() => expect(fixture.setActiveShiftImmediate).toHaveBeenCalledWith(held));
+    expect(fixture.onClose).toHaveBeenCalledOnce();
+    expect(bridge.shifts.open).toHaveBeenCalledTimes(stage === 'reply lost' ? 1 : 0);
+  });
+
   it('never writes the staff directory cache: only the native directory refresh does', async () => {
     staff(['cashier']);
     render(<StaffShiftModal {...props} />);

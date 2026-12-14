@@ -78,6 +78,10 @@ try {
   const { installScrollRows } = await import('./renderer/utils/scroll-rows');
   installScrollRows();
 
+  await import('./renderer/styles/scroll-fades.css');
+  const { installScrollFades } = await import('./renderer/utils/scroll-fades');
+  installScrollFades();
+
   // Founder 31/10 («το βίντεο να μπαίνει μόλις τρέχει η εφαρμογή»): the start-up intro clip starts now, before
   // the app loads, in its own root so the loading, sign-in and till screens can change underneath it. Only on
   // the till's own window; never in the way of the app if it cannot load.

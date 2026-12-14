@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import '../styles/workspace-glass.css';
 import { Moon, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../contexts/theme-context';
@@ -9,10 +10,7 @@ import { useCashierOperationsLocked } from '../contexts/cashier-gate-context';
 export const UTILITY_RAIL_EXPENSES_SLOT_ID = 'pos-utility-rail-expenses';
 export const UTILITY_RAIL_CALLS_SLOT_ID = 'pos-utility-rail-calls';
 
-// Founder 31/10 («ένα άλλο μικρό sidebar όπως αυτό με 3 εικονίδια: έξοδα, κατάσταση υγείας και αλλαγή
-// θέματος· έτσι η υγεία και τα έξοδα έχουν συγκεκριμένες θέσεις και δεν αιωρούνται»): a second small rail
-// on the right, dressed like the navigation rail, with three fixed places -- expenses, health (in the middle), theme.
-// Health stays reachable during cashier recovery (data-cashier-recovery), as it was.
+// Expenses and calls portal in only when available. Health remains reachable on a locked till.
 export const UtilityRail = ({ onHealthState }: { onHealthState?: React.ComponentProps<typeof SyncStatusIndicator>['onHealthState'] }) => {
   const { t } = useTranslation();
   const { resolvedTheme, setTheme } = useTheme();
@@ -21,14 +19,10 @@ export const UtilityRail = ({ onHealthState }: { onHealthState?: React.Component
     <div
       data-utility-rail
       data-cashier-recovery="true"
-      // Founder 31/10: in the middle of the right edge, not at the top.
-      className="pointer-events-none fixed right-0 top-1/2 z-50 -translate-y-1/2"
+      data-theme={resolvedTheme}
+      className="pos-utility-rail pointer-events-none fixed top-1/2 z-50 -translate-y-1/2"
     >
-      <div
-        className={`pointer-events-auto pos-shell-glow-nav flex flex-col items-center gap-4 rounded-l-3xl border-l border-(--pos-s-border) p-4 backdrop-blur-xl ${
-          isDark ? 'bg-black' : 'bg-white/90'
-        }`}
-      >
+      <div className="pos-utility-glass pointer-events-auto flex flex-col items-center">
         {/* Founder 23/11: a till that records its calls gets a phone button for the «Πρόσφατες κλήσεις»
             list, above the three fixed places. The slot stays empty on every other till. */}
         <div id={UTILITY_RAIL_CALLS_SLOT_ID} className="contents" />

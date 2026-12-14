@@ -153,7 +153,7 @@ test('MenuCart gives each quick-action icon its own colour, in both themes', () 
     Percent: /text-rose-600 focus:ring-rose-400 dark:text-rose-400/,
   };
   for (const [icon, colour] of Object.entries(expected)) {
-    const iconIdx = menuCart.indexOf(`<${icon} className="h-8 w-8 shrink-0"`);
+    const iconIdx = menuCart.indexOf(`<${icon} className="h-6 w-6 shrink-0"`);
     const buttonIdx = menuCart.lastIndexOf('<button', iconIdx);
     assert.ok(iconIdx > 0 && buttonIdx > 0, `${icon} cart action should exist`);
 
@@ -227,21 +227,21 @@ test('Greek discount modal labels do not fall back to English', () => {
   }
 });
 
-test('MenuCart discount picker stays an app-level fixed overlay with a blurred backdrop', () => {
+const menuCartDialog = source(path.join(path.dirname(menuCartPath), 'MenuCartDialog.tsx'));
+const glassModal = source(path.join(path.dirname(menuCartPath), '..', 'ui', 'pos-glass-components.tsx'));
+
+test('Cart and line discounts share a localized, portaled picker and the dashboard switch', () => {
   const menuCart = source(menuCartPath);
-
-  // The discount modal wiring references all four labels.
   for (const key of DISCOUNT_MODAL_KEYS) {
-    assert.match(menuCart, new RegExp(`t\\('menu\\.cart\\.${key}'`), `MenuCart should use menu.cart.${key}`);
+    assert.match(menuCart + menuCartDialog, new RegExp("t\\('menu\\.cart\\." + key + "'"));
   }
-
-  // The cart discount picker (anchored on its title) must keep the fixed,
-  // high-z, blurred-backdrop shell — i.e. app-level, outside the POS container.
-  const idx = menuCart.indexOf("menu.cart.discountPickerTitle");
-  assert.ok(idx > 0, 'discount picker modal should exist');
-  const shell = menuCart.slice(Math.max(0, idx - 700), idx);
-  assert.match(shell, /fixed inset-0 z-\d{4}(?![\w.-])/, 'discount modal must be an app-level fixed overlay');
-  assert.match(shell, /backdrop-blur/, 'discount modal must keep a blurred backdrop');
+  assert.equal(menuCart.match(/<CartDiscountDialog\b/g)?.length, 2);
+  assert.match(menuCartDialog, /<MenuCartDialog \{\.\.\.dialog\}/);
+  assert.match(menuCartDialog, /<DashboardTabStrip[\s\S]*?onTabChange=\{onModeChange\}/);
+  assert.match(menuCartDialog, /<LiquidGlassModal\b/);
+  assert.match(glassModal, /ReactDOM\.createPortal\(<CashierRecoveryContext\.Provider[^\n]*document\.body\)/);
+  assert.match(glassModal, /liquid-glass-modal-backdrop/);
+  assert.match(glassModal, /liquid-glass-modal-shell/);
 });
 
 // --- Manual item submit button i18n ---------------------------------------
@@ -289,24 +289,21 @@ test('MenuCart manual item submit button fits localized labels without clipping'
   );
 });
 
-test('nested MenuCart overlays mark role="dialog" so Escape closes only the topmost (parent stays open)', () => {
+test('Only the top cart dialog handles Escape and the menu keeps its draft', () => {
   const menuCart = source(menuCartPath);
-
-  // LiquidGlassModal.isTopMostDialog() selects the LAST [role="dialog"] in the DOM.
-  // A nested cart overlay must declare role="dialog" to become topmost — otherwise the
-  // parent MenuModal stays "topmost" and ALSO closes on Escape, dropping the draft cart.
-  // All four fixed overlays (line-price editor, coupon, line-discount, discount) opt in.
-  for (const z of ['z-1190', 'z-1195', 'z-1198', 'z-1200']) {
-    const re = new RegExp(
-      `<div className="fixed inset-0 ${z} flex items-center justify-center p-4" role="dialog"`,
-    );
-    assert.match(menuCart, re, `overlay ${z} must declare role="dialog" to join the topmost-dialog stack`);
+  for (const [heading, close] of [
+    ['changePrice', 'closeLinePriceModal'],
+    ['couponButton', '() => setIsCouponModalOpen(false)'],
+    ['lineDiscountTitle', '() => setIsLineDiscountModalOpen(false)'],
+    ['discountPickerTitle', '() => setIsDiscountModalOpen(false)'],
+  ]) {
+    const start = menuCart.indexOf("heading={t('menu.cart." + heading + "'");
+    assert.ok(start > 0, heading + ' must have a dialog');
+    const props = menuCart.slice(start, start + 440);
+    assert.ok(props.includes('onClose={' + close + '}'), heading + ' closes its own dialog');
   }
-
-  // The coupon/discount/line-discount overlays already close themselves on Escape.
-  assert.match(
-    menuCart,
-    /event\.key === 'Escape'[\s\S]*?setIsCouponModalOpen\(false\)/,
-    'coupon/discount/line-discount overlays must close on Escape',
-  );
+  assert.doesNotMatch(menuCart, /window\.addEventListener\('keydown', (on|handle)Escape/);
+  assert.match(menuCartDialog, /<LiquidGlassModal\s+isOpen\s+onClose=\{onClose\}/);
+  assert.match(glassModal, /role="dialog"/);
+  assert.match(glassModal, /e\.key !== 'Escape'.*!isTopMostDialog\(\)/);
 });

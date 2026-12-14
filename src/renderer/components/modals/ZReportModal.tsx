@@ -2,6 +2,9 @@ import twintLogo from '../../../../../shared/payments/assets/twint-logo.png';
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotionProps } from 'framer-motion';
+import '../OrderTabsBar.css';
+import './operations-glass.css';
+import './z-report-ledger.css';
 import { translateRoleName } from '../../utils/role-labels';
 import { CashierRecovery, useCashierOperationsLocked } from '../../contexts/cashier-gate-context';
 import { useShift } from '../../contexts/shift-context';
@@ -85,7 +88,6 @@ import {
   CheckCircle,
   ChevronDown,
   Download,
-  FileText,
   ListChecks,
   Lock,
   Printer,
@@ -128,6 +130,39 @@ function ZReportReveal({ as = 'div', children, ...props }: HTMLMotionProps<'div'
   const isPresent = useIsPresent();
   const Surface = motion[as] as typeof motion.div;
   return <Surface {...props} aria-hidden={isPresent ? props['aria-hidden'] : true}>{isPresent ? children : null}</Surface>;
+}
+
+function ZOrderFilter<Value extends string>({ label, options, value, onChange }: {
+  label: string;
+  options: { value: Value; label: string }[];
+  value: Value;
+  onChange: (value: Value) => void;
+}) {
+  const highlight = React.useId();
+  const reduceMotion = useReducedMotion();
+
+  return (
+    <div role="group" aria-label={label} className="z-filter">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+        >
+          {value === option.value && (
+            <motion.span
+              aria-hidden="true"
+              className="z-filter-selection"
+              layoutId={reduceMotion ? undefined : highlight}
+              transition={{ duration: 0.22, ease: [0.22, 0.85, 0.22, 1] }}
+            />
+          )}
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 interface ZReportModalProps {
@@ -287,8 +322,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const { runWithPrivilegedConfirmation, confirmationModal } = usePrivilegedActionConfirmation();
   const { t } = useTranslation();
   const { isFeatureEnabled, isMainTerminal, isMobileWaiter, loading: featuresLoading, parentTerminalId } = useFeatures();
-  const modalContentClassName = 'z-report-glass-content overflow-hidden! p-4! liquid-glass-modal-text';
-  const modalShellClassName = 'z-report-glass-shell border-(--pos-s-border) liquid-glass-modal-text shadow-2xl shadow-slate-950/20 dark:shadow-black/40';
+  const modalContentClassName = 'z-report-glass-content overflow-hidden! liquid-glass-modal-text';
+  const modalShellClassName = 'z-report-glass-shell z-close border-(--pos-s-border) liquid-glass-modal-text shadow-2xl shadow-slate-950/20 dark:shadow-black/40';
   // founder 11/11/2026: shared frost, with state colours on words and amounts only.
   const modalInsetClassName = 'pos-glass-form-card';
   const strongTextClass = 'liquid-glass-modal-text';
@@ -296,6 +331,13 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const softTextClass = 'liquid-glass-modal-text-muted';
   const glassControlClass = 'pos-glass-field';
   const reduceMotion = useReducedMotion();
+  const tabHighlight = React.useId();
+  // Tabs replace one another in a bounded scroller. Keep its height stable during the transition.
+  const tabMotion = {
+    initial: reduceMotion ? false as const : { opacity: 0, y: 6 },
+    animate: { opacity: 1, y: 0 },
+    transition: { duration: reduceMotion ? 0 : 0.18, ease: 'easeOut' as const },
+  };
   const revealMotion = {
     initial: reduceMotion ? false as const : { opacity: 0, height: 0, y: 12, overflow: 'hidden' },
     animate: { opacity: 1, height: 'auto', y: 0, overflow: 'visible' },
@@ -2024,9 +2066,15 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     !Boolean(resolvingBlockerKey);
   const canResolveZReport = Boolean(firstBlocker) && !loading && !lockedTerminal
     && !giftCloseBlocksFinal && !submitting && !resolvingBlockerKey;
-  const submitButtonLabel = canResolveZReport
-    ? t('modals.zReport.resolveBlockers')
-    : t('modals.zReport.commitZReport');
+  // Only collapse a duplicate when the top action opens that exact shift workflow.
+  const singleStaffAction = canResolveZReport && firstBlocker?.key === 'staff'
+    && closeoutNeedsStaffCheckout && activeShiftCount === 1 && closeoutIssueCount === 1
+    && serverReachable !== false;
+  const submitButtonLabel = singleStaffAction
+    ? t('modals.staffShift.manageActiveShift')
+    : canResolveZReport
+      ? t('modals.zReport.resolveBlockers')
+      : t('modals.zReport.commitZReport');
 
   const showResolveFeedback = (row: string, message: string) => {
     setActiveTab('review');
@@ -2261,7 +2309,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const tenderLines = tenderReconciliation?.version === 1 && Array.isArray(tenderReconciliation.lines)
     ? tenderReconciliation.lines : null;
   const renderTenderLines = () => tenderLines && (
-    <div className="space-y-2">
+    <div className="z-tender-lines space-y-2">
       {tenderLines.map((line) => (
         <div key={line.tender} data-testid={`z-tender-${line.tender}`} className={`rounded-xl border p-3 ${dashboardTileClass}`}>
           <div className={`mb-2 text-sm font-bold ${strongTextClass}`}>
@@ -2380,9 +2428,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
               whether it is today's live day or a past day. The verdict ("ready"/"needs attention") lives
               ONLY in the status card below, so the header no longer repeats it. */}
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center pos-glass-form-card p-0!">
-              <FileText className={`h-5 w-5 ${softTextClass}`} />
-            </div>
+            <span className="z-day-mark" aria-hidden="true">Z</span>
             <div className="min-w-0">
               <h2 className={`text-2xl font-bold tracking-tight ${strongTextClass}`}>
                 {t('modals.zReport.clarity.assistantTitle', { defaultValue: 'Close day' })}
@@ -2424,7 +2470,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     >
       <div
         data-z-report-workbench
-        className="z-report-content flex h-[calc(92vh-5.75rem)] min-h-[620px] flex-col overflow-hidden"
+        className="z-report-content flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <AnimatePresence initial={false}>{(loading || error) && (
           <ZReportReveal as="div" key="z-reveal-1" {...revealMotion} className="mb-3 shrink-0">
@@ -2449,10 +2495,11 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         <div data-z-report-close-assistant className="flex shrink-0 flex-col gap-2.5">
           <div
             data-z-report-decision-panel
-            className="rounded-2xl pos-glass-form-card p-4!"
+            className="rounded-2xl pos-glass-form-card"
+            data-ready={closeoutReady && !loading && !lockedTerminal}
           >
             {/* The verdict ("Can I close now?") + the single Commit Z report action. */}
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="z-verdict">
               <div className="flex min-w-0 items-start gap-3">
                 {loading ? (
                   <RefreshCw className={`mt-1 h-7 w-7 shrink-0 animate-spin ${softTextClass}`} />
@@ -2477,8 +2524,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                   type="button"
                   onClick={handlePrimaryAction}
                   className={`inline-flex min-h-[48px] w-full items-center justify-center rounded-2xl border px-6 text-base font-bold transition sm:w-auto ${
-                    canCommitZReport
-                      ? 'border-(--pos-s-border) bg-(--pos-s-yellow) text-black shadow-lg active:scale-[0.99] active:bg-yellow-500'
+                    canCommitZReport || singleStaffAction
+                      ? 'liquid-glass-modal-button pos-modal-primary active:scale-[0.99]'
                       : canResolveZReport
                         ? 'pos-glass-field cursor-pointer shadow-sm active:scale-[0.99]'
                         : 'cursor-not-allowed border-slate-900/[0.14] bg-slate-900/5 text-slate-500 opacity-70 dark:border-white/[0.14] dark:bg-white/8 dark:text-white/55'
@@ -2497,7 +2544,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
 
             {/* Technical detail tucked behind a small summary: change the working day, and see From/Until +
                 terminal in plain words. Closed by default so the first view stays calm. */}
-            <details data-z-report-day-details className="group mt-3">
+            <details data-z-report-day-details className="group">
               <summary className={`pos-glass-tap-card flex min-h-touch cursor-pointer list-none items-center gap-2 px-3 text-xs font-bold ${strongTextClass} [&::-webkit-details-marker]:hidden`}>
                 <ChevronDown className="h-4 w-4 shrink-0 transition-transform group-open:rotate-180" />
                 <span>{t('modals.zReport.clarity.detailsSummary', { defaultValue: 'Details' })}</span>
@@ -2543,23 +2590,38 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                 quiet secondary tools cluster (Refresh / Print / CSV) that used to crowd the header. Tabs lead
                 on the left; the tools sit right, deliberately muted -- reachable, never competing with the
                 three close-day steps above. */}
-            <div className="shrink-0 p-3">
-            {/* Founder 01/11: the tools sit on the same line as the tabs; why Print waits goes under the row. */}
-            <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-              <div className="grid flex-1 gap-1 sm:grid-cols-4">
+            <div className="z-toolbar shrink-0">
+            {/* Keep the report tools beside the tabs and the print hint below. */}
+            <div className="z-controls">
+              <motion.div layoutScroll className="z-tabs order-tab-strip scrollbar-hide">
+                <div className="grid flex-1 gap-1 sm:grid-cols-4">
                 {reportTabs.map((tab) => {
                   const TabIcon = tab.icon;
                   return (
                   <button
                     key={tab.key}
                     type="button"
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`inline-flex min-h-touch items-center justify-center gap-2 rounded-lg px-3 text-sm font-bold transition ${
+                    onClick={() => {
+                      if (activeTab !== tab.key && reviewScrollRef.current) {
+                        reviewScrollRef.current.scrollTop = 0;
+                      }
+                      setActiveTab(tab.key);
+                    }}
+                    aria-pressed={activeTab === tab.key}
+                    className={`order-tab relative inline-flex min-h-touch items-center justify-center gap-2 text-sm font-bold ${
                       activeTab === tab.key
-                        ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)'
-                        : 'pos-glass-field'
+                        ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)'
+                        : strongTextClass
                     }`}
                   >
+                    {activeTab === tab.key && (
+                      <motion.span
+                        aria-hidden="true"
+                        className="order-tab-gold absolute inset-0"
+                        layoutId={reduceMotion ? undefined : tabHighlight}
+                        transition={{ duration: 0.32, ease: [0.22, 0.85, 0.22, 1] }}
+                      />
+                    )}
                     <TabIcon className={tab.key === 'money' ? 'h-5 w-5' : 'h-4 w-4'} />
                     <span>{tab.label}</span>
                     {/* Founder 01/11: a count is a plain number, no pill; what still needs a look reads amber. */}
@@ -2569,7 +2631,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                   </button>
                   );
                 })}
-              </div>
+                </div>
+              </motion.div>
               <div
                 data-z-report-utility-tools
                 className="flex items-center justify-end gap-1"
@@ -2591,7 +2654,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                       aria-label={action.label}
                     >
                       <Icon className={`h-4 w-4 ${action.key === 'refresh' && loading ? 'animate-spin' : ''}`} />
-                      <span className="hidden md:inline">{action.label}</span>
+                      <span className="hidden lg:inline">{action.label}</span>
                     </button>
                   );
                 })}
@@ -2607,7 +2670,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
 
             <div ref={reviewScrollRef} data-z-report-center-scroll className="min-h-0 flex-1 overflow-y-auto p-4 pb-6 scroll-pb-6 scrollbar-hide">
               {activeTab === 'money' && (
-                <ZReportReveal as="div" key="z-reveal-6" {...revealMotion} data-z-report-modern-summary className="space-y-3">
+                <ZReportReveal as="div" key="z-reveal-6" {...tabMotion} data-z-report-modern-summary className="space-y-3">
                   {/* Round 316: the two money facts that used to sit on the first screen (Total sales +
                       Expected cash) now lead the Money tab, so they stay one tap away without crowding the
                       close-day steps. */}
@@ -2732,8 +2795,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
               {(activeTab === 'review' || activeTab === 'money' || activeTab === 'staff' || activeTab === 'orders') && (
                 <ZReportReveal as="div" key="z-reveal-9" {...revealMotion} data-z-report-modern-details className="space-y-3">
                   {activeTab === 'money' && (
-                    <ZReportReveal as="section" key="z-reveal-10" {...revealMotion} className="grid gap-3 2xl:grid-cols-2">
-                      <div className={`rounded-2xl border p-4! ${dashboardInsetClass}`}>
+                    <ZReportReveal as="section" key="z-reveal-10" {...tabMotion} className="z-ledgers">
+                      <div className="z-drawers">
                         <h3 className={`text-lg font-bold ${strongTextClass}`}>{t('modals.zReport.drawerLedger')}</h3>
                         <div className="mt-4 space-y-3">
                           {drawerRows.length > 0 ? drawerRows.map((drawer) => {
@@ -2763,14 +2826,14 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                   <span className={`rounded-full border px-2.5 py-1 text-xs font-bold ${status.className}`}>{status.label}</span>
                                 </div>
 
-                                <div className="mt-4 rounded-2xl pos-glass-form-card p-4!">
-                                  <div className={`text-[11px] font-bold uppercase tracking-[0.12em] ${softTextClass}`}>{t('modals.zReport.expected')}</div>
-                                  <div className={`mt-2 text-3xl font-bold tabular-nums ${amountTone(expected, moneyInTone)}`}>{formatMoney(expected)}</div>
+                                <div className="z-drawer-total">
+                                  <div className={`text-sm font-semibold ${softTextClass}`}>{t('modals.zReport.expected')}</div>
+                                  <div className={`text-2xl font-bold tabular-nums ${amountTone(expected, moneyInTone)}`}>{formatMoney(expected)}</div>
                                 </div>
 
-                                <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+                                <div className="z-stat-lines">
                                   {stats.map((row) => (
-                                    <div key={row.key} className="min-w-0 pos-glass-form-card px-3! py-2!">
+                                    <div key={row.key} className="min-w-0">
                                       <div className={`wrap-break-word text-xs font-bold leading-4 ${softTextClass}`}>{row.label}</div>
                                       <div className={`mt-1 wrap-break-word text-base font-bold ${amountTone(Number(row.value ?? 0), row.tone)}`}>{formatMoney(row.value)}</div>
                                     </div>
@@ -2785,7 +2848,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                       </div>
 
                       <AnimatePresence initial={false}>{reportSections.expenses && (
-                      <ZReportReveal as="div" key="z-reveal-11" {...revealMotion} className={`rounded-2xl border p-4! ${dashboardInsetClass}`}>
+                      <ZReportReveal as="div" key="z-reveal-11" {...revealMotion} className="z-expenses">
                         <h3 className={`text-lg font-bold ${strongTextClass}`}>{t('modals.zReport.expenseLedger')}</h3>
                         <div className="mt-4 space-y-2">
                           {expenseRows.length > 0 ? expenseRows.map((expense) => (
@@ -2806,7 +2869,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                   )}
 
                   {activeTab === 'staff' && (
-                    <ZReportReveal as="section" key="z-reveal-12" {...revealMotion} className={`rounded-xl border p-4! ${dashboardInsetClass}`}>
+                    <ZReportReveal as="section" key="z-reveal-12" {...tabMotion} className="z-staff-ledger">
                       <h3 className={`text-lg font-bold ${strongTextClass}`}>{t('modals.zReport.staffPerformance')}</h3>
                       <div className="mt-4">
                         {visibleStaffReports.length > 0 ? (
@@ -2874,9 +2937,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                     </div>
                                   </div>
 
-                                  <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                                  <div className="z-stat-lines">
                                     {statRows.map((row) => (
-                                      <div key={row.key} className="min-w-0 pos-glass-form-card px-3! py-2!">
+                                      <div key={row.key} className="min-w-0">
                                         <div className={`wrap-break-word text-xs font-bold leading-4 ${softTextClass}`}>{row.label}</div>
                                         <div className={`mt-1 wrap-break-word text-base font-bold ${amountTone(row.value, row.tone, row.key === 'variance')}`}>{row.value}</div>
                                       </div>
@@ -2964,9 +3027,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                       </div>
                                     </div>
 
-                                    <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                                    <div className="z-stat-lines">
                                       {statRows.map((stat) => (
-                                        <div key={stat.key} className="min-w-0 pos-glass-form-card px-3! py-2!">
+                                        <div key={stat.key} className="min-w-0">
                                           <div className={`wrap-break-word text-xs font-bold leading-4 ${softTextClass}`}>{stat.label}</div>
                                           <div className={`mt-1 wrap-break-word text-base font-bold ${amountTone(stat.value, stat.tone, stat.key === 'variance')}`}>{stat.value}</div>
                                         </div>
@@ -3008,87 +3071,110 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                   )}
 
                   {activeTab === 'orders' && (
-                    <ZReportReveal as="section" key="z-reveal-15" {...revealMotion} data-z-report-orders-list className={`rounded-xl border p-4! ${dashboardInsetClass}`}>
-                      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className={`text-lg font-bold ${strongTextClass}`}>{t('modals.zReport.orderDetails')}</h3>
-                          <span className={`rounded-full border border-slate-900/12 px-2 py-0.5 text-xs font-bold ${softTextClass} dark:border-white/[0.14]`}>{dayOrderDetailCount}</span>
-                          <button
-                            type="button"
-                            onClick={handleExportOrdersReport}
-                            className="pos-glass-field min-h-touch rounded-lg px-3 text-xs font-bold transition disabled:opacity-50"
-                          >
-                            {t('modals.zReport.exportOrdersCSV')}
-                          </button>
-                          {zReport?.dayOrdersTruncated ? (
-                            <span className={`text-xs font-semibold ${softTextClass}`}>{t('modals.zReport.ordersListTruncated')}</span>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-col gap-2 xl:items-end">
-                          <div className="flex flex-wrap gap-1">
-                            {orderTypeFilterOptions.map((option) => (
-                              <button
-                                key={option.value}
-                                type="button"
-                                onClick={() => setOrderTypeFilter(option.value)}
-                                className={`min-h-touch rounded-lg px-3 text-xs font-bold transition ${
-                                  orderTypeFilter === option.value
-                                    ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)'
-                                    : 'pos-glass-field'
-                                }`}
-                              >
-                                {option.label}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {paymentMethodFilterOptions.map((option) => (
-                              <button
-                                key={option.value}
-                                type="button"
-                                onClick={() => setPaymentMethodFilter(option.value)}
-                                className={`min-h-touch rounded-lg px-3 text-xs font-bold transition ${
-                                  paymentMethodFilter === option.value
-                                    ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg)'
-                                    : 'pos-glass-field'
-                                }`}
-                              >
-                                {option.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
+                    <ZReportReveal as="section" key="z-reveal-15" {...tabMotion} data-z-report-orders-list>
+                      <div className="z-order-heading">
+                        <h3>{t('modals.zReport.orderDetails')}</h3>
+                        <span className="z-result-count" aria-live="polite" aria-atomic="true">
+                          {orderTypeFilter !== 'all' || paymentMethodFilter !== 'all'
+                            ? `${filteredOrderDetails.length} / ${dayOrderDetailCount}`
+                            : dayOrderDetailCount}
+                        </span>
+                        {zReport?.dayOrdersTruncated ? (
+                          <span className={`text-xs font-semibold ${softTextClass}`}>{t('modals.zReport.ordersListTruncated')}</span>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={handleExportOrdersReport}
+                          className="pos-solid-btn pos-solid-btn--sm"
+                        >
+                          <Download className="h-4 w-4" aria-hidden="true" />
+                          {t('modals.zReport.exportOrdersCSV')}
+                        </button>
                       </div>
-                      <div className="mt-4 space-y-2">
-                        {filteredOrderDetails.length > 0 ? filteredOrderDetails.map((order, index) => (
-                          <div key={order.id || index} className={`grid gap-3 rounded-2xl border p-3! md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)_auto] ${dashboardTileClass}`}>
-                            <div className="min-w-0">
-                              <div className={`truncate text-sm font-bold ${strongTextClass}`}>{[reportOrderNumber(order), order.tableNumber || paymentBlockerByOrderId.get(order.id)?.tableNumber].filter(Boolean).join(' · ')}</div>
-                              <div className={`mt-1 text-xs font-semibold ${softTextClass}`}>
-                                {formatTime(order.createdAt)} · {[
-                                  order.staffName,
-                                  order.platform
-                                    ? t('modals.zReport.platformOrderSource', { platform: order.platform })
-                                    : null,
-                                ].filter(Boolean).join(' · ') || '—'}
-                              </div>
-                            </div>
-                            <div className={`text-xs font-semibold ${softTextClass}`}>{localizeZReportOrderType(order.orderType, t)} · {localizeZReportPaymentLabel(order.paymentMethod, t)}</div>
-                            <div className={`text-right text-sm font-bold tabular-nums ${amountTone(order.amount)}`}>{formatCurrency(order.amount, order.currency ?? reportCurrency)}</div>
-                          </div>
-                        )) : (
-                          <div className="pos-glass-form-card p-6! text-center text-sm font-semibold liquid-glass-modal-text-muted">{t('modals.zReport.noOrdersMatchFilter')}</div>
-                        )}
+                      <div className="z-order-filters">
+                        <ZOrderFilter
+                          label={t('modals.zReport.type')}
+                          options={orderTypeFilterOptions}
+                          value={orderTypeFilter}
+                          onChange={setOrderTypeFilter}
+                        />
+                        <ZOrderFilter
+                          label={t('modals.zReport.payment')}
+                          options={paymentMethodFilterOptions}
+                          value={paymentMethodFilter}
+                          onChange={setPaymentMethodFilter}
+                        />
                       </div>
+                      {filteredOrderDetails.length > 0 ? (
+                        <table className="z-orders" aria-label={t('modals.zReport.orderDetails')}>
+                          <thead>
+                            <tr>
+                              <th scope="col">{t('modals.zReport.orderNumber')}</th>
+                              <th scope="col">{t('modals.zReport.time')}</th>
+                              <th scope="col">{t('modals.zReport.staff')}</th>
+                              <th scope="col">{t('modals.zReport.type')}</th>
+                              <th scope="col">{t('modals.zReport.payment')}</th>
+                              <th scope="col">{t('modals.zReport.amount')}</th>
+                            </tr>
+                          </thead>
+                          <tbody key={`${orderTypeFilter}-${paymentMethodFilter}`}>
+                            {filteredOrderDetails.map((order, index) => (
+                              <tr key={order.id || index}>
+                                <th scope="row">
+                                  {[reportOrderNumber(order), order.tableNumber || paymentBlockerByOrderId.get(order.id)?.tableNumber].filter(Boolean).join(' · ')}
+                                </th>
+                                <td className="z-order-time">{formatTime(order.createdAt)}</td>
+                                <td className="z-order-staff">
+                                  {[
+                                    order.staffName,
+                                    order.platform
+                                      ? t('modals.zReport.platformOrderSource', { platform: order.platform })
+                                      : null,
+                                  ].filter(Boolean).join(' · ') || '—'}
+                                </td>
+                                <td className="z-order-type">{localizeZReportOrderType(order.orderType, t)}</td>
+                                <td className="z-order-payment">
+                                  <span>
+                                    {order.paymentMethod === 'cash' && <CashHandIcon className="h-5 w-5 shrink-0" />}
+                                    {order.paymentMethod === 'card' && <CardsIcon className="h-5 w-5 shrink-0" />}
+                                    {localizeZReportPaymentLabel(order.paymentMethod, t)}
+                                  </span>
+                                </td>
+                                <td className={`z-order-amount ${amountTone(order.amount)}`}>
+                                  {formatCurrency(order.amount, order.currency ?? reportCurrency)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div role="status" className={`z-no-orders ${softTextClass}`}>
+                          <Receipt className="h-7 w-7" aria-hidden="true" />
+                          {t('modals.zReport.noOrdersMatchFilter')}
+                        </div>
+                      )}
                     </ZReportReveal>
                   )}
 
                   {activeTab === 'review' && (
-                    <ZReportReveal as="div" key="z-reveal-16" {...revealMotion} className="space-y-3">
+                    <ZReportReveal as="div" key="z-reveal-16" {...tabMotion} className="space-y-3">
                       <section data-z-report-review-money-overview>
-                        <div className="flex flex-col gap-3 xl:flex-row xl:items-start">
-                          <div className="min-w-0 flex-[1.4] rounded-2xl pos-glass-form-card p-4!">
-                            <div className={`text-xs font-bold uppercase tracking-[0.12em] ${softTextClass}`}>
+                        <dl data-z-report-earned-source className="z-review-counts">
+                          {[
+                            [t('modals.zReport.orders', { defaultValue: 'Orders' }), totalOrders],
+                            [t('modals.zReport.totalShifts'), totalShiftCount],
+                            [t('modals.zReport.openShifts'), activeShiftCount],
+                            [t('modals.zReport.closedShifts'), closedShiftCount],
+                          ].map(([label, value]) => (
+                            <div key={label}>
+                              <dt className={softTextClass}>{label}</dt>
+                              <dd className={strongTextClass}>{value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <div className="z-review-totals">
+                          <div className="z-review-sales min-w-0 rounded-2xl pos-glass-form-card">
+                            <div className={`z-review-label ${softTextClass}`}>
                               {t('modals.zReport.tabs.overview', { defaultValue: 'Overview' })}
                             </div>
                             <div className="mt-2">
@@ -3096,12 +3182,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                 <div className={`wrap-break-word text-sm font-bold ${mutedTextClass}`}>
                                   {t('modals.zReport.actualEarned')}
                                 </div>
-                                <div className={`mt-1 wrap-break-word text-4xl font-bold leading-none tabular-nums sm:text-5xl ${amountTone(collectedTotal, moneyInTone)}`}>
+                                <div className={`z-review-amount wrap-break-word font-bold tabular-nums ${amountTone(collectedTotal, moneyInTone)}`}>
                                   {formatMoney(collectedTotal)}
-                                </div>
-                                {/* Plain counts in sentence case; the open/past day is the header chip's job, not «live window» jargon. */}
-                                <div data-z-report-earned-source className={`mt-2 wrap-break-word text-xs font-semibold ${softTextClass}`}>
-                                  {t('modals.zReport.orders', { defaultValue: 'Orders' })}: {totalOrders} · {t('modals.zReport.totalShifts')}: {totalShiftCount} · {t('common.status.active', { defaultValue: 'Active' })}: {activeShiftCount} · {t('common.status.closed', { defaultValue: 'Closed' })}: {closedShiftCount}
                                 </div>
                                 {tenderLines ? <div className="mt-3">{renderTenderLines()}</div> : <>
                                 <div data-z-report-revenue-split className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -3126,15 +3208,15 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                           {/* Founder 31/10 («έλεγξε το όλο»): one card for the drawer's cash, opening to expected.
                               It replaces four tall cards (one repeated the headline) and a strip that mixed card
                               money into the cash flow. */}
-                          <div data-z-report-cash-flow className={`min-w-0 flex-1 rounded-2xl border p-4! ${dashboardTileClass}`}>
-                            <div className={`text-xs font-bold uppercase tracking-[0.12em] ${softTextClass}`}>
+                          <div data-z-report-cash-flow className={`min-w-0 rounded-2xl border ${dashboardTileClass}`}>
+                            <div className={`z-review-label ${softTextClass}`}>
                               {t('modals.zReport.cashFlow', { defaultValue: 'Cash Flow' })}
                             </div>
-                            <dl className="mt-1 space-y-1">
+                            <dl className="z-drawer-rows">
                               {moneyFlowRows.map((row) => {
                                 const result = row.key === 'expected' || row.key === 'giftExpected';
                                 return (
-                                  <div key={row.key} className={`flex items-baseline justify-between gap-3 py-2 ${result ? 'text-base' : 'text-sm'}`}>
+                                  <div key={row.key} data-z-drawer-row={result ? 'expected' : row.key} className={`flex items-baseline justify-between gap-3 py-2 ${result ? 'text-base' : 'text-sm'}`}>
                                     <dt className={`min-w-0 wrap-break-word font-semibold ${result ? strongTextClass : softTextClass}`}>{row.label}</dt>
                                     <dd className={`shrink-0 font-bold tabular-nums ${amountTone(row.value, row.tone, row.key === 'variance')}`}>{row.value}</dd>
                                   </div>
@@ -3151,7 +3233,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                           all-clear when the day is ready -- no green-tick walls. */}
                       <AnimatePresence initial={false}>{closeoutChecklistItems.filter((item) => item.state !== 'ready'
                         && !(item !== firstBlocker && item.description === closeoutSubtitle && !item.details?.length
-                          && item.key !== 'phone-shifts' && item.key !== 'fiscal' && item.key !== 'driver-checkout')).map((item) => {
+                          && item.key !== 'phone-shifts' && item.key !== 'fiscal' && item.key !== 'driver-checkout')
+                        && !(singleStaffAction && item.key === 'staff')).map((item) => {
                         const action = checklistActions[item.key];
                         const busy = (item.key === 'fiscal' && retryingFiscalQueue)
                           || (item.key === 'phone-shifts' && phoneShiftsReading)

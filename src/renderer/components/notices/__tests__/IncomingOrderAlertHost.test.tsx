@@ -176,6 +176,7 @@ describe('IncomingOrderAlertHost', () => {
     expect(alertDialog()).not.toBeNull()
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true')
     expect(screen.getByText('incomingOrderAlert.title:Efood')).toBeInTheDocument()
+    expect(screen.getByAltText('efood')).toBeVisible()
     expect(h.playSelectedPlatformSound).toHaveBeenCalledTimes(1)
     expect(h.playSelectedPlatformSound).toHaveBeenCalledWith(expect.objectContaining({ volume: 0.9 }))
 
@@ -193,6 +194,17 @@ describe('IncomingOrderAlertHost', () => {
     const events = readIncomingOrderAlertLog().map((entry) => entry.event)
     expect(events[0]).toBe('alerting')
     expect(events).toContain('resolved')
+  })
+
+  it('identifies kiosk orders and announces the received time with the order number', () => {
+    renderAlert('tables')
+    setPending([efoodOrder('k-1', { plugin: 'kiosk', external_plugin_order_id: 'K-1' })])
+
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('incomingOrderAlert.title:Kiosk')
+    expect(alertDialog()?.querySelector('.order-platform-mark')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('orderApprovalPanel.kioskOrderNumber')
+    expect(screen.getByRole('alert')).toHaveTextContent('orderApprovalPanel.receivedAt')
+    expect(screen.getByTestId('incoming-order-alert-open')).toHaveAccessibleName('incomingOrderAlert.open')
   })
 
   it('rings at once for a second order arriving mid-cycle and counts the others waiting', () => {

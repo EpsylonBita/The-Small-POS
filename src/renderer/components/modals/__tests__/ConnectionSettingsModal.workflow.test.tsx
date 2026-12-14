@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => {
     hardware: { scaleConnect: vi.fn(), scaleDisconnect: vi.fn() },
   }
   const efood = { available: false, efoodControllable: false, settings: { enabled: false, muted: false }, updateSettings: vi.fn() }
-  return { bridge, efood, modules: [] as string[], terminalType: 'main', success: vi.fn(), error: vi.fn(), emit: vi.fn(), refreshHardware: vi.fn(), hardwareStatus: { scale: { connected: false } }, events: new Map<string, Set<(payload: any) => void>>() }
+  return { translations: {} as Record<string, string>, bridge, efood, modules: [] as string[], terminalType: 'main', success: vi.fn(), error: vi.fn(), emit: vi.fn(), refreshHardware: vi.fn(), hardwareStatus: { scale: { connected: false } }, events: new Map<string, Set<(payload: any) => void>>() }
 })
 vi.mock('../../../../lib', () => ({
   getBridge: () => mocks.bridge,
@@ -25,10 +25,10 @@ vi.mock('../../../../lib', () => ({
 vi.mock('react-hot-toast', () => ({ toast: { success: mocks.success, error: mocks.error } }))
 vi.mock('react-i18next', async () => {
   const { default: en } = await import('../../../../locales/en.json')
-  const t = (key: string, fallback?: any) => key === 'modals.connectionSettings.unsyncedQueue'
+  const t = (key: string, fallback?: any) => mocks.translations[key] ?? (key === 'modals.connectionSettings.unsyncedQueue'
     ? en.modals.connectionSettings.unsyncedQueue
     : key === 'modals.connectionSettings.networkError' ? en.modals.connectionSettings.networkError
-    : typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key
+    : typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key)
   return { useTranslation: () => ({ t }) }
 })
 vi.mock('../../../contexts/theme-context', () => ({ useTheme: () => ({ theme: 'dark', setTheme: vi.fn() }) }))
@@ -85,6 +85,7 @@ function emitConfig(config: typeof pollingConfig) {
 beforeEach(() => {
   localStorage.clear()
   mocks.events.clear()
+  mocks.translations = {}
   mocks.bridge.settings.getAdminUrl.mockResolvedValue(pollingConfig.admin_dashboard_url)
   mocks.bridge.settings.getLocal.mockResolvedValue({})
   mocks.bridge.settings.updateTerminalCredentials.mockReset().mockResolvedValue({ success: true })
@@ -271,6 +272,83 @@ describe('ConnectionSettingsModal workflow', () => {
     delete (mocks.bridge.hardware as any).listSerialPorts
   })
 
+  it('keeps the typed port during discovery and offers the device name without auto-connecting', async () => {
+    mocks.bridge.settings.getLocal.mockResolvedValue({ scale: { enabled: true, port: 'COM7' } })
+    const listSerialPorts = vi.fn().mockRejectedValueOnce(new Error('No adapter')).mockResolvedValueOnce({
+      ports: [{ name: 'COM9', product: 'Bench scale', serialNumber: 'private-serial' }, { name: 'COM9' }, 'COM6'],
+    })
+    const hardware = mocks.bridge.hardware as typeof mocks.bridge.hardware & { listSerialPorts?: typeof listSerialPorts }
+    hardware.listSerialPorts = listSerialPorts
+    try {
+      render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+      await within(statusCard()).findByText('Settings are up to date')
+      fireEvent.click(screen.getByRole('button', { name: 'Scale, display, scanner' }))
+      expect(await screen.findByText(/No ports found/)).toBeVisible()
+      const port = screen.getByDisplayValue('COM7')
+      fireEvent.change(port, { target: { value: 'COM8' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Search again' }))
+      const choice = await screen.findByRole('button', { name: /COM9.*Bench scale/ })
+      expect(screen.queryByText('private-serial')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'COM6' })).toBeEnabled()
+      expect(port).toHaveValue('COM8')
+      fireEvent.click(choice)
+      expect(choice).toHaveAttribute('aria-pressed', 'true')
+      expect(port).toHaveValue('COM9')
+      expect(screen.getByText('Connecting saves all device changes.')).toBeVisible()
+      expect(mocks.bridge.hardware.scaleConnect).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(port).toHaveValue('COM7')
+      expect(choice).toHaveAttribute('aria-pressed', 'false')
+    } finally {
+      delete hardware.listSerialPorts
+    }
+  })
+
+  it('shows only relevant inputs for a display and hides technician fields until requested', async () => {
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    fireEvent.click(screen.getByRole('button', { name: 'Scale, display, scanner' }))
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('switch', { name: 'Customer Display' }))
+    expect(await screen.findByDisplayValue('COM4')).toBeVisible()
+    fireEvent.click(screen.getByRole('radio', { name: 'Network (IP address)' }))
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    const ip = screen.getByLabelText('IP address of the display')
+    expect(ip).toHaveAccessibleDescription(/network settings/)
+    expect(ip).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled()
+    fireEvent.change(ip, { target: { value: '192.0.2.25' } })
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeEnabled()
+    expect(screen.queryByLabelText('TCP Port')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings for technicians' }))
+    expect(screen.getByLabelText('TCP Port')).toHaveValue(9100)
+    fireEvent.click(screen.getByRole('radio', { name: 'Cable (COM port)' }))
+    expect(screen.queryByLabelText('TCP Port')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Baud Rate')).toHaveValue('9600')
+    expect(screen.getByDisplayValue('COM4')).toBeVisible()
+    fireEvent.click(screen.getByRole('radio', { name: 'Network (IP address)' }))
+    expect(screen.getByLabelText('IP address of the display')).toHaveValue('192.0.2.25')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Customer Display' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Network (IP address)' }))
+    expect(screen.getByLabelText('IP address of the display')).toHaveValue('')
+  })
+
+  it('distinguishes keyboard input from a serial scanner or an NFC connection', async () => {
+    Object.assign(mocks.hardwareStatus, { loyaltyReader: { connected: true } })
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    fireEvent.click(screen.getByRole('button', { name: 'Scale, display, scanner' }))
+    expect(await screen.findByText(/If scanning already types the code/)).toBeVisible()
+    expect(screen.getByText(/NFC connection is not checked/)).toBeVisible()
+    expect(screen.queryByText('Connected')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('COM2')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('switch', { name: 'Serial Barcode Scanner' }))
+    expect(screen.getByDisplayValue('COM2')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled()
+    expect(screen.queryByLabelText('Baud Rate')).not.toBeInTheDocument()
+  })
+
   it('retains unsaved device changes until the operator explicitly discards them', async () => {
     mocks.bridge.settings.getLocal.mockResolvedValue({ scale: { enabled: true, port: 'COM7' } })
     const onClose = vi.fn()
@@ -297,6 +375,22 @@ describe('ConnectionSettingsModal shell (wave 7B)', () => {
   const railLabels = () => Array.from(document.querySelectorAll('nav .pos-rail-item')).map(item => item.textContent?.trim())
   const paneTitle = () => document.querySelector('.pos-pane-title')?.textContent
 
+  it('finds an accented Greek section with unaccented text and opens it on Enter', async () => {
+    const label = 'Ζυγαριά, οθόνη, σαρωτής'
+    mocks.translations['settings.settingsHub.nav.hardware'] = label
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    const search = screen.getByRole('searchbox', { name: 'Find a setting' })
+    fireEvent.change(search, { target: { value: 'οθονη σαρωτησ' } })
+    expect(railLabels()).toEqual([label])
+    expect(paneTitle()).toBe('Status & connection')
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(await screen.findByRole('switch', { name: 'Customer Display' })).toBeVisible()
+    expect(paneTitle()).toBe(label)
+    expect(search).toHaveValue('')
+    expect(railLabels()).toContain('Status & connection')
+  })
+
   it('opens on Status & connection with nine plain rail rows and one Sync now', async () => {
     render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
     await within(statusCard()).findByText('Settings are up to date')
@@ -320,6 +414,22 @@ describe('ConnectionSettingsModal shell (wave 7B)', () => {
     render(<ConnectionSettingsModal isOpen onClose={vi.fn()} initialSection={link} />)
     await waitFor(() => expect(paneTitle()).toBe(title))
     expect(document.querySelector('[aria-current="page"]')?.textContent).toBe(title)
+  })
+
+  it('focuses the connection code on each auth request without overwriting the draft', async () => {
+    const props = { isOpen: true, onClose: vi.fn(), initialSection: 'connection' as const }
+    const { rerender } = render(<ConnectionSettingsModal {...props} connectionRequest={1} />)
+    const input = screen.getByLabelText('Connection Code')
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(input, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    await waitFor(() => expect(input).toHaveFocus())
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
+    fireEvent.change(input, { target: { value: 'draft' } })
+    input.blur()
+    rerender(<ConnectionSettingsModal {...props} connectionRequest={2} />)
+    await waitFor(() => expect(input).toHaveFocus())
+    expect(input).toHaveValue('draft')
+    expect(mocks.bridge.settings.updateTerminalCredentials).not.toHaveBeenCalled()
   })
 
   it('puts the efood mute with the other sounds, only when efood can be managed here', async () => {

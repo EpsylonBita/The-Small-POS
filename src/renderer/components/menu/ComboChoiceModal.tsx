@@ -223,6 +223,7 @@ export const ComboChoiceModal: React.FC<ComboChoiceModalProps> = ({
                   <div className="relative">
                     <button
                       type="button"
+                      aria-haspopup="listbox" aria-expanded={openDropdown === index}
                       onClick={() => setOpenDropdown(openDropdown === index ? null : index)}
                       className="pos-glass-field min-h-touch flex w-full items-center justify-between p-3 text-left"
                     >
@@ -233,7 +234,7 @@ export const ComboChoiceModal: React.FC<ComboChoiceModalProps> = ({
                     </button>
 
                     {openDropdown === index && (
-                      <div className="pos-glass-form-card p-1! absolute left-0 right-0 z-10 mt-1 max-h-48 overflow-y-auto shadow-lg backdrop-blur-xl scrollbar-hide space-y-1">
+                      <div role="listbox" aria-label={t('menu.combos.choice.selectItem', 'Select an item...')} className="pos-option-list absolute left-0 right-0 z-10 mt-1 max-h-48 overflow-y-auto">
                         {catItems.length === 0 ? (
                           <div className="p-3 text-sm liquid-glass-modal-text-muted">
                             {t('menu.combos.choice.noItems', 'No items available')}
@@ -247,6 +248,7 @@ export const ComboChoiceModal: React.FC<ComboChoiceModalProps> = ({
                               <button
                                 type="button"
                                 key={menuItem.id}
+                                role="option" aria-selected={isSelected}
                                 onClick={() => handleSelectItem(index, item, menuItem)}
                                 className={`min-h-touch flex w-full items-center justify-between rounded-2xl border p-3 text-left ${isSelected ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) border-(--pos-s-sel-bg) shadow-[var(--pos-s-depth-card)] active:translate-y-px active:shadow-[var(--pos-s-depth-press)]' : 'pos-glass-tap-card liquid-glass-modal-text'}`}
                               >
