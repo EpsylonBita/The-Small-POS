@@ -10,6 +10,17 @@ const row = (plugin_id: string, change: object = {}) =>
 const mydata = () => row('mydata', { category: 'compliance' });
 const modules = (...ids: string[]) => store.rememberStoreModules(ids.map((module_id) => ({ module_id })));
 const answer = (integrations: unknown, source = 'remote') => ({ success: true, meta: { source }, data: { integrations } });
+const sticker = (extra: object = {}) => row('twint', {
+  organization_id: 'org', assigned_terminal_id: 'till', purchase_status: 'active',
+  status: 'pending', is_active: true, settings: { environment: 'production', target_terminal_id: 'till' },
+  payment_setup: { integration_mode: 'shop_sticker', record_only_ready: true, transport_ready: false,
+    manual_confirmation_ready: false, currency: 'CHF', configuration_state: 'manual_ready',
+    reason_code: 'TWINT_SHOP_STICKER_READY', setup_href: '/dashboard/plugins' },
+  ...extra,
+});
+const stickerResponse = (entry = sticker()) => ({
+  ...answer([entry]), data: { success: true, integrations: [entry] },
+});
 const all = () => [store.storeLacksTables(), store.storeLacksPlatforms(), store.storeLacksErgani(), store.storeLacksWorkCard()];
 
 const restart = async () => {
@@ -103,6 +114,112 @@ describe('what a till knows its store has not acquired', () => {
 });
 
 describe('learning the plugins at start', () => {
+  it('keeps sticker permission in memory and only learns it at startup or manual sync', async () => {
+    modules('plugin_integrations');
+    till.fetch.mockResolvedValue(stickerResponse());
+    store.rememberStorePlugins([sticker()]);
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    await store.learnStorePlugins();
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    expect(localStorage.getItem('store-acquisitions')).not.toContain('shop_sticker');
+    store.rememberStorePlugins([sticker({ is_enabled: false })]);
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    await store.learnStorePlugins();
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    await store.learnStorePlugins(true);
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    modules('orders');
+    modules('plugin_integrations');
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    await store.learnStorePlugins(true);
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    await restart();
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+  });
+
+  it('accepts a verified complimentary sticker only for the assigned till', async () => {
+    modules('plugin_integrations');
+    const setup = sticker().payment_setup;
+    till.fetch.mockResolvedValueOnce(stickerResponse(sticker({ purchase_status: 'free' })))
+      .mockResolvedValueOnce(stickerResponse(sticker({ purchase_status: 'free', payment_setup: { ...setup, complimentary_license: true } })));
+    await store.learnStorePlugins();
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    await store.learnStorePlugins(true);
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    till.terminalId = 'another';
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    till.terminalId = 'till';
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+  });
+
+  it('does not grant sticker access on a retry or overwrite a newer manual revocation', async () => {
+    modules('plugin_integrations');
+    till.fetch.mockResolvedValueOnce({ success: false, status: 503 }).mockResolvedValue(stickerResponse());
+    await store.learnStorePlugins();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(till.fetch).toHaveBeenCalledTimes(2);
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    let release!: (result: unknown) => void;
+    till.fetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = store.learnStorePlugins(true);
+    till.fetch.mockResolvedValueOnce(stickerResponse(sticker({ is_enabled: false })));
+    await store.learnStorePlugins(true);
+    release(stickerResponse());
+    await pending;
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+  });
+
+  it.each([true, false])('keeps manual precedence when a retry starts during Sync Now (manual first %s)', async manualFirst => {
+    modules('plugin_integrations');
+    till.fetch.mockResolvedValueOnce({ success: false, status: 503 });
+    await store.learnStorePlugins();
+    let finishManual!: (result: unknown) => void, finishRetry!: (result: unknown) => void;
+    till.fetch.mockImplementationOnce(() => new Promise(resolve => { finishManual = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+    const manual = store.learnStorePlugins(true);
+    const retry = store.learnStorePlugins();
+    if (manualFirst) { finishManual(stickerResponse()); await manual; }
+    finishRetry(stickerResponse(sticker({ is_enabled: false })));
+    await retry;
+    if (!manualFirst) { finishManual(stickerResponse()); await manual; }
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    expect(till.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not authorize a sticker with the previous run’s saved modules', async () => {
+    modules('plugin_integrations');
+    await restart();
+    till.fetch.mockResolvedValue(stickerResponse());
+    await store.learnStorePlugins();
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    expect(store.storeLacksModule('plugin_integrations')).toBe(false);
+    modules('plugin_integrations');
+    await store.learnStorePlugins(true);
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+  });
+
+  it('discards stale grants and refuses cached, reassigned or revoked sticker setup', async () => {
+    modules('plugin_integrations');
+    let release!: (result: unknown) => void;
+    till.fetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = store.learnStorePlugins();
+    store.revokeTwintSticker();
+    release(stickerResponse());
+    await pending;
+    expect(store.hasAssignedTwintSticker()).toBe(false);
+    for (const response of [
+      { ...stickerResponse(), meta: { source: 'cache' } },
+      { ...stickerResponse(), meta: { source: 'remote', offlineFallback: true } },
+      stickerResponse(sticker({ assigned_terminal_id: 'other' })),
+      stickerResponse(sticker({ purchase_status: 'expired' })),
+      stickerResponse(sticker({ is_enabled: false })),
+    ]) {
+      till.fetch.mockResolvedValueOnce(response);
+      await store.learnStorePlugins(true);
+      expect(store.hasAssignedTwintSticker()).toBe(false);
+    }
+  });
+
   it('asks once in a run', async () => {
     till.fetch.mockResolvedValue(answer([mydata()]));
     await Promise.all([store.learnStorePlugins(), store.learnStorePlugins()]);

@@ -1945,10 +1945,12 @@ export const IntegrationsPage: React.FC = () => {
       ]);
       if (!isCurrent()) return false;
       if (!integrationsResult.success) {
+        if (integrationsResult.status === 401 || integrationsResult.status === 403) rememberStorePlugins(null);
         throw new Error(integrationsResult.error || 'Failed to fetch integrations');
       }
       const verifiedIntegrations = verifyBranchScopedIntegrations(integrationsResult.data, terminalBranchId);
       if (!terminalBranchId || !verifiedIntegrations) {
+        if (!integrationsResult.stale) rememberStorePlugins(null);
         // Fail closed: a list not proven to be this branch's licences shows
         // nothing, and no configuration form opened from the previous list
         // stays open or keeps its values.

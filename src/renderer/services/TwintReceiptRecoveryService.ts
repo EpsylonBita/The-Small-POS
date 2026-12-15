@@ -1,3 +1,4 @@
+import { hasAssignedTwintSticker } from './store-acquisitions';
 import { getBridge } from '../../lib';
 import type { UnsavedChargedPaymentSummary } from '../../lib/ipc-adapter';
 import { currentTwintScope, loadTwintManualConfiguration, type TwintManualConfiguration } from './TwintManualQrService';
@@ -15,7 +16,7 @@ export async function loadPendingTwintReceipts(orderId?: string): Promise<Unsave
 
 export async function saveOriginalTwintReceipt(receipt: UnsavedChargedPaymentSummary): Promise<boolean> {
   const scope = currentTwintScope();
-  if (!scope || receipt.manualScope !== scope || receipt.currency !== 'CHF' || !receipt.manualReceiptConfirmed) return false;
+  if (!scope || receipt.manualScope !== scope || receipt.currency !== 'CHF' || !(receipt.manualReceiptConfirmed || receipt.shopStickerSelected)) return false;
   const result = await getBridge().payments.saveUnsavedPayments({ idempotencyKey: receipt.idempotencyKey });
   const saved = currentTwintScope() === scope && result?.success === true && result.saved === 1 && result.unsaved.length === 0;
   if (saved && receipt.kind === 'manual_twint_payment') {
@@ -32,7 +33,7 @@ export async function saveOriginalTwintReceipt(receipt: UnsavedChargedPaymentSum
 }
 
 export type TwintAdmission =
-  | { admitted: true; configuration: TwintManualConfiguration }
+  | { admitted: true; configuration: TwintManualConfiguration | null }
   | { admitted: false; code: string };
 
 /**
@@ -49,13 +50,15 @@ export async function admitTwintCollection(params: {
   orderId?: string | null;
   amount: number;
   hold?: GiftCardOrdinaryHold | null;
+  sticker?: boolean;
 }): Promise<TwintAdmission> {
   const scope = currentTwintScope();
-  if (!scope || typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (!scope || (params.sticker ? !hasAssignedTwintSticker() : typeof navigator !== 'undefined' && navigator.onLine === false)) {
     return { admitted: false, code: 'TWINT_CONFIGURATION_UNAVAILABLE' };
   }
-  const configuration = await loadTwintManualConfiguration().catch(() => null);
-  if (!configuration || configuration.scope !== scope) {
+  // The merchant's physical sticker needs neither a QR download nor a provider.
+  const configuration = params.sticker ? null : await loadTwintManualConfiguration().catch(() => null);
+  if (!params.sticker && configuration?.scope !== scope) {
     return { admitted: false, code: 'TWINT_CONFIGURATION_UNAVAILABLE' };
   }
   const orderId = params.orderId?.trim() || undefined;
@@ -87,7 +90,7 @@ export async function admitTwintCollection(params: {
     const preflight = await giftCardCheckoutService.preflightOrdinaryCollection(params.hold).catch(() => null);
     if (!preflight?.proceed) return { admitted: false, code: preflight?.code ?? 'GIFT_CARD_RECOVERY_REQUIRED' };
   }
-  if (currentTwintScope() !== scope) return { admitted: false, code: 'TWINT_RECEIPT_SCOPE_CHANGED' };
+  if (currentTwintScope() !== scope || (params.sticker && !hasAssignedTwintSticker())) return { admitted: false, code: 'TWINT_RECEIPT_SCOPE_CHANGED' };
   return { admitted: true, configuration };
 }
 

@@ -106,8 +106,8 @@
     "dismiss": "OK"
   },
   "twintPayment": {
-    "receiptNotSaved": "Confirmed, not saved",
-    "receiptConfirmedAt": "Cashier confirmed at",
+    "receiptNotSaved": "TWINT payment not saved",
+    "receiptConfirmedAt": "Receipt time",
     "receiptReconcile": "Keep the original manual TWINT receipt for a manager to reconcile. Do not collect again.",
     "exactAmount": "Scan the shop QR and enter this exact amount in TWINT.",
     "manualConfirmation": "Check that the payment was received before confirming. There is no automatic payment notification.",
@@ -116,7 +116,7 @@
     "saveFailed": "The payment could not be saved. Check its status before trying again.",
     "confirm": "Confirm payment received",
     "skip": "Skip — confirm receipt",
-    "receiptRecovery": "A TWINT receipt is confirmed but its payment is not saved. Save the original receipt before taking another payment.",
+    "receiptRecovery": "The original TWINT payment still needs to be saved. Save it before collecting another payment.",
     "receiptSaved": "The original TWINT receipt was saved.",
     "saveOriginal": "Save original TWINT receipt",
     "returned": {
@@ -9392,6 +9392,7 @@
   "integrations": {
     "paymentSetup": {
       "state": {
+        "shop_sticker": "Shop sticker",
         "manual_ready": "Manual confirmation",
         "not_configured": "Setup required",
         "pending_verification": "Awaiting verification",
@@ -9399,6 +9400,7 @@
         "unavailable": "Status unavailable"
       },
       "detail": {
+        "shop_sticker": "Selecting TWINT records the payment immediately. The customer pays using the shop sticker. The till does not verify receipt.",
         "manual_ready": "The shop QR is ready. The cashier must confirm every TWINT payment received.",
         "not_configured": "Set up this payment connection in the Admin Dashboard. Payments are not available yet.",
         "pending_verification": "The configuration is saved. Payments will be available after the connection is verified.",

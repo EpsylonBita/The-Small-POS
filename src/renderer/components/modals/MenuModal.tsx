@@ -2800,9 +2800,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         const admitted = draftPersistence.restored?.state.paymentAdmission === 'admitted';
         let confirmedOnRecovery = false;
         if (proof.outcome === 'not_found' && decision === 'paid' && method === 'twint' && admitted) {
-          original = await draftPersistence.confirmPaymentAdmission({ ...original!.paymentData, metadata: {
-            ...original!.paymentData.metadata, provider: 'twint', confirmation: 'cashier', confirmation_action: 'confirm',
-          } });
+          const payment = original!.paymentData;
+          original = await draftPersistence.confirmPaymentAdmission(payment.metadata?.qr_mode === 'shop_sticker'
+            ? payment : { ...payment, metadata: {
+              ...payment.metadata, provider: 'twint', confirmation: 'cashier', confirmation_action: 'confirm',
+            } });
           confirmedOnRecovery = true;
         }
         // A card the cashier already confirmed in the app, whose order was
@@ -2827,8 +2829,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           (confirmedOnRecovery || draftPersistence.restored?.state.paymentAdmission === 'confirmed') &&
           original?.paymentData?.currency === 'CHF' && Boolean(original?.paymentData?.idempotencyKey) &&
           original?.paymentData?.metadata?.provider === 'twint' &&
-          original?.paymentData?.metadata?.confirmation === 'cashier' &&
-          ['confirm', 'skip'].includes(original?.paymentData?.metadata?.confirmation_action);
+          ((original?.paymentData?.metadata?.confirmation === 'cashier' &&
+            ['confirm', 'skip'].includes(original?.paymentData?.metadata?.confirmation_action)) ||
+           (original?.paymentData?.metadata?.confirmation === 'none' &&
+            original?.paymentData?.metadata?.qr_mode === 'shop_sticker'));
         const noProviderCollection = ['cash', 'table', 'pending'].includes(method) || confirmedTwintReceipt || confirmedCardReceipt ||
           (original?.is_ghost === true && !method);
         if (original && noProviderCollection && onOrderComplete) {

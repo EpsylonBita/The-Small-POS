@@ -323,7 +323,11 @@ export function pendingNotSavedMessage(
   const currency = currencies.size === 1 ? pending[0]?.currency ?? null : null;
   return (
     formatPaymentNotSavedMessage(
-      { errorCode: 'PAYMENT_NOT_SAVED_PENDING', amountCents, currency, manualReceiptConfirmed:pending.some(isManualTwintRecord) },
+      {
+        errorCode: 'PAYMENT_NOT_SAVED_PENDING', amountCents, currency,
+        manualReceiptConfirmed: pending.some(entry => isManualTwintRecord(entry) && !entry.shopStickerSelected),
+        shopStickerSelected: pending.some(entry => entry.shopStickerSelected),
+      },
       t,
       formatMoney,
     ) ?? ''

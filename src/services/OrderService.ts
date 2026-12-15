@@ -61,7 +61,7 @@ const TWINT_REFUSAL_CODE = /\bTWINT_[A-Z_]+\b/;
  */
 const twintCheckoutFailure = (
   message: string,
-  details: { errorCode?: unknown; manualReceiptRetained?: unknown; unsavedPayment?: unknown } = {},
+  details: { errorCode?: unknown; shopStickerSelected?: boolean; manualReceiptRetained?: unknown; unsavedPayment?: unknown } = {},
 ): Error => {
   const code =
     typeof details.errorCode === 'string' && details.errorCode.trim()
@@ -72,7 +72,8 @@ const twintCheckoutFailure = (
     errorCode: code,
     retryable: false,
     twintReceipt: true,
-    manualReceiptConfirmed: true,
+    manualReceiptConfirmed: details.shopStickerSelected !== true,
+    ...(details.shopStickerSelected ? { shopStickerSelected: true } : {}),
     manualReceiptRetained:
       typeof details.manualReceiptRetained === 'boolean' ? details.manualReceiptRetained : null,
     orderPersisted: false,
@@ -1021,9 +1022,9 @@ export class OrderService {
 
       let bridgeCreateError: Error | null = null;
       let bridgeCreateHardFailure = false;
-      // The customer already paid a TWINT checkout when the cashier confirmed
-      // it: every refusal of its native write is final (see twintCheckoutFailure).
+      // Both TWINT modes require the native receipt journal. Never retry via another path.
       const twintCheckout = normalizedInitialPayment?.method === 'twint';
+      const shopStickerSelected = twintCheckout && normalizedInitialPayment?.metadata?.qr_mode === 'shop_sticker';
 
       // 1) Try local-first via IPC (native Rust backend)
       const bridge = this.getBridge();
@@ -1147,7 +1148,7 @@ export class OrderService {
             bridgeCreateHardFailure = true;
             bridgeCreateError = twintCheckoutFailure(
               typeof ipcError === 'string' ? ipcError : JSON.stringify(ipcError),
-              resp ?? {},
+              { ...resp, shopStickerSelected },
             );
           } else if (!this.allowAdminApiFallback()) {
             bridgeCreateError = ErrorFactory.system(
@@ -1165,7 +1166,7 @@ export class OrderService {
           } else if (twintCheckout || TWINT_REFUSAL_CODE.test(ipcMessage)) {
             debugLogger.error('Native TWINT checkout was refused', ipcErr, 'OrderService');
             bridgeCreateHardFailure = true;
-            bridgeCreateError = twintCheckoutFailure(ipcMessage);
+            bridgeCreateError = twintCheckoutFailure(ipcMessage, { shopStickerSelected });
           } else if (!this.allowAdminApiFallback()) {
             const errMsg = (ipcErr as any)?.message || String(ipcErr);
             debugLogger.error('Native bridge order create failed', ipcErr, 'OrderService');

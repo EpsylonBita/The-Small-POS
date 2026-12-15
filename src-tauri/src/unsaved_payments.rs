@@ -84,7 +84,7 @@ pub(crate) const KIND_COLLECT_OUTSTANDING: &str = "collect_outstanding";
 /// Its `order_id` is that client request id until the order exists (item E,
 /// fix review 30/09/2026).
 pub(crate) const KIND_NEW_ORDER_CHECKOUT: &str = "new_order_checkout";
-/// Cashier-confirmed TWINT money. No terminal or provider approval is claimed.
+/// Manual TWINT receipt for an uploaded QR or shop sticker. No provider approval.
 pub(crate) const KIND_MANUAL_TWINT_CHECKOUT: &str = "manual_twint_checkout";
 pub(crate) const KIND_MANUAL_TWINT_PAYMENT: &str = "manual_twint_payment";
 
@@ -311,6 +311,10 @@ impl UnsavedChargedPayment {
         ) && self.method == "twint"
     }
 
+    pub(crate) fn is_twint_sticker(&self) -> bool {
+        self.is_manual_twint() && is_sticker_payment(&self.request)
+    }
+
     pub(crate) fn for_manual_twint_payment(
         db: &DbState,
         order_id: &str,
@@ -419,23 +423,32 @@ fn stamp_manual_twint_scope_value(order_payload: &mut Value, scope: &str) -> Res
     Ok(())
 }
 
-/// The answer when the cashier confirmed a TWINT receipt this till could not
-/// retain at all (no terminal scope to hold it under, or an original that
-/// does not describe a cashier-confirmed TWINT receipt). Never a plain
+fn is_sticker_payment(request: &Value) -> bool {
+    let payment = request
+        .get("initialPayment")
+        .or_else(|| request.get("initial_payment"))
+        .unwrap_or(request);
+    payment["metadata"]["qr_mode"] == "shop_sticker"
+}
+
+/// The answer when the till could not retain a manual TWINT receipt
+/// (no terminal scope to hold it under, or an original that
+/// does not describe a manual TWINT receipt). Never a plain
 /// failure a caller may turn into a retry save: it says the receipt is not
 /// kept and that nothing may be collected again.
-pub(crate) fn manual_twint_receipt_unretained_response(error: &str) -> Value {
+pub(crate) fn manual_twint_receipt_unretained_response(error: &str, payment: &Value) -> Value {
     let code = error
         .split(':')
         .next()
         .map(str::trim)
         .filter(|code| code.starts_with("TWINT_"))
         .unwrap_or("TWINT_RECEIPT_NOT_RETAINED");
-    let message = "The cashier confirmed TWINT receipt, but this till could not retain it. Do not collect again. Keep the receipt and contact a manager before closing or restarting the POS.";
+    let message = "This till could not retain the TWINT receipt. Do not collect again. Keep the receipt and contact a manager before closing or restarting the POS.";
     json!({
         "success": false,
         "errorCode": code,
-        "manualReceiptConfirmed": true,
+        "manualReceiptConfirmed": !is_sticker_payment(payment),
+        "shopStickerSelected": is_sticker_payment(payment),
         "manualReceiptRetained": false,
         "paymentApproved": Value::Null,
         "paymentPersisted": false,
@@ -786,14 +799,7 @@ fn validate_manual_twint_entry(db: &DbState, entry: &UnsavedChargedPayment) -> R
                 != Some("CHF"))
         || str_field(payment, &["idempotencyKey", "idempotency_key"]).as_deref()
             != Some(entry.idempotency_key.as_str())
-        || metadata.as_object().is_none_or(|fields| fields.len() != 4)
-        || metadata.get("provider").and_then(Value::as_str) != Some("twint")
-        || metadata.get("confirmation").and_then(Value::as_str) != Some("cashier")
-        || metadata.get("qr_mode").and_then(Value::as_str) != Some("static_qr_manual")
-        || !matches!(
-            metadata.get("confirmation_action").and_then(Value::as_str),
-            Some("confirm" | "skip")
-        )
+        || !crate::payments::valid_manual_twint_metadata(metadata)
         || payment.get("terminalApproved").and_then(Value::as_bool) == Some(true)
     {
         return Err("TWINT_MANUAL_CONFIRMATION_REQUIRED".into());
@@ -1180,7 +1186,8 @@ pub(crate) fn summary_json(entry: &UnsavedChargedPayment) -> Value {
         "transactionRef": entry.transaction_ref,
         "kind": entry.kind,
         "manualScope": entry.manual_scope,
-        "manualReceiptConfirmed": entry.is_manual_twint(),
+        "manualReceiptConfirmed": entry.is_manual_twint() && !entry.is_twint_sticker(),
+        "shopStickerSelected": entry.is_twint_sticker(),
         "capturedAt": entry.captured_at,
         "attempts": entry.attempts,
         "canSaveAgain": can_save_again(entry),
@@ -1199,7 +1206,9 @@ pub(crate) fn can_save_again(entry: &UnsavedChargedPayment) -> bool {
 /// generic failure: it says what happened and what not to do.
 pub(crate) fn not_saved_response(entry: &UnsavedChargedPayment, extra: Option<&Value>) -> Value {
     let twint = entry.method.trim().eq_ignore_ascii_case("twint");
-    let message = if entry.is_manual_twint() {
+    let message = if entry.is_twint_sticker() {
+        "The original TWINT sticker receipt has not been saved yet. Save it again without collecting another payment.".to_string()
+    } else if entry.is_manual_twint() {
         format!("The cashier confirmed TWINT receipt of {} CHF, but {} not saved yet. Save the original receipt again; do not request another payment.",amount_text(entry.amount_cents),if entry.is_new_order_checkout(){"the order and payment are"}else{"the payment is"})
     } else if twint {
         "The original retained TWINT payment needs review before it can be saved. Do not collect again or resolve it through a generic local return.".to_string()
@@ -1214,7 +1223,8 @@ pub(crate) fn not_saved_response(entry: &UnsavedChargedPayment, extra: Option<&V
         "errorCode": PAYMENT_NOT_SAVED_ERROR_CODE,
         "paymentNotSaved": true,
         "paymentApproved": if twint { Value::Null } else { Value::Bool(true) },
-        "manualReceiptConfirmed": entry.is_manual_twint(),
+        "manualReceiptConfirmed": entry.is_manual_twint() && !entry.is_twint_sticker(),
+        "shopStickerSelected": entry.is_twint_sticker(),
         "paymentPersisted": false,
         "requiresReconciliation": true,
         "orderId": entry.order_id,
@@ -1254,7 +1264,7 @@ pub(crate) fn pending_refusal_response(order_id: &str, pending: &[UnsavedCharged
     let total_cents: i64 = pending.iter().map(|entry| entry.amount_cents).sum();
     let message = if pending.iter().any(UnsavedChargedPayment::is_manual_twint) {
         format!(
-        "A confirmed payment of {} on this order is not saved on this till yet. Save the original receipt before taking another payment.",amount_text(total_cents)
+        "A payment of {} on this order is not saved on this till yet. Save the original receipt before taking another payment.",amount_text(total_cents)
     )
     } else {
         format!(
@@ -1267,7 +1277,8 @@ pub(crate) fn pending_refusal_response(order_id: &str, pending: &[UnsavedCharged
         "errorCode": PAYMENT_NOT_SAVED_PENDING_ERROR_CODE,
         "paymentNotSaved": true,
         "paymentApproved": false,
-        "manualReceiptConfirmed": pending.iter().any(UnsavedChargedPayment::is_manual_twint),
+        "manualReceiptConfirmed": pending.iter().any(|entry| entry.is_manual_twint() && !entry.is_twint_sticker()),
+        "shopStickerSelected": pending.iter().any(UnsavedChargedPayment::is_twint_sticker),
         "paymentPersisted": false,
         "orderId": order_id,
         "amount": Cents::new(total_cents).to_f64_dp2(),
@@ -1422,7 +1433,7 @@ where
             answer["manualReceiptRetained"] = json!(retained);
             answer["journalError"] = json!(error);
             if !retained {
-                let message="The cashier confirmed TWINT receipt, but this till could not retain it. Do not collect again. Keep the receipt and contact a manager before closing or restarting the POS.";
+                let message="This till could not retain the TWINT receipt. Do not collect again. Keep the receipt and contact a manager before closing or restarting the POS.";
                 answer["error"] = json!(message);
                 answer["message"] = json!(message);
             }

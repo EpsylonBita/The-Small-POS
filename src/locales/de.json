@@ -106,8 +106,8 @@
     "dismiss": "OK"
   },
   "twintPayment": {
-    "receiptNotSaved": "Bestätigt, nicht gespeichert",
-    "receiptConfirmedAt": "Vom Kassierer bestätigt um",
+    "receiptNotSaved": "TWINT-Zahlung nicht gespeichert",
+    "receiptConfirmedAt": "Belegzeit",
     "receiptReconcile": "Bewahren Sie den ursprünglichen manuellen TWINT-Zahlungsbeleg zur Prüfung durch eine verantwortliche Person auf. Nehmen Sie keine weitere Zahlung an.",
     "exactAmount": "Scannen Sie den Geschäfts-QR und geben Sie genau diesen Betrag in TWINT ein.",
     "manualConfirmation": "Prüfen Sie den Zahlungseingang vor der Bestätigung. Es gibt keine automatische Zahlungsbenachrichtigung.",
@@ -116,7 +116,7 @@
     "saveFailed": "Die Zahlung konnte nicht gespeichert werden. Prüfen Sie ihren Status vor einem erneuten Versuch.",
     "confirm": "Zahlungseingang bestätigen",
     "skip": "Überspringen — Eingang bestätigen",
-    "receiptRecovery": "Der TWINT-Zahlungseingang wurde bestätigt, aber die Zahlung ist nicht gespeichert. Speichern Sie den ursprünglichen Zahlungseingang, bevor Sie eine weitere Zahlung annehmen.",
+    "receiptRecovery": "Die ursprüngliche TWINT-Zahlung muss noch gespeichert werden. Speichern Sie sie vor der nächsten Zahlung.",
     "receiptSaved": "Der ursprüngliche TWINT-Zahlungseingang wurde gespeichert.",
     "saveOriginal": "Ursprünglichen TWINT-Zahlungseingang speichern",
     "returned": {
@@ -9392,6 +9392,7 @@
   "integrations": {
     "paymentSetup": {
       "state": {
+        "shop_sticker": "QR-Aufkleber im Geschäft",
         "manual_ready": "Manuelle Bestätigung",
         "not_configured": "Einrichtung erforderlich",
         "pending_verification": "Verifizierung ausstehend",
@@ -9399,6 +9400,7 @@
         "unavailable": "Status nicht verfügbar"
       },
       "detail": {
+        "shop_sticker": "Ein Tippen auf TWINT erfasst die Zahlung sofort. Der Kunde zahlt über den Aufkleber im Geschäft. Die Kasse prüft den Zahlungseingang nicht.",
         "manual_ready": "Der Geschäfts-QR ist bereit. Der Kassierer muss jede eingegangene TWINT-Zahlung bestätigen.",
         "not_configured": "Richten Sie diese Zahlungsanbindung im Admin Dashboard ein. Zahlungen sind noch nicht verfügbar.",
         "pending_verification": "Die Konfiguration wurde gespeichert. Zahlungen sind nach der Verifizierung der Verbindung verfügbar.",

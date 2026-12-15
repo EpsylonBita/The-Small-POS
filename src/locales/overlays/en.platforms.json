@@ -1,4 +1,17 @@
 {
+  "platformItemAvailability": {
+    "notLinked": "{{platform}}: not paired",
+    "linked": "{{platform}}: paired",
+    "awaitingSync": "{{platform}} · Awaiting sync",
+    "pending": {
+      "available": "{{platform}} · Awaiting submission: available",
+      "soldOut": "{{platform}} · Awaiting submission: sold out"
+    },
+    "sent": {
+      "available": "Sent to {{platform}}: available",
+      "soldOut": "Sent to {{platform}}: sold out"
+    }
+  },
   "woltOrder": {
     "missingDetails": "Wolt order details have not been received."
   },

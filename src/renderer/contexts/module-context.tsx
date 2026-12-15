@@ -32,7 +32,7 @@ import { validateDependencies } from '../../../../shared/utils/moduleDependencie
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { getCachedTerminalCredentials } from '../services/terminal-credentials';
 import { subscribeConnectivityRestored } from '../services/server-reachability';
-import { forgetStore, learnStorePlugins, rememberStoreModules } from '../services/store-acquisitions';
+import { forgetStore, learnStorePlugins, rememberStoreModules, revokeTwintSticker } from '../services/store-acquisitions';
 
 // =============================================
 // TYPES
@@ -401,6 +401,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   const inFlightSyncRef = useRef<{ scope: string; generation: number } | null>(null);
   const observedScopeRef = useRef<string | null | undefined>(undefined);
   const requestGenerationRef = useRef(0);
+  const manualStickerRefresh = useRef<string | null>(null);
   const resyncPendingRef = useRef(false);
   /** The store whose module list the server itself has answered in this run; none while a read is unanswered. */
   const checkedScopeRef = useRef<string | null>(null);
@@ -648,7 +649,12 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         checkedScopeRef.current = requestScope;
         rememberStoreModules(response.modules);
       }
-      if (response.modules.some((m) => m.module_id === 'plugin_integrations')) void learnStorePlugins();
+      const manual = manualStickerRefresh.current === requestScope;
+      manualStickerRefresh.current = null;
+      if (response.modules.some((m) => m.module_id === 'plugin_integrations')) {
+        if (!manual) void learnStorePlugins();
+        else if (!result.fromCache) void learnStorePlugins(true);
+      }
       const transformed = ensureCoreModulesPresent(transformApiModules(response.modules));
       const previousApiModules = requestScope === renderScope ? apiModules : NO_API_MODULES;
       const removedModuleIds = getRemovedModuleIds(
@@ -757,6 +763,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   // without identity and the scope first becomes available at PIN login.
   useEffect(() => {
     if (observedScopeRef.current === renderScope) return;
+    if (observedScopeRef.current !== undefined) revokeTwintSticker();
     observedScopeRef.current = renderScope;
 
     if (modulesKnownForScope) {
@@ -775,6 +782,14 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
 
   useEffect(() => {
     const rereadScope = () => setScopeRevision(revision => revision + 1);
+    const revoke = () => {
+      manualStickerRefresh.current = null;
+      revokeTwintSticker();
+    };
+    const credentialsChanged = () => {
+      revoke();
+      rereadScope();
+    };
     const handleSettingsUpdate = (payload: unknown) => {
       if (shouldResolveModulesForTerminalSettingsEvent(payload)) {
         requestGenerationRef.current++;
@@ -797,7 +812,11 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       void syncModulesFromAdmin({ reportSyncing: false });
     };
     // A live change of the store's modules, or someone pressing Sync now in Settings.
-    const handleModuleRefresh = () => {
+    const handleModuleRefresh = (payload?: unknown) => {
+      if ((payload as { reason?: string } | null)?.reason === 'manual') {
+        manualStickerRefresh.current = moduleScope();
+        revokeTwintSticker();
+      }
       if (observedScopeRef.current !== moduleScope()) {
         rereadScope();
       } else if (inFlightSyncRef.current) {
@@ -808,14 +827,22 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       }
     };
 
+    onEvent('terminal-disabled', revoke);
+    onEvent('terminal-auth-paused', revoke);
+    onEvent('app:reset', revoke);
+    onEvent('plugins:revoked', revoke);
     onEvent('terminal-settings-updated', handleSettingsUpdate);
     onEvent('modules:refresh-needed', handleModuleRefresh);
-    onEvent('terminal-credentials-updated', rereadScope);
+    onEvent('terminal-credentials-updated', credentialsChanged);
     onEvent('terminal-config-updated', rereadScope);
     return () => {
+      offEvent('terminal-disabled', revoke);
+      offEvent('terminal-auth-paused', revoke);
+      offEvent('app:reset', revoke);
+      offEvent('plugins:revoked', revoke);
       offEvent('terminal-settings-updated', handleSettingsUpdate);
       offEvent('modules:refresh-needed', handleModuleRefresh);
-      offEvent('terminal-credentials-updated', rereadScope);
+      offEvent('terminal-credentials-updated', credentialsChanged);
       offEvent('terminal-config-updated', rereadScope);
     };
   }, [resolveModules, syncModulesFromAdmin]);

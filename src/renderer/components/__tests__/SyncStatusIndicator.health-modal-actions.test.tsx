@@ -2,6 +2,7 @@ import React from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { emitCompatEvent } from '../../../lib'
 
 import i18n from '../../../lib/i18n'
 
@@ -384,6 +385,8 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
     expect(send()).toBeEnabled()
     fireEvent.click(send())
     await waitFor(() => expect(runParitySyncCycle).toHaveBeenCalledWith({ trigger: 'manual', reportHealthTargets: true }))
+    expect(vi.mocked(emitCompatEvent).mock.calls.filter(([event]) => event === 'modules:refresh-needed'))
+      .toEqual([['modules:refresh-needed', { reason: 'manual' }]])
   })
 
   it('counts several stuck rows and ages them by the oldest', async () => {
@@ -458,6 +461,8 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
     fireEvent.click(send())
 
     await waitFor(() => expect(runParitySyncCycle).toHaveBeenCalledWith({ trigger: 'manual', reportHealthTargets: true }))
+    expect(vi.mocked(emitCompatEvent).mock.calls.filter(([event]) => event === 'modules:refresh-needed'))
+      .toEqual([['modules:refresh-needed', { reason: 'manual' }]])
     expect(queueBridge.makeDue).toHaveBeenCalledWith(['queue-item-stuck'], 'sync_stuck')
     expect(queueBridge.makeDue.mock.invocationCallOrder[0]).toBeLessThan(
       runParitySyncCycle.mock.invocationCallOrder[0],

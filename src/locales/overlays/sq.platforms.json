@@ -1,4 +1,17 @@
 {
+  "platformItemAvailability": {
+    "notLinked": "{{platform}}: nuk është lidhur",
+    "linked": "{{platform}}: i lidhur",
+    "awaitingSync": "{{platform}} · Në pritje të sinkronizimit",
+    "pending": {
+      "available": "Në pritje për t’u dërguar te {{platform}} · Në dispozicion",
+      "soldOut": "Në pritje për t’u dërguar te {{platform}} · I mbaruar"
+    },
+    "sent": {
+      "available": "Dërguar te {{platform}} · Në dispozicion",
+      "soldOut": "Dërguar te {{platform}} · I mbaruar"
+    }
+  },
   "woltOrder": {
     "missingDetails": "Të dhënat e porosisë nga Wolt nuk kanë mbërritur ende."
   },

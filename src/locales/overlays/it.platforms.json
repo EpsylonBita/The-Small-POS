@@ -1,4 +1,17 @@
 {
+  "platformItemAvailability": {
+    "notLinked": "{{platform}}: non abbinato",
+    "linked": "{{platform}}: abbinato",
+    "awaitingSync": "{{platform}} · In attesa di sincronizzazione",
+    "pending": {
+      "available": "In attesa di invio a {{platform}} · Disponibile",
+      "soldOut": "In attesa di invio a {{platform}} · Esaurito"
+    },
+    "sent": {
+      "available": "Inviato a {{platform}} · Disponibile",
+      "soldOut": "Inviato a {{platform}} · Esaurito"
+    }
+  },
   "woltOrder": {
     "missingDetails": "I dettagli dell’ordine Wolt non sono ancora arrivati."
   },

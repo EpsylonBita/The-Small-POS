@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   scope: 'org|branch|terminal' as string | null,
   configuration: vi.fn(),
+  assigned: vi.fn(() => true),
   list: vi.fn(),
   invoke: vi.fn(),
   preflight: vi.fn(),
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../lib', () => ({
   getBridge: () => ({ payments: { listUnsavedPayments: mocks.list }, invoke: mocks.invoke }),
 }));
+vi.mock('../store-acquisitions', () => ({ hasAssignedTwintSticker: mocks.assigned }));
 vi.mock('../TwintManualQrService', () => ({
   currentTwintScope: () => mocks.scope,
   loadTwintManualConfiguration: mocks.configuration,
@@ -51,6 +53,21 @@ beforeEach(() => {
 });
 
 describe('admitTwintCollection', () => {
+  it('records a shop sticker using only local admission and checks the assignment again after it', async () => {
+    const params = { orderId: 'existing-order', amount: 12, sticker: true };
+    await expect(admitTwintCollection(params)).resolves.toEqual({ admitted: true, configuration: null });
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    mocks.assigned.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    await expect(admitTwintCollection(params)).resolves.toEqual({ admitted: false, code: 'TWINT_RECEIPT_SCOPE_CHANGED' });
+    expect(mocks.configuration).not.toHaveBeenCalled();
+  });
+
+  it('refuses a different outstanding order amount for the sticker without loading a QR', async () => {
+    await expect(admitTwintCollection({ orderId: 'existing-order', amount: 11.99, sticker: true }))
+      .resolves.toEqual({ admitted: false, code: 'TWINT_RECEIPT_OUTSTANDING_AMOUNT_CHANGED' });
+    expect(mocks.configuration).not.toHaveBeenCalled();
+  });
+
   it('admits an existing order only on the native admission of its exact outstanding amount', async () => {
     await expect(admitTwintCollection({ orderId: 'existing-order', amount: 12 })).resolves.toEqual({ admitted: true, configuration });
     expect(mocks.invoke).toHaveBeenCalledWith('payment:get-settlement-snapshot', { orderId: 'existing-order', twintAdmission: true });

@@ -106,8 +106,8 @@
     "dismiss": "OK"
   },
   "twintPayment": {
-    "receiptNotSaved": "Confirmé, non enregistré",
-    "receiptConfirmedAt": "Confirmation du caissier à",
+    "receiptNotSaved": "Paiement TWINT non enregistré",
+    "receiptConfirmedAt": "Heure du reçu",
     "receiptReconcile": "Conservez l’encaissement TWINT manuel initial pour vérification par un responsable. N’encaissez pas de nouveau paiement.",
     "exactAmount": "Scannez le QR du magasin et saisissez ce montant exact dans TWINT.",
     "manualConfirmation": "Vérifiez la réception du paiement avant de confirmer. Aucune notification automatique de paiement n’est disponible.",
@@ -116,7 +116,7 @@
     "saveFailed": "Le paiement n’a pas pu être enregistré. Vérifiez son statut avant de réessayer.",
     "confirm": "Confirmer le paiement reçu",
     "skip": "Passer — confirmer la réception",
-    "receiptRecovery": "Un encaissement TWINT est confirmé, mais son paiement n’est pas enregistré. Enregistrez l’encaissement initial avant d’accepter un autre paiement.",
+    "receiptRecovery": "Le paiement TWINT initial reste à enregistrer. Enregistrez-le avant tout nouvel encaissement.",
     "receiptSaved": "L’encaissement TWINT initial a été enregistré.",
     "saveOriginal": "Enregistrer l’encaissement TWINT initial",
     "returned": {
@@ -9392,6 +9392,7 @@
   "integrations": {
     "paymentSetup": {
       "state": {
+        "shop_sticker": "Autocollant du magasin",
         "manual_ready": "Confirmation manuelle",
         "not_configured": "Configuration requise",
         "pending_verification": "Vérification en attente",
@@ -9399,6 +9400,7 @@
         "unavailable": "Statut indisponible"
       },
       "detail": {
+        "shop_sticker": "Sélectionner TWINT enregistre immédiatement le paiement. Le client paie avec l’autocollant du magasin. La caisse ne vérifie pas la réception du paiement.",
         "manual_ready": "Le QR du magasin est prêt. Le caissier doit confirmer chaque paiement TWINT reçu.",
         "not_configured": "Configurez cette connexion de paiement dans le tableau de bord administrateur. Les paiements ne sont pas encore disponibles.",
         "pending_verification": "La configuration est enregistrée. Les paiements seront disponibles après vérification de la connexion.",

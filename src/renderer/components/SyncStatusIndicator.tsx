@@ -31,6 +31,7 @@ import {
   getLocalizedPaymentBlockerReason,
 } from '../../lib/payment-integrity';
 import {
+  emitCompatEvent,
   getBridge,
   offEvent,
   onEvent,
@@ -1143,6 +1144,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
           console.warn('[SyncStatusIndicator] Sync now start was not logged:', error);
         }
       }
+      emitCompatEvent('modules:refresh-needed', { reason: 'manual' });
       const attempt = await handleForceSync(true);
       let refreshed = attempt.healthRefreshed;
       if (refreshed === null) {

@@ -970,9 +970,10 @@ export function formatPaymentNotSavedMessage(
     if (code !== PAYMENT_NOT_SAVED_ERROR_CODE && code !== PAYMENT_NOT_SAVED_PENDING_ERROR_CODE) {
       continue;
     }
+    if (candidate.shopStickerSelected === true) return t('twintPayment.receiptRecovery');
     if (candidate.manualReceiptConfirmed === true || candidate.method === 'twint') {
       if (candidate.manualReceiptConfirmed === false && candidate.method === 'twint') return t('twintPayment.receiptReconcile');
-      return t('twintPayment.receiptRecovery', 'A TWINT receipt is confirmed but its payment is not saved. Save the original receipt before taking another payment.');
+      return t('twintPayment.receiptRecovery', 'The original TWINT payment still needs to be saved. Save it before collecting another payment.');
     }
     const currency = firstString(candidate, ["currency"]) ?? firstString(asRecord(candidate.unsavedPayment) || {}, ["currency"]) ?? null;
     const cents = firstNumber(candidate, ["amountCents", "amount_cents"]);

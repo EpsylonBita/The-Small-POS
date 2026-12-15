@@ -1,7 +1,8 @@
 /** Public onboarding state only. This build has no certified payment transport. */
-import { isTwintQrImageData } from '../../../../shared/payments/twint-qr';
+import { isTwintQrImageData, isTwintStickerSetup } from '../../../../shared/payments/twint-qr';
 
 export type PaymentPluginSetupState =
+  | 'shop_sticker'
   | 'manual_ready'
   | 'not_configured'
   | 'pending_verification'
@@ -17,6 +18,10 @@ export const isPaymentSetupPlugin = (provider: string): boolean =>
   provider === 'twint' || provider === 'worldline_terminals';
 
 export const PAYMENT_SETUP_COPY: Record<PaymentPluginSetupState, { label: string; detail: string }> = {
+  shop_sticker: {
+    label: 'Shop sticker',
+    detail: 'Selecting TWINT records the payment immediately. The customer pays using the shop sticker. The till does not verify receipt.',
+  },
   manual_ready: { label: 'Manual confirmation', detail: 'The shop QR is ready. The cashier must confirm every TWINT payment received.' },
   not_configured: {
     label: 'Setup required',
@@ -43,6 +48,7 @@ export function resolvePaymentPluginSetup(value: unknown): PaymentPluginSetupVie
   const setup = value as Record<string, unknown>;
   // A claimed ready transport is unsupported in this build, including on older servers.
   if (setup.transport_ready !== false || setup.setup_href !== '/dashboard/plugins') return unavailable;
+  if (isTwintStickerSetup(setup)) return { state: 'shop_sticker', status: 'pending' };
   if (setup.configuration_state === 'manual_ready' && setup.integration_mode === 'static_qr_manual'
     && setup.reason_code === 'TWINT_MANUAL_QR_READY' && setup.manual_confirmation_ready === true
     && setup.currency === 'CHF' && isTwintQrImageData(setup.qr_image_data)) {

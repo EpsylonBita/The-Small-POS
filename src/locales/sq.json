@@ -106,8 +106,8 @@
     "dismiss": "OK"
   },
   "twintPayment": {
-    "receiptNotSaved": "Konfirmuar, pa u ruajtur",
-    "receiptConfirmedAt": "Konfirmuar nga arkëtari më",
+    "receiptNotSaved": "Pagesa TWINT nuk u ruajt",
+    "receiptConfirmedAt": "Ora e dëftesës",
     "receiptReconcile": "Mbajeni arkëtimin fillestar manual TWINT për verifikim nga një përgjegjës. Mos merrni një pagesë tjetër.",
     "exactAmount": "Skanoni QR-në e dyqanit dhe vendosni pikërisht këtë shumë në TWINT.",
     "manualConfirmation": "Kontrolloni që pagesa është marrë përpara konfirmimit. Nuk ka njoftim automatik të pagesës.",
@@ -116,7 +116,7 @@
     "saveFailed": "Pagesa nuk u ruajt. Kontrolloni statusin përpara se të provoni sërish.",
     "confirm": "Konfirmo pagesën e marrë",
     "skip": "Kalo — konfirmo marrjen",
-    "receiptRecovery": "Një arkëtim TWINT është konfirmuar, por pagesa nuk është ruajtur. Ruani arkëtimin fillestar përpara se të merrni një pagesë tjetër.",
+    "receiptRecovery": "Pagesa fillestare TWINT ende nuk është ruajtur. Ruajeni përpara se të pranoni një pagesë tjetër.",
     "receiptSaved": "Arkëtimi fillestar TWINT u ruajt.",
     "saveOriginal": "Ruaj arkëtimin fillestar TWINT",
     "returned": {
@@ -9392,6 +9392,7 @@
   "integrations": {
     "paymentSetup": {
       "state": {
+        "shop_sticker": "Ngjitësja e dyqanit",
         "manual_ready": "Konfirmim manual",
         "not_configured": "Kërkohet konfigurim",
         "pending_verification": "Në pritje të verifikimit",
@@ -9399,6 +9400,7 @@
         "unavailable": "Statusi nuk është i disponueshëm"
       },
       "detail": {
+        "shop_sticker": "Kur zgjidhni TWINT, pagesa regjistrohet menjëherë. Klienti paguan me ngjitësen e dyqanit. Arka nuk verifikon marrjen e pagesës.",
         "manual_ready": "QR-ja e dyqanit është gati. Arkëtari duhet të konfirmojë çdo pagesë TWINT të marrë.",
         "not_configured": "Konfiguroni këtë lidhje pagese në panelin e administratorit. Pagesat nuk janë ende të disponueshme.",
         "pending_verification": "Konfigurimi u ruajt. Pagesat do të jenë të disponueshme pasi lidhja të verifikohet.",

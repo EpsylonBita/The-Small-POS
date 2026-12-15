@@ -26,6 +26,8 @@ import { ActivityTracker } from '../../services/ActivityTracker';
 import type { GiftCardTenderEvent } from '../../services/GiftCardCheckoutService';
 import type { GiftCardScope } from '../../services/GiftCardsApiService';
 import { GiftCardTender } from '../payment/GiftCardTender';
+import { hasAssignedTwintSticker, useAssignedTwintSticker } from '../../services/store-acquisitions';
+import { twintStickerMetadata } from '../../../../../shared/payments/twint-qr';
 import { TwintManualQrTender } from '../payment/TwintManualQrTender';
 import { loadTwintManualConfiguration, storeHasTwint, twintManualMetadata, type TwintManualConfiguration, type TwintConfirmationAction } from '../../services/TwintManualQrService';
 import twintLogo from '../../../../../shared/payments/assets/twint-logo.png';
@@ -68,7 +70,7 @@ export interface PaymentCompletionData {
   transactionId?: string;
   idempotencyKey?: string;
   currency?: string;
-  metadata?: ReturnType<typeof twintManualMetadata>;
+  metadata?: ReturnType<typeof twintManualMetadata> | ReturnType<typeof twintStickerMetadata>;
   driverId?: string;
   cashReceived?: number;
   change?: number;
@@ -303,24 +305,31 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [twintAdmitting, setTwintAdmitting] = useState(false);
   const twintAdmissionRef = useRef<{ owner?: OrdinaryCollectionOwner } | null>(null);
   const twintModule = hasModule('plugin_integrations');
+  const stickerAssigned = useAssignedTwintSticker();
+  const stickerMode = stickerAssigned && (currency ?? getStoreCurrency()) === 'CHF';
+  const twintSelecting = useRef(false);
   useEffect(() => {
+    // An already presented QR can have a paid receipt to record.
+    if (twintAdmissionRef.current) return;
     let current = true;
     setTwintConfiguration(null);
-    if (isOpen && twintModule && storeHasTwint()) {
+    if (isOpen && twintModule && !stickerAssigned && storeHasTwint()) {
       void loadTwintManualConfiguration().then(value => { if (current) setTwintConfiguration(value); });
     }
     return () => { current = false; };
-  }, [isOpen, twintModule]);
+  }, [isOpen, twintModule, stickerAssigned]);
   useEffect(() => {
     let current = true;
     setPendingTwintReceipts([]); setTwintRecoveryChecked(false);
     if (isOpen) void loadPendingTwintReceipts(existingOrder?.orderId).then(values => { if(current){setPendingTwintReceipts(values);setTwintRecoveryChecked(true);} }).catch(()=>{});
     return () => { current=false; };
   },[isOpen,existingOrder?.orderId]);
-  const canUseTwint = allowTwint && twintModule && twintRecoveryChecked && pendingTwintReceipts.length===0 && Boolean(twintConfiguration) && !roomChargeContext;
+  const canUseTwint = allowTwint && twintModule && twintRecoveryChecked && pendingTwintReceipts.length===0 && (stickerMode || (!stickerAssigned && Boolean(twintConfiguration))) && !roomChargeContext;
   const canUseCash = isFeatureEnabled('cashPayments');
   const canUseCard = isFeatureEnabled('cardPayments');
-  const [isProcessingPayment, setIsProcessingPayment] = useState(isProcessing);
+  const [processingPayment, setIsProcessingPayment] = useState(isProcessing);
+  const [stickerBusy, setStickerBusy] = useState(false);
+  const isProcessingPayment = processingPayment || stickerBusy;
   const [cashReceived, setCashReceived] = useState<string>('');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<PaymentMethodSelection | null>(null);
   const formatCurrency = (value: number) => formatMoney(value, currency ?? getStoreCurrency());
@@ -401,6 +410,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const tipBaseAmount = Math.max(0, orderTotal - (showDeliveryFee ? deliveryFee : 0));
   const tipAmount = roundMoney(tipSelection?.amount || 0);
   const payableTotal = roundMoney(orderTotal + tipAmount);
+
+  // Discard an unsent sticker selection if its modal, order, amount or grant changes.
+  const stickerLifetime = useRef(0);
+  React.useLayoutEffect(() => () => { stickerLifetime.current++; }, [
+    isOpen, existingOrder?.orderId, existingOrder?.scope?.organizationId, existingOrder?.scope?.terminalId,
+    payableTotal, stickerMode, canUseTwint, giftReceiptRecovery,
+  ]);
 
   const roundedOrderTotal = payableTotal;
 
@@ -520,7 +536,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const twintRefusalText = (code: string): string => {
     switch (twintAdmissionReason(code)) {
       case 'pending':
-        return t('twintPayment.receiptRecovery', 'A TWINT receipt is confirmed but its payment is not saved. Save the original receipt before taking another payment.');
+        return t('twintPayment.receiptRecovery', 'The original TWINT payment still needs to be saved. Save it before collecting another payment.');
       case 'notSaved':
         return t('twintPayment.admission.notSaved', 'A payment of this order is not saved yet. Save it again before taking TWINT. Nothing was charged.');
       case 'reconcile':
@@ -546,7 +562,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   // The QR is shown only once this order could take the receipt: every
   // refusal comes before the customer pays, never after (fix review 06/10/2026).
   const handleTwintSelect = async () => {
-    if (!canUseTwint || twintAdmitting || twintSendRef.current || giftReceiptRecovery || isProcessingPayment) return;
+    if (!canUseTwint || twintSelecting.current || twintAdmitting || twintSendRef.current || giftReceiptRecovery || isProcessingPayment) return;
     releaseTwintAdmission();
     let owner: OrdinaryCollectionOwner | undefined;
     if (existingOrder) {
@@ -555,20 +571,32 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       if (!claim.claimed) { toast.error(ordinaryClaimRefusalText(claim.code)); return; }
       owner = claim.owner;
     }
+    twintSelecting.current = true;
     setTwintAdmitting(true);
+    if (stickerMode) setStickerBusy(true);
+    const lifetime = stickerLifetime.current;
+    const stickerExpired = () => stickerMode && (!isOpen || lifetime !== stickerLifetime.current || !hasAssignedTwintSticker());
+    let cancelFrozenSticker = false;
     let admittedHere = false;
     try {
+      if (stickerExpired()) return;
       const paymentData: PaymentCompletionData = { method: 'twint', amount: payableTotal, currency: 'CHF',
+        ...(stickerMode ? { metadata: twintStickerMetadata() } : {}),
         idempotencyKey: crypto.randomUUID(), tipAmount: tipSelection?.amount,
         tipRecipientRole: tipSelection?.recipientRole,
         tipRecipientStaffId: tipSelection?.recipientRole === 'staff' ? tipSelection.recipientStaffId : undefined };
       if (onBeforePayment && !await onBeforePayment(paymentData)) return;
+      cancelFrozenSticker = stickerMode && !!onBeforePayment;
+      if (stickerExpired()) return;
       const admission = await admitTwintCollection({
+        ...(stickerMode ? { sticker: true } : {}),
         orderId: existingOrder?.orderId,
         amount: payableTotal,
         hold: owner?.hold ?? null,
       });
+      if (stickerExpired()) return;
       if (!admission.admitted) {
+        cancelFrozenSticker = false;
         await onPaymentAdmissionCancelled?.();
         toast.error(twintRefusalText(admission.code));
         if (admission.code === 'TWINT_RECEIPT_PENDING') {
@@ -577,15 +605,26 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         }
         return;
       }
+      cancelFrozenSticker = false;
       twintPaymentRef.current = paymentData;
       twintAdmissionRef.current = { owner };
       admittedHere = true;
+      if (stickerMode) {
+        await recordTwintReceipt(null, paymentData.idempotencyKey!);
+        return;
+      }
       setTwintConfiguration(admission.configuration);
       setCurrentStep('twint');
     } catch {
       toast.error(twintRefusalText('TWINT_ADMISSION_UNAVAILABLE'));
     } finally {
       if (!admittedHere && owner && ordinaryCollectionView(owner)?.phase === 'held') releaseOrdinaryOwnerBeforeSend(owner);
+      if (cancelFrozenSticker) {
+        try { await onPaymentAdmissionCancelled?.(); }
+        catch { toast.error(twintRefusalText('TWINT_ADMISSION_UNAVAILABLE')); }
+      }
+      if (stickerMode) setStickerBusy(false);
+      twintSelecting.current = false;
       setTwintAdmitting(false);
     }
   };
@@ -597,7 +636,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     await onPaymentAdmissionCancelled?.();
   };
 
-  const handleTwintConfirm = async (action: TwintConfirmationAction, idempotencyKey: string): Promise<boolean> => supportPayment.run(async () => {
+  const recordTwintReceipt = async (action: TwintConfirmationAction | null, idempotencyKey: string): Promise<boolean> => supportPayment.run(async () => {
     // Confirmed means the customer paid: once the QR was admitted, nothing
     // here may refuse the receipt before it reaches the native journal.
     if (twintSendRef.current || giftReceiptRecovery) return false;
@@ -612,7 +651,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     twintSendRef.current = true; setIsProcessingPayment(true);
     try {
       const result = await onPaymentComplete({ ...(twintPaymentRef.current || { method: 'twint', amount: payableTotal, currency: 'CHF' }),
-        idempotencyKey, metadata: twintManualMetadata(action),
+        idempotencyKey, metadata: action === null ? twintStickerMetadata() : twintManualMetadata(action),
         ...(ordinaryOwner ? { ordinaryOwner } : {}) });
       if (result === false) {
         const pending=await loadPendingTwintReceipts(existingOrder?.orderId).catch(()=>[]);
@@ -626,7 +665,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       // The customer paid: never an invitation to collect again. A receipt
       // this till could not even journal must stay with the cashier.
       const notRetained = (failure as { manualReceiptRetained?: unknown } | null)?.manualReceiptRetained === false;
-      toast.error(notRetained
+      toast.error(notRetained && action !== null
         ? t('twintPayment.returned.notRetained', 'The cashier confirmed TWINT receipt, but this till could not retain it. Do not collect again. Keep the receipt and contact a manager before closing or restarting the POS.')
         : t('twintPayment.confirmNotSaved','The TWINT receipt is not saved yet. Do not collect again. A manager checks it before the POS is closed.'), { duration: 10000 });
       return false;
@@ -947,7 +986,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         {/* Step: Minimum Order Warning */}
         <AnimatePresence initial={false}>
           {pendingTwintReceipts.length>0 && <motion.div key="twint" {...revealMotion} className="space-y-4" role="alert">
-            <p>{t('twintPayment.receiptRecovery','A TWINT receipt is confirmed but its payment is not saved. Save the original receipt before taking another payment.')}</p>
+            <p>{t('twintPayment.receiptRecovery','The original TWINT payment still needs to be saved. Save it before collecting another payment.')}</p>
             <button type="button" disabled={twintRecovering} className="liquid-glass-modal-button" onClick={async()=>supportPayment.run(async()=>{
               if(twintRecovering)return; setTwintRecovering(true);
               try {
@@ -1243,7 +1282,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         {pendingTwintReceipts.length===0 && currentStep === 'twint' && twintConfiguration && (
           <TwintManualQrTender configuration={twintConfiguration} amount={twintPaymentRef.current?.amount ?? payableTotal}
             idempotencyKey={twintPaymentRef.current?.idempotencyKey}
-            externalEnabled={hasModule('customer_display')} onConfirm={handleTwintConfirm}
+            externalEnabled={hasModule('customer_display')} onConfirm={recordTwintReceipt}
             onCancel={handleTwintCancel} />
         )}
         {/* Step: Cash Input (only for pickup/in-store) */}

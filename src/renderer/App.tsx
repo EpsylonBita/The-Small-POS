@@ -1249,6 +1249,10 @@ function AppContent() {
             }
           },
           onModuleChange: (payload) => {
+            if (payload.eventType === 'DELETE' && payload.old?.module_id === 'plugin_integrations' &&
+              (!payload.old.branch_id || payload.old.branch_id === branchId)) {
+              emitCompatEvent('plugins:revoked', {});
+            }
             emitCompatEvent('modules:refresh-needed', payload.new || payload.old || payload);
           },
           onFullSyncNeeded: () => {
@@ -1259,6 +1263,7 @@ function AppContent() {
               });
           },
           onApiKeyRevoked: () => {
+            emitCompatEvent('plugins:revoked', {});
             toast.error(
               t('sync.messages.syncFailed', 'Sync failed') +
                 ': realtime credentials were rejected.',

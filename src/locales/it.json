@@ -106,8 +106,8 @@
     "dismiss": "OK"
   },
   "twintPayment": {
-    "receiptNotSaved": "Confermato, non salvato",
-    "receiptConfirmedAt": "Confermato dal cassiere alle",
+    "receiptNotSaved": "Pagamento TWINT non salvato",
+    "receiptConfirmedAt": "Ora della ricevuta",
     "receiptReconcile": "Conserva l’incasso TWINT manuale originale per la verifica da parte di un responsabile. Non riscuotere un altro pagamento.",
     "exactAmount": "Scansiona il QR del negozio e inserisci esattamente questo importo in TWINT.",
     "manualConfirmation": "Verifica la ricezione del pagamento prima di confermare. Non è disponibile una notifica automatica del pagamento.",
@@ -116,7 +116,7 @@
     "saveFailed": "Il pagamento non è stato salvato. Verifica il suo stato prima di riprovare.",
     "confirm": "Conferma pagamento ricevuto",
     "skip": "Salta — conferma ricezione",
-    "receiptRecovery": "Un incasso TWINT è confermato, ma il suo pagamento non è salvato. Salva l’incasso originale prima di accettare un altro pagamento.",
+    "receiptRecovery": "Il pagamento TWINT originale è ancora da salvare. Salvalo prima di accettare un altro pagamento.",
     "receiptSaved": "L’incasso TWINT originale è stato salvato.",
     "saveOriginal": "Salva l’incasso TWINT originale",
     "returned": {
@@ -9392,6 +9392,7 @@
   "integrations": {
     "paymentSetup": {
       "state": {
+        "shop_sticker": "Adesivo del negozio",
         "manual_ready": "Conferma manuale",
         "not_configured": "Configurazione necessaria",
         "pending_verification": "In attesa di verifica",
@@ -9399,6 +9400,7 @@
         "unavailable": "Stato non disponibile"
       },
       "detail": {
+        "shop_sticker": "Selezionando TWINT il pagamento viene registrato subito. Il cliente paga con l’adesivo del negozio. La cassa non verifica l’incasso.",
         "manual_ready": "Il QR del negozio è pronto. Il cassiere deve confermare ogni pagamento TWINT ricevuto.",
         "not_configured": "Configura questa connessione di pagamento nella dashboard amministrativa. I pagamenti non sono ancora disponibili.",
         "pending_verification": "La configurazione è stata salvata. I pagamenti saranno disponibili dopo la verifica della connessione.",

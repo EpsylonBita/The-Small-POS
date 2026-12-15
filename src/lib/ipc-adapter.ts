@@ -948,7 +948,7 @@ export interface CreateOrderInitialPayment {
   method: "cash" | "card" | "other" | "room_charge" | "twint";
   payment_method?: "cash" | "card" | "other" | "room_charge" | "twint";
   idempotencyKey?: string;
-  metadata?: { provider: 'twint'; confirmation: 'cashier'; confirmation_action: 'confirm' | 'skip'; qr_mode: 'static_qr_manual' };
+  metadata?: { provider: 'twint'; confirmation: 'none'; qr_mode: 'shop_sticker' } | { provider: 'twint'; confirmation: 'cashier'; confirmation_action: 'confirm' | 'skip'; qr_mode: 'static_qr_manual' };
   amount: number;
   currency?: string;
   discountAmount?: number;
@@ -1139,6 +1139,7 @@ export interface RecordPaymentParams {
   payment_method?: "cash" | "card" | "room_charge" | "twint";
   /** TWINT's cashier confirmation, or a manual card's admission (founder 01/11/2026). */
   metadata?:
+    | { provider: 'twint'; confirmation: 'none'; qr_mode: 'shop_sticker' }
     | { provider: 'twint'; confirmation: 'cashier'; confirmation_action: 'confirm' | 'skip'; qr_mode: 'static_qr_manual' }
     | { admission_basis: 'live' | 'cached'; admission_checked_at: string };
   amount: number;
@@ -1312,6 +1313,7 @@ export interface UnsavedChargedPaymentSummary {
   kind: string;
   manualScope?: string | null;
   manualReceiptConfirmed?: boolean;
+  shopStickerSelected?: boolean;
   /** When the terminal approved it (RFC 3339). */
   capturedAt: string;
   attempts: number;

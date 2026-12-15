@@ -624,7 +624,9 @@ pub fn load_payments_not_saved_blockers(
             payment_status: normalize_payment_status(&payment_status),
             payment_method: normalize_payment_method(&record.method),
             reason_code: crate::unsaved_payments::PAYMENTS_NOT_SAVED_REASON_CODE.to_string(),
-            reason_text: if record.is_manual_twint() {
+            reason_text: if record.is_twint_sticker() {
+                format!("TWINT was selected for {} CHF at {}. Save the original receipt without collecting again.",format_money(amount),record.captured_at)
+            } else if record.is_manual_twint() {
                 format!("The cashier confirmed receipt of {} CHF through TWINT at {}, but its payment is not saved on this till. Save the original receipt; do not collect again.",format_money(amount),record.captured_at)
             } else if new_order {
                 format!(

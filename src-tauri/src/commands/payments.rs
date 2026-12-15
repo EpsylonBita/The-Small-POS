@@ -1001,7 +1001,7 @@ pub(crate) async fn save_manual_twint_existing_receipt(
             // The customer paid and nothing could be retained: say so
             // plainly, never a bare refusal read as "nothing moved".
             let mut answer =
-                crate::unsaved_payments::manual_twint_receipt_unretained_response(&error);
+                crate::unsaved_payments::manual_twint_receipt_unretained_response(&error, payload);
             answer["orderId"] = serde_json::Value::String(order_id.to_string());
             return Ok(answer);
         }
@@ -1908,15 +1908,19 @@ mod dto_tests {
 
     #[tokio::test]
     async fn twint_existing_receipt_failure_restart_saves_original_exactly_once() {
-        for action in ["confirm", "skip"] {
-            let (db, payload) = manual_existing_fixture(action);
+        for action in ["confirm", "skip", "sticker"] {
+            let (db, mut payload) = manual_existing_fixture(action);
+            if action == "sticker" {
+                payload["metadata"] = serde_json::json!({"provider":"twint","confirmation":"none","qr_mode":"shop_sticker"});
+            }
             fail_manual_write(&db.state);
             let first =
                 save_manual_twint_existing_receipt(&db.state, "manual-order", &payload, &[])
                     .await
                     .unwrap();
             assert_eq!(first["paymentNotSaved"], true);
-            assert_eq!(first["manualReceiptConfirmed"], true);
+            assert_eq!(first["manualReceiptConfirmed"], action != "sticker");
+            assert_eq!(first["shopStickerSelected"], action == "sticker");
             assert!(first["paymentApproved"].is_null());
             let db = db.restart();
             let original = {
@@ -1947,7 +1951,10 @@ mod dto_tests {
                 .unwrap();
                 assert_eq!(blockers.len(), 1);
                 assert_eq!(blockers[0].payment_method, "twint");
-                assert!(blockers[0].reason_text.contains("cashier confirmed"));
+                assert_eq!(
+                    blockers[0].reason_text.contains("cashier confirmed"),
+                    action != "sticker"
+                );
                 assert_eq!(
                     conn.query_row("SELECT count(*) FROM order_payments", [], |r| r
                         .get::<_, i64>(0))

@@ -589,10 +589,11 @@ export function ledgerHasOriginalOrdinaryPayment(
         && (payment.idempotencyKey ?? payment.idempotency_key) === key
         && Math.round(Number(payment.amount) * 100) === Math.round(record.original!.amount * 100)
         && !payment.transactionRef && !payment.terminalDeviceId
-        && payment.metadata?.provider === 'twint' && payment.metadata?.confirmation === 'cashier'
-        && payment.metadata?.qr_mode === 'static_qr_manual'
-        && ['confirm','skip'].includes(payment.metadata?.confirmation_action)
-        && Object.keys(payment.metadata ?? {}).length === 4;
+        && payment.metadata?.provider === 'twint'
+        && ((payment.metadata.confirmation === 'cashier' && payment.metadata.qr_mode === 'static_qr_manual'
+          && ['confirm','skip'].includes(payment.metadata.confirmation_action) && Object.keys(payment.metadata).length === 4)
+          || (payment.metadata.confirmation === 'none' && payment.metadata.qr_mode === 'shop_sticker'
+            && Object.keys(payment.metadata).length === 3));
     });
   }
   const refs = [record.original.transactionRef, record.original.terminalTransactionId].filter(

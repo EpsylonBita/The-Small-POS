@@ -10,6 +10,7 @@
  * the module list comes; a plugin at the next start, or when the plugins page
  * opens. Whoever builds the plugin change notification must feed rememberStorePlugins.
  */
+import { assignedTwintSticker } from '../../../../shared/pos/terminal-plugin-assignment';
 import { useSyncExternalStore } from 'react';
 import { getBridge } from '../../lib';
 import { getCachedTerminalCredentials } from './terminal-credentials';
@@ -20,12 +21,36 @@ export type PluginRow = Record<string, unknown>;
 interface Acquisitions { modules: readonly string[] | null; plugins: readonly PluginRow[] | null }
 const UNKNOWN: Acquisitions = { modules: null, plugins: null };
 const MEMORY_KEY = 'store-acquisitions';
-const PLUGIN_FIELDS = ['id', 'plugin_id', 'provider', 'category', 'branch_id', 'is_purchased', 'is_enabled'];
+const PLUGIN_FIELDS = ['id', 'plugin_id', 'provider', 'category', 'branch_id', 'is_purchased', 'is_enabled', 'twint_sticker_only'];
 const RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000];
 
 let known: Acquisitions & { scope: string } = { scope: '', ...UNKNOWN };
 let checkedFor = '';
 let failures = 0;
+// The sticker is an in-memory assignment. A restored shopping list never enables it.
+let stickerScope = '';
+let stickerRevision = 0;
+let stickerCheckedFor = '';
+let freshStickerModuleScope = '';
+
+export function revokeTwintSticker(): void {
+  stickerRevision++;
+  if (!stickerScope) return;
+  stickerScope = '';
+  publish();
+}
+
+export function hasAssignedTwintSticker(): boolean {
+  if (!stickerScope) return false;
+  if (stickerScope !== storeScope()) {
+    stickerScope = '';
+    return false;
+  }
+  return true;
+}
+
+export const useAssignedTwintSticker = (): boolean => useSyncExternalStore(subscribe, hasAssignedTwintSticker);
+
 let retry: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 const publish = () => listeners.forEach((listener) => listener());
@@ -75,14 +100,27 @@ function remember(change: Partial<Acquisitions>): void {
 }
 
 /** The server says this till is another store's. */
-export const forgetStore = (): void => remember(UNKNOWN);
+export const forgetStore = (): void => {
+  revokeTwintSticker();
+  freshStickerModuleScope = '';
+  remember(UNKNOWN);
+};
 
 /** The module list fresh from the server, never a saved copy. An empty one says nothing: every store has core modules. */
-export const rememberStoreModules = (list: ReadonlyArray<{ module_id: string }>): void =>
+export const rememberStoreModules = (list: ReadonlyArray<{ module_id: string }>): void => {
+  freshStickerModuleScope = list.some(item => item.module_id === 'plugin_integrations') ? storeScope() : '';
+  if (!freshStickerModuleScope) revokeTwintSticker();
   remember({ modules: list.length ? list.map((module) => module.module_id) : null });
+};
 
 /** The whole plugin list of this branch, bought or not, fresh from the server. An empty one, or another branch's, says nothing. */
 export function rememberStorePlugins(list: unknown): void {
+  // A newly observed list may revoke an assignment, never create one.
+  if (!Array.isArray(list) || !assignedTwintSticker(list, getCachedTerminalCredentials())) revokeTwintSticker();
+  rememberPurchasedRows(list);
+}
+
+function rememberPurchasedRows(list: unknown): void {
   if (!Array.isArray(list)) return;
   const { branchId } = getCachedTerminalCredentials();
   const ours = list.length > 0 && list.every((row) => row && typeof row === 'object' && row.branch_id === branchId);
@@ -95,22 +133,50 @@ const refused = (status: unknown): boolean =>
   typeof status === 'number' && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
 /** The check at start, once the module list has come: one read in a run, tried again until the server itself answers. */
-export async function learnStorePlugins(): Promise<void> {
+export async function learnStorePlugins(manual = false): Promise<void> {
   const scope = storeScope();
-  if (!scope || checkedFor === scope) return;
-  checkedFor = scope;
-  clearTimeout(retry);
+  if (!scope || (!manual && checkedFor === scope)) return;
+  const route = stored('admin_dashboard_url');
+  const seedSticker = manual || stickerCheckedFor !== scope;
+  if (seedSticker) {
+    stickerCheckedFor = scope;
+    revokeTwintSticker();
+  }
+  const revision = stickerRevision;
+  // A retry can only revoke the grant it started with. A manual refresh
+  // clears that grant before it awaits the server.
+  const checkSticker = seedSticker || stickerScope === scope;
+  const freshModule = freshStickerModuleScope === scope;
+  // Sync Now refreshes only the sticker. Leave other plugins' startup retry
+  // policy and stored purchases untouched.
+  if (!manual) {
+    checkedFor = scope;
+    clearTimeout(retry);
+  }
   let answered = false;
   try {
     const answer = await getBridge().adminApi.fetchFromAdmin('/api/pos/integrations', { method: 'GET' }) as
-      { success?: boolean; status?: number; data?: { integrations?: unknown }; meta?: { source?: string } } | null;
+      { success?: boolean; status?: number; data?: { success?: boolean; integrations?: unknown }; meta?: { source?: string; offlineFallback?: boolean } } | null;
     answered = answer?.success === false && refused(answer.status);
     if (answer?.success && answer.meta?.source === 'remote' && storeScope() === scope) {
-      rememberStorePlugins(answer.data?.integrations);
+      const rows = answer.data?.integrations;
+      const identity = getCachedTerminalCredentials();
+      if (checkSticker && stickerRevision === revision) {
+        const eligible = stored('admin_dashboard_url') === route && answer.data?.success === true &&
+          !answer.meta.offlineFallback && Array.isArray(rows) &&
+          rows.every(row => row?.branch_id === identity.branchId) &&
+          freshModule && acquisitions().modules?.includes('plugin_integrations') && assignedTwintSticker(rows, identity);
+        if (!eligible) revokeTwintSticker();
+        else if (seedSticker) {
+          stickerScope = scope;
+          if (manual) publish();
+        }
+      }
+      if (!manual) rememberPurchasedRows(rows);
       answered = Array.isArray(answer.data?.integrations);
     }
   } catch { /* The till keeps what it knew. */ }
-  if (checkedFor !== scope) return;
+  if (manual || checkedFor !== scope) return;
   if (answered) {
     failures = 0;
     return;

@@ -9,6 +9,10 @@ beforeEach(()=>{mocks.scope=receipt.manualScope;mocks.list.mockReset().mockResol
 describe('Durable manual TWINT receipt recovery',()=>{
  it('finds manual receipts after a remount without treating card approval as TWINT',async()=>{expect(await loadPendingTwintReceipts()).toEqual([receipt]);});
  it('saves only the original key and never requests another provider payment or confirmation',async()=>{expect(await saveOriginalTwintReceipt(receipt)).toBe(true);expect(mocks.save).toHaveBeenCalledExactlyOnceWith({idempotencyKey:'original-receipt'});});
+ it('saves the original sticker receipt without fabricating confirmation or asking for another payment',async()=>{
+  expect(await saveOriginalTwintReceipt({...receipt,manualReceiptConfirmed:false,shopStickerSelected:true})).toBe(true);
+  expect(mocks.save).toHaveBeenCalledExactlyOnceWith({idempotencyKey:receipt.idempotencyKey});
+ });
  it.each(['scope','currency','confirmation'])('refuses changed %s before replay',async(reason)=>{const changed={...receipt};if(reason==='scope')mocks.scope='other-org|branch|terminal';if(reason==='currency')changed.currency='EUR';if(reason==='confirmation')changed.manualReceiptConfirmed=false;expect(await saveOriginalTwintReceipt(changed)).toBe(false);expect(mocks.save).not.toHaveBeenCalled();});
  it('does not report recovery after a scope change during the save',async()=>{mocks.save.mockImplementation(async()=>{mocks.scope='other-org|branch|terminal';return {success:true,saved:1,unsaved:[]};});expect(await saveOriginalTwintReceipt(receipt)).toBe(false);});
  it('fails closed when receipt state is unavailable',async()=>{mocks.list.mockRejectedValue(new Error('native store unavailable'));await expect(loadPendingTwintReceipts()).rejects.toThrow();});

@@ -1,4 +1,17 @@
 {
+  "platformItemAvailability": {
+    "notLinked": "{{platform}}: nicht verknüpft",
+    "linked": "{{platform}}: verknüpft",
+    "awaitingSync": "{{platform}} · Synchronisierung ausstehend",
+    "pending": {
+      "available": "{{platform}} · Versand ausstehend: verfügbar",
+      "soldOut": "{{platform}} · Versand ausstehend: ausverkauft"
+    },
+    "sent": {
+      "available": "An {{platform}} gesendet: verfügbar",
+      "soldOut": "An {{platform}} gesendet: ausverkauft"
+    }
+  },
   "woltOrder": {
     "missingDetails": "Die Bestelldaten von Wolt liegen noch nicht vor."
   },

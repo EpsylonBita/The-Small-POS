@@ -1,4 +1,17 @@
 {
+  "platformItemAvailability": {
+    "notLinked": "{{platform}} · Δεν έχει αντιστοιχιστεί",
+    "linked": "{{platform}} · Αντιστοιχισμένο",
+    "awaitingSync": "{{platform}} · Αναμονή συγχρονισμού",
+    "pending": {
+      "available": "{{platform}} · Σε αναμονή αποστολής · Διαθέσιμο",
+      "soldOut": "{{platform}} · Σε αναμονή αποστολής · Εξαντλημένο"
+    },
+    "sent": {
+      "available": "{{platform}} · Στάλθηκε · Διαθέσιμο",
+      "soldOut": "{{platform}} · Στάλθηκε · Εξαντλημένο"
+    }
+  },
   "woltOrder": {
     "missingDetails": "Δεν έχουν ληφθεί τα στοιχεία της παραγγελίας από τη Wolt."
   },

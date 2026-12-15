@@ -72,6 +72,27 @@ it('looks for the plugins once the module list has come, only in a store with pl
   await move('B');
   await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledOnce());
 });
+it('only forces sticker assignment refresh on explicit Sync Now', async () => {
+  fixture.fetch.mockResolvedValue(reply(['plugin_integrations']));
+  render(<ModuleProvider><State /></ModuleProvider>);
+  await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledOnce());
+  await emit('modules:refresh-needed', { reason: 'manual' });
+  await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledWith(true));
+  await emit('modules:refresh-needed');
+  await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledTimes(3));
+  expect(fixture.learnPlugins.mock.calls[2]).toEqual([]);
+});
+
+it('keeps the sticker revoked when Sync Now only returns cached modules', async () => {
+  fixture.fetch.mockResolvedValue(reply(['plugin_integrations']));
+  render(<ModuleProvider><State /></ModuleProvider>);
+  await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledOnce());
+  fixture.fetch.mockResolvedValue({ ...reply(['plugin_integrations']), fromCache: true });
+  await emit('modules:refresh-needed', { reason: 'manual' });
+  await waitFor(() => expect(fixture.fetch).toHaveBeenCalledTimes(2));
+  expect(fixture.learnPlugins).toHaveBeenCalledOnce();
+});
+
 it('remembers what the store has from the server itself, never from a saved copy', async () => {
   fixture.fetch.mockResolvedValue({ ...reply(['orders']), fromCache: true });
   const view = render(<ModuleProvider><State /></ModuleProvider>);

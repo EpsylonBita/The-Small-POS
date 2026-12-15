@@ -10162,7 +10162,12 @@ pub(crate) async fn create_order_with_initial_payment(
             }
         }
         if let Err(error) = crate::unsaved_payments::stamp_manual_twint_scope(db, &mut normalized) {
-            return Ok(crate::unsaved_payments::manual_twint_receipt_unretained_response(&error));
+            return Ok(
+                crate::unsaved_payments::manual_twint_receipt_unretained_response(
+                    &error,
+                    &initial_payment,
+                ),
+            );
         }
     }
 
@@ -10417,7 +10422,10 @@ pub(crate) async fn create_order_with_initial_payment(
             Ok(entry) => Some((entry.clone(), entry.request)),
             Err(error) => {
                 return Ok(
-                    crate::unsaved_payments::manual_twint_receipt_unretained_response(&error),
+                    crate::unsaved_payments::manual_twint_receipt_unretained_response(
+                        &error,
+                        &initial_payment,
+                    ),
                 )
             }
         }

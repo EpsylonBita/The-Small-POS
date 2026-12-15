@@ -88,6 +88,18 @@ describe('OrderService: a refused TWINT checkout is never saved for retry', () =
     bridge.orders.saveForRetry.mockResolvedValue({ success: true, orderId: 'retry-order-1' })
   })
 
+  it('retains the original sticker identity without claiming a cashier confirmation or a fallback route', async () => {
+    const checkout = twintCheckout()
+    const metadata = { provider: 'twint', qr_mode: 'shop_sticker', confirmation: 'none' }
+    bridge.orders.createWithInitialPayment.mockRejectedValueOnce(new Error('TWINT_RECEIPT_SCOPE_CHANGED'))
+    const outcome = await settle(OrderService.getInstance().createOrder({
+      ...checkout, initialPayment: { ...checkout.initialPayment, metadata },
+    } as any))
+    expect(outcome.error).toMatchObject({ manualReceiptConfirmed: false, shopStickerSelected: true, retryable: false })
+    expect(bridge.orders.createWithInitialPayment.mock.calls[0][0].initialPayment.metadata).toEqual(metadata)
+    expect(bridge.orders.saveForRetry).not.toHaveBeenCalled()
+  })
+
   it('sends the renderer payload without any scope fields (native stamps them)', async () => {
     bridge.orders.createWithInitialPayment.mockResolvedValueOnce({ success: true, orderId: 'saved-order' })
     bridge.orders.getById.mockResolvedValueOnce({ id: 'saved-order' })

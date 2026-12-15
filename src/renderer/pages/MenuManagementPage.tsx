@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
+import { motion, useIsPresent } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-hot-toast';
 import { Eye, EyeOff, Search, RefreshCw, BadgePercent } from 'lucide-react';
@@ -8,6 +8,8 @@ import { getOfflineActionState } from '../services/offline-page-capabilities';
 import { pageMotionContainer, pageMotionItem } from '../components/ui/page-motion';
 import { formatCurrency } from '../utils/format';
 import { resolveMenuItemPrice } from '../utils/order-type-pricing';
+import { usePlatformItemAvailability } from '../hooks/usePlatformItemAvailability';
+import { getPluginLogo } from '../utils/plugin-icons';
 
 // Types
 interface MenuItem {
@@ -55,6 +57,7 @@ interface Category {
 
 export const MenuManagementPage: React.FC = () => {
   const bridge = getBridge();
+  const isPagePresent = useIsPresent();
   const { t, i18n } = useTranslation();
   const language = i18n.language;
   const [activeTab, setActiveTab] = useState<'categories' | 'subcategories' | 'ingredients' | 'offers'>('categories');
@@ -65,6 +68,7 @@ export const MenuManagementPage: React.FC = () => {
   // Data states
   const [categories, setCategories] = useState<Category[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [savingMenuItems, setSavingMenuItems] = useState(new Set<string>());
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [offers, setOffers] = useState<CatalogOffer[]>([]);
   const toggleAction = getOfflineActionState('menu', 'toggle', isOnline);
@@ -222,20 +226,28 @@ export const MenuManagementPage: React.FC = () => {
       return;
     }
 
-    const original = menuItems;
+    if (savingMenuItems.has(id)) return;
+    setSavingMenuItems(prev => new Set(prev).add(id));
     // Optimistic update
     setMenuItems(prev => prev.map(item => item.id === id ? { ...item, is_available: !currentStatus } : item));
 
     try {
-      await bridge.menu.updateSubcategory(id, {
+      const result = await bridge.menu.updateSubcategory(id, {
         is_available: !currentStatus,
       });
-
+      if (!result.success) throw new Error(result.error || 'Menu item update failed');
+      platformAvailability.itemChanged(id, !currentStatus);
       toast.success(t('menu.menuItemUpdated', 'Menu item updated successfully'));
     } catch (error) {
       console.error('Error updating menu item:', error);
       toast.error(t('menu.failedToUpdateMenuItem', 'Failed to update menu item'));
-      setMenuItems(original);
+      setMenuItems(prev => prev.map(item => item.id === id ? { ...item, is_available: currentStatus } : item));
+    } finally {
+      setSavingMenuItems(prev => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -319,6 +331,11 @@ export const MenuManagementPage: React.FC = () => {
 
   const filteredMenuItems = menuItems.filter(item =>
     (item.name || '').toLowerCase().includes(searchLower)
+  );
+  const platformAvailability = usePlatformItemAvailability(
+    filteredMenuItems.map(item => item.id),
+    isPagePresent && activeTab === 'subcategories',
+    isOnline,
   );
 
   const filteredIngredients = ingredients.filter(ing =>
@@ -426,6 +443,19 @@ export const MenuManagementPage: React.FC = () => {
     </motion.div>
   );
 
+  const renderPlatformItemStatuses = (item: MenuItem) =>
+    platformAvailability.statusesFor(item.id, item.is_available).map(({ plugin, state }) => {
+      if (savingMenuItems.has(item.id) && state !== 'not_linked') return null;
+      const platform = getPluginLogo(plugin)?.label ?? plugin;
+      const statusKey = state === 'not_linked' ? 'notLinked' : state === 'awaitingSync' || state === 'linked' ? state
+        : state + '.' + (item.is_available ? 'available' : 'soldOut');
+      return (
+        <p key={plugin} className="text-sm text-(--pos-s-muted)">
+          {t('platformItemAvailability.' + statusKey, { platform })}
+        </p>
+      );
+    });
+
   const renderMenuItems = () => (
     <motion.div key="subcategories" variants={pageMotionContainer} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       {filteredMenuItems.map((item) => (
@@ -446,13 +476,14 @@ export const MenuManagementPage: React.FC = () => {
             </div>
             <button
               onClick={() => toggleMenuItemAvailability(item.id, item.is_available)}
-              disabled={toggleAction.disabled}
+              disabled={toggleAction.disabled || savingMenuItems.has(item.id)}
               aria-label={toggleAction.message || (item.is_available ? t('menu.disable', 'Disable') : t('menu.enable', 'Enable'))}
               className={getAvailabilityToggleClass(item.is_available)}
             >
               {item.is_available ? <Eye className="w-5 h-5" /> : <EyeOff className="w-5 h-5" />}
             </button>
           </div>
+          {renderPlatformItemStatuses(item)}
         </motion.div>
       ))}
     </motion.div>
@@ -585,7 +616,7 @@ export const MenuManagementPage: React.FC = () => {
           </p>
         </div>
         <button
-          onClick={loadData}
+          onClick={() => { void loadData(); platformAvailability.refresh(); }}
           disabled={loading}
           aria-label={refreshLabel}
           className="pos-icon-btn h-12! w-12!"

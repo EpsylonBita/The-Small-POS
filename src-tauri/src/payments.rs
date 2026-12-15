@@ -2974,6 +2974,24 @@ pub(crate) fn insert_applied_receipt_row(
     Ok(payment_id)
 }
 
+/// Only the two explicit manual TWINT contracts, without provider evidence.
+pub(crate) fn valid_manual_twint_metadata(metadata: &Value) -> bool {
+    let Some(fields) = metadata.as_object() else {
+        return false;
+    };
+    metadata["provider"] == "twint"
+        && ((fields.len() == 3
+            && metadata["qr_mode"] == "shop_sticker"
+            && metadata["confirmation"] == "none")
+            || (fields.len() == 4
+                && metadata["qr_mode"] == "static_qr_manual"
+                && metadata["confirmation"] == "cashier"
+                && matches!(
+                    metadata["confirmation_action"].as_str(),
+                    Some("confirm" | "skip")
+                )))
+}
+
 pub(crate) fn record_payment_in_connection(
     conn: &Connection,
     input: &PaymentRecordInput,
@@ -3057,7 +3075,7 @@ pub(crate) fn record_payment_in_connection(
             .ok_or("TWINT_MANUAL_CONFIRMATION_REQUIRED")?;
         if input.currency != "CHF"
             || input.payment_origin != "manual"
-            || metadata.as_object().is_none_or(|fields| fields.len() != 4)
+            || !valid_manual_twint_metadata(metadata)
             || input
                 .transaction_ref
                 .as_deref()
@@ -3066,13 +3084,6 @@ pub(crate) fn record_payment_in_connection(
                 .idempotency_key
                 .as_deref()
                 .is_none_or(|value| value.trim().is_empty())
-            || metadata.get("provider").and_then(Value::as_str) != Some("twint")
-            || metadata.get("confirmation").and_then(Value::as_str) != Some("cashier")
-            || !matches!(
-                metadata.get("confirmation_action").and_then(Value::as_str),
-                Some("confirm" | "skip")
-            )
-            || metadata.get("qr_mode").and_then(Value::as_str) != Some("static_qr_manual")
         {
             return Err("TWINT_MANUAL_CONFIRMATION_REQUIRED".to_string());
         }
@@ -7546,6 +7557,27 @@ mod tests {
             derive_payment_method(&conn, "twint-order").unwrap(),
             Some("twint".into())
         );
+    }
+
+    #[test]
+    fn twint_sticker_records_once_without_confirmation_or_provider_reference() {
+        let (db, mut payload) = twint_manual_fixture();
+        let sticker =
+            serde_json::json!({"provider":"twint","confirmation":"none","qr_mode":"shop_sticker"});
+        payload["metadata"] = sticker.clone();
+        let first = record_payment(&db, &payload).unwrap();
+        let retry = record_payment(&db, &payload).unwrap();
+        assert_eq!(first["paymentId"], retry["paymentId"]);
+        let row: (String, String, Option<String>, String) = db.conn.lock().unwrap().query_row(
+            "SELECT method,payment_origin,transaction_ref,metadata FROM order_payments WHERE order_id='twint-order'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(
+            (row.0.as_str(), row.1.as_str(), row.2),
+            ("twint", "manual", None)
+        );
+        assert_eq!(serde_json::from_str::<Value>(&row.3).unwrap(), sticker);
+        payload["metadata"]["confirmation_action"] = serde_json::json!("skip");
+        assert!(!valid_manual_twint_metadata(&payload["metadata"]));
     }
 
     #[test]
