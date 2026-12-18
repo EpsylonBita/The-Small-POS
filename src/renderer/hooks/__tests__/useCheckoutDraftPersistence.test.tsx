@@ -22,6 +22,36 @@ function setup(read: ReturnType<typeof deferred<any>>, write?: ReturnType<typeof
   mocks.getStore.mockResolvedValue(new CheckoutDraftStore(scope, native)); return native;
 }
 describe('checkout draft hydration and admission', () => {
+  it('never rehydrates a closed correction before the parent dismisses the editor, then allows a fresh cart', async () => {
+    const editing = { ...createCheckoutDraft(), ...snapshot, context: { editMode: true, editOrderId: 'paid-order' } };
+    const native = vi.fn(async (command: string, input: any) => {
+      if (command === 'checkout_draft_put') return { success: true, scope, generation: 3, draft: input.draft };
+      return { success: true, scope, generation: 2, draft: null };
+    });
+    native.mockResolvedValueOnce({ success: true, scope, generation: 1, draft: { ...editing, phase: 'checkout_pending' } });
+    mocks.getStore.mockResolvedValue(new CheckoutDraftStore(scope, native));
+    const { result, rerender } = renderHook(({ open }) => useCheckoutDraftPersistence(open), { initialProps: { open: true } });
+    await waitFor(() => expect(result.current.status).toBe('loaded'));
+    act(() => result.current.markHydrated());
+    await act(async () => {
+      expect(await result.current.finishHeldEdit(async () => {}, null)).toEqual({ draft: null, retained: false });
+    });
+    // MenuModal hydrates every loaded slot, including empty ones. Simulate a delayed parent close.
+    if (result.current.status === 'loaded') act(() => result.current.markHydrated());
+    await expect(result.current.persist(editing)).rejects.toThrow('CHECKOUT_DRAFT_NOT_READY');
+    expect(native.mock.calls.map(([command]) => command)).toEqual([
+      'checkout_draft_get', 'checkout_draft_set_aside_edit', 'checkout_draft_get',
+    ]);
+    rerender({ open: false });
+    rerender({ open: true });
+    await waitFor(() => expect(result.current.status).toBe('loaded'));
+    act(() => result.current.markHydrated());
+    await act(async () => { await result.current.persist(snapshot); });
+    expect(native).toHaveBeenLastCalledWith('checkout_draft_put', expect.objectContaining({
+      draft: expect.objectContaining({ context: snapshot.context, checkoutRequestId: expect.not.stringMatching(editing.checkoutRequestId) }),
+    }));
+  });
+
   it('does not hydrate or overwrite an archived cancelled-target editor', async () => {
     const read = deferred<any>(); const native = setup(read);
     const { result } = renderHook(() => useCheckoutDraftPersistence(true));

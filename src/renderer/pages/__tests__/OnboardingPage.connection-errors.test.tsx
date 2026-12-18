@@ -3,9 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  readText: vi.fn(), webRead: vi.fn(),
   updateCredentials: vi.fn(), sync: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn(),
 }));
-vi.mock('../../../lib', () => ({ getBridge: () => ({
+vi.mock('../../../lib', () => ({ isTauri: () => true, getBridge: () => ({
+  clipboard: { readText: mocks.readText },
   settings: { updateTerminalCredentials: mocks.updateCredentials },
   terminalConfig: { syncFromAdmin: mocks.sync },
 }) }));
@@ -25,6 +27,11 @@ vi.mock('react-hot-toast', () => ({
 import OnboardingPage from '../OnboardingPage';
 
 beforeEach(() => {
+  mocks.webRead.mockReset();
+  mocks.readText.mockReset();
+  vi.stubGlobal('navigator', Object.create(navigator, {
+    clipboard: { value: { readText: mocks.webRead } },
+  }));
   mocks.updateCredentials.mockReset().mockResolvedValue({ success: true });
   mocks.sync.mockReset().mockResolvedValue({ success: true });
   mocks.toastError.mockReset();
@@ -32,7 +39,11 @@ beforeEach(() => {
   localStorage.clear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const validCode = btoa(JSON.stringify({ key: 'fixture-api-key', url: 'https://admin.example/api/', tid: 'TEST-TERMINAL' }));
 
@@ -97,6 +108,107 @@ it('keeps a readable fallback when the native rejection has no message', async (
   await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('An unexpected error occurred'));
   expect(screen.getByText('An unexpected error occurred')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Connect & Sync' })).toBeEnabled();
+});
+
+it('reads natively only on request and previews the origin without needing WebView clipboard permission', async () => {
+  const code = btoa(JSON.stringify({ key: 'fixture-api-key', url: 'https://admin.example/private?field=value', tid: 'TEST-TERMINAL' }));
+  mocks.readText.mockResolvedValue('  ' + code + '\n');
+  const input = await openConnection('');
+  expect(mocks.readText).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+  await waitFor(() => expect(input).toHaveValue(code));
+  expect(mocks.readText).toHaveBeenCalledTimes(1);
+  expect(mocks.webRead).not.toHaveBeenCalled();
+  const preview = screen.getByRole('complementary');
+  expect(within(preview).getByText('https://admin.example')).toBeInTheDocument();
+  expect(preview).toHaveTextContent('TEST-TERMINAL');
+  expect(preview.textContent).not.toMatch(/fixture-api-key|private|field=value/);
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
+  expect(mocks.sync).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['Clipboard access denied', 'Windows blocked clipboard access'],
+  ['No text on clipboard', 'The clipboard has no text'],
+  ['Invalid clipboard text', 'Could not paste.'],
+  ['Clipboard payload too large', 'Could not paste.'],
+])('explains %s and preserves the previous code without another permission request', async (reason, message) => {
+  mocks.readText.mockRejectedValue(reason);
+  const input = await openConnection();
+  fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(message);
+  expect(input).toHaveValue(validCode);
+  expect(mocks.webRead).not.toHaveBeenCalled();
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
+});
+
+it.each(['button', 'input', 'heading'])('accepts the Admin copy-all format via %s, ignoring the redundant secrets', async target => {
+  const block = 'Connection String: ' + validCode + '\r\nTerminal ID: old-id\r\nAPI Key: old-key';
+  const input = await openConnection('partial');
+  if (target === 'button') {
+    mocks.readText.mockResolvedValue(block);
+    fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+  } else {
+    const element = target === 'input' ? input : screen.getByRole('heading');
+    fireEvent.paste(element, { clipboardData: { getData: () => block } });
+    expect(mocks.readText).not.toHaveBeenCalled();
+  }
+  await waitFor(() => expect(input).toHaveValue(validCode));
+  expect(screen.getByRole('complementary')).toHaveTextContent('TEST-TERMINAL');
+  expect(mocks.webRead).not.toHaveBeenCalled();
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
+});
+
+it('distinguishes an OS denial from an empty keyboard paste event', async () => {
+  mocks.readText.mockRejectedValue('Clipboard access denied');
+  const input = await openConnection('');
+  fireEvent.paste(input, { clipboardData: { getData: () => '' } });
+  expect(await screen.findByRole('alert')).toHaveTextContent('Windows blocked clipboard access');
+  expect(mocks.webRead).not.toHaveBeenCalled();
+  expect(input).toHaveValue('');
+});
+
+it.each(['empty', 'unsupported'])('tries Web Clipboard when native paste is %s', async (reason) => {
+  if (reason === 'empty') mocks.readText.mockResolvedValue('');
+  else mocks.readText.mockRejectedValue(new Error('Not supported'));
+  mocks.webRead.mockResolvedValue(validCode);
+  const input = await openConnection('');
+  fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+  await waitFor(() => expect(input).toHaveValue(validCode));
+  expect(mocks.webRead).toHaveBeenCalledTimes(1);
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
+});
+
+it('retains the current code when both clipboard routes fail and suggests manual paste', async () => {
+  mocks.readText.mockRejectedValue(new Error('private-error'));
+  mocks.webRead.mockRejectedValue(new Error('private-error'));
+  const input = await openConnection();
+  fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Ctrl+V');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('private-error');
+  expect(input).toHaveValue(validCode);
+  expect(input).toHaveFocus();
+  expect(mocks.webRead).toHaveBeenCalledTimes(1);
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
+});
+
+it.each(['edit', 'back'])('ignores a late clipboard result after %s', async (action) => {
+  let complete!: (text: string) => void;
+  mocks.readText.mockReturnValue(new Promise<string>(resolve => { complete = resolve; }));
+  const input = await openConnection('initial');
+  fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+  expect(screen.getByRole('button', { name: 'Connect & Sync' })).toBeDisabled();
+  if (action === 'edit') fireEvent.change(input, { target: { value: 'manual' } });
+  else {
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+    await screen.findByRole('textbox');
+  }
+  await act(async () => { complete(validCode); });
+  expect(screen.getByRole('textbox')).toHaveValue(action === 'edit' ? 'manual' : 'initial');
+  expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+  expect(mocks.webRead).not.toHaveBeenCalled();
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
 });
 
 it('previews the terminal and normalized server before sending any credentials', async () => {

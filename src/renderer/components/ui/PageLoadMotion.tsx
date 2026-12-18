@@ -8,7 +8,6 @@ import {
   type Transition,
   type Variants,
 } from 'framer-motion';
-import { cn } from '../../utils/cn';
 import {
   pageMotionEase,
   POS_MOTION_BASE_S,
@@ -30,14 +29,10 @@ const pageTransition: Transition = {
 
 const pageVariants: Variants = {
   initial: {
-    opacity: 0,
-    y: 8,
-    scale: 0.99,
+    opacity: 0.72,
   },
   animate: {
     opacity: 1,
-    y: 0,
-    scale: 1,
     transition: {
       ...pageTransition,
       when: 'beforeChildren',
@@ -46,8 +41,6 @@ const pageVariants: Variants = {
   },
   exit: {
     opacity: 0,
-    y: -4,
-    scale: 0.99,
     transition: {
       duration: POS_MOTION_FAST_S,
       ease: pageMotionEase,
@@ -65,19 +58,18 @@ const reducedMotionVariants: Variants = {
 const ELEMENT_SKIP_SELECTOR = '.fixed, [role="dialog"], [data-page-motion-skip="true"]';
 
 const getPageLoadTargets = (root: HTMLElement): HTMLElement[] => {
+  // Do not force layout while a large register screen is mounting.
   const topLevelChildren = Array.from(root.children).filter(
     (element): element is HTMLElement =>
       element instanceof HTMLElement &&
-      !element.matches(ELEMENT_SKIP_SELECTOR) &&
-      element.offsetParent !== null
+      !element.matches(ELEMENT_SKIP_SELECTOR)
   );
 
   const nestedChildren = topLevelChildren.flatMap((element) =>
     Array.from(element.children).filter(
       (child): child is HTMLElement =>
         child instanceof HTMLElement &&
-        !child.matches(ELEMENT_SKIP_SELECTOR) &&
-        child.offsetParent !== null
+        !child.matches(ELEMENT_SKIP_SELECTOR)
     )
   );
 
@@ -102,8 +94,7 @@ export const PageLoadMotion = memo<PageLoadMotionProps>(({ children, className, 
     const controls = animate(
       targets,
       {
-        opacity: [0, 1],
-        y: [6, 0],
+        opacity: [0.72, 1],
       },
       {
         duration: POS_MOTION_BASE_S,
@@ -123,7 +114,7 @@ export const PageLoadMotion = memo<PageLoadMotionProps>(({ children, className, 
       exit="exit"
       data-page-load-motion="true"
       variants={shouldReduceMotion ? reducedMotionVariants : pageVariants}
-      className={cn('will-change-transform', className)}
+      className={className}
       {...props}
     >
       {children}

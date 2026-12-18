@@ -372,11 +372,11 @@ pub(crate) async fn finalize_repair_access_if_signed_in(
     access: &AuthoritativeRepairAccess,
     pending: &crate::repairs::RepairAccessReconciliation,
 ) -> Result<&'static str, String> {
-    if crate::repair_right::person()?.is_none() {
+    if crate::repair_right::person(db)?.is_none() {
         return Ok("pending_staff_session");
     }
     let mut last_ask = crate::repair_right::one_ask().await;
-    let Some(person) = crate::repair_right::person()? else {
+    let Some(person) = crate::repair_right::person(db)? else {
         return Ok("pending_staff_session");
     };
     // Somebody working on repairs asked first and completed this same answer.

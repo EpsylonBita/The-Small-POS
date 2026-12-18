@@ -2301,6 +2301,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
       {showFab && canCreateOrders && (
         <FloatingActionButton
           onClick={handleStartNewOrder}
+          suspended={isOrderTypeModalOpen}
           disabled={!isOperationalShiftActive}
           aria-label={!isOperationalShiftActive ? t('orders.startShiftFirst', 'Start a shift first to create orders') : t('orderFlow.startNewOrder')}
           className={!isOperationalShiftActive ? 'bg-gray-400 cursor-not-allowed opacity-50' : ''}

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const till = vi.hoisted(() => ({ organizationId: 'org', branchId: 'branch', terminalId: 'till', fetch: vi.fn() }));
-vi.mock('../../../lib', () => ({ getBridge: () => ({ adminApi: { fetchFromAdmin: till.fetch } }) }));
+const till = vi.hoisted(() => ({ organizationId: 'org', branchId: 'branch', terminalId: 'till', fetch: vi.fn(), invoke: vi.fn() }));
+vi.mock('../../../lib', () => ({ getBridge: () => ({ adminApi: { fetchFromAdmin: till.fetch }, invoke: till.invoke }) }));
 vi.mock('../terminal-credentials', () => ({ getCachedTerminalCredentials: () => till }));
 
 let store: typeof import('../store-acquisitions');
@@ -21,6 +21,13 @@ const sticker = (extra: object = {}) => row('twint', {
 const stickerResponse = (entry = sticker()) => ({
   ...answer([entry]), data: { success: true, integrations: [entry] },
 });
+const messaging = (extra: object = {}) => row('customer_messaging', {
+  organization_id: 'org', assigned_terminal_id: 'till', is_active: true, customer_messaging_assigned: true,
+  settings: { target_terminal_id: 'till' }, ...extra,
+});
+const messagingResponse = (...rows: object[]) => ({
+  ...answer(rows), data: { success: true, integrations: rows },
+});
 const all = () => [store.storeLacksTables(), store.storeLacksPlatforms(), store.storeLacksErgani(), store.storeLacksWorkCard()];
 
 const restart = async () => {
@@ -33,6 +40,7 @@ beforeEach(async () => {
   localStorage.clear();
   Object.assign(till, { organizationId: 'org', branchId: 'branch', terminalId: 'till' });
   till.fetch.mockReset();
+  till.invoke.mockReset().mockResolvedValue(null);
   await restart();
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
@@ -110,6 +118,174 @@ describe('what a till knows its store has not acquired', () => {
     store.rememberStorePlugins([mydata(), row('efood', { branch_id: 'another', is_purchased: false })]);
     expect(store.storePlugins()).toBeNull();
     expect(store.storeLacksPlatforms()).toBe(false);
+  });
+});
+
+describe('AI Receptionist terminal assignment', () => {
+  const receptionist = (extra: object = {}) => row('ai_receptionist', {
+    organization_id: 'org', assigned_terminal_id: 'till', is_active: true,
+    ai_receptionist_assigned: true, ai_receptionist_inbox_revision: 0,
+    settings: { target_terminal_id: 'till' }, ...extra,
+  });
+
+  it('shares one startup request and allows a new session only on manual sync', async () => {
+    const rows = [receptionist(), messaging(), sticker()];
+    modules('plugin_integrations');
+    store.rememberStorePlugins(rows);
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+    till.fetch.mockResolvedValue(messagingResponse(...rows));
+    await store.learnStorePlugins();
+    const session = store.currentAiReceptionistAssignment();
+    expect(session).toBeTruthy();
+    expect(till.fetch).toHaveBeenCalledExactlyOnceWith('/api/pos/integrations', {
+      method: 'GET', receptionistSession: session,
+    });
+    expect(localStorage.getItem('store-acquisitions')).not.toMatch(/ai_receptionist_assigned|receptionistSession/);
+    store.rememberStorePlugins([receptionist({ ai_receptionist_assigned: false }), messaging(), sticker()]);
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+    expect(store.currentCustomerMessagingAssignment()).not.toBeNull();
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    expect(till.invoke).toHaveBeenCalledWith('ai_receptionist_state', { token: session, forget: true });
+    store.rememberStorePlugins(rows);
+    await store.learnStorePlugins();
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+    await store.learnStorePlugins(true);
+    expect(store.currentAiReceptionistAssignment()).not.toBeNull();
+    expect(store.currentAiReceptionistAssignment()).not.toBe(session);
+    await restart();
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+    await store.learnStorePlugins();
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+  });
+
+  it('keeps a store without a valid assignment silent, even on a delayed retry', async () => {
+    modules('plugin_integrations');
+    till.fetch.mockResolvedValueOnce(null).mockResolvedValue(messagingResponse(receptionist()));
+    await store.learnStorePlugins();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+    expect(till.fetch).toHaveBeenLastCalledWith('/api/pos/integrations', { method: 'GET' });
+    for (const answer of [
+      { ...messagingResponse(receptionist()), meta: { source: 'cache' } },
+      { ...messagingResponse(receptionist()), meta: { source: 'remote', offlineFallback: true } },
+      messagingResponse(receptionist({ assigned_terminal_id: 'other' })),
+      messagingResponse(receptionist({ is_active: false })),
+      messagingResponse(receptionist({ ai_receptionist_inbox_revision: -1 })),
+      messagingResponse(receptionist(), receptionist()), messagingResponse(messaging()), messagingResponse(),
+    ]) {
+      till.fetch.mockResolvedValueOnce(answer);
+      await store.learnStorePlugins(true);
+      expect(store.currentAiReceptionistAssignment()).toBeNull();
+    }
+    expect(till.invoke).not.toHaveBeenCalled();
+  });
+
+  it('invalidates on logout, pairing, route and module changes and discards stale replies', async () => {
+    modules('plugin_integrations');
+    let release!: (result: unknown) => void;
+    till.fetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue(messagingResponse(receptionist()));
+    const startup = store.learnStorePlugins();
+    store.revokeAiReceptionist();
+    release(messagingResponse(receptionist()));
+    await startup;
+    expect(store.currentAiReceptionistAssignment()).toBeNull();
+    for (const change of [
+      () => { till.terminalId = 'other'; },
+      () => localStorage.setItem('admin_dashboard_url', 'https://other.test'),
+      () => store.revokeSessionAssignments(),
+      () => modules('orders'),
+    ]) {
+      await store.learnStorePlugins(true);
+      expect(store.currentAiReceptionistAssignment()).not.toBeNull();
+      change();
+      expect(store.currentAiReceptionistAssignment()).toBeNull();
+      till.terminalId = 'till';
+      localStorage.clear();
+    }
+  });
+});
+
+describe('Customer Messaging terminal assignment', () => {
+  it('shares the startup read, never restores a grant, and only re-enables on Sync Now', async () => {
+    modules('plugin_integrations');
+    const rows = [messaging(), sticker()];
+    store.rememberStorePlugins(rows);
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    till.fetch.mockResolvedValue(messagingResponse(...rows));
+    await store.learnStorePlugins();
+    const assignment = store.currentCustomerMessagingAssignment();
+    expect(assignment).not.toBeNull();
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    expect(localStorage.getItem('store-acquisitions')).not.toContain('customer_messaging_assigned');
+    store.rememberStorePlugins([messaging({ is_enabled: false }), sticker()]);
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    expect(store.hasAssignedTwintSticker()).toBe(true);
+    store.rememberStorePlugins(rows);
+    await store.learnStorePlugins();
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    expect(till.fetch).toHaveBeenCalledTimes(1);
+    await store.learnStorePlugins(true);
+    expect(store.currentCustomerMessagingAssignment()).not.toBeNull();
+    expect(store.currentCustomerMessagingAssignment()).not.toEqual(assignment);
+    expect(till.fetch).toHaveBeenCalledTimes(2);
+    await restart();
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    await store.learnStorePlugins();
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+  });
+
+  it('requires one active assignment for the exact branch and terminal on a live response', async () => {
+    modules('plugin_integrations');
+    for (const response of [
+      { ...messagingResponse(messaging()), meta: { source: 'cache' } },
+      { ...messagingResponse(messaging()), meta: { source: 'remote', offlineFallback: true } },
+      messagingResponse(messaging({ organization_id: 'other' })),
+      messagingResponse(messaging({ branch_id: 'other' })),
+      messagingResponse(messaging({ assigned_terminal_id: 'other' })),
+      messagingResponse(messaging({ settings: { target_terminal_id: 'other' } })),
+      messagingResponse(messaging({ is_purchased: false })),
+      messagingResponse(messaging({ is_enabled: false })),
+      messagingResponse(messaging({ is_active: false })),
+      messagingResponse(messaging({ customer_messaging_assigned: false })),
+      messagingResponse(messaging(), messaging()),
+    ]) {
+      till.fetch.mockResolvedValueOnce(response);
+      await store.learnStorePlugins(true);
+      expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    }
+  });
+
+  it('drops revoked, delayed or cross-scope responses and does not grant on a background retry', async () => {
+    modules('plugin_integrations');
+    let release!: (result: unknown) => void;
+    const approved = messagingResponse(messaging());
+    till.fetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = store.learnStorePlugins();
+    store.revokeSessionAssignments();
+    release(approved);
+    await pending;
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    till.fetch.mockResolvedValue(approved);
+    await store.learnStorePlugins(true);
+    expect(store.currentCustomerMessagingAssignment()).not.toBeNull();
+    modules('orders');
+    modules('plugin_integrations');
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    await store.learnStorePlugins(true);
+    till.terminalId = 'another';
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    till.terminalId = 'till';
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    await store.learnStorePlugins(true);
+    localStorage.setItem('admin_dashboard_url', 'https://another.test');
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
+    await restart();
+    modules('plugin_integrations');
+    till.fetch.mockRejectedValueOnce(new Error('offline'));
+    await store.learnStorePlugins();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.currentCustomerMessagingAssignment()).toBeNull();
   });
 });
 

@@ -9,11 +9,17 @@ import {
   AiReceptionistInbox, receptionistBindingSchema, receptionistMessageIsFromToday, receptionistMessages,
   receptionistNewCount, type InboxState, type ReceptionistBinding, type ReceptionistMessage,
 } from '../../services/AiReceptionistInbox'
+import {
+  currentAiReceptionistAssignment, revokeAiReceptionist, useAiReceptionistAssignment,
+} from '../../services/store-acquisitions'
+import { getCachedTerminalCredentials } from '../../services/terminal-credentials'
 import { navigateToCallerIdCustomerSearch, normalizeCallerIdSearchPhone } from '../../services/caller-id-customer-search'
 import { openOrderNotice } from '../../services/OrderSyncNoticeStore'
 import { LiquidGlassModal } from '../ui/pos-glass-components'
 
 const inbox = new AiReceptionistInbox({
+  assigned: token => currentAiReceptionistAssignment() === token,
+  revoke: revokeAiReceptionist,
   now: () => new Date(),
   load: token => getBridge().invoke('ai_receptionist_state', { token }),
   save: (token, snapshot) => getBridge().invoke('ai_receptionist_state', { token, snapshot }),
@@ -36,7 +42,8 @@ export function AiReceptionistHeaderEntry(): ReactElement | null {
   const state = useInbox()
   const locked = useCashierOperationsLocked()
   const { t } = useTranslation()
-  if (locked || state.mark !== 'active') return null
+  const session = useAiReceptionistAssignment()
+  if (locked || !session || state.binding?.mark?.token !== session || state.mark !== 'active') return null
   return (
     <button type="button" className={`pos-choice shrink-0 self-end ${state.open ? 'is-selected' : ''}`}
       aria-haspopup="dialog" aria-expanded={state.open} onClick={inbox.open}>
@@ -133,35 +140,46 @@ function MessageRow({
   )
 }
 
-function useReceptionistTransport(enabled: boolean, active: boolean): void {
+function useReceptionistTransport(session: string | null, active: boolean): void {
   useEffect(() => {
-    if (!enabled) return
+    if (!session) return
+    const currentSession = (): boolean => session === currentAiReceptionistAssignment()
     let disposed = false
     let generation = 0
     const read = async (): Promise<void> => {
+      if (!currentSession()) return
       const current = ++generation
       try {
         const reply: unknown = await getBridge().invoke('ai_receptionist_state')
-        if (disposed || current !== generation) return
+        if (disposed || current !== generation || !currentSession()) return
         const result = receptionistBindingSchema.nullable().safeParse(reply)
-        if (result.success) inbox.observe(result.data)
+        const binding = result.success ? result.data : null
+        const identity = getCachedTerminalCredentials()
+        if (!binding?.mark?.active || binding.mark.token !== session || binding.organizationId !== identity.organizationId ||
+            binding.branchId !== identity.branchId || binding.terminalId !== identity.terminalId) {
+          inbox.observe(null)
+          revokeAiReceptionist()
+          return
+        }
+        inbox.observe(binding)
       } catch { /* The previous observation still applies. */ }
     }
     const pairingChanged = (): void => {
+      ++generation
       inbox.observe(null)
-      void read()
+      if (currentSession()) revokeAiReceptionist()
     }
     const configChanged = (next?: {
       organization_id?: string | null
       branch_id?: string | null
       terminal_id?: string | null
     }): void => {
-      const current = inbox.getSnapshot().binding
-      if (current && next && (
+      const current = inbox.getSnapshot().binding ?? getCachedTerminalCredentials()
+      if (next && (
         (next.organization_id !== undefined && next.organization_id !== current.organizationId) ||
         (next.branch_id !== undefined && next.branch_id !== current.branchId) ||
         (next.terminal_id !== undefined && next.terminal_id !== current.terminalId)
-      )) inbox.observe(null)
+      )) return pairingChanged()
       void read()
     }
     const recheck = (): void => {
@@ -200,12 +218,12 @@ function useReceptionistTransport(enabled: boolean, active: boolean): void {
       window.removeEventListener('offline', offline)
       document.removeEventListener('visibilitychange', recheck)
     }
-  }, [enabled])
+  }, [session])
   useEffect(() => {
-    if (!enabled || !active) return
+    if (!session || !active) return
     const timer = window.setInterval(inbox.checkDay, 30_000)
     return () => window.clearInterval(timer)
-  }, [enabled, active])
+  }, [session, active])
 }
 
 function staffSession(
@@ -235,7 +253,9 @@ export function AiReceptionistInboxHost({ enabled }: { enabled: boolean }): Reac
   const { t, i18n } = useTranslation()
   const binding = state.binding
   const token = binding?.mark?.token
-  const visible = enabled && !locked && state.mark === 'active'
+  const assignment = useAiReceptionistAssignment()
+  const session = enabled ? assignment : null
+  const visible = session !== null && session === token && !locked && state.mark === 'active'
   const actor = JSON.stringify([staff?.staffId, staff?.databaseStaffId, staff?.organizationId,
     staff?.branchId, staff?.terminalId, activeShift?.id])
   const previousActor = useRef(actor)
@@ -245,7 +265,7 @@ export function AiReceptionistInboxHost({ enabled }: { enabled: boolean }): Reac
   panel.current = panelKey
   const [notice, setNotice] = useState<{ token: string; count: number } | null>(null)
 
-  useReceptionistTransport(enabled, state.mark === 'active')
+  useReceptionistTransport(session, state.mark === 'active')
   useEffect(() => {
     if (!visible || previousActor.current !== actor) inbox.close()
     previousActor.current = actor

@@ -7,8 +7,8 @@ use crate::support::{
 fn interrupted_write_rolls_back_and_marker_is_authoritative() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _global_gate = crate::support::critical_op::install_test_gate();
-    let c = super::write_guard_tests::fixture();
-    let policy = guards::install(&c, &super::write_guard_tests::scope()).unwrap();
+    let mut c = super::write_guard_tests::fixture();
+    let policy = guards::install(&mut c, &super::write_guard_tests::scope()).unwrap();
     let _native = authorizer::native_scope(&policy);
     let gate = CriticalOpGate::new();
     let permit = gate
@@ -27,7 +27,7 @@ fn interrupted_write_rolls_back_and_marker_is_authoritative() {
         std::time::Instant::now()
     )
     .is_err());
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     drop(tx);
     assert_eq!(
         breakglass::recover_outcome(&c, "your_command"),
@@ -46,8 +46,8 @@ fn interrupted_write_rolls_back_and_marker_is_authoritative() {
 fn elapsed_write_cannot_commit_and_sql_tail_is_engine_refused() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _global_gate = crate::support::critical_op::install_test_gate();
-    let c = super::write_guard_tests::fixture();
-    let policy = guards::install(&c, &super::write_guard_tests::scope()).unwrap();
+    let mut c = super::write_guard_tests::fixture();
+    let policy = guards::install(&mut c, &super::write_guard_tests::scope()).unwrap();
     let _native = authorizer::native_scope(&policy);
     assert!(authorizer::payload(
         &c,
@@ -71,7 +71,7 @@ fn elapsed_write_cannot_commit_and_sql_tail_is_engine_refused() {
         ),
         Err("QUERY_TIMEOUT".into())
     );
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     drop(tx);
 }
 
@@ -80,9 +80,9 @@ fn actual_sql_write_checks_snapshot_drift_cap_and_records_post_change_before_lat
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _global_gate = crate::support::critical_op::install_test_gate();
     use crate::support::{dry_run, snapshot};
-    let c = super::write_guard_tests::fixture();
+    let mut c = super::write_guard_tests::fixture();
     let scope = super::write_guard_tests::scope();
-    let policy = guards::install(&c, &scope).unwrap();
+    let policy = guards::install(&mut c, &scope).unwrap();
     let native = authorizer::native_scope(&policy);
     let sql = "UPDATE parity_sync_queue SET attempts=0 WHERE id='q'";
     let before = dry_run::capture(&c, std::iter::once("parity_sync_queue".into())).unwrap();
@@ -182,8 +182,8 @@ fn actual_sql_write_checks_snapshot_drift_cap_and_records_post_change_before_lat
 fn long_native_statement_is_interrupted_and_rolls_back() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _global_gate = crate::support::critical_op::install_test_gate();
-    let c = super::write_guard_tests::fixture();
-    let policy = guards::install(&c, &super::write_guard_tests::scope()).unwrap();
+    let mut c = super::write_guard_tests::fixture();
+    let policy = guards::install(&mut c, &super::write_guard_tests::scope()).unwrap();
     let _native = authorizer::native_scope(&policy);
     let gate = CriticalOpGate::new();
     let permit = gate
@@ -192,7 +192,7 @@ fn long_native_statement_is_interrupted_and_rolls_back() {
     let tx = permit.begin_write(&c).unwrap();
     let result=authorizer::payload(&c,&policy,"UPDATE parity_sync_queue SET attempts=(WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000000) SELECT sum(x) FROM n)");
     assert_eq!(result.unwrap_err(), "QUERY_TIMEOUT");
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     drop(tx);
     assert_eq!(
         c.query_row("SELECT attempts FROM parity_sync_queue", [], |r| r
@@ -214,8 +214,8 @@ fn checkout_payment_and_fiscal_preempt_without_releasing_the_consumed_approval()
         let root = std::env::temp_dir().join(format!("support-consumed-{}", uuid::Uuid::new_v4()));
         let store = crate::support::db::SupportDb::open(&root).unwrap();
         store.conn.execute("INSERT INTO support_consumed_approvals(approval_id,command_id,kind,payload_sha256,credential_id,consumed_at) VALUES('your_approval','your_command','sql','your_hash','your_key','2030-01-01')", []).unwrap();
-        let c = super::write_guard_tests::fixture();
-        let policy = guards::install(&c, &super::write_guard_tests::scope()).unwrap();
+        let mut c = super::write_guard_tests::fixture();
+        let policy = guards::install(&mut c, &super::write_guard_tests::scope()).unwrap();
         let _native = authorizer::native_scope(&policy);
         let gate = CriticalOpGate::new();
         let permit = gate
@@ -230,7 +230,7 @@ fn checkout_payment_and_fiscal_preempt_without_releasing_the_consumed_approval()
             breakglass::commit(&tx, &policy, &permit, "your_command", "2030-01-01", at),
             Err("PREEMPTED_BY_CRITICAL_OPERATION".into())
         );
-        c.progress_handler(0, None::<fn() -> bool>);
+        crate::sqlite_progress::clear(&c);
         drop(tx);
         assert_eq!(
             breakglass::recover_outcome(&c, "your_command"),
@@ -367,8 +367,8 @@ fn ending_support_during_a_write_rolls_back_atomically_and_the_banner_says_so() 
     command.tier = 3;
     core.executor.db.conn.execute("INSERT INTO support_accepted_commands(command_id,session_id,sequence,kind,payload_sha256,accepted_at,started_at,idempotency_key,state) VALUES(?1,?2,1,?3,?4,?5,?5,?6,'executing')", rusqlite::params![command.command_id,id,command.kind,command.payload_sha256,command.server_time,command.idempotency_key]).unwrap();
     core.executor.db.conn.execute("INSERT INTO support_consumed_approvals(approval_id,command_id,kind,payload_sha256,credential_id,consumed_at) VALUES('your_approval',?1,'sql','your_hash','your_key',?2)", rusqlite::params![command.command_id,command.server_time]).unwrap();
-    let c = super::write_guard_tests::fixture();
-    let policy = guards::install(&c, &super::write_guard_tests::scope()).unwrap();
+    let mut c = super::write_guard_tests::fixture();
+    let policy = guards::install(&mut c, &super::write_guard_tests::scope()).unwrap();
     let _native = authorizer::native_scope(&policy);
     let permit = crate::support::critical_op::global()
         .try_begin_support_write(std::sync::Arc::new(c.get_interrupt_handle()))
@@ -388,7 +388,7 @@ fn ending_support_during_a_write_rolls_back_atomically_and_the_banner_says_so() 
         ),
         Err("PREEMPTED_BY_CRITICAL_OPERATION".into())
     );
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     drop(tx);
     drop(permit);
     let outcome = breakglass::recover_outcome(&c, &command.command_id);
@@ -423,10 +423,10 @@ fn a_sale_on_the_app_connection_after_the_snapshot_refuses_the_support_write() {
     fixture
         .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
         .unwrap();
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let mut c = rusqlite::Connection::open(&path).unwrap();
     let app = rusqlite::Connection::open(&path).unwrap();
     let scope = super::write_guard_tests::scope();
-    let policy = guards::install(&c, &scope).unwrap();
+    let policy = guards::install(&mut c, &scope).unwrap();
     let _native = authorizer::native_scope(&policy);
     let sql = "UPDATE parity_sync_queue SET attempts=0 WHERE id='q'";
     let before = dry_run::capture(&c, std::iter::once("parity_sync_queue".into())).unwrap();

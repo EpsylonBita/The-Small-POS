@@ -1,0 +1,235 @@
+.pos-winter-sky,
+.pos-winter-snow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+}
+.pos-winter-sky {
+  z-index: -1;
+  animation: winter-reveal 650ms ease-out both;
+}
+.pos-winter-snow {
+  z-index: 51;
+}
+[data-winter-fx] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+.pos-winter-sky {
+  background:
+    radial-gradient(ellipse at 66% 83%, #62789977, transparent 37%),
+    linear-gradient(166deg, #081224 12%, transparent 49%),
+    linear-gradient(#050c1d 0%, #0b2040 40%, #184470 66%, #5c82a3 83%, #243756 100%);
+}
+.pos-winter-sky::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, #07112094, transparent 20%, transparent 80%, #07112099),
+    radial-gradient(ellipse 80% 62% at 48% 66%, transparent 50%, #010811a6);
+}
+[data-winter-fx='aurora'] {
+  inset: 20% -15% 12%;
+  opacity: 0.65;
+  background:
+    radial-gradient(
+      ellipse 68% 68% at 31% 12%,
+      transparent 55%,
+      #65fdd115 79%,
+      #4abfb05e 86%,
+      #32edb320 90%,
+      transparent 97%
+    ),
+    radial-gradient(
+      ellipse 65% 74% at 85% -3%,
+      transparent 83%,
+      #4da7e240 89%,
+      #4680d555 92%,
+      transparent 99%
+    );
+  filter: blur(12px);
+  will-change: transform;
+}
+[data-winter-fx='luna'] {
+  position: absolute;
+  width: clamp(68px, 7.35vw, 140px);
+  aspect-ratio: 1;
+  left: 78%;
+  top: 58%;
+  transform: translate(-50%, -50%);
+}
+.winter-moon {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 30%, #fffef0 37%, #fff6d6 79%, #ffec9d);
+  box-shadow:
+    0 0 6px #fffad388,
+    0 0 38px #ffeaa077,
+    0 0 92px 22px #ffea9126;
+}
+.winter-moon:before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0.4;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse 14% 12% at 74% 54%, #dbd6b368, transparent),
+    radial-gradient(ellipse 10% 12% at 68% 27%, #e6ddb185, transparent),
+    radial-gradient(ellipse 23% 17% at 37% 76%, #e5daa559, transparent),
+    radial-gradient(ellipse 10% 7% at 21% 38%, #cdc8a666, transparent);
+}
+[data-winter-fx='village'] {
+  position: absolute;
+  left: -1.45%;
+  bottom: -0.5%;
+  width: 103%;
+  height: min(21.5vh, 18.2vw);
+  pointer-events: none;
+}
+[data-winter-fx='village'] {
+  top: auto;
+  animation: winter-arrive 700ms 500ms both;
+}
+[data-winter-fx='sleigh'] {
+  height: auto;
+  will-change: transform;
+  opacity: 0;
+}
+[data-winter-fx='luna'] {
+  animation: winter-arrive 550ms 280ms both;
+}
+[data-winter-fx='ridge'] {
+  animation: winter-arrive 540ms 120ms both;
+}
+[data-winter-fx='fir'] {
+  animation: winter-arrive 550ms 740ms both;
+  --winter-offset: -22px;
+}
+[data-winter-fx='flakes'] {
+  animation: winter-reveal 800ms 1040ms both;
+}
+@keyframes winter-arrive {
+  from {
+    opacity: 0;
+    translate: 0 var(--winter-offset, 28px);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes winter-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.pos-winter-sky[data-day='true'] {
+  background: linear-gradient(#6b9ad2, #9ac9e6 45%, #fff0bf 81%, #b4d3e6);
+}
+.pos-winter-sky[data-day='true'] [data-winter-fx='aurora'] {
+  opacity: 0.13;
+}
+.pos-winter-sky[data-day='true'] [data-winter-fx='stars'] {
+  opacity: 0.3;
+}
+.pos-winter-sky[data-day='true']::before {
+  opacity: 0.14;
+}
+.pos-winter-sky[data-day='true'] [data-winter-fx='ridge'] {
+  filter: brightness(1.25) saturate(0.85);
+}
+.pos-winter-sky[data-day='true'] [data-winter-fx='village'] {
+  filter: brightness(1.15);
+}
+/* Preserve contrast in the working surfaces when orders cover the village. */
+[data-app-window-content]:has(> .pos-winter-sky) {
+  .pos-workspace {
+    background: transparent;
+  }
+  .pos-workspace-light,
+  .pos-nav-body::before,
+  .pos-utility-rail::before,
+  .pos-orders-tab-host::before {
+    display: none;
+  }
+  .pos-workspace-panel:has(.pos-orders-tab-host) {
+    background: rgb(225 240 255 / 12%);
+    border-color: #e6faff6b;
+    --pos-backlight: 0 0 22px #85caff26;
+  }
+  .pos-workspace-panel:has(.pos-orders-tab-host)::before {
+    backdrop-filter: none;
+  }
+  .pos-workspace-panel[data-theme='dark']:has(.pos-orders-tab-host) {
+    background: #071c3814;
+    border-color: #cae9ff42;
+  }
+  .pos-orders-tab-host .order-tab-strip,
+  .order-grid-stage .order-card-glass:not([data-selected='true']) {
+    background: linear-gradient(120deg, #fff7, transparent 55%), #f0f8fff0;
+    --order-glass-rim: #fff9;
+  }
+  .pos-nav-rail,
+  .pos-utility-rail {
+    --pos-backlight: 0 3px 18px #91cef12b;
+  }
+  .pos-nav-rail[data-theme='dark'] .pos-nav-glass,
+  .pos-utility-rail[data-theme='dark'] .pos-utility-glass,
+  .pos-workspace-panel[data-theme='dark'] .pos-orders-tab-host .order-tab-strip,
+  .order-grid-stage .order-card-glass[data-theme='dark']:not([data-selected='true']) {
+    background: linear-gradient(120deg, #43638244, transparent 52%), #07192edd;
+    --order-glass-rim: #d0e6ff61;
+  }
+  .orders-empty h2 {
+    color: #13243f;
+    text-shadow: 0 1px 3px #fffffff0, 0 0 10px #fff9;
+  }
+  .pos-workspace-panel[data-theme='dark'] .orders-empty h2 {
+    color: #f5faff;
+    text-shadow: 0 2px 4px #001130ed, 0 0 10px #00112999;
+  }
+  .pos-workspace-panel:has(.pos-orders-tab-host):not(:has(.order-grid-stage)) {
+    background: var(--pos-s-surface-1, var(--modal-solid));
+  }
+}
+body:has(.pos-winter-sky) .pos-fab-halo:not([data-suspended]):not([data-rupturing])::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset: -9% auto auto -3%;
+  width: 61%;
+  aspect-ratio: 96/67;
+  background: center / contain no-repeat url('./hat.svg');
+  rotate: -23deg;
+  animation: winter-arrive 420ms 1700ms both;
+}
+body:has([aria-modal='true']) .pos-winter-snow {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-winter-sky,
+  [data-winter-fx],
+  body:has(.pos-winter-sky) .pos-fab-halo::after {
+    animation: none !important;
+  }
+  [data-winter-fx='sleigh'] {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .pos-winter-sky,
+  .pos-winter-snow {
+    display: none;
+  }
+}

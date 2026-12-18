@@ -71,7 +71,18 @@ enum Answer {
 pub(crate) struct LastAsk {
     session_id: String,
     at: Instant,
+    #[cfg(test)]
+    simulated_age: Duration,
     answer: Answer,
+}
+
+impl LastAsk {
+    fn elapsed(&self) -> Duration {
+        let elapsed = self.at.elapsed();
+        #[cfg(test)]
+        let elapsed = elapsed.saturating_add(self.simulated_age);
+        elapsed
+    }
 }
 
 /// Held across one ask: several screens, the queue and a module read that need
@@ -90,17 +101,60 @@ pub(crate) struct Person {
 }
 
 /// `Ok(None)`: nobody is signed in or on shift for Repairs.
-pub(crate) fn person() -> Result<Option<Person>, String> {
-    let (generation, session) = crate::storage::repair_session_snapshot()?;
+pub(crate) fn person(db: &DbState) -> Result<Option<Person>, String> {
+    let (generation, session, from_shift) = crate::storage::repair_session_snapshot_with_source()?;
     let Some(session) = session else {
         return Ok(None);
     };
     let session_id = crate::commands::modules::persisted_staff_session_id(&session)?;
+    if from_shift && !published_actor_has_pin_check_in(db, &session)? {
+        return Ok(None);
+    }
     Ok(Some(Person {
         generation,
         session,
         session_id,
     }))
+}
+
+fn published_actor_has_pin_check_in(db: &DbState, session: &str) -> Result<bool, String> {
+    use rusqlite::OptionalExtension;
+    let claim: serde_json::Value =
+        serde_json::from_str(session).map_err(|_| "REPAIR_STAFF_SESSION_REQUIRED")?;
+    let staff_id = claim["staffId"]
+        .as_str()
+        .ok_or("REPAIR_STAFF_SESSION_REQUIRED")?;
+    let terminal_id = claim["terminalId"]
+        .as_str()
+        .ok_or("REPAIR_STAFF_SESSION_REQUIRED")?;
+    let shift = db
+        .conn
+        .lock()
+        .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?
+        .query_row(
+            "SELECT instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time
+             FROM staff_shifts WHERE staff_id=?1 AND terminal_id=?2 AND status='active'
+             ORDER BY 1 DESC LIMIT 1",
+            [staff_id, terminal_id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?;
+    let Some((marked, opened_at)) = shift else {
+        return Ok(true);
+    };
+    let now = Utc::now();
+    Ok(crate::auth::shift_can_lend_authority(
+        staff_id,
+        terminal_id,
+        marked,
+        &opened_at,
+        now,
+        || {
+            crate::hosted_staff_sessions::usable(staff_id, now)
+                .filter(|hosted| claim["sessionId"].as_str() == Some(hosted.session_id.as_str()))
+        },
+    ))
 }
 
 /// `None`: no saved right. A time in the past: held, on an old word.
@@ -142,6 +196,8 @@ pub(crate) async fn request(
     **last = same_session.then(|| LastAsk {
         session_id: person.session_id.clone(),
         at: Instant::now(),
+        #[cfg(test)]
+        simulated_age: Duration::ZERO,
         answer: match &result {
             Ok(_) => Answer::Granted,
             Err(error) if refused(error) => Answer::Refused,
@@ -204,7 +260,7 @@ pub(crate) async fn ensure(db: &DbState, opened: bool) -> RepairRight {
 }
 
 async fn obtain(db: &DbState, opened: bool, purpose: Purpose) -> RepairRight {
-    let Ok(Some(current)) = person() else {
+    let Ok(Some(current)) = person(db) else {
         return RepairRight::SignedOut;
     };
     if let Some(right) = held(db, &current, purpose) {
@@ -213,7 +269,7 @@ async fn obtain(db: &DbState, opened: bool, purpose: Purpose) -> RepairRight {
     let mut last = one_ask().await;
     // The ask this one waited for may have brought it, and the person on shift
     // may have changed.
-    let Ok(Some(current)) = person() else {
+    let Ok(Some(current)) = person(db) else {
         return RepairRight::SignedOut;
     };
     if let Some(right) = held(db, &current, purpose) {
@@ -226,12 +282,12 @@ async fn obtain(db: &DbState, opened: bool, purpose: Purpose) -> RepairRight {
 /// leaves the saved right as it is; only a refusal of that person ends it.
 pub(crate) async fn renew(db: &DbState) {
     let mut last = one_ask().await;
-    let Ok(Some(current)) = person() else {
+    let Ok(Some(current)) = person(db) else {
         return;
     };
     let asked_lately = last.as_ref().is_some_and(|last| {
         last.session_id == current.session_id
-            && last.at.elapsed()
+            && last.elapsed()
                 < match last.answer {
                     Answer::Unreached => RETRY_AFTER,
                     Answer::Granted | Answer::Refused => RENEW_EVERY,
@@ -265,7 +321,7 @@ async fn ask(db: &DbState, last: &mut OneAsk, person: &Person, opened: bool) -> 
         .as_ref()
         .filter(|previous| previous.session_id == person.session_id)
     {
-        let since = previous.at.elapsed();
+        let since = previous.elapsed();
         match previous.answer {
             Answer::Refused if !opened || since < OPENED_RETRY_AFTER => {
                 return RepairRight::Denied;
@@ -306,10 +362,11 @@ pub(crate) async fn forget_last_ask_for_test() {
     *one_ask().await = None;
 }
 
-/// Move the last ask back in time, as if `by` had passed since.
+/// Simulate elapsed time without subtracting from the runner's monotonic clock.
+/// A fresh Windows VM may have less uptime than the three-hour denial test.
 #[cfg(test)]
 pub(crate) async fn age_last_ask_for_test(by: Duration) {
     if let Some(last) = one_ask().await.as_mut() {
-        last.at = last.at.checked_sub(by).expect("monotonic clock");
+        last.simulated_age = last.simulated_age.saturating_add(by);
     }
 }

@@ -229,14 +229,15 @@ export class LocalPreparationStore {
   /**
    * Persists one forward stage change, then publishes it. `expected` is the stored
    * stage the caller saw (null for none); a mismatch or a non-forward step is
-   * rejected. Storage is re-read first, so unreadable storage is never overwritten.
+   * rejected unless this is the explicit Ready undo. Storage is re-read first.
    */
   mark(
     scope: string,
     orderId: string,
     next: LocalPreparationPhase,
     expected: LocalPreparationPhase | null,
-    refs: readonly string[] = []
+    refs: readonly string[] = [],
+    undoReady = false,
   ): Promise<LocalPreparationState> {
     const generation = this.generation;
     return this.enqueue(async () => {
@@ -256,10 +257,12 @@ export class LocalPreparationStore {
       // The stage is resolved by every identity of the order, exactly as views read it.
       const keys = [...new Set([orderId, ...refs].filter(Boolean))];
       const current = findLocalPreparationMark(base, keys)?.phase ?? null;
-      if (current !== expected || (current !== null && PHASE_RANK[next] <= PHASE_RANK[current])) {
+      const canMove = undoReady ? current === 'ready' && next === 'preparing'
+        : current === null || PHASE_RANK[next] > PHASE_RANK[current];
+      if (current !== expected || !canMove) {
         throw new LocalPreparationConflictError('Kitchen stage changed before this action');
       }
-      // Fold every mark of this order (by id or alias) into one forward mark under `orderId`.
+      // Fold every mark of this order (by id or alias) into one mark under `orderId`.
       const state: Record<string, LocalPreparationMark> = { ...base };
       const aliases = new Set(refs);
       Object.entries(base).forEach(([key, mark]) => {

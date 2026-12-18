@@ -11,10 +11,48 @@ pub(crate) const REFUSED: &str = "TABLE_CANCELLATION_REFUSED";
 const APPROVAL_EXPIRY_MARGIN_MINUTES: i64 = 15;
 const RELEASE_ACTION: &str = "table_cancel_release_v1";
 
+pub(crate) enum CancellationAuthority<'a> {
+    Staff(&'a str),
+    Support { actor: &'a str, command: &'a str },
+}
+
+impl CancellationAuthority<'_> {
+    pub(crate) fn actor(&self) -> &str {
+        match self {
+            Self::Staff(actor) | Self::Support { actor, .. } => actor,
+        }
+    }
+
+    pub(crate) fn request(&self, event: &str, reason: &str) -> Value {
+        let mut request = json!({"action":"whole_order_cancel","client_event_id":event,
+            "cancellation_reason":reason});
+        match self {
+            Self::Staff(actor) => request["approved_staff_id"] = json!(actor),
+            Self::Support { command, .. } => {
+                request["support_command_id"] = json!(command);
+                request["release_status"] = json!("available");
+            }
+        }
+        request
+    }
+}
+
+pub(crate) fn is_support_actor(actor: &str) -> bool {
+    actor.starts_with("support:")
+}
+
 /// The tables only. Paths that run inside another writer's statements or
 /// receipt savepoint (the canonical receipt mirror, the session preflight)
 /// never migrate columns.
 fn create_tables(conn: &Connection) -> Result<(), String> {
+    let ready: bool = conn.query_row(
+        "SELECT count(*)=3 FROM sqlite_master WHERE type='table' AND name IN
+         ('table_manual_cancel_intents_v1','table_manual_cancel_preflights_v1','table_manual_cancel_returned_elsewhere_v1')",
+        [], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if ready {
+        return Ok(());
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS table_manual_cancel_intents_v1 (
       organization_id TEXT NOT NULL,branch_id TEXT NOT NULL,terminal_id TEXT NOT NULL,
@@ -286,7 +324,10 @@ pub(crate) fn canonical_manual_receipt(payment: &Value) -> bool {
 /// Whether the server's snapshot shows this receipt returned in full: marked
 /// refunded, or refunds and voids of its own that cover its amount (the
 /// reversals the server's `table_order_paid_cents` subtracts).
-fn canonical_receipt_returned(receipt: &Value, adjustments: &Value) -> Result<bool, String> {
+pub(crate) fn canonical_receipt_returned(
+    receipt: &Value,
+    adjustments: &Value,
+) -> Result<bool, String> {
     let id = receipt["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -312,6 +353,16 @@ pub(crate) fn validate_snapshot(
     session: &str,
     response: &Value,
 ) -> Result<(), String> {
+    let returned = inspect_snapshot(conn, plan, session, response)?;
+    save_preflight(conn, text(plan, "orderId")?, session, &returned)
+}
+
+pub(crate) fn inspect_snapshot(
+    conn: &Connection,
+    plan: &Value,
+    session: &str,
+    response: &Value,
+) -> Result<Vec<(String, i64)>, String> {
     let data = response.get("data").unwrap_or(response);
     if data["table_manual_refund_version"] != 1 {
         return Err("TABLE_MANUAL_CANCELLATION_UNAVAILABLE".into());
@@ -447,7 +498,17 @@ pub(crate) fn validate_snapshot(
     if remote_handbacks != crate::staff_cash_returns::sum(conn, Some(order), None)? {
         return Err("CANCELLATION_PAYMENT_CHANGED".into());
     }
+    Ok(returned_elsewhere)
+}
+
+pub(crate) fn save_preflight(
+    conn: &Connection,
+    order: &str,
+    session: &str,
+    returned_elsewhere: &[(String, i64)],
+) -> Result<(), String> {
     create_tables(conn)?;
+    let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
     conn.execute("INSERT INTO table_manual_cancel_preflights_v1(organization_id,branch_id,terminal_id,order_id,session_id) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(organization_id,branch_id,terminal_id,order_id) DO UPDATE SET session_id=excluded.session_id",params![scope.organization_id,scope.branch_id,scope.terminal_id,order,session]).map_err(|e|e.to_string())?;
     // The acknowledgement of this check's cancellation accepts exactly the
     // receipts admitted above as returned elsewhere (`mirror_scoped`).
@@ -456,7 +517,7 @@ pub(crate) fn validate_snapshot(
         params![scope.organization_id, scope.branch_id, scope.terminal_id, order],
     )
     .map_err(|e| e.to_string())?;
-    for (payment, cents) in &returned_elsewhere {
+    for (payment, cents) in returned_elsewhere {
         conn.execute("INSERT INTO table_manual_cancel_returned_elsewhere_v1(organization_id,branch_id,terminal_id,order_id,payment_id,amount_cents) VALUES(?1,?2,?3,?4,?5,?6)",params![scope.organization_id,scope.branch_id,scope.terminal_id,order,payment,cents]).map_err(|e|e.to_string())?;
     }
     Ok(())
@@ -570,9 +631,55 @@ pub(crate) fn freeze(
     if !unresolved_orders(conn, &scope.branch_id)?.is_empty() {
         return Err("TABLE_CANCELLATION_PENDING".into());
     }
-    let currency = text(&plan, "currency")?;
-    let (cashier, drawer) = receiver(conn, currency)?;
+    freeze_plan(
+        conn,
+        order,
+        session,
+        event,
+        reason,
+        &CancellationAuthority::Staff(actor),
+        channel,
+        &plan,
+    )
+}
+
+/// Persist the same immutable request for staff and support. The support
+/// caller proves the plan and its authority inside its durable owner write.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn freeze_plan(
+    conn: &Connection,
+    order: &str,
+    session: &str,
+    event: &str,
+    reason: &str,
+    authority: &CancellationAuthority<'_>,
+    channel: &str,
+    plan: &Value,
+) -> Result<Value, String> {
+    schema(conn)?;
+    let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
+    let generation = text(plan, "generation")?;
+    let actor = authority.actor();
     let now = chrono::Utc::now().to_rfc3339();
+    let mut request = authority.request(event, reason);
+    if plan["requiresReturn"] == true || plan["requiresHandback"] == true {
+        build_return_request(conn, order, event, channel, plan, &now, &mut request)?;
+    }
+    conn.execute("INSERT INTO table_manual_cancel_intents_v1(organization_id,branch_id,terminal_id,event_id,order_id,session_id,generation,channel,reason,actor,request_json,created_at,dispatch_count) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0)",params![scope.organization_id,scope.branch_id,scope.terminal_id,event,order,session,generation,channel,reason,actor,request.to_string(),now]).map_err(|e|e.to_string())?;
+    Ok(request)
+}
+
+fn build_return_request(
+    conn: &Connection,
+    order: &str,
+    event: &str,
+    channel: &str,
+    plan: &Value,
+    now: &str,
+    request: &mut Value,
+) -> Result<(), String> {
+    let currency = text(plan, "currency")?;
+    let (cashier, drawer) = receiver(conn, currency)?;
     let mut handbacks = Vec::new();
     for source in plan["cashReturns"]
         .as_array()
@@ -601,15 +708,13 @@ pub(crate) fn freeze(
         }
         refunds.push(refund);
     }
-    let mut request = json!({"action":"whole_order_cancel","client_event_id":event,"cancellation_reason":reason,"approved_staff_id":actor});
     if !refunds.is_empty() {
         request["manual_refund"] = json!({"version":1,"currency":currency,"refund_method":if channel=="cash_drawer"{"cash"}else{"card"},"cashier_shift_id":cashier,"drawer_id":drawer,"occurred_at":now,"refunds":refunds});
     }
     if !handbacks.is_empty() {
         request["staff_cash_returns"] = json!(handbacks);
     }
-    conn.execute("INSERT INTO table_manual_cancel_intents_v1(organization_id,branch_id,terminal_id,event_id,order_id,session_id,generation,channel,reason,actor,request_json,created_at,dispatch_count) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0)",params![scope.organization_id,scope.branch_id,scope.terminal_id,event,order,session,generation,channel,reason,actor,request.to_string(),now]).map_err(|e|e.to_string())?;
-    Ok(request)
+    Ok(())
 }
 /// The saved, not yet applied cancellation of this order: a pending one is
 /// resumed with its original reason and channel; a refused one (`refused`)
@@ -621,7 +726,7 @@ pub(crate) fn pending_plan(conn: &Connection, raw: &str) -> Result<Option<Value>
     schema(conn)?;
     let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
     #[allow(clippy::type_complexity)]
-    let row:Option<(String,String,String,String,String,String,String,Option<String>,Option<String>)>=conn.query_row("SELECT i.event_id,i.order_id,i.session_id,i.generation,i.channel,i.reason,i.request_json,i.outcome,i.refusal_code FROM table_manual_cancel_intents_v1 i JOIN orders o ON o.id=i.order_id WHERE i.organization_id=?1 AND i.branch_id=?2 AND i.terminal_id=?3 AND i.applied=0 AND COALESCE(i.outcome,'')<>'released' AND (o.id=?4 OR o.supabase_id=?4) ORDER BY i.created_at DESC LIMIT 1",params![scope.organization_id,scope.branch_id,scope.terminal_id,raw],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).optional().map_err(|e|e.to_string())?;
+    let row:Option<(String,String,String,String,String,String,String,Option<String>,Option<String>)>=conn.query_row("SELECT i.event_id,i.order_id,i.session_id,i.generation,i.channel,i.reason,i.request_json,i.outcome,i.refusal_code FROM table_manual_cancel_intents_v1 i JOIN orders o ON o.id=i.order_id WHERE i.organization_id=?1 AND i.branch_id=?2 AND i.terminal_id=?3 AND i.applied=0 AND COALESCE(i.outcome,'')<>'released' AND i.actor NOT LIKE 'support:%' AND (o.id=?4 OR o.supabase_id=?4) ORDER BY i.created_at DESC LIMIT 1",params![scope.organization_id,scope.branch_id,scope.terminal_id,raw],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).optional().map_err(|e|e.to_string())?;
     row.map(|(event,order,session,generation,channel,reason,raw,outcome,refusal)|{
         let request:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
         let refunds=request.pointer("/manual_refund/refunds").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -943,6 +1048,9 @@ pub(crate) fn release_check(
     if owner != order {
         return Err("CANCELLATION_REQUEST_CONFLICT".into());
     }
+    if is_support_actor(&actor) {
+        return Err("TABLE_CANCELLATION_PENDING".into());
+    }
     if applied {
         return Err("TABLE_CANCELLATION_ALREADY_APPLIED".into());
     }
@@ -1054,6 +1162,39 @@ pub(crate) fn release(
     transaction.commit().map_err(|e| e.to_string())?;
     Ok(json!({"success":true,"released":true,"orderId":order,"clientEventId":event}))
 }
+/// Apply the canonical parent, sibling projections and money before releasing
+/// the saved cancellation. The caller owns the durable transaction.
+pub(crate) fn apply_and_release(
+    conn: &Connection,
+    path: &str,
+    receipt: &Value,
+    captured: &crate::terminal_helpers::TerminalScopeSnapshot,
+    order: &str,
+    event: &str,
+    reason: &str,
+) -> Result<(), String> {
+    let scope = crate::table_session_cache::scope_from_snapshot(captured)?;
+    crate::sync::apply_lan_canonical_response_scoped(conn, path, receipt, captured)?;
+    crate::table_attempt_recovery::foreground_applied_scoped(
+        conn,
+        &scope,
+        "whole_order_cancel",
+        event,
+    )?;
+    if let Some(ids) = receipt
+        .pointer("/workflow/affected_session_ids")
+        .and_then(Value::as_array)
+    {
+        crate::table_session_cache::invalidate_scoped(conn, &scope, ids)?;
+    }
+    conn.execute(
+        "UPDATE orders SET cancellation_reason=?1 WHERE id=?2",
+        params![reason, order],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn same_fields(expected: &Value, actual: &Value, fields: &[&str]) -> Result<(), String> {
     for key in fields {
         if expected[*key] != actual[*key] {
@@ -1097,7 +1238,7 @@ pub(crate) fn mirror_scoped(
             .ok_or("TERMINAL_SCOPE_UNAVAILABLE")?,
     };
     create_tables(conn)?;
-    let mut s=conn.prepare("SELECT event_id,order_id,request_json,applied FROM table_manual_cancel_intents_v1 WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3").map_err(|e|e.to_string())?;
+    let mut s=conn.prepare("SELECT event_id,order_id,request_json,applied,actor FROM table_manual_cancel_intents_v1 WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3").map_err(|e|e.to_string())?;
     let intents = s
         .query_map(
             params![scope.organization_id, scope.branch_id, scope.terminal_id],
@@ -1107,6 +1248,7 @@ pub(crate) fn mirror_scoped(
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, bool>(3)?,
+                    r.get::<_, String>(4)?,
                 ))
             },
         )
@@ -1120,8 +1262,13 @@ pub(crate) fn mirror_scoped(
         .as_array()
         .ok_or("TABLE_CANCELLATION_RECEIPT_INVALID")?;
     let mut selected = None;
-    for (event, order, raw, applied) in intents {
+    for (event, order, raw, applied, actor) in intents {
         let request: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if is_support_actor(&actor)
+            && response.pointer("/event/support_command_id") != Some(&request["support_command_id"])
+        {
+            continue;
+        }
         let refunds = request
             .pointer("/manual_refund/refunds")
             .and_then(Value::as_array)
@@ -1150,10 +1297,18 @@ pub(crate) fn mirror_scoped(
             if selected.is_some() {
                 return Err("TABLE_CANCELLATION_RECEIPT_AMBIGUOUS".into());
             }
-            selected = Some((event, order, request, applied, refunds, expected_handbacks));
+            selected = Some((
+                event,
+                order,
+                request,
+                applied,
+                refunds,
+                expected_handbacks,
+                actor,
+            ));
         }
     }
-    let (event, order, request, applied, refunds, expected_handbacks) =
+    let (event, order, request, applied, refunds, expected_handbacks, actor) =
         selected.ok_or("TABLE_CANCELLATION_ORIGINAL_REQUIRED")?;
     let remote = canonical_order(conn, &order)?;
     let unit = request
@@ -1191,6 +1346,9 @@ pub(crate) fn mirror_scoped(
     }
     for h in &expected_handbacks {
         let a = handbacks.iter().find(|a| a["id"] == h["id"]).unwrap();
+        if is_support_actor(&actor) && !a["actor_staff_id"].is_null() {
+            return Err("TABLE_CANCELLATION_RECEIPT_MISMATCH".into());
+        }
         same_fields(
             h,
             a,
@@ -1273,7 +1431,34 @@ pub(crate) fn mirror_scoped(
         let cents = amount(a)?;
         let inserted=conn.execute("INSERT OR IGNORE INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,staff_id,staff_shift_id,sync_state,refund_method,cash_handler,adjustment_context,idempotency_key,created_at,updated_at) VALUES(?1,?2,?3,'refund',?4,?5,?6,?7,?8,'applied',?9,'cashier_drawer','manual',?10,?11,?11)",params![text(a,"id")?,payment,order,Cents::new(cents).to_f64_dp2(),cents,request["cancellation_reason"].as_str(),a["staff_id"].as_str(),a["staff_shift_id"].as_str(),a["refund_method"].as_str(),a["idempotency_key"].as_str(),now]).map_err(|e|e.to_string())?;
         if inserted != 1 {
-            return Err("TABLE_CANCELLATION_RECEIPT_ALREADY_EXISTS".into());
+            // A background download can import the ledger before the
+            // operation receipt arrives. It has not projected drawer cash.
+            if !is_support_actor(&actor)
+                || conn
+                    .execute(
+                        "UPDATE payment_adjustments SET reason=?1,staff_id=NULL,staff_shift_id=?2,
+                    refund_method=?3,cash_handler='cashier_drawer',idempotency_key=?4,
+                    adjustment_context='manual',imported_remote=0,updated_at=?5
+                 WHERE id=?6 AND payment_id=?7 AND order_id=?8 AND adjustment_type='refund'
+                    AND amount_cents=?9 AND imported_remote=1
+                    AND (idempotency_key IS NULL OR idempotency_key=?4)",
+                        params![
+                            request["cancellation_reason"].as_str(),
+                            a["staff_shift_id"].as_str(),
+                            a["refund_method"].as_str(),
+                            a["idempotency_key"].as_str(),
+                            now,
+                            text(a, "id")?,
+                            payment,
+                            order,
+                            cents
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?
+                    != 1
+            {
+                return Err("TABLE_CANCELLATION_RECEIPT_ALREADY_EXISTS".into());
+            }
         }
         if a["refund_method"] == "cash" {
             let updated=conn.execute("UPDATE cash_drawer_sessions SET total_refunds=COALESCE(total_refunds,0)+?1,total_refunds_cents=COALESCE(total_refunds_cents,CAST(ROUND(total_refunds*100) AS INTEGER),0)+?2,updated_at=?3 WHERE id=?4 AND staff_shift_id=?5 AND closed_at IS NULL",params![Cents::new(cents).to_f64_dp2(),cents,now,request["manual_refund"]["drawer_id"].as_str(),a["staff_shift_id"].as_str()]).map_err(|e|e.to_string())?;
@@ -1287,7 +1472,7 @@ pub(crate) fn mirror_scoped(
     for a in handbacks {
         let payment:String=conn.query_row("SELECT id FROM order_payments WHERE order_id=?1 AND remote_payment_id=?2 AND currency=?3",params![order,text(a,"payment_id")?,unit],|r|r.get(0)).map_err(|e|e.to_string())?;
         let cents = amount(a)?;
-        conn.execute("INSERT INTO staff_order_cash_returns(id,organization_id,branch_id,terminal_id,order_id,payment_id,source_staff_id,source_staff_shift_id,source_role,receiving_cashier_shift_id,receiving_drawer_id,amount_cents,currency,cancellation_event_id,actor_staff_id,reason,occurred_at,idempotency_key,payload_json,sync_status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,'synced')",params![text(a,"id")?,scope.organization_id,scope.branch_id,scope.terminal_id,order,payment,a["source_staff_id"].as_str(),a["source_staff_shift_id"].as_str(),a["source_role"].as_str(),a["receiving_cashier_shift_id"].as_str(),a["receiving_drawer_id"].as_str(),cents,unit,event,request["approved_staff_id"].as_str(),request["cancellation_reason"].as_str(),a["occurred_at"].as_str(),a["idempotency_key"].as_str(),a.to_string()]).map_err(|e|e.to_string())?;
+        conn.execute("INSERT INTO staff_order_cash_returns(id,organization_id,branch_id,terminal_id,order_id,payment_id,source_staff_id,source_staff_shift_id,source_role,receiving_cashier_shift_id,receiving_drawer_id,amount_cents,currency,cancellation_event_id,actor_staff_id,reason,occurred_at,idempotency_key,payload_json,sync_status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,'synced')",params![text(a,"id")?,scope.organization_id,scope.branch_id,scope.terminal_id,order,payment,a["source_staff_id"].as_str(),a["source_staff_shift_id"].as_str(),a["source_role"].as_str(),a["receiving_cashier_shift_id"].as_str(),a["receiving_drawer_id"].as_str(),cents,unit,event,if is_support_actor(&actor) {Some(actor.as_str())} else {request["approved_staff_id"].as_str()},request["cancellation_reason"].as_str(),a["occurred_at"].as_str(),a["idempotency_key"].as_str(),a.to_string()]).map_err(|e|e.to_string())?;
         let updated=conn.execute("UPDATE cash_drawer_sessions SET driver_cash_returned=COALESCE(driver_cash_returned,0)+?1,driver_cash_returned_cents=COALESCE(driver_cash_returned_cents,CAST(ROUND(driver_cash_returned*100) AS INTEGER),0)+?2,updated_at=?3 WHERE id=?4 AND staff_shift_id=?5 AND closed_at IS NULL",params![Cents::new(cents).to_f64_dp2(),cents,now,a["receiving_drawer_id"].as_str(),a["receiving_cashier_shift_id"].as_str()]).map_err(|e|e.to_string())?;
         if updated != 1 {
             return Err("CASHIER_DRAWER_UNAVAILABLE".into());

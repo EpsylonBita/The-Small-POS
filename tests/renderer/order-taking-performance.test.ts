@@ -55,9 +55,10 @@ test('category switches and menu search derive locally without showing a new loa
 test('the shared catalog snapshot refreshes in the background after native menu sync events', () => {
   const modalSource = readFileSync(menuModalPath, 'utf8');
 
-  assert.match(modalSource, /menuService\.clearCacheEntry\('menu_items'\)/);
-  assert.match(modalSource, /onEvent\('menu:sync', handleMenuCatalogRefresh\)/);
-  assert.match(modalSource, /offEvent\('menu:sync', handleMenuCatalogRefresh\)/);
+  const snapshotSource = readFileSync(path.join(projectRoot, 'src/renderer/services/menuSnapshot.ts'), 'utf8');
+  assert.match(modalSource, /subscribeToMenuSnapshot\(\(\) => void loadMenuItemsForCategoryTabs\(false\)/);
+  assert.match(snapshotSource, /onEvent\('menu:sync', handleMenuSync\)/);
+  assert.match(snapshotSource, /offEvent\('menu:sync', handleMenuSync\)/);
   assert.match(
     modalSource,
     /menuService\.getLoadingStatus\(\)\.menuItems === 'error'[\s\S]*?setMenuCatalogError/,

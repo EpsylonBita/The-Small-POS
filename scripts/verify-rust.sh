@@ -57,7 +57,7 @@ echo ""
 
 # Step 2: clippy
 echo "--- Step 2/3: cargo clippy ---"
-if cargo clippy -- -D warnings; then
+if cargo clippy --locked -- -D warnings; then
   ok "No clippy warnings"
 else
   fail "cargo clippy found warnings (treated as errors)"
@@ -67,7 +67,7 @@ echo ""
 
 # Step 3: tests
 echo "--- Step 3/3: cargo test ---"
-if cargo test; then
+if cargo test --locked; then
   ok "All tests passed"
 else
   fail "cargo test failed"

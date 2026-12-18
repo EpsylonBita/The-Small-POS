@@ -5,6 +5,10 @@
   bottom: calc(var(--panel-gap-y, 10px) + env(safe-area-inset-bottom, 0px));
   left: 10px;
   width: 82px;
+  /* Keep the viewport bounds for scroll measurement. Only the visible controls get glass. */
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   --rail-ink: #171718;
   --rail-neon: #ffcf00;
   --rail-edge: rgb(24 24 27 / 72%);

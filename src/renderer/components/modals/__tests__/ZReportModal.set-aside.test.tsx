@@ -32,6 +32,8 @@ const mock = vi.hoisted(() => {
     resolveSetAsidePayment,
     confirmPrivilegedAction,
     clearShift: vi.fn(),
+    notes: null as string | null,
+    staff: { databaseStaffId: 'staff-manager-1' } as { databaseStaffId?: string; staffId?: string; signedInAt?: string } | null,
     features: {
       isFeatureEnabled: () => true,
       isMainTerminal: true,
@@ -50,8 +52,8 @@ vi.mock('../../../../lib', () => ({
 vi.mock('../../../contexts/shift-context', () => ({
   useShift: () => ({
     clearShift: mock.clearShift,
-    staff: { databaseStaffId: 'staff-manager-1' },
-    activeShift: { id: 'shift-1', staff_id: 'staff-manager-1' },
+    staff: mock.staff,
+    activeShift: { id: 'shift-1', staff_id: 'staff-manager-1', notes: mock.notes, check_in_time: '2026-01-02T10:00:00.000Z' },
   }),
 }));
 vi.mock('../../../contexts/theme-context', () => ({
@@ -182,6 +184,8 @@ describe('ZReportModal payments set aside for review', { timeout: 20_000 }, () =
     mock.submitZReport.mockReset();
     mock.resolveSetAsidePayment.mockReset();
     mock.confirmPrivilegedAction.mockReset();
+    mock.notes = null;
+    mock.staff = { databaseStaffId: 'staff-manager-1' };
   });
 
   afterEach(() => {
@@ -227,7 +231,16 @@ describe('ZReportModal payments set aside for review', { timeout: 20_000 }, () =
     },
   );
 
-  it('asks for confirmation first, then records it given back and reads the report again', async () => {
+  it.each([
+    ['marked shift records a confirmed return without an inferred actor', true, false],
+    ['marked shift names the actor after Staff PIN sign-in', true, true],
+    ['unmarked shift retains its audit actor despite another operator without a database ID', false, true],
+  ] as const)('%s', async (_case, marked, signedIn) => {
+    mock.notes = marked ? '[OPENED_BY_SUPPORT]' : null;
+    mock.staff = signedIn ? {
+      staffId: marked ? 'staff-manager-1' : 'staff-manager-2',
+      signedInAt: '2026-01-02T10:00:01.000Z',
+    } : null;
     mock.generateZReport
       .mockResolvedValueOnce(reportWith([setAsideFinding('pay-cash-1', 13, 'cash')]))
       .mockResolvedValue(reportWith([]));
@@ -262,7 +275,7 @@ describe('ZReportModal payments set aside for review', { timeout: 20_000 }, () =
       expect(mock.resolveSetAsidePayment).toHaveBeenCalledWith({
         paymentId: 'pay-cash-1',
         outcome: 'returned_to_customer',
-        resolvedBy: 'staff-manager-1',
+        resolvedBy: marked && !signedIn ? null : 'staff-manager-1',
       }),
     );
     expect(await screen.findByText(i18n.t('modals.zReport.setAsideResolved'))).toBeTruthy();

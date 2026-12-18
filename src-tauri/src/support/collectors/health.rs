@@ -53,6 +53,11 @@ fn from_observation(observation: Value) -> Result<Value, String> {
             "checkout.payment_blocked",
             "checkout",
         ),
+        (
+            content["courierCash"]["count"].as_i64().unwrap_or(0),
+            "checkout.courier_cash_review",
+            "checkout",
+        ),
     ] {
         if count > 0 {
             issues.push(json!({"code":code,"severity":"warning","area":area,"recommended_action_id":"open_health","recommended_action":redaction::text("Open Health to review the observation."),"observed_at":observation["at"],"stale":stale}));

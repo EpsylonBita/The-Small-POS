@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 
@@ -63,6 +64,14 @@ async function hydrateStartupSupabaseContext(): Promise<void> {
   }
 }
 
+if (import.meta.env.DEV) {
+  const cleanup = window.setInterval(() => {
+    performance.clearMeasures();
+    performance.clearMarks();
+  }, 5 * 60 * 1000);
+  import.meta.hot?.dispose(() => window.clearInterval(cleanup));
+}
+
 try {
   // Global styles (must load before App)
   await import('./index.css');
@@ -85,8 +94,8 @@ try {
   // Founder 31/10 («το βίντεο να μπαίνει μόλις τρέχει η εφαρμογή»): the start-up intro clip starts now, before
   // the app loads, in its own root so the loading, sign-in and till screens can change underneath it. Only on
   // the till's own window; never in the way of the app if it cannot load.
+  const { resolveExternalDisplayKind } = await import('./renderer/utils/externalDisplayKind');
   try {
-    const { resolveExternalDisplayKind } = await import('./renderer/utils/externalDisplayKind');
     const intro = await import('./renderer/components/AppIntro');
     if (!resolveExternalDisplayKind('') && intro.shouldPlayAppIntro()) {
       const introHost = document.createElement('div');
@@ -105,13 +114,16 @@ try {
     console.warn('[Startup] intro skipped (non-fatal):', introError);
   }
 
-  // POS app entry
-  const { default: App } = await import('./renderer/App');
-
-  ReactDOM.createRoot(document.getElementById('root')!).render(
-    <App />
-  );
-  void hydrateStartupSupabaseContext();
+  const display = resolveExternalDisplayKind(window.location.hash);
+  // Start the selected local dictionary alongside the correct window's code.
+  // A display only reads its snapshot and must never bootstrap credentials.
+  const ready = import('./lib/i18n').then(module => module.i18nReady);
+  const view = display
+    ? import('./renderer/ConnectedDisplayApp').then(({ ConnectedDisplayApp }) => <ConnectedDisplayApp kind={display} />)
+    : import('./renderer/App').then(({ default: App }) => <App />);
+  const [element] = await Promise.all([view, ready]);
+  ReactDOM.createRoot(document.getElementById('root')!).render(element);
+  if (!display) void hydrateStartupSupabaseContext();
 } catch (err) {
   showFatalError(err);
 }

@@ -615,28 +615,37 @@ pub struct ConnectivityResult {
 
 /// Test connectivity to the admin dashboard with a lightweight health-check.
 pub async fn test_connectivity(admin_url: &str, api_key: &str) -> ConnectivityResult {
+    let decoded = extract_api_key_from_connection_string(api_key);
+    let result = probe_health(admin_url, decoded.as_deref().unwrap_or(api_key)).await;
+    if result.success {
+        info!(latency_ms = result.latency_ms, "connectivity test passed");
+    }
+    result
+}
+
+/// Both the periodic probe and an explicit connectivity test take a fresh
+/// status sample. Pool the transport only, never credentials or health results.
+pub(crate) async fn probe_health(admin_url: &str, resolved_api_key: &str) -> ConnectivityResult {
+    match shared_client() {
+        Ok(client) => health_get(client, admin_url, resolved_api_key).await,
+        Err(e) => ConnectivityResult {
+            success: false,
+            latency_ms: None,
+            error: Some(format!("HTTP client init failed: {e}")),
+        },
+    }
+}
+
+async fn health_get(
+    client: &Client,
+    admin_url: &str,
+    resolved_api_key: &str,
+) -> ConnectivityResult {
     let url = normalize_admin_url(admin_url);
-    let resolved_api_key =
-        extract_api_key_from_connection_string(api_key).unwrap_or_else(|| api_key.to_string());
     let health_url = format!("{url}/api/health");
-
-    // Wave 9 H2: a client-build failure used to panic; now it surfaces as
-    // a regular `success: false` connectivity failure so the renderer
-    // can present it instead of crashing the process.
-    let client = match shared_client() {
-        Ok(c) => c,
-        Err(e) => {
-            return ConnectivityResult {
-                success: false,
-                latency_ms: None,
-                error: Some(format!("HTTP client init failed: {e}")),
-            };
-        }
-    };
-
     let start = Instant::now();
 
-    let resp = match pos_request(client, Method::GET, &health_url)
+    let mut resp = match pos_request(client, Method::GET, &health_url)
         .timeout(CONNECTIVITY_TIMEOUT)
         .header("X-POS-API-Key", resolved_api_key)
         .send()
@@ -656,8 +665,20 @@ pub async fn test_connectivity(admin_url: &str, api_key: &str) -> ConnectivityRe
     let status = resp.status();
     note_server_reply(status);
 
+    // A small GET body must reach EOF to return an HTTP/1 socket to the pool.
+    // A slow or oversized response must not hold up sync or change its status.
+    let _ = tokio::time::timeout(Duration::from_millis(100), async {
+        let mut remaining = 8 * 1024_usize;
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            remaining = remaining.saturating_sub(chunk.len());
+            if remaining == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+
     if status.is_success() {
-        info!(latency_ms = latency, "connectivity test passed");
         ConnectivityResult {
             success: true,
             latency_ms: Some(latency),
@@ -1227,6 +1248,83 @@ pub async fn fetch_raw_from_admin_detailed(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn health_get_reuses_one_socket_with_fresh_keys_and_bounded_body_reads() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/", listener.local_addr().unwrap());
+        let client = shared_client().unwrap();
+        let server = async {
+            // Accept exactly one connection. Split the first reply so a probe
+            // dropping the body at the headers cannot reuse the socket.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            for (key, status) in [("first", "200 OK"), ("second", "403 Forbidden")] {
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+                }
+                assert!(request.starts_with("GET /api/health HTTP/1.1\r\n"));
+                assert!(request
+                    .to_ascii_lowercase()
+                    .contains(&format!("x-pos-api-key: {key}\r\n")));
+                let headers = format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\n\r\n");
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                if key == "first" {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    socket.write_all(b"{}").await.unwrap();
+                }
+            }
+            // Keep the second response open without a body. Its denial must
+            // be visible without waiting for the full 10s request timeout.
+            socket
+        };
+        let probes = async {
+            assert!(health_get(client, &url, "first").await.success);
+            let second = health_get(client, &url, "second").await;
+            assert!(!second.success);
+            assert_eq!(second.error.as_deref(), Some("Terminal not authorized"));
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(server, probes);
+        })
+        .await
+        .expect("two health probes on the same socket");
+    }
+
+    #[test]
+    fn periodic_health_probe_resolves_credentials_on_each_runtime_and_fails_closed() {
+        let server = crate::tests::fake_http::MockServer::new("{}");
+        for key in ["first", "second"] {
+            let connection = json!({ "key": key }).to_string();
+            let _keyring = crate::tests::fake_keyring::install_seeded([
+                ("admin_dashboard_url", server.url.as_str()),
+                ("pos_api_key", connection.as_str()),
+            ]);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            assert_eq!(
+                runtime.block_on(crate::sync::check_network_status()),
+                json!({ "isOnline": true })
+            );
+        }
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(
+            runtime.block_on(crate::sync::check_network_status()),
+            json!({ "isOnline": false })
+        );
+        let requests = server.recorded();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].header("x-pos-api-key"), Some("first"));
+        assert_eq!(requests[1].header("x-pos-api-key"), Some("second"));
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn onboarding_candidate_does_not_relax_runtime_terminal_authentication() {

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 67"><defs>
+ <linearGradient id="frost" x1="0" x2=".1" y1="0" y2="1"><stop stop-color="#fff"/><stop offset=".46" stop-color="#f5fcff"/><stop offset=".82" stop-color="#cbeaff"/><stop offset="1" stop-color="#9abbde"/></linearGradient>
+ <linearGradient id="redvelvet"><stop stop-color="#951732"/><stop offset=".22" stop-color="#eb3c37"/><stop offset=".57" stop-color="#ff5852"/><stop offset="1" stop-color="#b31428"/></linearGradient>
+</defs> <path d="M17 48 Q28 8 57 6 C73 4 82 25 86 31 Q76 24 65 24 Q71 27 75 50Z" fill="url(#redvelvet)" stroke="#bc2031" stroke-width="1.2"/>
+ <path d="M28 35 Q34 15 52 10 Q39 16 36 35" fill="#ff8774" opacity=".75"/>
+ <path d="M51 22 Q63 18 68 27 L62 24Z" fill="#88172d"/>
+ <circle cx="87" cy="33" r="8.8" fill="url(#frost)"/>
+ <path d="M12 44 Q13 38 20 37 Q50 29 74 41 Q83 42 79 53 Q78 58 70 56 Q43 46 16 53 Q8 53 12 44Z" fill="url(#frost)"/></svg>

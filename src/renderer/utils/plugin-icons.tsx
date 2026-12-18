@@ -4,6 +4,9 @@
  */
 
 import React, { type ReactElement, useState } from 'react';
+import {
+  BOX_ORDER_MARK_COLORS, BOX_ORDER_MARK_FILL_PATH, BOX_ORDER_MARK_INK, BOX_ORDER_MARK_PATH,
+} from '../../../../shared/pos/orders/box-order-mark';
 import woltLogo from '../assets/plugins/wolt.png';
 import efoodLogo from '../assets/plugins/efood.png';
 import boxLogo from '../assets/plugins/box.png';
@@ -303,13 +306,35 @@ interface PluginIconProps {
   size?: number;
   className?: string;
   showTooltip?: boolean;
+  orderCardTheme?: 'dark' | 'light';
+}
+
+function BoxOrderMark({ theme, className }: { theme: 'light' | 'dark'; className: string }) {
+  const gradient = React.useId();
+  const colors = BOX_ORDER_MARK_COLORS[theme];
+  return (
+    <svg role="img" aria-label="BOX" viewBox="0 0 320 320"
+      className={`order-card-brand ${className}`} data-brand="box">
+      <defs>
+        <linearGradient id={gradient} x1="0%" y1="0%" x2="12%" y2="100%">
+          <stop offset="0%" stopColor={colors[0]} />
+          <stop offset="42%" stopColor={colors[1]} />
+          <stop offset="80%" stopColor={colors[2]} />
+          <stop offset="100%" stopColor={colors[3]} />
+        </linearGradient>
+      </defs>
+      <path d={BOX_ORDER_MARK_FILL_PATH} fill={`url(#${gradient})`} />
+      <path d={BOX_ORDER_MARK_PATH} fill="none" stroke={BOX_ORDER_MARK_INK}
+        strokeWidth={10} strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 /**
  * Get a plugin badge/icon component
  * Returns null for internal plugins (pos, web, android-ios)
  */
-export function PluginIcon({ plugin, size = 32, className = '', showTooltip = true }: PluginIconProps): ReactElement | null {
+export function PluginIcon({ plugin, size = 32, className = '', showTooltip = true, orderCardTheme }: PluginIconProps): ReactElement | null {
   if (!plugin || !isExternalPlugin(plugin)) {
     return null;
   }
@@ -324,6 +349,24 @@ export function PluginIcon({ plugin, size = 32, className = '', showTooltip = tr
   const fontSize = abbrev.length > 2 ? (size * 0.28) : (size * 0.4);
 
   if (logo && !logoError) {
+    // Show the original artwork directly on the order glass. Keep the
+    // normal icon treatment on settings screens and for other providers.
+    const key = normalizePluginKey(plugin);
+    if (orderCardTheme && key === 'box') {
+      return <BoxOrderMark theme={orderCardTheme} className={className} />;
+    }
+    if (orderCardTheme && (key === 'wolt' || key === 'efood')) {
+      return (
+        <img
+          className={`order-card-brand ${className}`}
+          data-brand={key}
+          src={logo.url}
+          alt={logo.label}
+          draggable={false}
+          onError={() => setLogoError(true)}
+        />
+      );
+    }
     const { width, height, radius } = getLogoDimensions(logo.kind, size);
     return (
       <div

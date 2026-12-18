@@ -30,7 +30,7 @@ async function retryPrewriteScopeRefusal(write: () => Promise<unknown>, isCurren
 export function useCheckoutDraftPersistence(enabled: boolean, canInstallSupportDraft = (_draft: CheckoutDraft | null) => true) {
   const supportDraftAdmission = useRef(canInstallSupportDraft);
   supportDraftAdmission.current = canInstallSupportDraft;
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'ready' | 'error' | 'invalidated'>('loading');
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'ready' | 'error' | 'invalidated' | 'closed'>('loading');
   const [restored, setRestored] = useState<CheckoutDraft | null>(null);
   const [supportRefresh, setSupportRefresh] = useState<SupportCheckoutRefresh | null>(null);
   const [restoringClosedEdit, setRestoringClosedEdit] = useState(false);
@@ -359,7 +359,10 @@ export function useCheckoutDraftPersistence(enabled: boolean, canInstallSupportD
       setRestored(draft);
       const cancelled = owner.invalidation?.reason === 'edit_target_cancelled';
       setError(cancelled ? 'draftTargetCancelled' : null);
-      setStatus(cancelled ? 'invalidated' : 'loaded');
+      // The parent may dismiss this editor a render later. Only hydrate a
+      // retained or replacement draft here. An empty slot would autosave
+      // the closed cart under a new ID before the modal can disappear.
+      setStatus(cancelled ? 'invalidated' : draft ? 'loaded' : 'closed');
       return result;
     } catch (cause) {
       if (!isCurrent()) return null;

@@ -1503,7 +1503,9 @@ pub(crate) fn try_terminal_connection_stable(db: &db::DbState) -> bool {
     local_pending.and_then(terminal_connection_rebind_or_recovery_pending) == Ok(false)
 }
 
-fn read_terminal_connection_rebind_markers(conn: &rusqlite::Connection) -> Result<bool, String> {
+pub(super) fn read_terminal_connection_rebind_markers(
+    conn: &rusqlite::Connection,
+) -> Result<bool, String> {
     let marker: Option<String> = conn
         .query_row(
             "SELECT setting_value FROM local_settings

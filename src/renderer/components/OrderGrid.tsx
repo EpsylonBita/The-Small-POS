@@ -6,7 +6,6 @@ import type { Order } from '../types/orders';
 import OrderCard from './order/OrderCard';
 import SkeletonLoader from './ui/SkeletonLoader';
 import { OrderLane } from './OrderLane';
-import type { StoreMapOrigin } from '../utils/delivery-routing';
 import { shouldShowInCompletedOrderLane, shouldShowInStandardOrderLane } from '../utils/tableOrderFlow';
 import { useAcquiredModules } from '../hooks/useAcquiredModules';
 import { useLocalPreparationSnapshot } from '../hooks/useLocalPreparation';
@@ -24,7 +23,6 @@ interface OrderGridProps {
   onOrderDoubleClick?: (orderId: string) => void;
   activeTab: 'orders' | 'delivered' | 'canceled';
   className?: string;
-  storeMapOrigin?: StoreMapOrigin | null;
 }
 
 const OrderGrid = memo<OrderGridProps>(({
@@ -34,7 +32,6 @@ const OrderGrid = memo<OrderGridProps>(({
   onOrderDoubleClick,
   activeTab,
   className = '',
-  storeMapOrigin = null,
 }) => {
   const { t } = useTranslation();
   const { orders: storeOrders, filter, isLoading } = useOrderStore();
@@ -115,12 +112,11 @@ const OrderGrid = memo<OrderGridProps>(({
           isSelected={selectedOrders.includes(order.id)}
           onSelect={onToggleOrderSelection}
           onDoubleClick={onOrderDoubleClick}
-          storeMapOrigin={storeMapOrigin}
           kitchenStage={selectActiveKitchenStage(localPreparation, order)}
         />
       </div>
     )),
-    [filteredOrders, selectedOrders, onToggleOrderSelection, onOrderDoubleClick, storeMapOrigin, localPreparation]
+    [filteredOrders, selectedOrders, onToggleOrderSelection, onOrderDoubleClick, localPreparation]
   );
 
   // Status writes briefly toggle the global loading flag. Retain the live

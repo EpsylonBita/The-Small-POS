@@ -2169,7 +2169,7 @@ pub(crate) struct SupportOrphanResult {
 /// existing recovery trail. No other business or audit mutation is admitted.
 pub(crate) fn support_orphan_connection(path: &std::path::Path) -> Result<Connection, String> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -2226,7 +2226,8 @@ pub(crate) fn support_orphan_connection(path: &std::path::Path) -> Result<Connec
             Authorization::Allow
         }
         _ => Authorization::Deny,
-    }));
+    }))
+    .map_err(|_| "POLICY_REFUSED")?;
     Ok(conn)
 }
 
@@ -3894,7 +3895,7 @@ mod tests {
         // The cancelled support reader stays interrupted. Inspect the rolled
         // back state independently, after removing that test-only handler.
         drop(permit);
-        conn.progress_handler(0, None::<fn() -> bool>);
+        crate::sqlite_progress::clear(&conn);
         assert_eq!(
             read_attempt(&conn, attempt.attempt_id)
                 .unwrap()
@@ -5151,7 +5152,7 @@ mod tests {
             .get_or_init(|| std::sync::Mutex::new(None))
             .lock()
             .unwrap() = Some(event_tx.clone());
-        let reconciliation_conn = database.open();
+        let mut reconciliation_conn = database.open();
         reconciliation_conn
             .busy_handler(Some(signal_hydration_reconciliation_busy))
             .unwrap();
@@ -5314,7 +5315,7 @@ mod tests {
         let blocker_conn = database.open();
         let blocker = Transaction::new_unchecked(&blocker_conn, TransactionBehavior::Immediate)
             .expect("hold the SQLite writer slot");
-        let worker_conn = database.open();
+        let mut worker_conn = database.open();
         worker_conn
             .busy_handler(Some(signal_reconciliation_db_busy))
             .unwrap();
@@ -5525,7 +5526,7 @@ mod tests {
             normalized_key: target_key.clone(),
             observation: None,
         });
-        conn.trace(Some(observe_lane_during_circuit_close));
+        crate::tests::trace_statements(&mut conn, Some(observe_lane_during_circuit_close));
         conn.execute_batch(
             "CREATE TRIGGER inject_reconciliation_close_failure
              BEFORE UPDATE OF circuit_state ON print_target_state
@@ -5541,7 +5542,7 @@ mod tests {
             reconcile_owned_windows_attempt(&conn, &manager, &spooler, attempt.attempt_id, at(4),),
             Err(DispatchError::Database(_))
         ));
-        conn.trace(None);
+        crate::tests::trace_statements(&mut conn, None);
         let lane_observation = PRE_COMMIT_LANE_PROBE
             .get_or_init(|| std::sync::Mutex::new(None))
             .lock()
@@ -6036,7 +6037,7 @@ mod tests {
             .unwrap() = Some((insert_reached_tx, release_insert_rx));
 
         let mut first_conn = database.open();
-        first_conn.trace(Some(pause_before_attempt_insert));
+        crate::tests::trace_statements(&mut first_conn, Some(pause_before_attempt_insert));
         let first_job = job_id.clone();
         let first = std::thread::spawn(move || {
             create_attempt(
@@ -6059,7 +6060,7 @@ mod tests {
             .get_or_init(|| std::sync::Mutex::new(None))
             .lock()
             .unwrap() = Some(event_tx.clone());
-        let second_conn = database.open();
+        let mut second_conn = database.open();
         second_conn.busy_handler(Some(signal_create_busy)).unwrap();
         let second_job = job_id.clone();
         let second = std::thread::spawn(move || {
@@ -6354,7 +6355,7 @@ mod tests {
             .lock()
             .unwrap() = Some((reached_tx, release_rx));
         let mut lower_conn = database.open();
-        lower_conn.trace(Some(pause_before_attempt_update));
+        crate::tests::trace_statements(&mut lower_conn, Some(pause_before_attempt_update));
         let attempt_id = attempt.attempt_id;
         let lower = std::thread::spawn(move || {
             let mut lower = observation(3);
@@ -6415,7 +6416,7 @@ mod tests {
             .lock()
             .unwrap() = Some((reached_tx, release_rx));
         let mut stale_conn = database.open();
-        stale_conn.trace(Some(pause_before_attempt_update));
+        crate::tests::trace_statements(&mut stale_conn, Some(pause_before_attempt_update));
         let attempt_id = attempt.attempt_id;
         let stale = std::thread::spawn(move || {
             let mut stale = observation(3);

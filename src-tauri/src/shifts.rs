@@ -381,304 +381,429 @@ pub(crate) fn open_shift_with_admission(
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| format!("begin transaction: {e}"))?;
 
-    // Filled inside the transaction when the cashier's typed opening float
-    // does not match the terminal's last closing count (defect 4 below);
-    // rides on the success response so the UI can confront the cashier at
-    // the exact moment the discrepancy is still explainable.
-    let mut drawer_continuity_warning: Option<serde_json::Value> = None;
-    let mut is_day_start = false;
-
-    let result = (|| -> Result<(), String> {
-        // Re-check inside the transaction: this is the authoritative
-        // guard. Any concurrent writer that beat us to `BEGIN IMMEDIATE`
-        // has already committed their INSERT, so their row is visible.
-        let existing: Option<String> = conn
-            .query_row(
-                "SELECT id FROM staff_shifts WHERE staff_id = ?1 AND status = 'active'",
-                params![staff_id],
-                |row| row.get(0),
-            )
-            .ok();
-
-        if let Some(existing_id) = existing {
-            return Err(format!(
-                "Staff member already has an active shift ({})",
-                existing_id
-            ));
-        }
-
-        let check_in_eligibility = resolve_check_in_eligibility(&conn, &branch_id, &terminal_id)?;
-        // Derive this from the same Z-period guard as cashier-first check-in,
-        // inside the transaction; a renderer flag is not authoritative.
-        is_day_start = role_type.trim().eq_ignore_ascii_case("cashier")
-            && check_in_eligibility.requires_cashier_first();
-        if !role_type.trim().eq_ignore_ascii_case("cashier")
-            && check_in_eligibility.requires_cashier_first()
-        {
-            return Err(
-                "The first check-in for this business day must be a cashier. Start a cashier shift first."
-                    .to_string(),
-            );
-        }
-
-        let responsible_cashier_assignment = if role_returns_cash(&role_type) {
-            find_active_cashier_assignment(&conn, &branch_id, &terminal_id)?
-        } else {
-            None
-        };
-        if let Some((cashier_shift_id, _)) = &responsible_cashier_assignment {
-            if require_shift_operating_currency(&conn, cashier_shift_id)? != currency {
-                return Err("SHIFT_CURRENCY_MISMATCH".to_string());
-            }
-        }
-        let responsible_cashier_shift_id = responsible_cashier_assignment
-            .as_ref()
-            .map(|(cashier_shift_id, _)| cashier_shift_id.clone());
-        // On a pristine terminal the pre-insert boundary is the epoch sentinel.
-        // Once this first shift exists, the normal fallback resolves to `now`.
-        // Persist that same boundary so the queued day-start remains current.
-        let period_start_at =
-            if business_day::is_epoch_timestamp(&check_in_eligibility.business_day_start_at) {
-                now.clone()
-            } else {
-                check_in_eligibility.business_day_start_at.clone()
-            };
-        // The shift belongs to the open POS day, dated by its first check-in
-        // after the last Z (this one when it starts the day), as the Z dates
-        // it (founder rule R5, 13/10/2026; Android parity). Dating it by the
-        // last Z filed a morning opening under the previous evening's date
-        // whenever that Z ran before midnight. Only a check-in starts the
-        // staff's day: an order synced in after a 23:30 Z must not date the
-        // 09:00 opening by the previous evening.
-        let day_start_at = business_day::first_check_in_after(
-            &conn,
-            &branch_id,
-            &period_start_at,
-            business_day::open_period_lower_bound_inclusive(&conn, &branch_id),
-            Some(&now),
-        )
-        .unwrap_or_else(|| now.clone());
-        let shift_business_day = ShiftBusinessDayContext {
-            report_date: business_day::report_date_for_pos_day(
-                Some(&day_start_at),
-                &period_start_at,
-                &now,
-                crate::store_time::resolve_store_time_zone(&conn),
-            ),
-            period_start_at,
-        };
-
-        // W4c dual-write: every monetary REAL column gets its `_cents` sibling.
-        let opening_cash_cents = Cents::round_half_even(opening_cash).as_i64();
-        conn.execute(
-            "INSERT INTO staff_shifts (
-                id, staff_id, staff_name, branch_id, terminal_id, role_type,
-                check_in_time, report_date, period_start_at,
-                opening_cash_amount, opening_cash_amount_cents,
-                status, calculation_version, transferred_to_cashier_shift_id,
-                sync_status, created_at, updated_at, is_day_start, currency
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', 2, ?12, 'pending', ?13, ?13, ?14, ?15)",
-            params![
-                shift_id,
-                staff_id,
-                staff_name,
-                branch_id,
-                terminal_id,
-                role_type,
-                now,
-                shift_business_day.report_date.as_str(),
-                shift_business_day.period_start_at.as_str(),
-                opening_cash,
-                opening_cash_cents,
-                responsible_cashier_shift_id,
-                now,
-                is_day_start,
-                currency,
-            ],
-        )
-        .map_err(|e| format!("insert shift: {e}"))?;
-
-        // Create cash drawer session for cashier/manager roles
-        if role_type == "cashier" || role_type == "manager" {
-            // Z-17/08 forensics, defect 4: on clean nights the typed closing
-            // count carries to the next opening TO THE CENT (132,98→132,98,
-            // 140,45→140,45…) — nobody touches the drawer in between. The
-            // night the books diverged, the till closed on a round "150,00"
-            // and the same cashier opened "124,67" with zero logged activity
-            // between: the closing count was never a real count. Surface the
-            // break at the moment it becomes visible instead of letting it
-            // surface as a phantom ±25€ in the next Z.
-            // Only genuinely counted closes qualify (reconciled = 1): the
-            // stuck-shift recovery flow force-closes drawers with a synthetic
-            // closing_amount of 0 and no count — comparing against that
-            // sentinel would greet every recovery with a false alarm.
-            let previous_close: Option<(i64, String)> = conn
-                .query_row(
-                    "SELECT COALESCE(closing_amount_cents, CAST(ROUND(closing_amount * 100) AS INTEGER), 0),
-                            COALESCE(closed_at, '')
-                     FROM cash_drawer_sessions
-                     WHERE terminal_id = ?1 AND closed_at IS NOT NULL
-                       AND COALESCE(reconciled, 0) = 1 AND currency = ?2
-                     ORDER BY closed_at DESC
-                     LIMIT 1",
-                    params![terminal_id, currency],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map_err(|e| format!("query previous drawer close: {e}"))?;
-            if let Some((previous_closing_cents, closed_at)) = previous_close {
-                if previous_closing_cents != opening_cash_cents {
-                    let previous = Cents::new(previous_closing_cents).to_f64_dp2();
-                    warn!(
-                        terminal_id = %terminal_id,
-                        previous_closing = previous,
-                        opening = opening_cash,
-                        closed_at = %closed_at,
-                        "Drawer continuity break: opening differs from the terminal's last closing count"
-                    );
-                    drawer_continuity_warning = Some(serde_json::json!({
-                        "previousClosing": previous,
-                        "opening": opening_cash,
-                        "differenceCents": opening_cash_cents - previous_closing_cents,
-                        "previousClosedAt": closed_at,
-                    }));
-                }
-            }
-
-            let drawer_id = Uuid::new_v4().to_string();
-            // W4c dual-write: opening_amount → opening_amount_cents.
-            conn.execute(
-                "INSERT INTO cash_drawer_sessions (
-                    id, staff_shift_id, cashier_id, branch_id, terminal_id,
-                    opening_amount, opening_amount_cents, opened_at, created_at, updated_at, currency
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
-                params![
-                    drawer_id,
-                    shift_id,
-                    staff_id,
-                    branch_id,
-                    terminal_id,
-                    opening_cash,
-                    opening_cash_cents,
-                    now,
-                    now,
-                    currency,
-                ],
-            )
-            .map_err(|e| format!("insert cash drawer: {e}"))?;
-
-            // Inherit transferred driver shifts from previous cashier.
-            // These are drivers with is_transfer_pending = 1 who haven't checked out yet.
-            let claimed_count =
-                claim_transferred_cash_staff(&conn, &branch_id, &terminal_id, &shift_id, &now)?;
-
-            if claimed_count > 0 {
-                info!(
-                    cashier_shift = %shift_id,
-                    claimed_staff = claimed_count,
-                    "Claimed transferred cash-return staff for cashier handoff"
-                );
-            }
-        }
-
-        // Driver/server starting amount: deduct from the responsible cashier drawer.
-        if role_returns_cash(&role_type) && opening_cash > 0.0 {
-            match responsible_cashier_assignment.as_ref() {
-                Some((_cashier_shift_id, drawer_id)) => {
-                    // W4c dual-write: driver_cash_given → driver_cash_given_cents.
-                    conn.execute(
-                        "UPDATE cash_drawer_sessions SET
-                            driver_cash_given = COALESCE(driver_cash_given, 0) + ?1,
-                            driver_cash_given_cents = COALESCE(driver_cash_given_cents, 0) + ?2,
-                            updated_at = ?3
-                         WHERE id = ?4",
-                        params![opening_cash, opening_cash_cents, now, drawer_id],
-                    )
-                    .map_err(|e| format!("update cashier drawer for staff starting amount: {e}"))?;
-                    info!(
-                        staff_shift = %shift_id,
-                        cashier_drawer = %drawer_id,
-                        amount = %opening_cash,
-                        role = %role_type,
-                        "Cash-return staff starting amount deducted from cashier drawer"
-                    );
-                }
-                None => {
-                    return Err(
-                        "No active cashier found. A cashier must be checked in before staff can take starting amounts.".to_string()
-                    );
-                }
-            }
-        }
-
-        // Wave 5 Session 6: shift-open row enqueued via parity queue. The
-        // parity dispatcher has no dedicated case for "staff_shifts" so the
-        // endpoint is resolved via module_type="shifts" → /api/pos/shifts/sync
-        // (same admin endpoint the legacy drain hit). idempotency_key is now
-        // read from staff_shifts.idempotency_key (v47/v49) instead of the
-        // volatile per-enqueue UUID (C17).
-        let mut sync_payload = build_shift_open_sync_payload(
-            &shift_id,
-            &staff_id,
-            staff_name.as_deref(),
-            &branch_id,
-            &terminal_id,
-            &role_type,
+    let result = open_shift_in_transaction(
+        &conn,
+        &ShiftOpening {
+            shift_id: &shift_id,
+            staff_id: &staff_id,
+            staff_name: staff_name.as_deref(),
+            branch_id: &branch_id,
+            terminal_id: &terminal_id,
+            role_type: &role_type,
             opening_cash,
-            &now,
-            shift_business_day.report_date.as_str(),
-            shift_business_day.period_start_at.as_str(),
-            2,
-            responsible_cashier_assignment
-                .as_ref()
-                .map(|(cashier_shift_id, _)| cashier_shift_id.as_str()),
-            responsible_cashier_assignment
-                .as_ref()
-                .map(|(_, drawer_id)| drawer_id.as_str()),
-        );
-
-        sync_payload["isDayStart"] = Value::Bool(is_day_start);
-        sync_payload["currency"] = Value::String(currency.clone());
-        if offline {
-            // Travels with the queued open only; the shift sync spreads it
-            // into the `shift_open` event the server re-checks.
-            sync_payload["offline_check_in"] = Value::Bool(true);
-        }
-        if ordinary_opening_offline {
-            // The same way: the server flags the shift
-            // `gift_card_ordinary_opening` (`offline-check-in.ts`).
-            sync_payload["ordinary_opening_offline"] = Value::Bool(true);
-        }
-
-        sync_queue::enqueue_payload_item(
-            &conn,
-            "staff_shifts",
-            &shift_id,
-            "INSERT",
-            &sync_payload,
-            Some(1),
-            Some("shifts"),
-            Some("manual"),
-            Some(1),
-        )
-        .map_err(|e| format!("enqueue shift sync: {e}"))?;
-
-        Ok(())
-    })();
-
-    match result {
-        Ok(()) => {
+            currency: &currency,
+            now: &now,
+            offline,
+            ordinary_opening_offline,
+            support: None,
+        },
+    );
+    let opened = match result {
+        Ok(opened) => {
             conn.execute_batch("COMMIT")
                 .map_err(|e| format!("commit: {e}"))?;
+            opened
         }
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             return Err(e);
         }
-    }
+    };
 
     info!(shift_id = %shift_id, staff_id = %staff_id, role = %role_type, "Shift opened");
 
+    Ok(shift_opening_response(
+        &shift_id,
+        &staff_id,
+        &role_type,
+        &currency,
+        opened.is_day_start,
+        opened.drawer_continuity_warning,
+        offline,
+        ordinary_opening_offline,
+    ))
+}
+
+pub(crate) struct ShiftOpening<'a> {
+    pub(crate) shift_id: &'a str,
+    pub(crate) staff_id: &'a str,
+    pub(crate) staff_name: Option<&'a str>,
+    pub(crate) branch_id: &'a str,
+    pub(crate) terminal_id: &'a str,
+    pub(crate) role_type: &'a str,
+    pub(crate) opening_cash: f64,
+    pub(crate) currency: &'a str,
+    pub(crate) now: &'a str,
+    pub(crate) offline: bool,
+    pub(crate) ordinary_opening_offline: bool,
+    pub(crate) support: Option<SupportShiftOpening<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SupportShiftOpening<'a> {
+    pub(crate) organization_id: &'a str,
+    pub(crate) opening_minor: i64,
+}
+
+pub(crate) struct ShiftOpened {
+    pub(crate) is_day_start: bool,
+    pub(crate) drawer_continuity_warning: Option<Value>,
+    pub(crate) claimed_count: usize,
+    pub(crate) responsible_cashier_assignment: Option<(String, String)>,
+}
+
+pub(crate) const SUPPORT_OPENING_NOTE: &str = "[OPENED_BY_SUPPORT] Opened by remote support";
+
+pub(crate) fn add_support_opening_to_shift_payload(
+    conn: &Connection,
+    shift_id: &str,
+    payload: &mut Value,
+) -> Result<(), String> {
+    let opened_by_support = conn
+        .query_row(
+            "SELECT instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') > 0 FROM staff_shifts WHERE id = ?1",
+            [shift_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(|error| format!("read shift opening note: {error}"))?;
+    if opened_by_support == Some(true) {
+        payload["opened_by_support"] = Value::Bool(true);
+    }
+    Ok(())
+}
+
+/// Ordinary opening accounting. The caller owns the write transaction.
+pub(crate) fn open_shift_in_transaction(
+    conn: &Connection,
+    opening: &ShiftOpening<'_>,
+) -> Result<ShiftOpened, String> {
+    let ShiftOpening {
+        shift_id,
+        staff_id,
+        staff_name,
+        branch_id,
+        terminal_id,
+        role_type,
+        opening_cash,
+        currency,
+        now,
+        offline,
+        ordinary_opening_offline,
+        support,
+    } = *opening;
+    // Re-check inside the transaction: this is the authoritative
+    // guard. Any concurrent writer that beat us to `BEGIN IMMEDIATE`
+    // has already committed their INSERT, so their row is visible.
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT id FROM staff_shifts WHERE staff_id = ?1 AND status = 'active'",
+            params![staff_id],
+            |row| row.get(0),
+        )
+        .ok();
+
+    if let Some(existing_id) = existing {
+        return Err(format!(
+            "Staff member already has an active shift ({})",
+            existing_id
+        ));
+    }
+
+    let check_in_eligibility = resolve_check_in_eligibility(conn, branch_id, terminal_id)?;
+    // Derive this from the same Z-period guard as cashier-first check-in,
+    // inside the transaction; a renderer flag is not authoritative.
+    let is_day_start = role_type.trim().eq_ignore_ascii_case("cashier")
+        && check_in_eligibility.requires_cashier_first();
+    if !role_type.trim().eq_ignore_ascii_case("cashier")
+        && check_in_eligibility.requires_cashier_first()
+    {
+        return Err(
+            "The first check-in for this business day must be a cashier. Start a cashier shift first."
+                .to_string(),
+        );
+    }
+
+    let responsible_cashier_assignment = if role_returns_cash(role_type) {
+        find_active_cashier_assignment(conn, branch_id, terminal_id)?
+    } else {
+        None
+    };
+    if let Some((cashier_shift_id, _)) = &responsible_cashier_assignment {
+        if require_shift_operating_currency(conn, cashier_shift_id)? != currency {
+            return Err("SHIFT_CURRENCY_MISMATCH".to_string());
+        }
+    }
+    let responsible_cashier_shift_id = responsible_cashier_assignment
+        .as_ref()
+        .map(|(cashier_shift_id, _)| cashier_shift_id.clone());
+    // On a pristine terminal the pre-insert boundary is the epoch sentinel.
+    // Once this first shift exists, the normal fallback resolves to `now`.
+    // Persist that same boundary so the queued day-start remains current.
+    let period_start_at =
+        if business_day::is_epoch_timestamp(&check_in_eligibility.business_day_start_at) {
+            now.to_owned()
+        } else {
+            check_in_eligibility.business_day_start_at.clone()
+        };
+    // The shift belongs to the open POS day, dated by its first check-in
+    // after the last Z (this one when it starts the day), as the Z dates
+    // it (founder rule R5, 13/10/2026; Android parity). Dating it by the
+    // last Z filed a morning opening under the previous evening's date
+    // whenever that Z ran before midnight. Only a check-in starts the
+    // staff's day: an order synced in after a 23:30 Z must not date the
+    // 09:00 opening by the previous evening.
+    let day_start_at = business_day::first_check_in_after(
+        conn,
+        branch_id,
+        &period_start_at,
+        business_day::open_period_lower_bound_inclusive(conn, branch_id),
+        Some(now),
+    )
+    .unwrap_or_else(|| now.to_owned());
+    let shift_business_day = ShiftBusinessDayContext {
+        report_date: business_day::report_date_for_pos_day(
+            Some(&day_start_at),
+            &period_start_at,
+            now,
+            crate::store_time::resolve_store_time_zone(conn),
+        ),
+        period_start_at,
+    };
+
+    // W4c dual-write: every monetary REAL column gets its `_cents` sibling.
+    let opening_cash_cents = support.map_or_else(
+        || Cents::round_half_even(opening_cash).as_i64(),
+        |opening| opening.opening_minor,
+    );
+    conn.execute(
+        "INSERT INTO staff_shifts (
+            id, staff_id, staff_name, branch_id, terminal_id, role_type,
+            check_in_time, report_date, period_start_at,
+            opening_cash_amount, opening_cash_amount_cents,
+            status, calculation_version, transferred_to_cashier_shift_id,
+            sync_status, created_at, updated_at, is_day_start, currency, notes
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', 2, ?12, 'pending', ?13, ?13, ?14, ?15, ?16)",
+        params![
+            shift_id,
+            staff_id,
+            staff_name,
+            branch_id,
+            terminal_id,
+            role_type,
+            now,
+            shift_business_day.report_date.as_str(),
+            shift_business_day.period_start_at.as_str(),
+            opening_cash,
+            opening_cash_cents,
+            responsible_cashier_shift_id,
+            now,
+            is_day_start,
+            currency,
+            support.map(|_| SUPPORT_OPENING_NOTE),
+        ],
+    )
+    .map_err(|e| format!("insert shift: {e}"))?;
+
+    let mut drawer_continuity_warning = None;
+    let mut claimed_count = 0;
+    // Create cash drawer session for cashier/manager roles
+    if role_type == "cashier" || role_type == "manager" {
+        // Z-17/08 forensics, defect 4: on clean nights the typed closing
+        // count carries to the next opening TO THE CENT (132,98→132,98,
+        // 140,45→140,45…) — nobody touches the drawer in between. The
+        // night the books diverged, the till closed on a round "150,00"
+        // and the same cashier opened "124,67" with zero logged activity
+        // between: the closing count was never a real count. Surface the
+        // break at the moment it becomes visible instead of letting it
+        // surface as a phantom ±25€ in the next Z.
+        // Only genuinely counted closes qualify (reconciled = 1): the
+        // stuck-shift recovery flow force-closes drawers with a synthetic
+        // closing_amount of 0 and no count — comparing against that
+        // sentinel would greet every recovery with a false alarm.
+        let previous_close = last_counted_drawer_close(conn, terminal_id, currency)?;
+        if let Some((previous_closing_cents, closed_at, _)) = previous_close {
+            if previous_closing_cents != opening_cash_cents {
+                let previous = Cents::new(previous_closing_cents).to_f64_dp2();
+                warn!(
+                    terminal_id = %terminal_id,
+                    previous_closing = previous,
+                    opening = opening_cash,
+                    closed_at = %closed_at,
+                    "Drawer continuity break: opening differs from the terminal's last closing count"
+                );
+                drawer_continuity_warning = Some(serde_json::json!({
+                    "previousClosing": previous,
+                    "opening": opening_cash,
+                    "differenceCents": opening_cash_cents - previous_closing_cents,
+                    "previousClosedAt": closed_at,
+                }));
+            }
+        }
+
+        let drawer_id = Uuid::new_v4().to_string();
+        // W4c dual-write: opening_amount → opening_amount_cents.
+        conn.execute(
+            "INSERT INTO cash_drawer_sessions (
+                id, staff_shift_id, cashier_id, branch_id, terminal_id,
+                opening_amount, opening_amount_cents, opened_at, created_at, updated_at, currency
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+            params![
+                drawer_id,
+                shift_id,
+                staff_id,
+                branch_id,
+                terminal_id,
+                opening_cash,
+                opening_cash_cents,
+                now,
+                now,
+                currency,
+            ],
+        )
+        .map_err(|e| format!("insert cash drawer: {e}"))?;
+
+        // Inherit transferred driver shifts from previous cashier.
+        // These are drivers with is_transfer_pending = 1 who haven't checked out yet.
+        claimed_count = claim_transferred_cash_staff(
+            conn,
+            branch_id,
+            terminal_id,
+            shift_id,
+            now,
+            support.map(|opening| opening.organization_id),
+        )?;
+
+        if claimed_count > 0 {
+            info!(
+                cashier_shift = %shift_id,
+                claimed_staff = claimed_count,
+                "Claimed transferred cash-return staff for cashier handoff"
+            );
+        }
+    }
+
+    // Driver/server starting amount: deduct from the responsible cashier drawer.
+    if role_returns_cash(role_type) && opening_cash > 0.0 {
+        match responsible_cashier_assignment.as_ref() {
+            Some((_cashier_shift_id, drawer_id)) => {
+                // W4c dual-write: driver_cash_given → driver_cash_given_cents.
+                conn.execute(
+                    "UPDATE cash_drawer_sessions SET
+                        driver_cash_given = COALESCE(driver_cash_given, 0) + ?1,
+                        driver_cash_given_cents = COALESCE(driver_cash_given_cents, 0) + ?2,
+                        updated_at = ?3
+                     WHERE id = ?4",
+                    params![opening_cash, opening_cash_cents, now, drawer_id],
+                )
+                .map_err(|e| format!("update cashier drawer for staff starting amount: {e}"))?;
+                info!(
+                    staff_shift = %shift_id,
+                    cashier_drawer = %drawer_id,
+                    amount = %opening_cash,
+                    role = %role_type,
+                    "Cash-return staff starting amount deducted from cashier drawer"
+                );
+            }
+            None => {
+                return Err(
+                    "No active cashier found. A cashier must be checked in before staff can take starting amounts.".to_string()
+                );
+            }
+        }
+    }
+
+    // Wave 5 Session 6: shift-open row enqueued via parity queue. The
+    // parity dispatcher has no dedicated case for "staff_shifts" so the
+    // endpoint is resolved via module_type="shifts" → /api/pos/shifts/sync
+    // (same admin endpoint the legacy drain hit). idempotency_key is now
+    // read from staff_shifts.idempotency_key (v47/v49) instead of the
+    // volatile per-enqueue UUID (C17).
+    let mut sync_payload = build_shift_open_sync_payload(
+        shift_id,
+        staff_id,
+        staff_name,
+        branch_id,
+        terminal_id,
+        role_type,
+        opening_cash,
+        opening_cash_cents,
+        now,
+        shift_business_day.report_date.as_str(),
+        shift_business_day.period_start_at.as_str(),
+        2,
+        responsible_cashier_assignment
+            .as_ref()
+            .map(|(cashier_shift_id, _)| cashier_shift_id.as_str()),
+        responsible_cashier_assignment
+            .as_ref()
+            .map(|(_, drawer_id)| drawer_id.as_str()),
+    );
+
+    sync_payload["isDayStart"] = Value::Bool(is_day_start);
+    sync_payload["currency"] = Value::String(currency.to_owned());
+    if support.is_some() {
+        sync_payload["opened_by_support"] = Value::Bool(true);
+    }
+    if offline {
+        // Travels with the queued open only; the shift sync spreads it
+        // into the `shift_open` event the server re-checks.
+        sync_payload["offline_check_in"] = Value::Bool(true);
+    }
+    if ordinary_opening_offline {
+        // The same way: the server flags the shift
+        // `gift_card_ordinary_opening` (`offline-check-in.ts`).
+        sync_payload["ordinary_opening_offline"] = Value::Bool(true);
+    }
+
+    sync_queue::enqueue_shift_payload(
+        conn,
+        shift_id,
+        "INSERT",
+        &sync_payload,
+        support.map(|opening| opening.organization_id),
+    )
+    .map_err(|e| format!("enqueue shift sync: {e}"))?;
+
+    Ok(ShiftOpened {
+        is_day_start,
+        drawer_continuity_warning,
+        claimed_count,
+        responsible_cashier_assignment,
+    })
+}
+
+pub(crate) fn last_counted_drawer_close(
+    conn: &Connection,
+    terminal_id: &str,
+    currency: &str,
+) -> Result<Option<(i64, String, String)>, String> {
+    conn.query_row(
+        "SELECT COALESCE(closing_amount_cents, CAST(ROUND(closing_amount * 100) AS INTEGER), 0),
+                COALESCE(closed_at, ''), id
+         FROM cash_drawer_sessions
+         WHERE terminal_id = ?1 AND closed_at IS NOT NULL
+           AND COALESCE(reconciled, 0) = 1 AND currency = ?2
+         ORDER BY closed_at DESC
+         LIMIT 1",
+        params![terminal_id, currency],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+    .map_err(|e| format!("query previous drawer close: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shift_opening_response(
+    shift_id: &str,
+    staff_id: &str,
+    role_type: &str,
+    currency: &str,
+    is_day_start: bool,
+    drawer_continuity_warning: Option<Value>,
+    offline: bool,
+    ordinary_opening_offline: bool,
+) -> Value {
     let mut response = serde_json::json!({
         "success": true,
         "shiftId": shift_id,
@@ -695,7 +820,7 @@ pub(crate) fn open_shift_with_admission(
     if ordinary_opening_offline {
         response["ordinaryOpeningOffline"] = Value::Bool(true);
     }
-    Ok(response)
+    response
 }
 
 fn build_shift_open_sync_payload(
@@ -706,6 +831,7 @@ fn build_shift_open_sync_payload(
     terminal_id: &str,
     role_type: &str,
     opening_cash: f64,
+    opening_cash_cents: i64,
     check_in_time: &str,
     report_date: &str,
     period_start_at: &str,
@@ -713,7 +839,6 @@ fn build_shift_open_sync_payload(
     responsible_cashier_shift_id: Option<&str>,
     responsible_cashier_drawer_id: Option<&str>,
 ) -> Value {
-    let opening_cash_cents = Cents::round_half_even(opening_cash).as_i64();
     // W4d-i: emit BOTH legacy float (`openingCash`, `borrowedStartingAmount`)
     // and integer cents (`opening_cash_cents`, `borrowed_starting_amount_cents`)
     // keys. Admin-dashboard still reads the float keys; cents are forward-compat.
@@ -910,9 +1035,197 @@ fn freeze_optional_kept_tips(
 fn close_shift_attempt(
     db: &DbState,
     payload: &Value,
-    support: Option<&dyn Fn(&rusqlite::Connection, bool) -> Result<(), String>>,
+    support: Option<&dyn Fn(&Connection, bool) -> Result<(), String>>,
     capture_kept_tips: bool,
 ) -> Result<Value, String> {
+    let plan = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        match prepare_shift_close(&conn, payload)? {
+            Ok(plan) => plan,
+            Err(response) => return Ok(response),
+        }
+    };
+    if matches!(plan.role_type.as_str(), "cashier" | "manager") {
+        let blockers = if support.is_some() {
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            payment_integrity::load_branch_window_payment_blockers(
+                &conn,
+                &plan.shift_branch_id,
+                plan.shift_business_day.period_start_at.as_str(),
+                Some(plan.now.as_str()),
+                true,
+            )?
+        } else {
+            load_checkout_payment_blockers_with_auto_repair(
+                db,
+                &plan.shift_branch_id,
+                plan.shift_business_day.period_start_at.as_str(),
+                plan.now.as_str(),
+            )?
+        };
+        if !blockers.is_empty() {
+            return Ok(payment_integrity::build_unsettled_payment_blocker_response(
+                "Cannot close shift",
+                &blockers,
+            ));
+        }
+    }
+
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::satellite_handover::ensure_receiver_can_close(&conn, &plan.shift_id)?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("begin transaction: {e}"))?;
+    let result = (|| {
+        if let Some(check) = support {
+            check(&conn, false)?;
+        }
+        let accounting =
+            account_shift_close(&conn, &plan, capture_kept_tips, support.is_some(), false)?;
+        if accounting.is_ok() {
+            if let Some(check) = support {
+                check(&conn, true)?;
+            }
+        }
+        Ok::<_, String>(accounting)
+    })();
+    let accounting = match result {
+        Ok(Ok(accounting)) => accounting,
+        Ok(Err(response)) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Ok(response);
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(error);
+        }
+    };
+    if let Err(e) = conn.execute_batch("COMMIT") {
+        if accounting.gift_original.is_some() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        return Err(format!("commit: {e}"));
+    }
+    if let Some(snapshot) = accounting.waiter_snapshot_fallback.as_ref() {
+        // A failed fallback only rolls back its own savepoint after commit.
+        let _ = freeze_optional_kept_tips(
+            &conn,
+            WAITER_KEPT_TIP_TOTALS,
+            &plan.shift_id,
+            snapshot,
+            &plan.now,
+        );
+    }
+
+    if let Some(original) = accounting.gift_original.as_ref() {
+        info!(
+            shift_id = %plan.shift_id,
+            closing_key = %original.closing_key,
+            "Gift-bound shift closed locally; pending financial confirmation"
+        );
+        return Ok(gift_close_response(&conn, &plan.shift_id, original, false));
+    }
+    info!(shift_id = %plan.shift_id, variance = %accounting.variance, "Shift closed");
+    accounting.response(&conn, &plan.shift_id)
+}
+
+struct ShiftCloseAccounting {
+    expected: f64,
+    variance: f64,
+    closing: f64,
+    gift_original: Option<crate::gift_financial_closing::ClosingOriginal>,
+    waiter_snapshot_fallback: Option<Value>,
+    support: Option<SupportShiftClose>,
+}
+
+impl ShiftCloseAccounting {
+    fn response(&self, conn: &Connection, shift_id: &str) -> Result<Value, String> {
+        let mut response = json!({
+            "success": true,
+            "shiftId": shift_id,
+            "variance": self.variance,
+            "expected": self.expected,
+            "closing": self.closing,
+            "currency": shift_summary_currency(conn, shift_id)?,
+            "message": format!("Shift closed. Variance: {:.2}", self.variance)
+        });
+        if let Some(collections) = load_frozen_net_collections(conn, shift_id)? {
+            response["netCollections"] = collections;
+        }
+        Ok(response)
+    }
+}
+
+pub(crate) struct SupportShiftClose {
+    pub currency: Option<String>,
+    pub expected_minor: i64,
+    pub counted_minor: i64,
+    pub variance_minor: i64,
+    pub kept_tips_minor: Option<i64>,
+    pub payout_minor: i64,
+    pub receiving_drawer: Option<(String, String)>,
+    pub passed_on: Vec<String>,
+    pub collections: Option<Value>,
+    pub sales: (i64, f64, f64, f64),
+    pub deliveries: Vec<Value>,
+    pub kept_tips: Option<Value>,
+}
+
+/// The business frame owns commit/rollback, including a kept-tips rollback.
+/// This path deliberately never invokes the staff payment auto-repair preflight.
+pub(crate) fn close_shift_in_support_transaction(
+    conn: &Connection,
+    payload: &Value,
+) -> Result<(SupportShiftClose, Value), String> {
+    debug_assert!(!conn.is_autocommit());
+    let plan = prepare_shift_close(conn, payload)?.map_err(shift_close_refusal)?;
+    crate::satellite_handover::ensure_receiver_can_close(conn, &plan.shift_id)?;
+    let accounting =
+        account_shift_close(conn, &plan, true, true, true)?.map_err(shift_close_refusal)?;
+    let response = accounting.response(conn, &plan.shift_id)?;
+    Ok((
+        accounting.support.expect("support close accounting"),
+        response,
+    ))
+}
+
+fn shift_close_refusal(response: Value) -> String {
+    response["code"]
+        .as_str()
+        .or(response["errorCode"].as_str())
+        .unwrap_or("Cannot close shift")
+        .to_owned()
+}
+
+struct ShiftClosePlan {
+    shift_id: String,
+    staff_id: String,
+    staff_name: Option<String>,
+    role_type: String,
+    opening_cash: f64,
+    calc_version: i32,
+    shift_branch_id: String,
+    shift_terminal_id: String,
+    shift_check_in_time: String,
+    shift_business_day: ShiftBusinessDayContext,
+    closing_cash: f64,
+    closed_by: Option<String>,
+    payment_amount: Option<f64>,
+    close_notes: Option<String>,
+    opened_by_support: bool,
+    shown_driver_tips: Option<Cents>,
+    shown_driver_payout: Option<Cents>,
+    shown_waiter_tips: Option<Cents>,
+    shown_waiter_payout: Option<Cents>,
+    gift_preparation: Option<GiftClosingPreparation>,
+    gift_opening_key: Option<String>,
+    clock: chrono::DateTime<Utc>,
+    now: String,
+}
+
+fn prepare_shift_close(
+    conn: &Connection,
+    payload: &Value,
+) -> Result<Result<ShiftClosePlan, Value>, String> {
     let shift_id = str_field(payload, "shiftId")
         .or_else(|| str_field(payload, "shift_id"))
         .ok_or("Missing shiftId")?;
@@ -946,10 +1259,10 @@ fn close_shift_attempt(
     let gift_preparation = match parse_gift_closing_preparation(payload, closing_cash) {
         Ok(preparation) => preparation,
         Err(message) => {
-            return Ok(gift_closing_refusal(
+            return Ok(Err(gift_closing_refusal(
                 "INVALID_GIFT_CLOSING_PREPARATION",
                 &message,
-            ))
+            )))
         }
     };
     let clock = Utc::now();
@@ -963,34 +1276,33 @@ fn close_shift_attempt(
     // A gift-bound shift resolves its retained original before the
     // active-only query: a retry returns it unchanged, never recaptures it.
     let gift_opening_key = {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let opening_key = gift_opening_key_for_shift(&conn, &shift_id)?;
+        let opening_key = gift_opening_key_for_shift(conn, &shift_id)?;
         if let Some(opening_key) = opening_key.as_deref() {
             if let Some(original) =
-                crate::gift_financial_closing::load_original_for_opening(&conn, opening_key)?
+                crate::gift_financial_closing::load_original_for_opening(conn, opening_key)?
             {
-                return Ok(retained_gift_close(
-                    &conn,
+                return Ok(Err(retained_gift_close(
+                    conn,
                     &shift_id,
                     &original,
                     gift_preparation.as_ref(),
-                ));
+                )));
             }
         }
         opening_key
     };
     match (&gift_opening_key, &gift_preparation) {
         (Some(_), None) => {
-            return Ok(gift_closing_refusal(
+            return Ok(Err(gift_closing_refusal(
                 "GIFT_CLOSING_PREPARATION_REQUIRED",
                 "This shift has a financial opening; its close needs an approved gift preparation",
-            ))
+            )))
         }
         (None, Some(_)) => {
-            return Ok(gift_closing_refusal(
+            return Ok(Err(gift_closing_refusal(
                 "GIFT_CLOSING_NOT_APPLICABLE",
                 "This shift has no financial opening; close it without a gift preparation",
-            ))
+            )))
         }
         _ => {}
     }
@@ -1006,15 +1318,16 @@ fn close_shift_attempt(
         shift_terminal_id,
         shift_check_in_time,
         shift_business_day,
+        opened_by_support,
     ) = {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
         let shift = conn
             .query_row(
                 // W4b-ii: cents-with-real-fallback shim (removed in 4e).
                 "SELECT id, staff_id, staff_name, role_type,
                         COALESCE(opening_cash_amount_cents, CAST(ROUND(opening_cash_amount * 100) AS INTEGER), 0),
                         calculation_version,
-                        branch_id, terminal_id, check_in_time, report_date, period_start_at
+                        branch_id, terminal_id, check_in_time, report_date, period_start_at,
+                        instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') > 0
                  FROM staff_shifts WHERE id = ?1 AND status = 'active'",
                 params![shift_id],
                 |row| {
@@ -1030,6 +1343,7 @@ fn close_shift_attempt(
                         row.get::<_, String>(8)?,
                         row.get::<_, Option<String>>(9)?,
                         row.get::<_, Option<String>>(10)?,
+                        row.get::<_, bool>(11)?,
                     ))
                 },
             )
@@ -1047,11 +1361,12 @@ fn close_shift_attempt(
             shift_check_in_time,
             stored_report_date,
             stored_period_start_at,
+            opened_by_support,
         ) = shift;
         let shift_branch_id = shift_branch_id.unwrap_or_default();
         let shift_terminal_id = shift_terminal_id.unwrap_or_default();
         let shift_business_day = resolve_shift_business_day_context(
-            &conn,
+            conn,
             &shift_branch_id,
             &now,
             stored_report_date.as_deref(),
@@ -1068,9 +1383,81 @@ fn close_shift_attempt(
             shift_terminal_id,
             shift_check_in_time,
             shift_business_day,
+            opened_by_support,
         )
     };
-    let is_non_financial_role = is_non_financial_shift_role(&role_type);
+    Ok(Ok(ShiftClosePlan {
+        shift_id,
+        staff_id,
+        staff_name,
+        role_type,
+        opening_cash,
+        calc_version,
+        shift_branch_id,
+        shift_terminal_id,
+        shift_check_in_time,
+        shift_business_day,
+        closing_cash,
+        closed_by,
+        payment_amount,
+        close_notes: opened_by_support
+            .then(|| str_field(payload, "notes"))
+            .flatten(),
+        opened_by_support,
+        shown_driver_tips,
+        shown_driver_payout,
+        shown_waiter_tips,
+        shown_waiter_payout,
+        gift_preparation,
+        gift_opening_key,
+        clock,
+        now,
+    }))
+}
+
+/// All ordinary checkout writes are made here on the caller's transaction.
+fn account_shift_close(
+    conn: &Connection,
+    plan: &ShiftClosePlan,
+    capture_kept_tips: bool,
+    closed_by_support: bool,
+    app_command: bool,
+) -> Result<Result<ShiftCloseAccounting, Value>, String> {
+    let ShiftClosePlan {
+        shift_id,
+        staff_id,
+        staff_name,
+        role_type,
+        opening_cash,
+        calc_version,
+        shift_branch_id,
+        shift_terminal_id,
+        shift_check_in_time,
+        shift_business_day,
+        closing_cash,
+        closed_by,
+        payment_amount,
+        close_notes,
+        opened_by_support,
+        shown_driver_tips,
+        shown_driver_payout,
+        shown_waiter_tips,
+        shown_waiter_payout,
+        gift_preparation,
+        gift_opening_key,
+        clock,
+        now,
+    } = plan;
+    let opening_cash = *opening_cash;
+    let calc_version = *calc_version;
+    let closing_cash = *closing_cash;
+    let payment_amount = *payment_amount;
+    let shown_driver_tips = *shown_driver_tips;
+    let shown_driver_payout = *shown_driver_payout;
+    let shown_waiter_tips = *shown_waiter_tips;
+    let shown_waiter_payout = *shown_waiter_payout;
+    let clock = *clock;
+    let is_non_financial_role = is_non_financial_shift_role(role_type);
     let closing_cash_to_persist = if is_non_financial_role {
         0.0
     } else {
@@ -1085,94 +1472,48 @@ fn close_shift_attempt(
             payment_amount
         };
 
-    if role_type == "cashier" || role_type == "manager" {
-        let blockers = if support.is_some() {
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            payment_integrity::load_branch_window_payment_blockers(
-                &conn,
-                &shift_branch_id,
-                shift_business_day.period_start_at.as_str(),
-                Some(now.as_str()),
-                true,
-            )?
-        } else {
-            load_checkout_payment_blockers_with_auto_repair(
-                db,
-                &shift_branch_id,
-                shift_business_day.period_start_at.as_str(),
-                now.as_str(),
-            )?
-        };
-        if !blockers.is_empty() {
-            return Ok(payment_integrity::build_unsettled_payment_blocker_response(
-                "Cannot close shift",
-                &blockers,
-            ));
-        }
-    }
-
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-
-    crate::satellite_handover::ensure_receiver_can_close(&conn, &shift_id)?;
-
-    // Wrap the entire reconciliation + close in a single IMMEDIATE transaction so
-    // that no order/payment can be inserted between the aggregate SELECTs and the
-    // subsequent UPDATEs, which would cause an incorrect cash variance.
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .map_err(|e| format!("begin transaction: {e}"))?;
-
-    if let Some(check) = support {
-        if let Err(e) = check(&conn, false) {
-            let _ = conn.execute_batch("ROLLBACK");
-            return Err(e);
-        }
-    }
-
     // The gift-bound admission rereads the confirmed opening, its open
     // mirrors, current hosted fingerprint and unresolved funding under this
     // write lock; an error or blocker rolls back, with no hosted read.
     let gift_admission = match (gift_opening_key.as_deref(), gift_preparation.as_ref()) {
         (Some(opening_key), Some(preparation)) => {
-            match admit_gift_close(&conn, opening_key, preparation, &shift_id, &role_type) {
+            match admit_gift_close(conn, opening_key, preparation, shift_id, role_type) {
                 Ok(admission) => Some(admission),
                 Err((code, message)) => {
-                    let _ = conn.execute_batch("ROLLBACK");
-                    return Ok(gift_closing_refusal(code, message));
+                    return Ok(Err(gift_closing_refusal(code, message)));
                 }
             }
         }
         _ => None,
     };
 
-    order_ownership::repair_historical_pickup_financial_attribution(&conn, &shift_branch_id, &now)
-        .inspect_err(|_| {
-            let _ = conn.execute_batch("ROLLBACK");
-        })?;
+    order_ownership::repair_historical_pickup_financial_attribution(conn, shift_branch_id, now)?;
 
     if role_type == "cashier" || role_type == "manager" {
         let blockers = payment_integrity::load_branch_window_payment_blockers(
-            &conn,
-            &shift_branch_id,
+            conn,
+            shift_branch_id,
             shift_business_day.period_start_at.as_str(),
             Some(now.as_str()),
             true,
-        )
-        .inspect_err(|_| {
-            let _ = conn.execute_batch("ROLLBACK");
-        })?;
+        )?;
         if !blockers.is_empty() {
-            let _ = conn.execute_batch("ROLLBACK");
-            return Ok(payment_integrity::build_unsettled_payment_blocker_response(
-                "Cannot close shift",
-                &blockers,
+            return Ok(Err(
+                payment_integrity::build_unsettled_payment_blocker_response(
+                    "Cannot close shift",
+                    &blockers,
+                ),
             ));
         }
     }
 
     let mut changed_checkout = None;
     let mut waiter_snapshot_fallback = None;
-    let result = (|| -> Result<(f64, f64, f64, Option<crate::gift_financial_closing::ClosingOriginal>), String> {
+    let result = (|| -> Result<ShiftCloseAccounting, String> {
         let mut drawer_payout = None;
+        let mut kept_tips_minor = None;
+        let mut deliveries = Vec::new();
+        let mut passed_on = Vec::new();
         let mut kept_tips_for_sync = None;
         let mut payout_drawer = None;
         #[allow(clippy::needless_late_init)]
@@ -1182,12 +1523,12 @@ fn close_shift_attempt(
         if role_type == "cashier" || role_type == "manager" {
             // Move only the return obligation. The float physically left this
             // drawer, so its original driver_cash_given deduction stays here.
-            transfer_active_cash_staff(
-                &conn,
-                &shift_branch_id,
-                &shift_terminal_id,
-                &shift_id,
-                &now,
+            passed_on = transfer_active_cash_staff(
+                conn,
+                shift_branch_id,
+                shift_terminal_id,
+                shift_id,
+                now,
             )?;
 
             // Require active cash-return staff to have an explicit successor
@@ -1224,7 +1565,7 @@ fn close_shift_attempt(
             }
 
             // Reconcile custody from the same immutable ledger read shown in preview.
-            let cashier_cash = cashier_cash_totals(&conn, &shift_id, &shift_check_in_time, Some(&now))?;
+            let cashier_cash = cashier_cash_totals(conn, shift_id, shift_check_in_time, Some(now))?;
             let reconciled_cash_sales = Cents::new(cashier_cash.collections_cents).to_f64_dp2();
             let reconciled_refunds = Cents::new(cashier_cash.refunds_cents).to_f64_dp2();
             let reconciled_card_sales: f64 = conn
@@ -1360,27 +1701,26 @@ fn close_shift_attempt(
 
             // Outstanding wallets are not drawer cash. Only a recorded return
             // credits the receiving drawer, including the original float.
-            expected = (Cents::round_half_even(opening_cash)
-                + Cents::round_half_even(cash_sales)
+            expected = (Cents::round_half_even(opening_cash) + Cents::round_half_even(cash_sales)
                 - Cents::round_half_even(refunds)
                 - Cents::round_half_even(expenses)
                 - Cents::round_half_even(deducted_staff_payments)
                 - Cents::round_half_even(drops)
                 - Cents::round_half_even(driver_given)
                 + Cents::round_half_even(driver_returned))
-                .to_f64_dp2();
+            .to_f64_dp2();
         } else if is_non_financial_role {
             expected = 0.0;
         } else {
             // Driver / server cash return. Driver tips are kept by the driver,
             // so they are removed from the cash handed back to the cashier.
-            let cash_collected = if role_returns_cash(&role_type) {
-                compute_shift_cash_collected(&conn, &shift_id, &role_type)?
+            let cash_collected = if role_returns_cash(role_type) {
+                compute_shift_cash_collected(conn, shift_id, role_type)?
             } else {
                 let (_, cash_collected, _, _) = compute_shift_payment_totals_in_window(
-                    &conn,
-                    &shift_id,
-                    &role_type,
+                    conn,
+                    shift_id,
+                    role_type,
                     Some(shift_check_in_time.as_str()),
                     Some(now.as_str()),
                 )?;
@@ -1389,22 +1729,27 @@ fn close_shift_attempt(
 
             // Sum expenses for this shift
             let expenses = compute_shift_expenses_total_in_window(
-                &conn,
-                &shift_id,
+                conn,
+                shift_id,
                 Some(shift_check_in_time.as_str()),
                 Some(now.as_str()),
             );
             let _legacy_payment_amount = payment_amount.unwrap_or(0.0);
             expected = if role_type == "driver" {
                 let mut tips = compute_driver_shift_kept_tips_in_window(
-                    &conn,
-                    &shift_id,
+                    conn,
+                    shift_id,
                     Some(shift_check_in_time.as_str()),
                     Some(now.as_str()),
                 )?;
-                let due = calculate_driver_return(opening_cash, cash_collected, expenses, tips.total);
+                let due =
+                    calculate_driver_return(opening_cash, cash_collected, expenses, tips.total);
                 drawer_payout = driver_drawer_payout(due, tips.total);
                 let payout_to_confirm = drawer_payout.unwrap_or(0.0);
+                kept_tips_minor = Some(Cents::round_half_even(tips.total).as_i64());
+                if app_command && drawer_payout.is_some() && closing_cash != 0.0 {
+                    return Err("DRIVER_CHECKOUT_CHANGED".into());
+                }
                 // A manual cash count cannot represent a drawer payout.
                 let invalid_count = closing_cash < 0.0 && drawer_payout.is_none();
                 // The checkout screen always sends the two figures it showed. A
@@ -1419,48 +1764,87 @@ fn close_shift_attempt(
                     && closing_cash < 0.0
                     && Cents::round_half_even(closing_cash) != Cents::round_half_even(due);
                 if changed_figures || invalid_count || stale_count {
-                    changed_checkout = Some(("DRIVER_CHECKOUT_CHANGED", "driverCheckout", json!({
-                        "amountToReturn": due,
-                        "tipsReceived": tips.total,
-                        "driverKeptTipLines": tips.lines,
-                        "driverDrawerPayout": payout_to_confirm,
-                    })));
+                    changed_checkout = Some((
+                        "DRIVER_CHECKOUT_CHANGED",
+                        "driverCheckout",
+                        json!({
+                            "amountToReturn": due,
+                            "tipsReceived": tips.total,
+                            "driverKeptTipLines": tips.lines,
+                            "driverDrawerPayout": payout_to_confirm,
+                        }),
+                    ));
                     return Err("DRIVER_CHECKOUT_CHANGED".to_string());
                 }
                 if capture_kept_tips && tips.total > 0.0 {
                     let wire_value = compute_live_driver_kept_tips_in_window(
-                        &conn, &shift_id, Some(&shift_check_in_time), Some(&now), true,
-                    ).ok()
-                    .and_then(|wire_tips| KeptTipSnapshot::try_new(KeptTipRole::Driver, wire_tips.wire_lines))
-                    .filter(|snapshot| snapshot.total_cents == Cents::round_half_even(tips.total).as_i64())
+                        conn,
+                        shift_id,
+                        Some(shift_check_in_time),
+                        Some(now),
+                        true,
+                    )
+                    .ok()
+                    .and_then(|wire_tips| {
+                        KeptTipSnapshot::try_new(KeptTipRole::Driver, wire_tips.wire_lines)
+                    })
+                    .filter(|snapshot| {
+                        snapshot.total_cents == Cents::round_half_even(tips.total).as_i64()
+                    })
                     .and_then(|mut snapshot| {
                         snapshot.payout_cents = Cents::round_half_even(payout_to_confirm).as_i64();
                         snapshot.wire_value()
                     });
                     if let Some(value) = wire_value {
-                        if freeze_optional_kept_tips(&conn, "shift_driver_kept_tips_wire", &shift_id, &value, &now)? {
+                        if freeze_optional_kept_tips(
+                            conn,
+                            "shift_driver_kept_tips_wire",
+                            shift_id,
+                            &value,
+                            now,
+                        )? {
                             kept_tips_for_sync = Some(value);
                         }
                     }
                 }
                 // Freeze the same delivery rows as the checkout preview, inside the close.
                 tips.checkout_deliveries = Some(read_driver_checkout_deliveries(
-                    &conn,
-                    &shift_id,
+                    conn,
+                    shift_id,
                     tips.checkout_earning_ids.as_ref(),
                 )?);
+                if app_command {
+                    deliveries = tips
+                        .checkout_deliveries
+                        .iter()
+                        .flatten()
+                        .map(|row| {
+                            json!([
+                                row.order_id,
+                                row.status,
+                                row.total_amount_cents,
+                                row.cash_collected_cents,
+                                row.card_amount_cents,
+                                row.tip_amount_cents,
+                                row.total_earning_cents
+                            ])
+                        })
+                        .collect();
+                    deliveries.sort_by_cached_key(Value::to_string);
+                }
                 conn.execute(
                     "INSERT INTO local_settings(setting_category,setting_key,setting_value,updated_at)
                      VALUES('shift_driver_kept_tips',?1,?2,?3)",
                     params![shift_id, serde_json::to_string(&tips).map_err(|e| e.to_string())?, now],
                 ).map_err(|e| format!("freeze driver tips: {e}"))?;
                 due
-            } else if is_waiter_role(&role_type) {
-                let tips = read_waiter_kept_tips(&conn, &shift_id).ok();
+            } else if is_waiter_role(role_type) {
+                let tips = read_waiter_kept_tips(conn, shift_id).ok();
                 let can_freeze_lines = capture_kept_tips && tips.is_some();
                 let mut confirmed_tips =
                     tips.unwrap_or_else(|| KeptTipSnapshot::empty(KeptTipRole::Waiter));
-                let due = waiter_cash_due(opening_cash, cash_collected, expenses, &mut confirmed_tips);
+                let due =
+                    waiter_cash_due(opening_cash, cash_collected, expenses, &mut confirmed_tips);
                 drawer_payout = (confirmed_tips.payout_cents > 0)
                     .then(|| Cents::new(confirmed_tips.payout_cents).to_f64_dp2());
                 let screen_confirmed = shown_waiter_tips.is_some() || shown_waiter_payout.is_some();
@@ -1485,9 +1869,7 @@ fn close_shift_attempt(
                 }
                 let snapshot = json!(&confirmed_tips);
                 let lines_frozen = can_freeze_lines
-                    && freeze_optional_kept_tips(
-                        &conn, WAITER_KEPT_TIPS, &shift_id, &snapshot, &now,
-                    )?;
+                    && freeze_optional_kept_tips(conn, WAITER_KEPT_TIPS, shift_id, &snapshot, now)?;
                 if confirmed_tips.total_cents > 0 {
                     kept_tips_for_sync = confirmed_tips.wire_value();
                     if !lines_frozen {
@@ -1502,10 +1884,13 @@ fn close_shift_attempt(
 
         if drawer_payout.is_some() {
             payout_drawer = resolve_cashier_drawer_for_staff_return(
-                &conn, &shift_id, &shift_branch_id, &shift_terminal_id,
+                conn,
+                shift_id,
+                shift_branch_id,
+                shift_terminal_id,
             )?;
             if payout_drawer.is_none() {
-                return Err(missing_staff_return_drawer(&role_type));
+                return Err(missing_staff_return_drawer(role_type));
             }
         }
 
@@ -1513,7 +1898,9 @@ fn close_shift_attempt(
         // still equal its approved local ordinary cents (drift rolls back and
         // needs renewed approval). The drawer then expects that ordinary cash
         // plus the confirmed gift cash, against the exact counted cents.
-        let gift_terms = gift_preparation.as_ref().filter(|_| gift_admission.is_some());
+        let gift_terms = gift_preparation
+            .as_ref()
+            .filter(|_| gift_admission.is_some());
         let (expected, closing_cash_to_persist) = match gift_terms {
             Some(preparation) => {
                 if Cents::round_half_even(expected).as_i64()
@@ -1526,7 +1913,10 @@ fn close_shift_attempt(
                     Cents::new(preparation.counted_cents).to_f64_dp2(),
                 )
             }
-            None => (expected, drawer_payout.map_or(closing_cash_to_persist, |amount| -amount)),
+            None => (
+                expected,
+                drawer_payout.map_or(closing_cash_to_persist, |amount| -amount),
+            ),
         };
 
         let variance = if is_non_financial_role {
@@ -1536,10 +1926,10 @@ fn close_shift_attempt(
                 .to_f64_dp2()
         };
         let variance = match gift_terms {
-            Some(preparation) => Cents::new(
-                preparation.counted_cents - preparation.local_preview().expected_cents,
-            )
-            .to_f64_dp2(),
+            Some(preparation) => {
+                Cents::new(preparation.counted_cents - preparation.local_preview().expected_cents)
+                    .to_f64_dp2()
+            }
             None => variance,
         };
 
@@ -1551,10 +1941,9 @@ fn close_shift_attempt(
         let expected_cents = Cents::round_half_even(expected).as_i64();
         let variance_cents = Cents::round_half_even(variance).as_i64();
 
-        let shift_currency = recorded_operating_currency(&conn, "staff_shifts", &shift_id)?;
-        let net_collections = compute_shift_net_collections(
-            &conn, &shift_id, &role_type, &shift_check_in_time, &now,
-        )?;
+        let shift_currency = recorded_operating_currency(conn, "staff_shifts", shift_id)?;
+        let net_collections =
+            compute_shift_net_collections(conn, shift_id, role_type, shift_check_in_time, now)?;
         // Keep the headline with its close, even after the Z removes payments.
         if let Some(collections) = &net_collections {
             conn.execute(
@@ -1590,9 +1979,21 @@ fn close_shift_attempt(
                 "closedBy": closed_by,
                 "paymentAmount": persisted_payment_amount,
             });
-            if let Some(tips) = &kept_tips_for_sync { sync_payload["keptTips"] = tips.clone(); }
-            if let Some(currency) = &shift_currency { sync_payload["currency"] = Value::String(currency.clone()); }
-            if let Some(collections) = &net_collections { sync_payload["netCollections"] = collections.clone(); }
+            if *opened_by_support {
+                sync_payload["opened_by_support"] = Value::Bool(true);
+            }
+            if closed_by_support {
+                sync_payload["closed_by_support"] = Value::Bool(true);
+            }
+            if let Some(tips) = &kept_tips_for_sync {
+                sync_payload["keptTips"] = tips.clone();
+            }
+            if let Some(currency) = &shift_currency {
+                sync_payload["currency"] = Value::String(currency.clone());
+            }
+            if let Some(collections) = &net_collections {
+                sync_payload["netCollections"] = collections.clone();
+            }
             if let Some(drawer_snapshot) = cash_drawer {
                 sync_payload["cashDrawer"] = drawer_snapshot;
             }
@@ -1606,23 +2007,32 @@ fn close_shift_attempt(
         let gift_original = match (gift_admission.as_ref(), gift_terms) {
             (Some(admission), Some(preparation)) => {
                 let totals = compute_shift_close_totals(
-                    &conn,
-                    &shift_id,
-                    &role_type,
-                    &shift_check_in_time,
-                    &now,
+                    conn,
+                    shift_id,
+                    role_type,
+                    shift_check_in_time,
+                    now,
                 )?;
-                let mut drawer = load_cash_drawer_snapshot_for_shift(&conn, &shift_id)?
+                let mut drawer = load_cash_drawer_snapshot_for_shift(conn, shift_id)?
                     .ok_or("The gift-bound close requires its original cash drawer")?;
                 for (key, value) in [
                     (
                         "closingAmount",
                         serde_json::json!(Cents::new(closing_cash_to_persist_cents).to_f64_dp2()),
                     ),
-                    ("closing_amount_cents", serde_json::json!(closing_cash_to_persist_cents)),
-                    ("expectedAmount", serde_json::json!(Cents::new(expected_cents).to_f64_dp2())),
+                    (
+                        "closing_amount_cents",
+                        serde_json::json!(closing_cash_to_persist_cents),
+                    ),
+                    (
+                        "expectedAmount",
+                        serde_json::json!(Cents::new(expected_cents).to_f64_dp2()),
+                    ),
                     ("expected_amount_cents", serde_json::json!(expected_cents)),
-                    ("varianceAmount", serde_json::json!(Cents::new(variance_cents).to_f64_dp2())),
+                    (
+                        "varianceAmount",
+                        serde_json::json!(Cents::new(variance_cents).to_f64_dp2()),
+                    ),
                     ("variance_amount_cents", serde_json::json!(variance_cents)),
                     ("closedAt", serde_json::json!(now)),
                     ("reconciled", Value::Bool(true)),
@@ -1635,9 +2045,9 @@ fn close_shift_attempt(
                 let closing_key = Uuid::new_v4().to_string();
                 body["idempotencyKey"] = Value::String(closing_key.clone());
                 let queue_item_id = sync_queue::enqueue_payload_item(
-                    &conn,
+                    conn,
                     "staff_shifts",
-                    &shift_id,
+                    shift_id,
                     "UPDATE",
                     &body,
                     Some(1),
@@ -1646,10 +2056,16 @@ fn close_shift_attempt(
                     Some(1),
                 )
                 .map_err(|e| format!("enqueue shift close sync: {e}"))?;
-                let capture =
-                    gift_closing_capture(admission, preparation, closing_key, queue_item_id, &now, body);
+                let capture = gift_closing_capture(
+                    admission,
+                    preparation,
+                    closing_key,
+                    queue_item_id,
+                    now,
+                    body,
+                );
                 let (original, _) =
-                    crate::gift_financial_closing::capture_original(&conn, &capture, clock)
+                    crate::gift_financial_closing::capture_original(conn, &capture, clock)
                         .map_err(|e| e.to_string())?;
                 Some(original)
             }
@@ -1681,18 +2097,22 @@ fn close_shift_attempt(
             .map_err(|e| format!("update cash drawer: {e}"))?;
         }
 
-        if role_returns_cash(&role_type) {
+        if role_returns_cash(role_type) {
             let receiving_drawer = match payout_drawer {
                 Some(drawer) => Some(drawer),
                 None => resolve_cashier_drawer_for_staff_return(
-                    &conn, &shift_id, &shift_branch_id, &shift_terminal_id,
+                    conn,
+                    shift_id,
+                    shift_branch_id,
+                    shift_terminal_id,
                 )?,
             };
             match receiving_drawer {
                 Some((cashier_shift_id, drawer_id)) => {
-                    require_same_recorded_shift_currency(&conn, &shift_id, &cashier_shift_id)?;
-                    if recorded_operating_currency(&conn, "cash_drawer_sessions", &drawer_id)?
-                        != recorded_operating_currency(&conn, "staff_shifts", &shift_id)? {
+                    require_same_recorded_shift_currency(conn, shift_id, &cashier_shift_id)?;
+                    if recorded_operating_currency(conn, "cash_drawer_sessions", &drawer_id)?
+                        != recorded_operating_currency(conn, "staff_shifts", shift_id)?
+                    {
                         return Err("SHIFT_CURRENCY_MISMATCH: receiver drawer must retain the original staff currency".to_string());
                     }
                     // W4c dual-write: driver_cash_returned → driver_cash_returned_cents.
@@ -1727,7 +2147,7 @@ fn close_shift_attempt(
                 }
                 None => {
                     if closing_cash_to_persist_cents > 0 {
-                        return Err(missing_staff_return_drawer(&role_type));
+                        return Err(missing_staff_return_drawer(role_type));
                     }
                     warn!(
                         staff_shift = %shift_id,
@@ -1741,10 +2161,10 @@ fn close_shift_attempt(
 
         // Compute staff earnings for this shift (all role types)
         if role_type == "driver" {
-            freeze_driver_earning_tenders(&conn, &shift_id, &now)?;
+            freeze_driver_earning_tenders(conn, shift_id, now)?;
         }
         let (order_count, shift_cash_sales, shift_card_sales, total_sales) =
-            compute_shift_close_totals(&conn, &shift_id, &role_type, &shift_check_in_time, &now)?;
+            compute_shift_close_totals(conn, shift_id, role_type, shift_check_in_time, now)?;
 
         // Update the shift record (W4c dual-write: 7 monetary columns mirror).
         // Note: `closing_cash_to_persist_cents`, `expected_cents`, `variance_cents`
@@ -1769,7 +2189,8 @@ fn close_shift_attempt(
                 total_cash_sales = ?15, total_cash_sales_cents = ?16,
                 total_card_sales = ?17, total_card_sales_cents = ?18,
                 report_date = COALESCE(report_date, ?19),
-                period_start_at = COALESCE(period_start_at, ?20)
+                period_start_at = COALESCE(period_start_at, ?20),
+                notes = CASE WHEN ?21 IS NULL THEN notes ELSE notes || ' | ' || ?21 END
              WHERE id = ?11",
             params![
                 now,
@@ -1792,13 +2213,14 @@ fn close_shift_attempt(
                 shift_card_sales_cents,
                 shift_business_day.report_date.as_str(),
                 shift_business_day.period_start_at.as_str(),
+                close_notes,
             ],
         )
         .map_err(|e| format!("close shift: {e}"))?;
 
         // Wave 5 Session 6: shift-close row now flows through parity queue.
         // Same module_type="shifts" routing as shift-open above.
-        let cash_drawer_snapshot = load_cash_drawer_snapshot_for_shift(&conn, &shift_id)?;
+        let cash_drawer_snapshot = load_cash_drawer_snapshot_for_shift(conn, shift_id)?;
         let mut sync_payload = close_sync_payload(
             (order_count, shift_cash_sales, shift_card_sales, total_sales),
             cash_drawer_snapshot,
@@ -1806,13 +2228,13 @@ fn close_shift_attempt(
         if drawer_payout.is_some() {
             sync_payload["returnedCashAmount"] = json!(closing_cash_to_persist);
         }
-        if let Some((cashier_shift_id, drawer_id, returned_amount)) = returned_cash_target {
+        if let Some((cashier_shift_id, drawer_id, returned_amount)) = &returned_cash_target {
             sync_payload["returnedCashTargetCashierShiftId"] =
                 Value::String(cashier_shift_id.clone());
             sync_payload["returnedCashTargetDrawerId"] = Value::String(drawer_id.clone());
             sync_payload["returnedCashAmount"] = serde_json::json!(returned_amount);
-            sync_payload["resolvedCashierShiftId"] = Value::String(cashier_shift_id);
-            sync_payload["resolvedCashierDrawerId"] = Value::String(drawer_id);
+            sync_payload["resolvedCashierShiftId"] = Value::String(cashier_shift_id.clone());
+            sync_payload["resolvedCashierDrawerId"] = Value::String(drawer_id.clone());
         }
 
         if let Some(original) = gift_original.as_ref() {
@@ -1830,9 +2252,9 @@ fn close_shift_attempt(
             }
         } else {
             sync_queue::enqueue_payload_item(
-                &conn,
+                conn,
                 "staff_shifts",
-                &shift_id,
+                shift_id,
                 "UPDATE",
                 &sync_payload,
                 Some(1),
@@ -1855,85 +2277,61 @@ fn close_shift_attempt(
             .unwrap_or(0);
 
         if remaining_active_shifts == 0 {
-            crate::zreport::ensure_pending_z_report_context_for_branch(
-                &conn,
-                &shift_branch_id,
-                &now,
-            )?;
+            crate::zreport::ensure_pending_z_report_context_for_branch(conn, shift_branch_id, now)?;
         }
 
-        let closing = if is_waiter_role(&role_type) {
+        let closing = if is_waiter_role(role_type) {
             closing_cash_to_persist
         } else {
             drawer_payout.map_or(closing_cash, |amount| -amount)
         };
-        Ok((expected, variance, closing, gift_original))
+        let counted_minor = Cents::round_half_even(closing_cash).as_i64();
+        let counted_variance = if app_command {
+            counted_minor
+                .checked_sub(expected_cents)
+                .ok_or("DRIVER_CHECKOUT_CHANGED")?
+        } else {
+            variance_cents
+        };
+        Ok(ShiftCloseAccounting {
+            expected,
+            variance,
+            closing,
+            gift_original,
+            waiter_snapshot_fallback: None,
+            support: app_command.then(|| SupportShiftClose {
+                currency: shift_currency,
+                expected_minor: expected_cents,
+                counted_minor,
+                variance_minor: counted_variance,
+                kept_tips_minor,
+                payout_minor: Cents::round_half_even(drawer_payout.unwrap_or(0.0)).as_i64(),
+                receiving_drawer: returned_cash_target.map(|(shift, drawer, _)| (shift, drawer)),
+                passed_on,
+                collections: net_collections,
+                sales: (order_count, shift_cash_sales, shift_card_sales, total_sales),
+                deliveries,
+                kept_tips: kept_tips_for_sync,
+            }),
+        })
     })();
 
     match result {
-        Ok((expected, variance, closing_cash_to_persist, gift_original)) => {
-            if let Some(check) = support {
-                if let Err(e) = check(&conn, true) {
-                    let _ = conn.execute_batch("ROLLBACK");
-                    return Err(e);
-                }
-            }
-            if let Err(e) = conn.execute_batch("COMMIT") {
-                // A failed gift-bound commit must not leave its capture open.
-                if gift_original.is_some() {
-                    let _ = conn.execute_batch("ROLLBACK");
-                }
-                return Err(format!("commit: {e}"));
-            }
-            if let Some(snapshot) = waiter_snapshot_fallback {
-                // The shift and its sync payload are durable before trying the
-                // fallback. A trigger can roll back only this savepoint's transaction.
-                let _ = freeze_optional_kept_tips(
-                    &conn,
-                    WAITER_KEPT_TIP_TOTALS,
-                    &shift_id,
-                    &snapshot,
-                    &now,
-                );
-            }
-
-            if let Some(original) = gift_original {
-                info!(
-                    shift_id = %shift_id,
-                    closing_key = %original.closing_key,
-                    "Gift-bound shift closed locally; pending financial confirmation"
-                );
-                return Ok(gift_close_response(&conn, &shift_id, &original, false));
-            }
-
-            info!(shift_id = %shift_id, variance = %variance, "Shift closed");
-
-            let mut response = serde_json::json!({
-                "success": true,
-                "shiftId": shift_id,
-                "variance": variance,
-                "expected": expected,
-                "closing": closing_cash_to_persist,
-                "currency": shift_summary_currency(&conn, &shift_id)?,
-                "message": format!("Shift closed. Variance: {:.2}", variance)
-            });
-            if let Some(collections) = load_frozen_net_collections(&conn, &shift_id)? {
-                response["netCollections"] = collections;
-            }
-            Ok(response)
+        Ok(mut accounting) => {
+            accounting.waiter_snapshot_fallback = waiter_snapshot_fallback;
+            Ok(Ok(accounting))
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
             if let Some((code, key, checkout)) = changed_checkout {
                 let mut response = json!({"success": false, "code": code});
                 response[key] = checkout;
-                return Ok(response);
+                return Ok(Err(response));
             }
             if e == GIFT_TERMS_CHANGED {
-                return Ok(gift_closing_refusal(
+                return Ok(Err(gift_closing_refusal(
                     GIFT_TERMS_CHANGED,
                     "The reconciled ordinary cash differs from its approved local terms; renew the approval",
-                ));
+                )));
             }
             Err(e)
         }
@@ -3414,76 +3812,21 @@ pub fn record_expense(db: &DbState, payload: &Value) -> Result<Value, String> {
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| format!("begin transaction: {e}"))?;
 
-    let result = (|| -> Result<(), String> {
-        // W4c dual-write: shift_expenses.amount and cash_drawer_sessions.total_expenses.
-        let amount_cents = Cents::round_half_even(amount).as_i64();
-        conn.execute(
-            "INSERT INTO shift_expenses (
-                id, staff_shift_id, staff_id, branch_id, expense_type,
-                amount, amount_cents, description, receipt_number, status, sync_status,
-                created_at, updated_at, currency
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', 'pending', ?10, ?10, ?11)",
-            params![
-                expense_id,
-                shift_id,
-                staff_id,
-                branch_id,
-                expense_type,
-                amount,
-                amount_cents,
-                description,
-                receipt_number,
-                now,
-                currency,
-            ],
-        )
-        .map_err(|e| format!("insert expense: {e}"))?;
-
-        // Update cash drawer total_expenses (if cashier/manager).
-        conn.execute(
-            "UPDATE cash_drawer_sessions SET
-                total_expenses = COALESCE(total_expenses, 0) + ?1,
-                total_expenses_cents = COALESCE(total_expenses_cents, 0) + ?2,
-                updated_at = ?3
-             WHERE staff_shift_id = ?4",
-            params![amount, amount_cents, now, shift_id],
-        )
-        .map_err(|e| format!("update drawer expenses: {e}"))?;
-
-        // Wave 5 Session 6: enqueue via canonical parity queue. Idempotency
-        // key now flows from `shift_expenses.idempotency_key` (populated by
-        // v47/v49) inside `prepare_financial_request`, so the producer no
-        // longer stamps a volatile UUID per-enqueue (C17).
-        let sync_payload = serde_json::json!({
-            "currency": currency,
-            "expenseId": expense_id,
-            "shiftId": shift_id,
-            "staffId": staff_id,
-            "branchId": branch_id,
-            "expenseType": expense_type,
-            "amount": amount,
-            "description": description,
-            "receiptNumber": receipt_number,
-            "status": "pending",
-            "createdAt": now,
-            "updatedAt": now,
-        });
-
-        sync_queue::enqueue_payload_item(
-            &conn,
-            "shift_expenses",
-            &expense_id,
-            "INSERT",
-            &sync_payload,
-            Some(1),
-            Some("financial"),
-            Some("manual"),
-            Some(1),
-        )
-        .map_err(|e| format!("enqueue expense sync: {e}"))?;
-
-        Ok(())
-    })();
+    let result = record_expense_in_connection(
+        &conn,
+        ExpenseRecord {
+            expense_id: &expense_id,
+            shift_id: &shift_id,
+            staff_id: &staff_id,
+            branch_id: &branch_id,
+            currency: &currency,
+            expense_type: &expense_type,
+            amount,
+            description: &description,
+            receipt_number: receipt_number.as_deref(),
+        },
+        &now,
+    );
 
     match result {
         Ok(()) => {
@@ -3503,6 +3846,104 @@ pub fn record_expense(db: &DbState, payload: &Value) -> Result<Value, String> {
         "expenseId": expense_id,
         "message": format!("Expense of {:.2} recorded", amount),
     }))
+}
+
+pub(crate) struct ExpenseRecord<'a> {
+    pub expense_id: &'a str,
+    pub shift_id: &'a str,
+    pub staff_id: &'a str,
+    pub branch_id: &'a str,
+    pub currency: &'a str,
+    pub expense_type: &'a str,
+    pub amount: f64,
+    pub description: &'a str,
+    pub receipt_number: Option<&'a str>,
+}
+
+pub(crate) fn record_expense_in_connection(
+    conn: &Connection,
+    expense: ExpenseRecord<'_>,
+    now: &str,
+) -> Result<(), String> {
+    let ExpenseRecord {
+        expense_id,
+        shift_id,
+        staff_id,
+        branch_id,
+        currency,
+        expense_type,
+        amount,
+        description,
+        receipt_number,
+    } = expense;
+    // W4c dual-write: shift_expenses.amount and cash_drawer_sessions.total_expenses.
+    let amount_cents = Cents::round_half_even(amount).as_i64();
+    conn.execute(
+        "INSERT INTO shift_expenses (
+            id, staff_shift_id, staff_id, branch_id, expense_type,
+            amount, amount_cents, description, receipt_number, status, sync_status,
+            created_at, updated_at, currency
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', 'pending', ?10, ?10, ?11)",
+        params![
+            expense_id,
+            shift_id,
+            staff_id,
+            branch_id,
+            expense_type,
+            amount,
+            amount_cents,
+            description,
+            receipt_number,
+            now,
+            currency,
+        ],
+    )
+    .map_err(|e| format!("insert expense: {e}"))?;
+
+    // Update cash drawer total_expenses (if cashier/manager).
+    conn.execute(
+        "UPDATE cash_drawer_sessions SET
+            total_expenses = COALESCE(total_expenses, 0) + ?1,
+            total_expenses_cents = COALESCE(total_expenses_cents, 0) + ?2,
+            updated_at = ?3
+         WHERE staff_shift_id = ?4",
+        params![amount, amount_cents, now, shift_id],
+    )
+    .map_err(|e| format!("update drawer expenses: {e}"))?;
+
+    // Wave 5 Session 6: enqueue via canonical parity queue. Idempotency
+    // key now flows from `shift_expenses.idempotency_key` (populated by
+    // v47/v49) inside `prepare_financial_request`, so the producer no
+    // longer stamps a volatile UUID per-enqueue (C17).
+    let sync_payload = serde_json::json!({
+        "currency": currency,
+        "expenseId": expense_id,
+        "shiftId": shift_id,
+        "staffId": staff_id,
+        "branchId": branch_id,
+        "expenseType": expense_type,
+        "amount": amount,
+        "description": description,
+        "receiptNumber": receipt_number,
+        "status": "pending",
+        "createdAt": now,
+        "updatedAt": now,
+    });
+
+    sync_queue::enqueue_payload_item(
+        conn,
+        "shift_expenses",
+        expense_id,
+        "INSERT",
+        &sync_payload,
+        Some(1),
+        Some("financial"),
+        Some("manual"),
+        Some(1),
+    )
+    .map_err(|e| format!("enqueue expense sync: {e}"))?;
+
+    Ok(())
 }
 
 /// Get all expenses for a shift.
@@ -3753,7 +4194,11 @@ pub(crate) fn ensure_staff_payments_table(conn: &Connection) -> Result<(), Strin
 }
 
 fn compute_staff_payments_total(conn: &Connection, cashier_shift_id: &str) -> Result<f64, String> {
-    ensure_staff_payments_table(conn)?;
+    // A read: the table exists since v96. Support runs this under a write guard that refuses
+    // `CREATE TABLE IF NOT EXISTS` even when there is nothing to create.
+    if !crate::payment_review::table_exists(conn, "staff_payments")? {
+        ensure_staff_payments_table(conn)?;
+    }
     conn.query_row(
         "SELECT COALESCE(SUM(amount), 0)
          FROM staff_payments
@@ -4170,6 +4615,7 @@ fn build_shift_update_sync_payload_from_db(
     if let Some(collections) = load_frozen_net_collections(conn, shift_id)? {
         payload["netCollections"] = collections;
     }
+    add_support_opening_to_shift_payload(conn, shift_id, &mut payload)?;
     if check_out_time.is_some() {
         let tips = if is_waiter_role(&role_type) {
             load_frozen_waiter_kept_tips(conn, shift_id)
@@ -5623,7 +6069,7 @@ fn compute_shift_payment_totals(
 /// Open courier previews and checkout read the current receipts. A mirrored
 /// earning may arrive before its payment and retain a stale zero. Reading a
 /// preview never settles the earning or rewrites a closed/transferred shift.
-fn driver_earning_tender_cents(
+pub(crate) fn driver_earning_tender_cents(
     conn: &Connection,
     earning_id: &str,
     recorded_cash: i64,
@@ -5653,6 +6099,123 @@ fn driver_earning_tender_cents(
         Cents::round_half_even(cash).as_i64(),
         Cents::round_half_even(card).as_i64(),
     ))
+}
+
+/// Receipts can arrive after a delivery is assigned. Only the background
+/// observer repairs these snapshots. The payment and preview paths never
+/// wait for this work, and checkout still freezes its own live totals.
+pub(crate) fn repair_active_driver_earning_tenders(db: &DbState) -> Result<usize, String> {
+    use crate::order_notice_recovery::observer_connection;
+    use crate::support::critical_op;
+    let gate = critical_op::global();
+    if gate.active() || !db.db_path.is_file() {
+        return Ok(0);
+    }
+    let pending = {
+        let reader = observer_connection(&db.db_path, false)?;
+        late_driver_receipts(&reader, None)?
+    };
+    if pending.is_empty() {
+        return Ok(0);
+    }
+
+    let _binding = crate::repairs::acquire_terminal_binding_lease()?;
+    let conn = observer_connection(&db.db_path, true)?;
+    let mut repaired = 0;
+    for (id, _) in pending {
+        // Yield the writer between orders. A busy till or a failed enqueue
+        // leaves the original snapshot intact for the next recovery pass.
+        let Ok(permit) = gate.try_begin_support(true, None) else {
+            break;
+        };
+        let tx = permit.begin_write_nowait(&conn)?;
+        // Re-read identity, assignment, shift state and the ledger under the
+        // writer reservation. The initial scan is only a hint.
+        let Some((_, order)) = late_driver_receipts(&tx, Some(&id))?.pop() else {
+            continue;
+        };
+        let now = Utc::now().to_rfc3339();
+        if order_ownership::refresh_existing_driver_earning_payment_snapshot(&tx, &order, &now)?
+            .as_deref()
+            != Some(id.as_str())
+        {
+            continue;
+        }
+        let payload = order_ownership::build_driver_earning_sync_payload(&tx, &id)?;
+        order_ownership::enqueue_or_refresh_driver_earning_sync_row(&tx, &id, &payload)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        repaired += 1;
+    }
+    Ok(repaired)
+}
+
+fn late_driver_receipts(
+    conn: &Connection,
+    only: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    use crate::commands::settings::{
+        TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY, TERMINAL_CONNECTION_REBIND_PENDING_KEY,
+    };
+    let scope = crate::support::identity::local(conn)?;
+    // Gross receipts only narrow the scan. The normal checkout reader below
+    // owns refunds, platform money, collection attribution and currency rounding.
+    let mut q = conn.prepare(&format!(
+        "SELECT de.id, de.order_id,
+                COALESCE(de.cash_collected_cents, CAST(ROUND(de.cash_collected*100) AS INTEGER), 0) AS saved_cash,
+                COALESCE(de.card_amount_cents, CAST(ROUND(de.card_amount*100) AS INTEGER), 0) AS saved_card
+         FROM staff_shifts s
+         JOIN driver_earnings de ON de.staff_shift_id = s.id AND de.driver_id = s.staff_id
+         JOIN orders o ON o.id = de.order_id AND o.driver_id = s.staff_id AND o.staff_shift_id = s.id
+         WHERE (?1 IS NULL OR de.id = ?1)
+           AND o.organization_id = ?2 AND o.branch_id = ?3 AND de.branch_id = ?3 AND s.branch_id = ?3
+           AND s.terminal_id IN (?4, (SELECT NULLIF(TRIM(setting_value), '') FROM local_settings
+                WHERE setting_category='terminal' AND setting_key='source_terminal_db_id'))
+           AND NOT EXISTS (SELECT 1 FROM local_settings WHERE setting_category='sync'
+                AND (setting_key=?5 OR (setting_key=?6 AND setting_value='1')))
+           AND s.role_type='driver' AND s.status='active' AND s.check_out_time IS NULL
+           AND COALESCE(de.settled,0)=0 AND de.settled_at IS NULL AND COALESCE(de.is_transferred,0)=0
+           AND o.order_type='delivery' AND o.currency=s.currency AND de.currency=s.currency
+           AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0
+           AND o.status NOT IN ('cancelled','canceled','refunded','declined','rejected')
+           AND saved_cash + saved_card < (
+                SELECT SUM(COALESCE(p.amount_cents, CAST(ROUND(p.amount*100) AS INTEGER), 0))
+                FROM order_payments p WHERE p.order_id=o.id AND p.status='completed'
+                AND p.method IN ('cash','card') AND NOT {placeholder})",
+        placeholder = crate::payments::placeholder_payment_sql("p"),
+    )).map_err(|error| error.to_string())?;
+    let rows = q
+        .query_map(
+            params![
+                only,
+                scope.organization_id,
+                scope.branch_id,
+                scope.terminal_id,
+                TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY,
+                TERMINAL_CONNECTION_REBIND_PENDING_KEY
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let mut pending = Vec::new();
+    for row in rows {
+        let (id, order, saved_cash, saved_card) = row.map_err(|error| error.to_string())?;
+        let (cash, card) = driver_earning_tender_cents(conn, &id, saved_cash, saved_card)?;
+        // A late receipt can add money. A missing mirror must never reduce it.
+        if cash >= saved_cash && card >= saved_card && (cash, card) != (saved_cash, saved_card) {
+            pending.push((id, order));
+            if pending.len() == 8 {
+                break;
+            }
+        }
+    }
+    Ok(pending)
 }
 
 /// Freeze the preview's receipt amounts only during an actual close, inside
@@ -5847,7 +6410,7 @@ fn transfer_active_cash_staff(
     terminal_id: &str,
     closing_cashier_shift_id: &str,
     now: &str,
-) -> Result<f64, String> {
+) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
             // W4b-ii: cents-with-real-fallback shim (removed in 4e).
@@ -5959,20 +6522,20 @@ fn transfer_active_cash_staff(
         );
     }
 
-    Ok(total_starting)
+    let mut passed_on: Vec<_> = drivers.into_iter().map(|(id, _)| id).collect();
+    passed_on.sort_unstable();
+    Ok(passed_on)
 }
 
 /// Claim transfer-pending driver/server shifts for a new cashier.
 ///
 /// The receiving cashier becomes responsible for the eventual return, but does not
 /// inherit a new negative float because the money was already given by the previous cashier.
-fn claim_transferred_cash_staff(
-    conn: &rusqlite::Connection,
+pub(crate) fn transferred_cash_staff_to_claim(
+    conn: &Connection,
     branch_id: &str,
     terminal_id: &str,
-    new_cashier_shift_id: &str,
-    now: &str,
-) -> Result<usize, String> {
+) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id
@@ -5987,14 +6550,25 @@ fn claim_transferred_cash_staff(
         )
         .map_err(|e| format!("prepare claim transferred staff query: {e}"))?;
 
-    let drivers: Vec<String> = stmt
+    let drivers = stmt
         .query_map(params![branch_id, terminal_id], |row| {
             row.get::<_, String>(0)
         })
         .map_err(|e| format!("query transferred staff: {e}"))?
         .filter_map(|r| r.ok())
         .collect();
+    Ok(drivers)
+}
 
+fn claim_transferred_cash_staff(
+    conn: &rusqlite::Connection,
+    branch_id: &str,
+    terminal_id: &str,
+    new_cashier_shift_id: &str,
+    now: &str,
+    support_organization_id: Option<&str>,
+) -> Result<usize, String> {
+    let drivers = transferred_cash_staff_to_claim(conn, branch_id, terminal_id)?;
     for driver_shift_id in &drivers {
         require_same_recorded_shift_currency(conn, driver_shift_id, new_cashier_shift_id)?;
         conn.execute(
@@ -6036,16 +6610,12 @@ fn claim_transferred_cash_staff(
             &mut sync_payload,
         )?;
 
-        sync_queue::enqueue_payload_item(
+        sync_queue::enqueue_shift_payload(
             conn,
-            "staff_shifts",
             driver_shift_id,
             "UPDATE",
             &sync_payload,
-            Some(1),
-            Some("shifts"),
-            Some("manual"),
-            Some(1),
+            support_organization_id,
         )
         .map_err(|e| format!("enqueue staff claim sync: {e}"))?;
         info!(

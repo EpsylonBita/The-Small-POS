@@ -52,21 +52,28 @@ pub(crate) fn prepare_repair_shift_actor_in(
     }
     let terminal = crate::terminal_helpers::resolve_canonical_terminal_identity_in_connection(conn)
         .ok_or("REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
-    let (active, staff_name): (bool, String) = conn
+    let (marked, opened_at, staff_name): (bool, String, String) = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND status = 'active'),
-                    COALESCE((SELECT staff_name FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2
-                              AND status = 'active' ORDER BY check_in_time DESC LIMIT 1), '')",
+            "SELECT instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time, COALESCE(staff_name, '')
+             FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND status = 'active'
+             ORDER BY check_in_time DESC LIMIT 1",
             rusqlite::params![staff_id, terminal],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|_| "REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
     let hosted = crate::hosted_staff_sessions::usable(&staff_id, now)
         .filter(|session| {
-            active
-                && session.staff_id == staff_id
+            session.staff_id == staff_id
                 && session.terminal_id == terminal
                 && session.checked_in_at <= now
+                && crate::auth::shift_can_lend_authority(
+                    &staff_id,
+                    &terminal,
+                    marked,
+                    &opened_at,
+                    now,
+                    || Some(session),
+                )
         })
         .ok_or("REPAIR_SHIFT_SESSION_UNAVAILABLE")?;
     let organization_id = crate::storage::get_credential("organization_id")
@@ -90,16 +97,26 @@ pub(crate) fn prepare_repair_shift_actor_in(
 /// Whose saved right a restart of the till keeps: the person it is of is still
 /// checked in and on shift here, as publishing them again requires.
 pub(crate) fn repair_right_holder_on_shift_in(conn: &rusqlite::Connection) -> Option<String> {
-    let staff_id = crate::repair_transport::checked_in_repair_right_holder()?;
+    let hosted = crate::repair_transport::checked_in_repair_right_holder()?;
     let terminal =
         crate::terminal_helpers::resolve_canonical_terminal_identity_in_connection(conn)?;
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND status = 'active')",
-        rusqlite::params![staff_id, terminal],
-        |row| row.get::<_, bool>(0),
+    let (marked, opened_at): (bool, String) = conn
+        .query_row(
+            "SELECT instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time
+         FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND status = 'active'",
+            rusqlite::params![hosted.staff_id, terminal],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    crate::auth::shift_can_lend_authority(
+        &hosted.staff_id,
+        &terminal,
+        marked,
+        &opened_at,
+        chrono::Utc::now(),
+        || Some(&hosted),
     )
-    .is_ok_and(|on_shift| on_shift)
-    .then_some(staff_id)
+    .then_some(hosted.staff_id)
 }
 
 /// Publishes a prepared shift actor as the repair session (#141).
@@ -3589,6 +3606,89 @@ mod shift_actor_tests {
                 .unwrap()["staffId"],
             "admin-user"
         );
+    }
+
+    fn assert_repair_actor_for_shift(marked: bool, checked_after_open: bool) {
+        let _keys = keyring("admin-user");
+        let db = TestDb::open();
+        let now = chrono::Utc::now();
+        let body = crate::hosted_staff_sessions::check_in_reply(
+            DANAI,
+            HOSTED,
+            TERMINAL,
+            "cashier",
+            &[],
+            now + chrono::Duration::hours(1),
+        );
+        let checked_at = if checked_after_open {
+            now
+        } else {
+            now - chrono::Duration::minutes(10)
+        };
+        crate::hosted_staff_sessions::record_check_in(&body, DANAI, checked_at);
+        shift(&db, DANAI, "active");
+        db.state
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE staff_shifts SET notes=?1 WHERE staff_id=?2",
+                rusqlite::params![marked.then_some(crate::shifts::SUPPORT_OPENING_NOTE), DANAI],
+            )
+            .unwrap();
+        let published_claim_without_pin_time = serde_json::json!({
+            "staffId": DANAI, "sessionId": HOSTED, "terminalId": TERMINAL,
+        });
+        crate::storage::repair_shift_session_set(&published_claim_without_pin_time.to_string())
+            .unwrap();
+        // The published claim carries no PIN time: on a marked shift the hosted check-in decides (round 4,
+        // one predicate), so it counts once the person checked in on this till after the opening.
+        assert_eq!(
+            crate::repair_right::person(&db.state).unwrap().is_some(),
+            !marked || checked_after_open
+        );
+
+        fake_keyring::set(
+            crate::storage::KEY_REPAIR_ACTOR_ATTESTATION_V1,
+            &serde_json::json!({
+                "version": 1, "organization_id": ORG, "branch_id": BRANCH,
+                "terminal_public_id": TERMINAL, "staff_id": DANAI, "staff_session_id": HOSTED,
+                "issued_at": now.to_rfc3339(),
+                "session_expires_at": (now + chrono::Duration::hours(1)).to_rfc3339(),
+                "offline_expires_at": (now + chrono::Duration::minutes(30)).to_rfc3339(),
+                "permissions": ["repairs.read"],
+            })
+            .to_string(),
+        );
+        let conn = db.state.conn.lock().unwrap();
+        let prepared = prepare_repair_shift_actor_in(&conn, DANAI, now);
+        let saved_holder = super::repair_right_holder_on_shift_in(&conn);
+        drop(conn);
+        if marked && !checked_after_open {
+            assert_eq!(prepared.unwrap_err(), "REPAIR_SHIFT_SESSION_UNAVAILABLE");
+            assert!(saved_holder.is_none());
+        } else {
+            assert_eq!(saved_holder.as_deref(), Some(DANAI));
+            let answer = publish_prepared_repair_shift_actor(prepared.unwrap()).unwrap();
+            assert_eq!(answer["session"]["sessionId"], HOSTED);
+            assert!(answer["session"].get("checkedInAt").is_none());
+            assert!(crate::repair_right::person(&db.state).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn support_opened_shift_needs_a_new_hosted_pin_for_the_repair_actor() {
+        assert_repair_actor_for_shift(true, false);
+    }
+
+    #[test]
+    fn marked_shift_recovers_repairs_actor_and_saved_right_after_hosted_pin() {
+        assert_repair_actor_for_shift(true, true);
+    }
+
+    #[test]
+    fn unmarked_shift_keeps_repairs_actor_and_saved_right() {
+        assert_repair_actor_for_shift(false, false);
     }
 
     #[test]

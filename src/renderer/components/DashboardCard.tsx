@@ -1,6 +1,8 @@
 import React, { memo } from 'react';
 import { useTheme } from '../contexts/theme-context';
-import * as LucideIcons from 'lucide-react';
+import { Bed, Boxes, Calendar, CheckCircle2, Package, XCircle } from 'lucide-react';
+
+const dashboardIcons = { Bed, Boxes, Calendar, CheckCircle2, Package, XCircle };
 
 /**
  * Color variants for dashboard cards
@@ -88,11 +90,8 @@ const IconRenderer: React.FC<{ icon: string; className?: string }> = ({ icon, cl
     return <span className="text-4xl">{icon}</span>;
   }
 
-  // Try to get the Lucide icon component
-  // Cast through unknown to handle Lucide's complex type definitions
-  const IconComponent = (LucideIcons as unknown as Record<string, React.ComponentType<{ className?: string; size?: number }>>)[icon];
-
-  if (IconComponent) {
+  if (Object.prototype.hasOwnProperty.call(dashboardIcons, icon)) {
+    const IconComponent = dashboardIcons[icon as keyof typeof dashboardIcons];
     return <IconComponent className={className} size={32} />;
   }
 

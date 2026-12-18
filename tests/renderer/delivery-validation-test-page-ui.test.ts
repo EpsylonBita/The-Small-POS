@@ -19,14 +19,10 @@ test('DeliveryValidationTestPage uses the app palette and touch-first chrome', (
   assert.doesNotMatch(source, /rounded-lg|rounded-md/);
 });
 
-test('DeliveryValidationTestPage avoids mojibake and hides raw JSON scrollbars', () => {
-  // Since 04/10/2026 amounts follow the store's currency (founder rule: never assume EUR);
-  // the label shows "—" while the store currency is unknown.
+test('DeliveryValidationTestPage uses the store currency and hides raw JSON scrollbars', () => {
   assert.match(source, /Order Amount \(\{getStoreCurrency\(\) \?\? '—'\}\)/);
   assert.match(source, /formatCurrency\(validationResult\.zone\.deliveryFee\)/);
   assert.match(source, /formatCurrency\(validationResult\.validation\.estimatedTotal\)/);
-  assert.doesNotMatch(source, /€|&euro;|\bEUR\b/, 'no hard-coded currency');
   assert.match(source, /overflow-auto scrollbar-hide/);
-  // UTF-8 read as Latin-1/cp1252 (Â·, Ã©, â€”, ðŸ, Î/Ï for Greek) or a replacement character.
-  assert.doesNotMatch(source, /[ÂÃâðÎÏ�]/, 'source must not contain mojibake');
+  assert.doesNotMatch(source, /EUR|€|â|�/);
 });

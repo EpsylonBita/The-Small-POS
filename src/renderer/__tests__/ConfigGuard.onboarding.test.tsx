@@ -52,7 +52,13 @@ vi.mock('../components/SyncNotificationManager', () => ({}));
 vi.mock('../components/CaptureNotificationManager', () => ({}));
 vi.mock('../components/SyncStatusIndicator', () => ({}));
 vi.mock('../components/callerid/CallerIdCustomerSearchModalHost', () => ({}));
-vi.mock('../components/ui/DeferredModal', () => ({}));
+vi.mock('../components/ui/DeferredModal', () => ({ DeferredModal: () => null }));
+vi.mock('../components/ShiftManager', () => ({ ShiftManager: () => null }));
+vi.mock('../hooks/useCashierDayGate', () => ({
+  useCashierDayGate: () => ({ isBlocked: true, isResolving: false }),
+}));
+vi.mock('../hooks/useFeatures', () => ({ useFeatures: () => ({ isMobileWaiter: false }) }));
+vi.mock('../hooks/useEndOfDayStatus', () => ({ useEndOfDayStatus: () => ({ endOfDayStatus: {} }) }));
 vi.mock('../components/PortaledToaster', () => ({}));
 vi.mock('../services/ActivityTracker', () => ({}));
 vi.mock('../components/AnimatedBackground', () => ({}));
@@ -72,6 +78,7 @@ vi.mock('../services/terminal-realtime-client', () => ({}));
 vi.mock('../services/ParitySyncCoordinator', () => ({}));
 vi.mock('../hooks/useOrderStore', () => ({}));
 
+import { GlobalCashierGate } from '../components/GlobalCashierGate';
 import { ConfigGuard } from '../App';
 import { clearTerminalCredentialCache } from '../services/terminal-credentials';
 import { cardProviderState, clearCardProviderMark } from '../services/cardProviderMark';
@@ -165,18 +172,25 @@ it.each([
   notice.unmount();
 });
 
-it('leaves the notice actionable after a network error and opens settings without retrying', async () => {
-  const notice = await mountAuthNotice();
-  mocks.bridge.terminalConfig.syncFromAdmin.mockRejectedValueOnce(new Error('network offline'));
-  fireEvent.click(notice.refresh);
-  await screen.findByText('system.remoteAuthPausedOffline');
-  expect(notice.refresh).toBeEnabled();
-  expect(notice.route).not.toHaveBeenCalled();
-  fireEvent.click(notice.settings);
-  expect(notice.route.mock.calls[0][0].detail).toEqual(expectedRoute);
-  expect(mocks.bridge.terminalConfig.syncFromAdmin).toHaveBeenCalledTimes(1);
-  notice.unmount();
-});
+it.each([new Error('network offline'), 'Cannot reach admin dashboard at https://admin.example'])(
+  'keeps sync recovery usable on a locked day after %s', async error => {
+    const otherAction = vi.fn();
+    render(<GlobalCashierGate><button onClick={otherAction}>Other action</button></GlobalCashierGate>);
+    const notice = await mountAuthNotice();
+    fireEvent.click(screen.getByText('Other action'));
+    expect(otherAction).not.toHaveBeenCalled();
+    mocks.bridge.terminalConfig.syncFromAdmin.mockRejectedValueOnce(error);
+    expect(fireEvent.pointerDown(notice.refresh)).toBe(true);
+    fireEvent.click(notice.refresh);
+    await screen.findByText('system.remoteAuthPausedOffline');
+    expect(notice.refresh).toBeEnabled();
+    expect(notice.route).not.toHaveBeenCalled();
+    fireEvent.click(notice.settings);
+    expect(notice.route.mock.calls[0][0].detail).toEqual(expectedRoute);
+    expect(mocks.bridge.terminalConfig.syncFromAdmin).toHaveBeenCalledTimes(1);
+    notice.unmount();
+  },
+);
 
 it.each(['settings', 'close', 'terminal-credentials-updated', 'app:reset'])(
   'ignores late refresh replies after %s', async action => {

@@ -35,11 +35,25 @@ test('The rail controls have accessible names, touch feedback and one state sour
   assert.match(collapsed, /active:bg-\(--pos-s-surface-2\)/);
 });
 
+test('only the warning and error hearts pulse their outline', () => {
+  for (const tone of ['healthy', 'attention', 'error']) {
+    assert.ok(style.includes("button.till-health-launcher[data-heart-tone='" + tone + "']"));
+  }
+  assert.match(collapsedRenderBlock(), /\(tone === 'warn' \|\| tone === 'bad'\) && <path className="till-health-glow" d=\{HEALTH_HEART_PATH\}/);
+  assert.equal(collapsedRenderBlock().match(/d=\{HEALTH_HEART_PATH\}/g)?.length, 2);
+  assert.match(style, /@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\)\s*\{\s*\.till-health-glow\s*\{\s*animation: till-health-glow/);
+  const frames = style.match(/@keyframes till-health-glow\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(frames, /opacity:/);
+  assert.doesNotMatch(frames, /filter:|shadow:|width:|height:|transform:/);
+});
+
 test('Till health moves technical controls behind support and preserves their handlers', () => {
   assert.doesNotMatch(indicator + window, /\btitle=|hover:|group-hover:/);
   assert.match(indicator, /onClick=\{\(\) => void handleForceSync\(\)\} disabled=\{syncStatus\.syncInProgress\}/);
   assert.match(indicator, /onClick=\{\(\) => setShowFinancialPanel\(true\)\}/);
-  assert.match(window, /onClick=\{props\.onRefresh\}/);
+  assert.match(window, /onClick=\{onRecheck\}/);
+  assert.match(window, /const fresh = await props\.onRefresh\(\)/);
+  assert.match(indicator, /onRefresh=\{\(\) => loadSystemHealth\(\)\}/);
   assert.match(support, /onClick=\{\(\) => onOpenCopy\(/);
   assert.match(support, /onClick=\{\(\) => onIssueAction\(issue, action\)\}/);
   assert.match(indicator, /support=\{<TillHealthSupport/);

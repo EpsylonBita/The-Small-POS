@@ -7,6 +7,12 @@ import DriverPhonesView from '../DriverPhonesView';
 import { resetDriverAcceptance, setDriverAssignmentRead } from '../driver-acceptance-store';
 import type { DriverAssignment } from '../driver-acceptance';
 
+const release = vi.hoisted(() => ({ available: true }));
+vi.mock('../../../../../../shared/pos/driver-download', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../../shared/pos/driver-download')>(),
+  get DRIVER_APK_AVAILABLE() { return release.available; },
+}));
+
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 const orderStore = vi.hoisted(() => ({ orders: [] as Record<string, unknown>[] }));
 vi.mock('../../../hooks/useOrderStore', () => ({
@@ -65,6 +71,7 @@ let replies: Record<string, PosApiResult<unknown> | Promise<PosApiResult<unknown
 let moduleLost: () => void;
 
 beforeEach(() => {
+  release.available = true;
   vi.useFakeTimers();
   vi.setSystemTime(opened);
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
@@ -92,7 +99,7 @@ beforeEach(() => {
     data: { [paths.settings]: settings, [paths.drivers]: { drivers }, [paths.devices]: { devices } }[path],
   });
   api.put.mockImplementation(async (_path: string, patch: {
-    is_enabled?: boolean; mode?: 'manual'; thresholds?: DispatchSettings['thresholds'];
+    is_enabled?: boolean; mode?: NonNullable<DispatchSettings['settings']>['mode']; thresholds?: DispatchSettings['thresholds'];
   }) => {
     if (patch.is_enabled !== undefined) settings.settings!.is_enabled = patch.is_enabled;
     if (patch.mode) settings.settings!.mode = patch.mode;
@@ -130,6 +137,45 @@ const switchByName = (name: string) => screen.getByRole('switch', { name });
 const statusRow = (name: string) => within(screen.getAllByText(name)[0].closest('.pos-row') as HTMLElement);
 
 describe('Windows driver phones', () => {
+  it('hides the download before release and keeps pairing available', async () => {
+    release.available = false;
+    await open();
+    expect(screen.queryByText(copy.download)).toBeNull();
+    await click(button('Μάκης Τ.'));
+    expect(screen.getByRole('img', { name: copy.qrLabel })).toBeInTheDocument();
+  });
+
+  it('offers a separate Android installer QR before a shift without issuing a code', async () => {
+    drivers = [];
+    settings.settings = null;
+    await open(null);
+    expect(button(copy.download)).toHaveAttribute('aria-expanded', 'false');
+    await click(button(copy.download));
+    expect(screen.getByRole('img', { name: copy.downloadLabel }).querySelector('path')).toHaveAttribute('d', expect.stringContaining('M'));
+    expect(screen.getByText(copy.downloadHelp)).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: copy.qrLabel })).toBeNull();
+    await click(button(copy.hideDownload));
+    expect(screen.queryByRole('img', { name: copy.downloadLabel })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it('never displays the temporary pairing secret beside the public installer', async () => {
+    await open();
+    await click(button(copy.download));
+    await click(button('Μάκης Τ.'));
+    expect(screen.queryByRole('img', { name: copy.downloadLabel })).toBeNull();
+    expect(screen.getByText(code)).toBeInTheDocument();
+    await click(button(copy.download));
+    expect(screen.queryByRole('img', { name: copy.qrLabel })).toBeNull();
+    expect(screen.queryByText(code)).toBeNull();
+    expect(screen.getByRole('img', { name: copy.downloadLabel })).toBeInTheDocument();
+    await tick(1_000);
+    await click(button(copy.hideDownload));
+    expect(screen.getByRole('timer')).toHaveTextContent('Λήγει σε 0:11');
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the roster states and appends acceptance details only for paired assignments', async () => {
     const makeAssignment = (staff: string, number: string, changes: Partial<DriverAssignment> = {}) => ({
       order_id: `remote-${number}`, earning_id: `earning-${number}`, driver_staff_id: staff, staff_shift_id: staff,
@@ -190,6 +236,17 @@ describe('Windows driver phones', () => {
   });
 
   it.each([
+    [7140, 'τελευταίο σήμα πριν από 119 λεπτά'],
+    [7200, 'τελευταίο σήμα πριν από 2 ώρες'],
+    [172799, 'τελευταίο σήμα πριν από 47 ώρες'],
+    [172800, 'τελευταίο σήμα πριν από 2 ημέρες'],
+  ])('writes a signal of %s seconds as «%s»', async (age, text) => {
+    drivers.find((row) => row.staff_id === 'uncertain')!.location_age_seconds = age;
+    await open();
+    expect(statusRow('Στέλιος Δ.').getByText(text)).toBeInTheDocument();
+  });
+
+  it.each([
     [copy.correctAtStore, 'at_store'],
     [copy.correctAway, 'away'],
   ])('sends a correction with the checked-in staff ID when choosing %s', async (label, availability) => {
@@ -244,19 +301,18 @@ describe('Windows driver phones', () => {
     expect(switchByName(copy.cardTerminalNo)).toHaveAttribute('aria-checked', 'false');
   });
 
-  it('disables Suggestions and Automatic and only ever writes Manual', async () => {
-    settings.settings!.mode = 'suggest';
+  it('saves each dispatch mode and shows its description', async () => {
     await open();
-    for (const name of [copy.suggest, copy.auto]) {
-      const unavailable = screen.getByRole('radio', { name });
-      expect(unavailable).toBeDisabled();
-      await click(unavailable);
+    expect(screen.getByText(copy.modeHelp.manual)).toBeInTheDocument();
+    expect(screen.queryByText(copy.modeHelp.eligibleDrivers)).toBeNull();
+    for (const mode of ['suggest', 'auto', 'manual'] as const) {
+      await click(screen.getByRole('radio', { name: copy[mode] }));
+      expect(api.put).toHaveBeenLastCalledWith(paths.settings, { mode, actor_staff_id: actorStaffId });
+      expect(screen.getByRole('radio', { name: copy[mode] })).toBeChecked();
+      expect(screen.getByText(copy.modeHelp[mode])).toBeInTheDocument();
+      expect(Boolean(screen.queryByText(copy.modeHelp.eligibleDrivers))).toBe(mode !== 'manual');
     }
-    expect(api.put).not.toHaveBeenCalled();
-    expect(screen.getByText(copy.modeHelp)).toBeInTheDocument();
-    await click(screen.getByRole('radio', { name: copy.manual }));
-    expect(api.put).toHaveBeenCalledExactlyOnceWith(paths.settings, { mode: 'manual', actor_staff_id: actorStaffId });
-    expect(screen.getByRole('radio', { name: copy.manual })).toBeChecked();
+    expect(api.put).toHaveBeenCalledTimes(3);
   });
 
   it('shows the QR, code and countdown, then hides the code and allows a fresh one', async () => {
@@ -378,6 +434,25 @@ describe('Windows driver phones', () => {
       finishDevices({ success: true, source: 'cache', data: { devices }, cachedAt: opened.toISOString() });
     });
     expect(screen.queryByText(copy.phones)).toBeNull();
+  });
+
+  it('offers the switch on a branch where nobody has switched the function on yet', async () => {
+    settings = { settings: null, thresholds: { drivers_have_card_terminal: true } };
+    devices = [];
+    api.put.mockImplementationOnce(async () => {
+      settings = { ...settings, settings: { is_enabled: true, mode: 'manual' } };
+      return { success: true, data: settings };
+    });
+    await open();
+    expect(screen.queryByText(copy.mainTillOnly)).toBeNull();
+    expect(api.get).not.toHaveBeenCalledWith(paths.drivers);
+    const off = screen.getByRole('switch', { name: copy.functionOff });
+    expect(off).toBeEnabled();
+    expect(off).not.toBeChecked();
+    await click(off);
+    expect(api.put).toHaveBeenCalledExactlyOnceWith(paths.settings, { is_enabled: true, actor_staff_id: actorStaffId });
+    expect(screen.getByRole('switch', { name: copy.functionOn })).toBeChecked();
+    expect(api.get).toHaveBeenCalledWith(paths.drivers);
   });
 
   it('shows only the main till message on a main-terminal refusal', async () => {

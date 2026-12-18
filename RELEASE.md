@@ -4,7 +4,7 @@
 
 This document defines the release contract for the native-only desktop app in `pos-tauri/`.
 
-## Current Release Baseline (2026-08-01)
+## Current Release Baseline
 
 - Desktop source of truth: `pos-tauri/`
 - Public distribution repo: `EpsylonBita/The-Small-POS`
@@ -114,8 +114,13 @@ or the next version ships.
 
 ## Automatic Public Release Flow
 
-Public `pos-tauri` releases start automatically when a matching `pos-tauri/**`,
-desktop-branding, or release-workflow change reaches private `main` or `master`.
+Public `pos-tauri` release checks start automatically when a matching `pos-tauri/**`,
+`shared/**`, desktop-branding or release-workflow change reaches private `main` or `master`.
+The final comparison before publishing covers the same inputs. The private
+updater key and password belong only to the installer signing step. Install
+dependencies, run tests and build the installer without signing credentials.
+The public source mirror contains the desktop subtree from the release commit.
+Development and builds require the sibling `shared/` directory in the private monorepo.
 **Every runtime release requires a synchronized version bump** across
 `pos-tauri/package.json`, `pos-tauri/src-tauri/Cargo.toml`, and
 `pos-tauri/src-tauri/tauri.conf.json` — pushing a `pos-tauri/**` change without

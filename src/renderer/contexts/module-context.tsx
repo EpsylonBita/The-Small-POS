@@ -32,7 +32,7 @@ import { validateDependencies } from '../../../../shared/utils/moduleDependencie
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { getCachedTerminalCredentials } from '../services/terminal-credentials';
 import { subscribeConnectivityRestored } from '../services/server-reachability';
-import { forgetStore, learnStorePlugins, rememberStoreModules, revokeTwintSticker } from '../services/store-acquisitions';
+import { forgetStore, learnStorePlugins, rememberStoreModules, revokeSessionAssignments } from '../services/store-acquisitions';
 
 // =============================================
 // TYPES
@@ -401,7 +401,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   const inFlightSyncRef = useRef<{ scope: string; generation: number } | null>(null);
   const observedScopeRef = useRef<string | null | undefined>(undefined);
   const requestGenerationRef = useRef(0);
-  const manualStickerRefresh = useRef<string | null>(null);
+  const manualAssignmentRefresh = useRef<string | null>(null);
   const resyncPendingRef = useRef(false);
   /** The store whose module list the server itself has answered in this run; none while a read is unanswered. */
   const checkedScopeRef = useRef<string | null>(null);
@@ -649,8 +649,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         checkedScopeRef.current = requestScope;
         rememberStoreModules(response.modules);
       }
-      const manual = manualStickerRefresh.current === requestScope;
-      manualStickerRefresh.current = null;
+      const manual = manualAssignmentRefresh.current === requestScope;
+      manualAssignmentRefresh.current = null;
       if (response.modules.some((m) => m.module_id === 'plugin_integrations')) {
         if (!manual) void learnStorePlugins();
         else if (!result.fromCache) void learnStorePlugins(true);
@@ -763,7 +763,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   // without identity and the scope first becomes available at PIN login.
   useEffect(() => {
     if (observedScopeRef.current === renderScope) return;
-    if (observedScopeRef.current !== undefined) revokeTwintSticker();
+    if (observedScopeRef.current !== undefined) revokeSessionAssignments();
     observedScopeRef.current = renderScope;
 
     if (modulesKnownForScope) {
@@ -783,8 +783,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   useEffect(() => {
     const rereadScope = () => setScopeRevision(revision => revision + 1);
     const revoke = () => {
-      manualStickerRefresh.current = null;
-      revokeTwintSticker();
+      manualAssignmentRefresh.current = null;
+      revokeSessionAssignments();
     };
     const credentialsChanged = () => {
       revoke();
@@ -814,8 +814,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
     // A live change of the store's modules, or someone pressing Sync now in Settings.
     const handleModuleRefresh = (payload?: unknown) => {
       if ((payload as { reason?: string } | null)?.reason === 'manual') {
-        manualStickerRefresh.current = moduleScope();
-        revokeTwintSticker();
+        manualAssignmentRefresh.current = moduleScope();
+        revokeSessionAssignments();
       }
       if (observedScopeRef.current !== moduleScope()) {
         rereadScope();

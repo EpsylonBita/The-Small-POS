@@ -44,7 +44,8 @@ export default defineConfig(({ command }) => {
       // package's root so the bundle ships one copy of the library and its
       // metadata. shared/services/phone-customer-lengths.test.ts pins the same
       // version in both installs.
-      dedupe: ['libphonenumber-js'],
+      // All POS and shared schemas use the same pinned Zod version.
+      dedupe: ['libphonenumber-js', 'zod'],
     },
 
     // Vite options tailored for Tauri development

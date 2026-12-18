@@ -45,6 +45,8 @@ type Dependencies = {
   load: (token: string) => Promise<unknown>
   save: (token: string, snapshot: Snapshot) => Promise<unknown>
   request: (token: string, path: string, method: 'GET' | 'POST', credential?: HandleCredential) => Promise<Reply>
+  assigned: (token: string) => boolean
+  revoke: () => void
   now: () => Date
 }
 
@@ -129,10 +131,20 @@ export class AiReceptionistInbox {
   }
 
   isActive(token: string, epoch: number): boolean {
-    return this.state.mark === 'active' && this.state.binding?.mark?.token === token && this.state.epoch === epoch
+    return this.state.mark === 'active' && this.state.binding?.mark?.token === token &&
+      this.state.epoch === epoch && this.deps.assigned(token)
+  }
+
+  private denied(reply: Reply): boolean {
+    if (reply.code !== 'PLUGIN_REQUIRED' && reply.code !== 'AI_RECEPTIONIST_TERMINAL_REQUIRED' &&
+      reply.code !== 'AI_RECEPTIONIST_INACTIVE') return false
+    this.observe(null)
+    this.deps.revoke()
+    return true
   }
 
   observe(binding: ReceptionistBinding | null): void {
+    if (binding?.mark?.active && !this.deps.assigned(binding.mark.token)) binding = null
     const previous = this.state.binding
     const mark = binding?.mark
     const sameScope = sameIdentity(previous, binding)
@@ -154,6 +166,7 @@ export class AiReceptionistInbox {
       })
       this.hydration = mark?.active && !this.state.snapshot
         ? this.writes.then(async () => {
+          if (!this.isActive(mark.token, epoch)) return
           const saved = snapshotSchema.safeParse(await this.deps.load(mark.token))
           if (!saved.success || !this.isActive(mark.token, epoch)) return
           for (const message of saved.data.messages) this.seen.add(message.id)
@@ -166,11 +179,14 @@ export class AiReceptionistInbox {
     }
     if (!mark?.active) return
     this.checkDay()
-    if (mark.inboxRevision !== this.confirmedRevision) void this.refresh()
+    // The startup list or a late heartbeat can be older than a live GET.
+    // An old revision is never a reason to keep fetching the same inbox.
+    if (this.confirmedRevision === null || mark.inboxRevision > this.confirmedRevision) void this.refresh()
   }
 
   open = (): void => {
-    if (this.state.mark !== 'active') return
+    const token = this.state.binding?.mark?.token
+    if (!token || !this.isActive(token, this.state.epoch)) return
     this.publish({ open: true, opening: this.state.opening + 1 })
     this.checkDay()
     void this.refresh()
@@ -187,7 +203,8 @@ export class AiReceptionistInbox {
   }
 
   checkDay = (): void => {
-    if (this.state.mark !== 'active') return
+    const token = this.state.binding?.mark?.token
+    if (!token || !this.isActive(token, this.state.epoch)) return
     const day = this.day()
     if (day === this.state.day) return
     this.publish({ day, stale: true })
@@ -212,7 +229,7 @@ export class AiReceptionistInbox {
   refresh = (): Promise<void> => {
     if (this.flight) return this.flight
     const mark = this.state.binding?.mark
-    if (!mark?.active || this.state.offline) return Promise.resolve()
+    if (!mark?.active || this.state.offline || !this.deps.assigned(mark.token)) return Promise.resolve()
 
     const { token, inboxRevision } = mark
     const epoch = this.state.epoch
@@ -222,7 +239,7 @@ export class AiReceptionistInbox {
     const flight = this.hydration.then(async () => {
       if (!this.isActive(token, epoch) || this.state.offline) return
       const reply = await this.deps.request(token, '/api/pos/ai-receptionist/inbox', 'GET')
-      if (!this.isActive(token, epoch)) return
+      if (!this.isActive(token, epoch) || this.denied(reply)) return
       const currentDay = this.day()
       followUp = currentDay !== day || handledVersion !== this.handledVersion
       if (followUp) {
@@ -231,7 +248,12 @@ export class AiReceptionistInbox {
       }
       const result = inboxSchema.safeParse(reply.data)
       const advertised = this.state.binding?.mark?.inboxRevision
-      followUp = inboxRevision !== advertised && (!result.success || result.data.inbox_revision !== advertised)
+      followUp = advertised !== undefined && advertised > inboxRevision &&
+        (!result.success || result.data.inbox_revision < advertised)
+      if (followUp || (result.success && result.data.inbox_revision < Math.max(advertised ?? 0, this.confirmedRevision ?? 0))) {
+        this.publish({ stale: true })
+        return
+      }
       if (!reply.success || reply.source !== 'remote' || !result.success || this.state.offline) {
         this.publish({ stale: true })
         return
@@ -254,7 +276,7 @@ export class AiReceptionistInbox {
       })
     }).catch(() => {
       if (this.isActive(token, epoch)) {
-        followUp = inboxRevision !== this.state.binding?.mark?.inboxRevision
+        followUp = (this.state.binding?.mark?.inboxRevision ?? 0) > inboxRevision
         this.publish({ stale: true })
       }
     }).finally(() => {
@@ -276,7 +298,7 @@ export class AiReceptionistInbox {
 
     try {
       const reply = await this.deps.request(token, `/api/pos/ai-receptionist/messages/${id}/handled`, 'POST', credential)
-      if (!this.isActive(token, epoch)) return 'discarded'
+      if (!this.isActive(token, epoch) || this.denied(reply)) return 'discarded'
       if (reply.code === 'AI_RECEPTIONIST_STAFF_SESSION_REQUIRED') return 'signIn'
       if (reply.code === 'AI_RECEPTIONIST_MESSAGE_NOT_FOUND') return 'unavailableMessage'
       const result = z.object({ success: z.literal(true), id: z.literal(id), status: z.literal('handled') }).safeParse(reply.data)

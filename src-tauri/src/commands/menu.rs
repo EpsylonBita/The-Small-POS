@@ -1,5 +1,7 @@
 use chrono::Utc;
+use rusqlite::Connection;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -7,7 +9,7 @@ use std::{
 use tauri::{Emitter, Manager};
 use tracing::{debug, info, warn};
 
-use super::offline_mutations::patch_menu_flag;
+use super::offline_mutations::{patch_menu_flag, patch_menu_flag_in_connection};
 use crate::database_lock::run_blocking_command;
 use crate::{
     db, handle_invalid_terminal_credentials, hydrate_terminal_credentials_from_local_settings,
@@ -801,6 +803,110 @@ pub async fn menu_sync(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MenuAvailabilityTarget {
+    pub(crate) section: &'static str,
+    pub(crate) flag: &'static str,
+    pub(crate) queue_table: &'static str,
+    event_table: &'static str,
+}
+
+impl MenuAvailabilityTarget {
+    pub(crate) const CATEGORY: Self = Self {
+        section: "categories",
+        flag: "is_active",
+        queue_table: "menu_categories",
+        event_table: "menu_categories",
+    };
+    pub(crate) const ITEM: Self = Self {
+        section: "subcategories",
+        flag: "is_available",
+        queue_table: "menu_subcategories",
+        event_table: "subcategories",
+    };
+    pub(crate) const INGREDIENT: Self = Self {
+        section: "ingredients",
+        flag: "is_available",
+        queue_table: "menu_ingredients",
+        event_table: "ingredients",
+    };
+
+    pub(crate) fn payload(self, id: &str, available: bool) -> Value {
+        let mut payload = json!({"id": id});
+        payload[self.flag] = json!(available);
+        payload
+    }
+}
+
+pub(crate) fn apply_menu_availability(
+    conn: &Connection,
+    scope: &Value,
+    target: MenuAvailabilityTarget,
+    id: &str,
+    available: bool,
+    support_queue_id: Option<&str>,
+) -> Result<(Value, String), String> {
+    let mut items = if menu::cache_matches_scope(conn, scope) {
+        menu::read_cache_rows(conn, target.section)
+    } else {
+        Vec::new()
+    };
+    if target.section == MenuAvailabilityTarget::ITEM.section && support_queue_id.is_none() {
+        menu::normalize_subcategory_vat(&mut items);
+    }
+    let updated =
+        patch_menu_flag_in_connection(conn, target.section, items, id, target.flag, available)?;
+    let queue_id = sync_queue::enqueue_menu_availability(
+        conn,
+        target.queue_table,
+        id,
+        &target.payload(id, available),
+        support_queue_id.map(|queue_id| (scope, queue_id)),
+    )?;
+    Ok((updated, queue_id))
+}
+
+pub(crate) fn emit_menu_availability(
+    target: MenuAvailabilityTarget,
+    id: &str,
+    updated: &Value,
+    queue_id: &str,
+) {
+    let _ = crate::main_thread::emit(
+        "menu_sync",
+        json!({
+            "table": target.event_table,
+            "action": "update",
+            "id": id,
+            "queued": true,
+            "queueId": queue_id,
+            "item": updated,
+        }),
+    );
+    let _ = crate::main_thread::emit(
+        "sync:status",
+        json!({ "queuedRemote": 1, "moduleType": "catalog" }),
+    );
+}
+
+fn staff_menu_availability(
+    app: &tauri::AppHandle,
+    target: MenuAvailabilityTarget,
+    id: &str,
+    available: bool,
+) -> Result<Value, String> {
+    let db = app.state::<db::DbState>();
+    let scope = menu::current_menu_scope(&db);
+    let (updated, queue_id) = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        db::with_immediate_admission(&conn, || {
+            apply_menu_availability(&conn, &scope, target, id, available, None)
+        })?
+    };
+    emit_menu_availability(target, id, &updated, &queue_id);
+    Ok(json!({"success": true, "queued": true, "queueId": queue_id, "data": updated}))
+}
+
 #[tauri::command]
 pub async fn menu_update_category(
     arg0: Option<serde_json::Value>,
@@ -808,54 +914,13 @@ pub async fn menu_update_category(
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("menu_update_category", move || {
-        let db = app.state::<db::DbState>();
         let payload = parse_menu_category_update_payload(arg0, arg1)?;
-        let id = payload.id;
-        let is_active = payload.is_active;
-        let updated = patch_menu_flag(&db, "categories", &id, "is_active", is_active)?;
-        let queue_payload = serde_json::json!({
-            "id": id,
-            "is_active": is_active,
-        });
-        let queue_id = {
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            sync_queue::enqueue_payload_item(
-                &conn,
-                "menu_categories",
-                queue_payload
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default(),
-                "UPDATE",
-                &queue_payload,
-                Some(0),
-                Some("catalog"),
-                Some("manual"),
-                Some(1),
-            )?
-        };
-        let _ = app.emit(
-            "menu_sync",
-            serde_json::json!({
-                "table": "menu_categories",
-                "action": "update",
-                "id": queue_payload.get("id"),
-                "queued": true,
-                "queueId": queue_id,
-                "item": updated,
-            }),
-        );
-        let _ = app.emit(
-            "sync:status",
-            serde_json::json!({ "queuedRemote": 1, "moduleType": "catalog" }),
-        );
-
-        Ok(serde_json::json!({
-            "success": true,
-            "queued": true,
-            "queueId": queue_id,
-            "data": updated,
-        }))
+        staff_menu_availability(
+            &app,
+            MenuAvailabilityTarget::CATEGORY,
+            &payload.id,
+            payload.is_active,
+        )
     })
     .await
 }
@@ -867,54 +932,13 @@ pub async fn menu_update_subcategory(
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("menu_update_subcategory", move || {
-        let db = app.state::<db::DbState>();
         let payload = parse_menu_subcategory_update_payload(arg0, arg1)?;
-        let id = payload.id;
-        let is_available = payload.is_available;
-        let updated = patch_menu_flag(&db, "subcategories", &id, "is_available", is_available)?;
-        let queue_payload = serde_json::json!({
-            "id": id,
-            "is_available": is_available,
-        });
-        let queue_id = {
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            sync_queue::enqueue_payload_item(
-                &conn,
-                "menu_subcategories",
-                queue_payload
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default(),
-                "UPDATE",
-                &queue_payload,
-                Some(0),
-                Some("catalog"),
-                Some("manual"),
-                Some(1),
-            )?
-        };
-        let _ = app.emit(
-            "menu_sync",
-            serde_json::json!({
-                "table": "subcategories",
-                "action": "update",
-                "id": queue_payload.get("id"),
-                "queued": true,
-                "queueId": queue_id,
-                "item": updated,
-            }),
-        );
-        let _ = app.emit(
-            "sync:status",
-            serde_json::json!({ "queuedRemote": 1, "moduleType": "catalog" }),
-        );
-
-        Ok(serde_json::json!({
-            "success": true,
-            "queued": true,
-            "queueId": queue_id,
-            "data": updated,
-        }))
+        staff_menu_availability(
+            &app,
+            MenuAvailabilityTarget::ITEM,
+            &payload.id,
+            payload.is_available,
+        )
     })
     .await
 }
@@ -926,54 +950,13 @@ pub async fn menu_update_ingredient(
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("menu_update_ingredient", move || {
-        let db = app.state::<db::DbState>();
         let payload = parse_menu_ingredient_update_payload(arg0, arg1)?;
-        let id = payload.id;
-        let is_available = payload.is_available;
-        let updated = patch_menu_flag(&db, "ingredients", &id, "is_available", is_available)?;
-        let queue_payload = serde_json::json!({
-            "id": id,
-            "is_available": is_available,
-        });
-        let queue_id = {
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            sync_queue::enqueue_payload_item(
-                &conn,
-                "menu_ingredients",
-                queue_payload
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default(),
-                "UPDATE",
-                &queue_payload,
-                Some(0),
-                Some("catalog"),
-                Some("manual"),
-                Some(1),
-            )?
-        };
-        let _ = app.emit(
-            "menu_sync",
-            serde_json::json!({
-                "table": "ingredients",
-                "action": "update",
-                "id": queue_payload.get("id"),
-                "queued": true,
-                "queueId": queue_id,
-                "item": updated,
-            }),
-        );
-        let _ = app.emit(
-            "sync:status",
-            serde_json::json!({ "queuedRemote": 1, "moduleType": "catalog" }),
-        );
-
-        Ok(serde_json::json!({
-            "success": true,
-            "queued": true,
-            "queueId": queue_id,
-            "data": updated,
-        }))
+        staff_menu_availability(
+            &app,
+            MenuAvailabilityTarget::INGREDIENT,
+            &payload.id,
+            payload.is_available,
+        )
     })
     .await
 }

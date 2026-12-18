@@ -291,9 +291,9 @@ if (staleGuardRun.includes('${{ github.')) {
 
 // Updater 2.14 refuses a latest.json whose version differs from the one the
 // signature records, but only a signature made with --app-version records it.
-const signCalls = signStep.split('\n').filter((line) => line.includes('npx tauri signer sign'));
+const signCalls = signStep.split('\n').filter((line) => line.includes('node ./node_modules/@tauri-apps/cli/tauri.js signer sign'));
 if (signCalls.length === 0) {
-  violations.push('updater signing step must run npx tauri signer sign');
+  violations.push('updater signing step must run node ./node_modules/@tauri-apps/cli/tauri.js signer sign');
 }
 if (signCalls.some((line) => !line.includes('--app-version "$env:RELEASE_VERSION"'))) {
   violations.push('every updater signature must bind the release version with --app-version');

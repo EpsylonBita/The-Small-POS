@@ -28,7 +28,7 @@ pub(super) struct Order {
     pub(super) request: Option<String>,
     pub(super) status: String,
     pub(super) created_at: String,
-    pub(super) updated_at: Option<String>,
+    pub(super) total: i64,
     is_external: bool,
     has_money_header: bool,
     has_table_binding: bool,
@@ -50,7 +50,8 @@ impl Order {
         reference: &str,
     ) -> Result<Self, String> {
         let mut stmt = conn.prepare(
-            "SELECT id,supabase_id,client_request_id,status,created_at,updated_at,plugin,
+            "SELECT id,supabase_id,client_request_id,status,created_at,
+                COALESCE(total_amount_cents,CAST(ROUND(total_amount*100) AS INTEGER),0),plugin,
                 NULLIF(TRIM(external_plugin_order_id),'') IS NOT NULL,
                 CASE WHEN json_valid(ghost_metadata) THEN json_extract(ghost_metadata,'$.food_delivery.platform') END,
                 CASE WHEN json_valid(ghost_metadata) THEN json_extract(ghost_metadata,'$.platform') END,
@@ -100,7 +101,7 @@ impl Order {
             request: row.get(2).map_err(guards::error)?,
             status: row.get(3).map_err(guards::error)?,
             created_at: row.get(4).map_err(guards::error)?,
-            updated_at: row.get(5).map_err(guards::error)?,
+            total: row.get(5).map_err(guards::error)?,
             is_external: row.get::<_, bool>(7).map_err(guards::error)?
                 || row.get::<_, bool>(10).map_err(guards::error)?
                 || !provenance_text(6)
@@ -123,15 +124,88 @@ impl Order {
         Ok(())
     }
 
+    /// The sync rewrites `updated_at` on an unchanged order, so the total stands for its content.
     fn cancel_digest(&self) -> String {
         confirmed_hash::hash(&json!([
             self.id,
             self.remote,
             self.created_at,
-            self.updated_at,
+            self.total,
             self.status,
             "unpaid"
         ]))
+    }
+
+    fn returned_digest(
+        &self,
+        conn: &Connection,
+        scope: &guards::Scope,
+    ) -> Result<Option<String>, String> {
+        if !self.claims_paid(conn)? {
+            return Ok(None);
+        }
+        self.require_open_day_and_no_table(conn, scope)?;
+        self.require_no_fiscal_evidence(conn, scope)?;
+        self.require_no_held_edit(conn, scope)?;
+        if self.checkout_busy(conn, scope)? {
+            return Err(BUSY.into());
+        }
+        let ambiguous: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM orders WHERE supabase_id=?1 AND id<>?1)
+              OR EXISTS(SELECT 1 FROM order_payments WHERE order_id=?2 AND order_id<>?1)
+              OR EXISTS(SELECT 1 FROM payment_adjustments WHERE order_id=?2 AND order_id<>?1)",
+                params![self.id, self.remote],
+                |row| row.get(0),
+            )
+            .map_err(guards::error)?;
+        if ambiguous
+            || self.status == "cancelled"
+            || super::money::gift_evidence(conn, scope, self)?
+        {
+            return Ok(None);
+        }
+        let ledger = super::business::evidence_rows(conn,
+            "SELECT json_array(p.id,p.remote_payment_id,p.status,p.method,p.amount_cents,
+                COALESCE((SELECT SUM(a.amount_cents) FROM payment_adjustments a
+                 WHERE a.order_id=p.order_id AND a.payment_id=p.id AND a.adjustment_type IN ('refund','void')),0))
+             FROM order_payments p WHERE p.order_id=?1 ORDER BY p.id", [&self.id])?;
+        let mut historical = 0;
+        for row in &ledger {
+            if crate::payments::payment_is_platform_settlement(
+                conn,
+                row[0].as_str().ok_or(NOT_PROVEN)?,
+            )
+            .map_err(|_| NOT_PROVEN)?
+            {
+                return Ok(None);
+            }
+            match row[2].as_str() {
+                Some("failed" | "voided") => {}
+                Some("completed" | "refunded")
+                    if row[4].as_i64().is_some_and(|cents| cents > 0) && row[4] == row[5] =>
+                {
+                    historical += 1
+                }
+                _ => return Ok(None),
+            }
+        }
+        if historical == 0
+            || orders::cancel_refusal_code(conn, &self.id)
+                .map_err(|_| NOT_PROVEN)?
+                .is_some()
+            || !crate::staff_cash_returns::plan(conn, &self.id)
+                .map_err(|_| NOT_PROVEN)?
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(confirmed_hash::hash(&json!([
+            self.cancel_digest(),
+            "returned",
+            ledger,
+            super::business::order_evidence(conn, &self.id)?
+        ]))))
     }
 
     fn require_unpaid(&self, conn: &Connection, scope: &guards::Scope) -> Result<(), String> {
@@ -140,6 +214,9 @@ impl Order {
         }
         self.require_open_day_and_no_table(conn, scope)?;
         self.require_no_fiscal_evidence(conn, scope)?;
+        if self.claims_paid(conn)? {
+            return Err(EFFECT.into());
+        }
         if self.has_money_header || self.has_money_evidence(conn, scope)? {
             return Err(PAID.into());
         }
@@ -172,6 +249,18 @@ impl Order {
         conn: &Connection,
         scope: &guards::Scope,
     ) -> Result<(), String> {
+        self.require_open_day(conn, scope)?;
+        if self.is_table(conn, scope)? {
+            return Err(TABLE_ORDER.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_open_day(
+        &self,
+        conn: &Connection,
+        scope: &guards::Scope,
+    ) -> Result<(), String> {
         if crate::support::confirmed_payment_receipt::order_day_closed(
             conn,
             &scope.branch_id,
@@ -185,7 +274,15 @@ impl Order {
         {
             return Err(CLOSED_DAY.into());
         }
-        if self.has_table_binding
+        Ok(())
+    }
+
+    pub(super) fn is_table(
+        &self,
+        conn: &Connection,
+        scope: &guards::Scope,
+    ) -> Result<bool, String> {
+        Ok(self.has_table_binding
             || crate::table_session_cache::has_order_history(
                 conn,
                 &self.id,
@@ -194,11 +291,35 @@ impl Order {
                 Some(&scope.branch_id),
                 None,
             )
-            .map_err(|_| NOT_PROVEN)?
-        {
+            .map_err(|_| NOT_PROVEN)?)
+    }
+
+    pub(super) fn require_no_conflict(
+        &self,
+        conn: &Connection,
+        scope: &guards::Scope,
+    ) -> Result<(), String> {
+        let conflict: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM parity_sync_queue q WHERE organization_id=?1
+                AND status='conflict' AND ((table_name='orders' AND record_id IN (?2,?3))
+                 OR (table_name='payments' AND record_id IN (SELECT id FROM order_payments WHERE order_id IN (?2,?3)))
+                 OR (table_name='payment_adjustments' AND record_id IN (SELECT id FROM payment_adjustments WHERE order_id IN (?2,?3)))))",
+            params![scope.organization_id, self.id, self.remote], |r| r.get(0),
+        ).map_err(guards::error)?;
+        if conflict {
             return Err(TABLE_ORDER.into());
         }
         Ok(())
+    }
+
+    pub(super) fn claims_paid(&self, conn: &Connection) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT LOWER(TRIM(COALESCE(payment_status,''))) IN ('paid','completed','partial','partially_paid')
+                OR EXISTS(SELECT 1 FROM order_payments WHERE order_id IN (?1,?2)
+                 AND LOWER(TRIM(COALESCE(status,''))) IN ('completed','refunded'))
+             FROM orders WHERE id=?1",
+            params![self.id, self.remote], |r| r.get(0),
+        ).map_err(guards::error)
     }
 
     pub(super) fn require_no_fiscal_evidence(
@@ -340,8 +461,15 @@ impl Order {
 }
 
 pub(super) enum OrderProof {
-    Cancel { order: String, digest: String },
-    Reprint { order: String, profile: String },
+    Cancel {
+        order: String,
+        digest: String,
+        returned: bool,
+    },
+    Reprint {
+        order: String,
+        profile: String,
+    },
 }
 
 impl MutationProof for OrderProof {
@@ -360,9 +488,13 @@ impl MutationProof for OrderProof {
         let proof = match step["operation"].as_str() {
             Some("order.cancel") => {
                 super::require_fiscal_inactive(&scope.branch_id)?;
-                order.require_unpaid(conn, scope)?;
+                let returned = order.returned_digest(conn, scope)?;
+                if returned.is_none() {
+                    order.require_unpaid(conn, scope)?;
+                }
                 Self::Cancel {
-                    digest: order.cancel_digest(),
+                    returned: returned.is_some(),
+                    digest: returned.unwrap_or_else(|| order.cancel_digest()),
                     order: order.id,
                 }
             }
@@ -408,7 +540,15 @@ impl MutationProof for OrderProof {
 
     fn targets(&self, c: &super::contracts::Command) -> Value {
         match self {
-            Self::Cancel { order, .. } => json!({"order_id":order}),
+            Self::Cancel {
+                order, returned, ..
+            } => {
+                let mut targets = json!({"order_id":order});
+                if *returned {
+                    targets["payment_state"] = json!("returned");
+                }
+                targets
+            }
             Self::Reprint { order, profile } => {
                 json!({"order_id":order,"print_job_id":job_id(c),"printer_profile_id":profile})
             }
@@ -417,7 +557,8 @@ impl MutationProof for OrderProof {
 
     fn verification(&self, _: &guards::Scope, _: i64) -> Value {
         match self {
-            Self::Cancel { .. } => json!({"audit_ref":self.digest(),"payment_state":"unpaid"}),
+            Self::Cancel { returned, .. } => json!({"audit_ref":self.digest(),
+                "payment_state":if *returned {"returned"} else {"unpaid"}}),
             Self::Reprint { .. } => json!({"audit_ref":self.digest(),"sync":"not_applicable"}),
         }
     }
@@ -431,7 +572,9 @@ impl MutationProof for OrderProof {
         _: &critical_op::SupportPermit,
     ) -> Result<(), String> {
         match self {
-            Self::Cancel { order, .. } => cancel(conn, order, scope, c, at),
+            Self::Cancel {
+                order, returned, ..
+            } => cancel(conn, order, scope, c, at, *returned),
             Self::Reprint { order, profile } => print::enqueue_support_order_receipt(
                 conn,
                 order,
@@ -454,6 +597,7 @@ fn cancel(
     scope: &guards::Scope,
     c: &super::contracts::Command,
     at: i64,
+    returned: bool,
 ) -> Result<(), String> {
     let reason = c.payload["reason"].as_str().ok_or(NOT_PROVEN)?;
     let now = clock::iso(at);
@@ -464,8 +608,11 @@ fn cancel(
     ) {
         return Err(NOT_PROVEN.into());
     }
-    let audit = json!({"actor":"support","approval_id":support_actor(c),"payload_sha256":c.payload_sha256,
+    let mut audit = json!({"actor":"support","approval_id":support_actor(c),"payload_sha256":c.payload_sha256,
         "organization_id":scope.organization_id,"branch_id":scope.branch_id,"terminal_id":scope.terminal_id});
+    if returned {
+        audit["payment_state"] = json!("returned");
+    }
     conn.execute(
         "INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,
           success,payload_json,created_at) VALUES(?1,?2,?2,'orders',?3,?3,1,?4,?5)",
@@ -516,7 +663,8 @@ pub(super) fn observe(
                    json_extract(payload_json,'$.payload_sha256')=?5 AND
                    json_extract(payload_json,'$.organization_id')=?6 AND
                    json_extract(payload_json,'$.branch_id')=?7 AND
-                   json_extract(payload_json,'$.terminal_id')=?8)",
+                   json_extract(payload_json,'$.terminal_id')=?8
+                   AND COALESCE(json_extract(payload_json,'$.payment_state'),'unpaid')=?9)",
                     params![
                         c.command_id,
                         id,
@@ -525,7 +673,8 @@ pub(super) fn observe(
                         c.payload_sha256,
                         scope.organization_id,
                         scope.branch_id,
-                        scope.terminal_id
+                        scope.terminal_id,
+                        intent["payment_state"].as_str().unwrap_or("unpaid")
                     ],
                     |r| r.get(0),
                 )
@@ -539,11 +688,14 @@ pub(super) fn observe(
                         |r| r.get(0),
                     )
                     .ok()?;
-                data["verification"] = json!({"audit_ref":c.command_id,"payment_state":"unpaid",
+                data["verification"] = json!({"audit_ref":c.command_id,
+                    "payment_state":intent["payment_state"].as_str().unwrap_or("unpaid"),
                     "application":"applied","sync":if pending { "pending" } else { "acknowledged" }});
                 data
             } else if !audited
-                && intent["proof_sha256"] == order.cancel_digest()
+                && OrderProof::read(conn, &scope, c)
+                    .ok()
+                    .is_some_and(|proof| intent["proof_sha256"] == proof.digest())
                 && !conn
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM recovery_action_log WHERE id=?1)",
@@ -552,7 +704,6 @@ pub(super) fn observe(
                     )
                     .ok()?
                 && order.require_internal().is_ok()
-                && order.require_unpaid(conn, &scope).is_ok()
             {
                 super::result_for_error(c, NOT_PROVEN, at)?
             } else {

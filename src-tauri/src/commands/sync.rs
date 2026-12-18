@@ -795,12 +795,7 @@ pub(crate) fn collect_financial_integrity(db: &db::DbState) -> Result<serde_json
 
     issues.extend(load_legacy_financial_parity_orphan_issues(&conn)?);
 
-    let courier_cash = crate::courier_integrity::collect(&conn).unwrap_or_else(|_| {
-        serde_json::json!({"status":"unavailable", "issues":[{
-            "entityType":"driver_earning", "entityId":"check-unavailable",
-            "reasonCode":"courier_cash_check_incomplete", "suggestedFix":"contact_support"
-        }]})
-    });
+    let courier_cash = crate::courier_integrity::observe(&conn);
     if let Some(courier_issues) = courier_cash["issues"].as_array() {
         issues.extend(courier_issues.iter().cloned());
     }
@@ -982,7 +977,13 @@ pub async fn sync_get_failed_financial_items(
             .and_then(|v| v["orderId"].as_str())
             .map(str::to_string);
         let limit = parse_failed_financial_items_limit(arg0);
-        query_financial_queue_items_for_order(limit, &db, order.as_deref())
+        // Health reads this after every change: never through the sale's lock.
+        let reader = crate::diagnostics::open_health_reader(&db);
+        query_financial_queue_items_for_order(
+            limit,
+            reader.as_ref().unwrap_or(&db),
+            order.as_deref(),
+        )
     })
     .await
 }
@@ -1211,7 +1212,9 @@ pub async fn sync_validate_financial_integrity(
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("sync_validate_financial_integrity", move || {
         let db = app.state::<db::DbState>();
-        collect_financial_integrity(&db)
+        // Health's own read connection: a sale never waits for this scan.
+        let reader = crate::diagnostics::open_health_reader(&db);
+        collect_financial_integrity(reader.as_ref().unwrap_or(&db))
     })
     .await
 }

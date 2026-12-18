@@ -1446,7 +1446,7 @@ pub(crate) fn create_health_pre_action_snapshot(
     permit.guard_connection(
         &conn,
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-    );
+    )?;
     let isolated = db::DbState {
         conn: std::sync::Mutex::new(conn),
         db_path: db.db_path.clone(),

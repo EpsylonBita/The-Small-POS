@@ -9,6 +9,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import toast from 'react-hot-toast';
+import i18n from '../../lib/i18n';
 import { offEvent, onEvent } from '../../lib';
 import {
   productCatalogService,
@@ -176,12 +177,11 @@ export function useProductCatalog({
     try {
       const product = await productCatalogService.fetchProductByBarcode(barcode);
       if (!product) {
-        toast.error('Product not found');
+        toast.error(i18n.t('productCatalog.notFound'));
       }
       return product;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to search product';
-      toast.error(message);
+    } catch {
+      toast.error(i18n.t('productCatalog.searchFailed'));
       return null;
     }
   }, []);
@@ -191,12 +191,11 @@ export function useProductCatalog({
     try {
       const scan = await productCatalogService.fetchBarcodeScanResult(barcode);
       if (!scan) {
-        toast.error('Product not found');
+        toast.error(i18n.t('productCatalog.notFound'));
       }
       return scan;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to search product';
-      toast.error(message);
+    } catch {
+      toast.error(i18n.t('productCatalog.searchFailed'));
       return null;
     }
   }, []);
@@ -210,11 +209,10 @@ export function useProductCatalog({
         prev.map((p) => (p.id === productId ? updated : p))
       );
       
-      toast.success('Quantity updated');
+      toast.success(i18n.t('productCatalog.quantityUpdated'));
       return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to update quantity';
-      toast.error(message);
+    } catch {
+      toast.error(i18n.t('productCatalog.quantityUpdateFailed'));
       return false;
     }
   }, []);

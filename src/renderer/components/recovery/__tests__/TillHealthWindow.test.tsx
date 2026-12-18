@@ -8,7 +8,7 @@ import { buildSyncRecoveryIssues } from '../sync-recovery-issues';
 import {
   buildTillHealthCards, tillHealthHeadline, tillHealthReportStatus, tillHealthState, tillHealthTone,
 } from '../till-health-model';
-import { CORRECTION_ROW, OFFICIAL_REFUSAL, ORDER_ID, OTHER_ORDER, OTHER_ROW, CHECKED, correctionHealth, fixtures, refusedHealth, refusedRow, tillHealthFixture } from './till-health-fixtures';
+import { CORRECTION_ROW, OFFICIAL_REFUSAL, ORDER_ID, OTHER_ORDER, OTHER_ROW, CHECKED, healthy, correctionHealth, fixtures, refusedHealth, refusedRow, tillHealthFixture } from './till-health-fixtures';
 
 const actions = () => ({
   onClose: vi.fn(), onRefresh: vi.fn(), onAskSupport: vi.fn(),
@@ -18,6 +18,65 @@ const actions = () => ({
 afterEach(async () => {
   cleanup();
   await i18n.changeLanguage('en');
+});
+
+describe('Payment waiting for its order', () => {
+  const time = '2026-12-17T22:12:48.000Z';
+  const start = Date.parse(time);
+  const waiting = {
+    entityType: 'payment', entityId: 'pay-1', paymentId: 'pay-1', orderId: ORDER_ID,
+    reasonCode: 'order_payment_waiting_parent', suggestedFix: 'repair_waiting_parent_payments',
+    syncState: 'waiting_parent', queueStatus: null, parentSyncState: 'pending',
+    parentHasRemoteIdentity: false, createdAt: '2026-12-17 22:12:48', updatedAt: time,
+  };
+  const queued = { ...refusedRow(), tableName: 'payments', recordId: 'pay-1', status: 'pending' as const,
+    moduleType: 'payment', operation: 'INSERT' as const, errorMessage: null, attempts: 0, createdAt: time };
+  const snapshot = (patch: Partial<import('../../../../lib').SyncFinancialIntegrityIssue> = {},
+    row: import('../../../../../../shared/pos/sync-queue-types').SyncQueueItem = queued) => buildSyncRecoveryIssues({
+    systemHealth: healthy, integrity: { valid: false, issues: [{ ...waiting, ...patch }] }, parityItems: [row],
+  });
+  const cards = (result: ReturnType<typeof snapshot>, printerNeedsAttention = false) =>
+    buildTillHealthCards({ issues: result.issues, attempts: [], problem: 'ready', canSend: false, printerNeedsAttention });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps the diagnostic and the real printer card, and ages a SQLite UTC wait from creation even after a retry', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + 28_000);
+    const result = snapshot();
+    expect(result.counts).toEqual({ total: 1, blocking: 0, recovering: 1 });
+    expect(cards(result)).toEqual([]);
+    expect(cards(result, true).map(card => card.family)).toEqual(['printer']);
+    now.mockReturnValue(start + 599_999);
+    expect(cards(result)).toEqual([]);
+    now.mockReturnValue(start + 600_000);
+    expect(cards(result)[0]?.family).toBe('paymentWaiting');
+    const delayed = snapshot({ updatedAt: new Date(Date.now()).toISOString() });
+    expect(delayed.issues[0].status).toBe('blocking');
+    expect(cards(delayed)[0]?.family).toBe('paymentWaiting');
+  });
+
+  it('recognizes an in-flight order update after the first upload', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(start + 5000);
+    const patch = { parentHasRemoteIdentity: true, parentSyncState: 'synced' };
+    expect(cards(snapshot({ ...patch, lastError: 'Waiting for parent order update sync' }))).toEqual([]);
+    expect(cards(snapshot(patch))).toHaveLength(1);
+  });
+
+  it.each([
+    { queueStatus: 'failed' }, { queueStatus: 'conflict' }, { parentSyncState: 'failed' },
+    { parentSyncState: null }, { lastError: 'Order not yet synced: refused' },
+    { createdAt: 'unavailable' }, { createdAt: new Date(start + 60_000).toISOString() },
+  ])('keeps anomalous or uncertain evidence visible immediately %j', patch => {
+    vi.spyOn(Date, 'now').mockReturnValue(start + 2000);
+    expect(cards(snapshot(patch))[0]?.family).toBe('paymentWaiting');
+  });
+
+  it('cannot cover a simultaneous refusal for the same payment', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(start + 2000);
+    const conflicted = cards(snapshot({}, { ...queued, status: 'conflict', errorMessage: OFFICIAL_REFUSAL }));
+    expect(conflicted.some(card => card.issue?.status === 'blocking')).toBe(true);
+    expect(conflicted.some(card => card.family === 'paymentWaiting')).toBe(true);
+  });
 });
 
 describe('Till health window', () => {

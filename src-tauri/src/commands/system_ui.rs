@@ -6,7 +6,6 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tracing::info;
 
 use crate::database_lock::run_blocking_command;
-use crate::db;
 
 const MAX_CLIPBOARD_TEXT_LEN: usize = 1_000_000;
 const DISPLAY_WINDOW_PREFIX: &str = "external-display";
@@ -921,41 +920,25 @@ mod display_request_tests {
     }
 }
 
+// Do not cache clipboard data in SQLite. It can contain a terminal key,
+// and a failed read must never return an earlier clipboard value.
 #[tauri::command]
-pub async fn clipboard_read_text(app: tauri::AppHandle) -> Result<Value, String> {
-    run_blocking_command("clipboard_read_text", move || {
-        let db = app.state::<db::DbState>();
-        match crate::read_system_clipboard_text() {
-            Ok(text) => {
-                let _ = crate::write_local_json(
-                    &db,
-                    "clipboard_fallback_text",
-                    &serde_json::json!(text),
-                );
-                Ok(serde_json::json!(text))
-            }
-            Err(_) => {
-                let fallback = crate::read_local_json(&db, "clipboard_fallback_text")?;
-                Ok(serde_json::json!(fallback
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()))
-            }
+pub async fn clipboard_read_text() -> Result<String, String> {
+    run_blocking_command("clipboard_read_text", || {
+        let text = crate::read_system_clipboard_text(MAX_CLIPBOARD_TEXT_LEN)?;
+        if text.len() > MAX_CLIPBOARD_TEXT_LEN {
+            return Err("Clipboard payload too large".into());
         }
+        Ok(text)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn clipboard_write_text(
-    arg0: Option<Value>,
-    app: tauri::AppHandle,
-) -> Result<Value, String> {
+pub async fn clipboard_write_text(arg0: Option<Value>) -> Result<Value, String> {
     run_blocking_command("clipboard_write_text", move || {
-        let db = app.state::<db::DbState>();
         let text = parse_clipboard_text_payload(arg0)?;
-        let _ = crate::write_local_json(&db, "clipboard_fallback_text", &serde_json::json!(text));
-        let _ = crate::write_system_clipboard_text(&text);
+        crate::write_system_clipboard_text(&text)?;
         Ok(serde_json::json!({ "success": true }))
     })
     .await
@@ -1070,12 +1053,12 @@ pub async fn window_toggle_fullscreen(
 #[tauri::command]
 pub async fn window_reload(window: crate::main_thread::InvokingWindow) -> Result<(), String> {
     window
-        .call(move |window| {
-            current_webview(&window)?
-                .reload()
-                .map_err(|e| e.to_string())
-        })
+        .call(move |window| reload_webview(&current_webview(&window)?))
         .await
+}
+
+pub(crate) fn reload_webview(webview: &tauri::Webview) -> Result<(), String> {
+    webview.reload().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1185,6 +1168,28 @@ mod dto_tests {
             launch_system_settings(system_settings_uri(SystemSettingsSection::Display)),
             Err("Opening system settings is supported only on Windows".to_string())
         );
+    }
+
+    #[test]
+    fn clipboard_access_denied_is_not_an_empty_clipboard() {
+        assert_eq!(crate::clipboard_read_error(5), "Clipboard access denied");
+        assert_eq!(crate::clipboard_read_error(0), "Clipboard text unavailable");
+    }
+
+    #[test]
+    fn clipboard_decodes_utf16_only_up_to_terminator() {
+        let text = "Ελληνικά 🇬🇷\r\nTEST";
+        let units = text.encode_utf16().chain([0, 65, 0xd800]);
+        assert_eq!(crate::decode_clipboard_text(units).unwrap(), text);
+        assert_eq!(crate::decode_clipboard_text([0].into_iter()).unwrap(), "");
+    }
+
+    #[test]
+    fn clipboard_rejects_malformed_or_truncated_text_without_echoing_it() {
+        for units in [vec![0xd800, 0], "private".encode_utf16().collect(), vec![]] {
+            let err = crate::decode_clipboard_text(units.into_iter()).unwrap_err();
+            assert!(!err.contains("private"));
+        }
     }
 
     #[test]

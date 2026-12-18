@@ -1,20 +1,172 @@
-/*
- * OrderCard de-glass treatment (founder-approved visual/perf change).
- *
- * Every order card used to be its own `backdrop-blur-sm` compositor surface,
- * and overdue delivery cards ran an infinite `animate-pulse` over FOUR stacked
- * inset box-shadows — 38 visible cards meant 38 live blur layers repainting
- * forever. The blur is gone (the card now paints a solid colour sampled from
- * what the blur looked like over the app gradient), and the overdue pulse is
- * finite: it draws attention for a few cycles, then settles into a steady
- * high-contrast red state (single inset shadow + red border/left edge, all
- * still applied via Tailwind classes in OrderCard.tsx).
- *
- * 4 iterations x 1.2s ~= 5 seconds of pulsing per appearance, then zero
- * further animation work. The keyframes end at opacity 1, so the card holds
- * the fully-lit overdue treatment once the animation stops.
- */
+@import '../order-glass.css';
 
+.order-card-glass {
+  --row-muted: #ceccc7;
+  --row-shade: rgb(0 0 0 / 35%);
+  --row-card: #60a5fa;
+  --row-cash: #4ade80;
+  color: #fffefa;
+  padding: 0.875rem 1.5rem 0.875rem 1.125rem;
+  font-variant-numeric: tabular-nums;
+  transition: transform 150ms cubic-bezier(.23, 1, .32, 1);
+  container-type: inline-size;
+}
+
+.order-card-glass[data-theme="light"] {
+  --row-muted: #514f47;
+  --row-shade: rgb(38 38 32 / 19%);
+  --row-card: #1d4ed8;
+  --row-cash: #15803d;
+  color: #191914;
+}
+
+/* Keep the elapsed-time stripe and the full red rim on overdue deliveries. */
+.order-card-glass:not(.order-card-overdue-pulse) {
+  border-block-color: var(--order-glass-rim);
+  border-right-color: var(--order-glass-rim);
+}
+
+.order-card-glass[data-selected="true"] {
+  outline: 2px solid var(--pos-s-sel-bg);
+  outline-offset: -2px;
+}
+
+.order-card-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  min-height: 3.75rem;
+}
+
+.order-card-identity, .order-card-total {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.order-card-muted, .order-card-method { color: var(--row-muted); }
+.order-card-address {
+  grid-column: 2;
+  text-align: center;
+  font-size: 1.125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.order-card-total {
+  grid-column: 3;
+  align-items: flex-end;
+  text-align: right;
+}
+.order-card-total > span { max-width: 100%; white-space: normal; }
+.order-card-method {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+.order-card-method:empty { display: none; }
+.order-card-credit { color: var(--row-card); }
+.order-card-cash { color: var(--row-cash); width: 1.25rem; height: 1.25rem; }
+.order-card-time.text-green-500 { color: #63e5af; }
+.order-card-time.text-amber-500 { color: #facc15; }
+.order-card-time.text-red-500 { color: #ff9393; }
+[data-theme="light"] > .order-card-row .order-card-time.text-green-500 { color: #005a3e; }
+[data-theme="light"] > .order-card-row .order-card-time.text-amber-500 { color: #27272a; }
+[data-theme="light"] > .order-card-row .order-card-time.text-red-500 { color: #a61625; }
+
+/* A channel mark spans both lines on wide rows. Align its highlight to the
+   same grid cell so the amount and street never move with the artwork. */
+.order-card-identity:has(.order-card-channel) {
+  --order-mark: clamp(3rem, 7.25cqi, 4rem);
+  --order-wordmark: clamp(6rem, 15.5cqi, 8.5rem);
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  align-items: center;
+  column-gap: clamp(0.625rem, 2cqi, 1.375rem);
+}
+.order-card-channel,
+.order-card-identity:has(.order-card-brand)::after {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  justify-self: start;
+}
+.order-card-brand {
+  display: block;
+  width: var(--order-mark);
+  height: auto;
+  opacity: 0.75;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 3px var(--row-shade));
+}
+.order-card-brand[data-brand="efood"] { width: var(--order-wordmark); }
+.order-card-brand[data-brand="kiosk"] { width: calc(var(--order-wordmark) * 0.88); }
+
+/* Crop the Wolt asset's own 75px white rim, not its lettering. */
+.order-card-brand[data-brand="wolt"] {
+  object-view-box: inset(5.5%);
+  border-radius: 50%;
+}
+@supports not (object-view-box: inset(5.5%)) {
+  .order-card-brand[data-brand="wolt"] {
+    clip-path: circle(44%);
+    transform: scale(1.13);
+  }
+}
+
+/* Static curved reflection follows the silhouette, never a white tile. */
+.order-card-identity:has(img.order-card-brand)::after {
+  content: "";
+  width: var(--order-mark);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(ellipse 82% 61% at 39% -12%, #ffffff78, #ffffff13 80%, transparent 83%),
+    linear-gradient(175deg, #ffffff1a, transparent 45%, #00000012 72%, #ffffff45);
+  box-shadow: inset 0 1px 1px #ffffff70, inset 0 -2px 3px #0000001f;
+}
+.order-card-identity:has(.order-card-brand[data-brand="efood"])::after {
+  width: var(--order-wordmark);
+  aspect-ratio: 1280 / 407;
+  border-radius: 0;
+  mask: url('../../assets/plugins/efood.png') center / contain no-repeat;
+}
+@container (min-width: 43rem) {
+  .order-card-row:has(.order-card-brand) {
+    grid-template-columns: minmax(0, 1fr) 23% minmax(0, 1fr);
+  }
+  .order-card-row:not(:has(.order-card-address)) .order-card-identity { grid-column: 1 / 3; }
+}
+@container (max-width: 43rem) {
+  .order-card-row { grid-template-columns: minmax(0, 1fr) minmax(0, 40%); gap: 0.375rem; }
+  .order-card-total { grid-row: 1; grid-column: 2; }
+  .order-card-address { grid-row: 2; grid-column: 1 / -1; text-align: left; font-size: 1rem; }
+  .order-card-address:empty { display: none; }
+  .order-card-method { font-size: 0.875rem; }
+}
+@container (max-width: 31rem) {
+  .order-card-identity:has(.order-card-channel) {
+    --order-mark: 2.375rem;
+    --order-wordmark: 5.25rem;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .order-card-identity:has(.order-card-channel) > :first-child { grid-column: 1 / -1; }
+  .order-card-channel, .order-card-identity:has(.order-card-brand)::after { grid-row: 2; }
+}
+
+@media (max-width: 480px) {
+  .order-card-glass { padding: 0.75rem; border-radius: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .order-card-glass { transition: none; }
+}
+
+/* Late deliveries pulse only four times, then remain steady. */
 @keyframes order-card-overdue-pulse {
   0%,
   100% {

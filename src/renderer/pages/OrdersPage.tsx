@@ -1,5 +1,5 @@
 import { useReturnedOrderCancellation } from '../hooks/useReturnedOrderCancellation';
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import React, { useEffect, useEffectEvent, useState, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -309,6 +309,7 @@ const recoverRemoteOrdersIntoLocalLedger = async (
 };
 
 const BACKGROUND_SYNC_REFRESH_MIN_MS = 30000;
+const SEARCH_SETTLE_MS = 200;
 
 interface RecoveryOrderPaymentTarget {
   orderId: string | null;
@@ -352,8 +353,9 @@ const OrdersPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [total, setTotal] = useState(0);
+  const [orderRows, setOrders] = useState<Order[]>([]);
+  const requestVersion = useRef(0);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [openSelectedOrderPayment, setOpenSelectedOrderPayment] = useState(false);
   const [paymentOpenRequest, setPaymentOpenRequest] = useState(0);
@@ -381,14 +383,22 @@ const OrdersPage: React.FC = () => {
   const formatMoney = (amount: number) => formatCurrency(amount);
 
   const applyFilters = useCallback((input: Order[]): Order[] => {
-    const search = searchTerm.trim().toLowerCase();
     return input.filter((order) => {
       if (statusFilter !== 'all' && order.status !== statusFilter) return false;
       if (orderTypeFilter !== 'all' && order.order_type !== orderTypeFilter) return false;
       if (dateFrom && order.created_at.slice(0, 10) < dateFrom) return false;
       if (dateTo && order.created_at.slice(0, 10) > dateTo) return false;
 
-      if (!search) return true;
+      return true;
+    });
+  }, [statusFilter, orderTypeFilter, dateFrom, dateTo]);
+
+  // Search the current page snapshot immediately. Only a settled query needs
+  // another SQLite read and a potentially large remote reconciliation.
+  const orders = useMemo(() => {
+    const search = searchTerm.trim().toLowerCase();
+    if (!search) return orderRows;
+    return orderRows.filter((order) => {
       const displayOrderNumber = getDisplayOrderNumber(order);
       const haystack = [
         order.order_number,
@@ -401,13 +411,21 @@ const OrdersPage: React.FC = () => {
         .toLowerCase();
       return haystack.includes(search);
     });
-  }, [statusFilter, orderTypeFilter, dateFrom, dateTo, searchTerm]);
+  }, [orderRows, searchTerm]);
+  const total = orders.length;
 
   const fetchOrders = useCallback(async () => {
+    if (refreshTimer.current !== null) {
+      clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
+    }
+    const version = ++requestVersion.current;
+    const current = () => requestVersion.current === version;
     if (isBrowser()) {
       console.error('[OrdersPage] Desktop API not available');
-      toast.error('Desktop API not available');
+      toast.error(t('kitchen.loadError'));
       setLoading(false);
+      setSyncing(false);
       return;
     }
 
@@ -416,11 +434,12 @@ const OrdersPage: React.FC = () => {
       const remoteOptions: FetchOrdersOptions = { limit: 500, offset: 0 };
       if (statusFilter !== 'all') remoteOptions.status = statusFilter;
       if (orderTypeFilter !== 'all') remoteOptions.order_type = orderTypeFilter;
-      if (searchTerm) remoteOptions.search = searchTerm;
+      if (searchTerm.trim()) remoteOptions.search = searchTerm.trim();
       if (dateFrom) remoteOptions.date_from = dateFrom;
       if (dateTo) remoteOptions.date_to = dateTo;
 
       const localRaw = await bridge.orders.getAll();
+      if (!current()) return;
       let localOrders = extractOrderArray(localRaw)
         .map((entry: any) => normalizeOrder(entry, 'local'))
         .filter((entry: Order | null): entry is Order => !!entry);
@@ -429,11 +448,12 @@ const OrdersPage: React.FC = () => {
       let filtered = applyFilters(mergedOrders).sort(
         (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
       );
-      setTotal(filtered.length);
       setOrders(filtered);
+      setLoading(false);
 
       try {
         const remoteResult = await bridge.sync.fetchOrders(remoteOptions);
+        if (!current()) return;
         if (remoteResult?.success) {
           const remoteOrdersRaw = extractOrderArray(remoteResult);
           localOrders = await recoverRemoteOrdersIntoLocalLedger(
@@ -441,6 +461,9 @@ const OrdersPage: React.FC = () => {
             localOrders,
             remoteOrdersRaw,
           );
+          // Once started, the native recovery finishes in its original order.
+          // Its late result must not replace the next query's list.
+          if (!current()) return;
           const remoteOrders = remoteOrdersRaw
             .map((entry: any) => normalizeOrder(entry, 'remote'))
             .filter((entry: Order | null): entry is Order => !!entry);
@@ -448,23 +471,27 @@ const OrdersPage: React.FC = () => {
           filtered = applyFilters(mergedOrders).sort(
             (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
           );
-          setTotal(filtered.length);
           setOrders(filtered);
         } else if (localOrders.length === 0) {
-          toast.error(remoteResult?.error || 'Failed to load remote orders');
+          console.warn('[OrdersPage] Remote fetch failed:', remoteResult?.error);
+          toast.error(t('kitchen.loadError'));
         }
       } catch (remoteError) {
+        if (!current()) return;
         console.warn('[OrdersPage] Remote fetch failed, using local orders only', remoteError);
         if (localOrders.length === 0) {
-          toast.error('Failed to load orders');
+          toast.error(t('kitchen.loadError'));
         }
       }
     } catch (error) {
+      if (!current()) return;
       console.error('[OrdersPage] Exception while fetching orders:', error);
-      toast.error('Failed to load orders');
+      toast.error(t('kitchen.loadError'));
     } finally {
-      setLoading(false);
-      setSyncing(false);
+      if (current()) {
+        setLoading(false);
+        setSyncing(false);
+      }
     }
   }, [
     statusFilter,
@@ -480,8 +507,18 @@ const OrdersPage: React.FC = () => {
   const returnedCancellation = useReturnedOrderCancellation(fetchOrders, selectedOrder);
 
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
+    if (searchTerm.trim()) {
+      setSyncing(true);
+      refreshTimer.current = setTimeout(() => void fetchOrders(), SEARCH_SETTLE_MS);
+    } else {
+      void fetchOrders();
+    }
+    return () => {
+      ++requestVersion.current;
+      if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
+    };
+  }, [fetchOrders, searchTerm]);
 
   // Round 282: clamp a stranded page. When the filtered/fetched result count shrinks (a refetch, a
   // realtime update, or a filter narrowing), currentPage can be left beyond the last available page,
@@ -577,18 +614,16 @@ const OrdersPage: React.FC = () => {
     };
   }, [bridge.orders, recoveryPaymentTarget, t]);
 
-  // Refresh from Rust-driven events instead of renderer polling.
+  // Keep the five native listeners stable during input. One scheduled refresh
+  // covers both a pending search and any mutations that arrive before it runs.
+  const refreshAfterEvent = useEffectEvent(fetchOrders);
   useEffect(() => {
     let disposed = false;
-    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
     let lastSyncRefreshAt = Date.now();
 
     const scheduleFetch = (delayMs = 250) => {
-      if (disposed || pendingTimer) return;
-      pendingTimer = setTimeout(() => {
-        pendingTimer = null;
-        void fetchOrders();
-      }, delayMs);
+      if (disposed || refreshTimer.current !== null) return;
+      refreshTimer.current = setTimeout(() => void refreshAfterEvent(), delayMs);
     };
 
     const handleOrderMutation = () => {
@@ -612,14 +647,13 @@ const OrdersPage: React.FC = () => {
 
     return () => {
       disposed = true;
-      if (pendingTimer) clearTimeout(pendingTimer);
       offEvent('order-created', handleOrderMutation);
       offEvent('order-status-updated', handleOrderMutation);
       offEvent('order-deleted', handleOrderMutation);
       offEvent('sync:status', handleSyncStatus);
       offEvent('sync:complete', handleOrderMutation);
     };
-  }, [fetchOrders]);
+  }, []);
 
   // Pickup / takeaway (and the default fall-through): founder 31/10, his hand holding the bag, as on the
   // order card. No green badge/holder: a semantic green stroke (light text-green-600 / dark
@@ -850,7 +884,9 @@ const OrdersPage: React.FC = () => {
 
       {/* Orders List */}
       <div data-page-part="clear" className={`flex-1 overflow-y-auto scrollbar-hide p-6 ${isDark ? 'bg-linear-to-b from-black via-black to-zinc-950/80' : 'bg-[#fdfcf5]'}`}>
-        {orders.length === 0 ? (
+        {orders.length === 0 ? syncing ? (
+          <p role="status" className="p-6 text-center">{t('orders.loadingOrders', { defaultValue: 'Loading orders...' })}</p>
+        ) : (
           <div className="flex flex-col items-center justify-center h-full text-center">
             <ShoppingBag className={`w-16 h-16 mb-4 ${isDark ? 'text-zinc-700' : 'text-gray-400'}`} />
             <h3 className="text-lg font-semibold mb-2">
@@ -882,10 +918,16 @@ const OrdersPage: React.FC = () => {
                 const kitchenStage = selectRowKitchenStage(localPreparation, order);
 
                 return (
-                  <motion.div
+                  <div
                     key={order.id}
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setSelectedOrder(order);
+                      }
+                    }}
                     data-order-status={orderStatus}
                     data-page-part="ticket"
                     className={`p-5 rounded-xl border cursor-pointer transition-all ${orderStatus === 'cancelled' ? 'pos-neon-bad ' : ''}${
@@ -972,7 +1014,7 @@ const OrdersPage: React.FC = () => {
                         </div>
                       </div>
                     </div>
-                  </motion.div>
+                  </div>
                 );
               })()
             ))}
@@ -1038,10 +1080,10 @@ const OrdersPage: React.FC = () => {
           // here silently ignored the operator's toggle.
           const orderId = selectedOrder?.id;
           if (!orderId) {
-            toast.error('No order ID available for printing');
+            toast.error(t('orderDashboard.orderNotFound'));
             return;
           }
-          toast.loading('Printing receipt...', { id: 'print-receipt' });
+          toast.loading(t('orderApprovalPanel.printing'), { id: 'print-receipt' });
           try {
             const result = await bridge.payments.printReceipt(orderId, 'order_receipt');
             console.log('[OrdersPage] printReceipt result:', result);
@@ -1054,13 +1096,14 @@ const OrdersPage: React.FC = () => {
                 { id: 'print-receipt' },
               );
             } else if (result?.success) {
-              toast.success('Receipt sent to printer', { id: 'print-receipt' });
+              toast.success(t('orderApprovalPanel.printSent'), { id: 'print-receipt' });
             } else {
-              toast.error(result?.error || 'Print job queued but may fail', { id: 'print-receipt' });
+              if (result?.error) console.error('[OrdersPage] printReceipt error:', result.error);
+              toast.error(result?.error ? t('orders.messages.printError') : t('orderApprovalPanel.printQueued'), { id: 'print-receipt' });
             }
           } catch (err: any) {
             console.error('[OrdersPage] printReceipt error:', err);
-            toast.error(`Print failed: ${err?.message || err}`, { id: 'print-receipt' });
+            toast.error(t('orders.messages.printError'), { id: 'print-receipt' });
           }
         }}
       />

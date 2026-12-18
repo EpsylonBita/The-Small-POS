@@ -471,7 +471,7 @@ fn heal_fetched(path: &str, local: &str, server: &Value) -> Result<Value, String
         return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
     }
     tx.commit().map_err(|_| "OUTCOME_UNKNOWN")?;
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     Ok(result)
 }
 

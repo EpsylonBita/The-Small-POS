@@ -1,0 +1,106 @@
+/* The sheet provides the blur. Keep the plot legible through both glass tints. */
+.z-close .z-activity {
+  --flow-ink: #00795f;
+  --flow-muted: #52565e;
+  background: linear-gradient(115deg, #18cca410, transparent 55%), var(--ops-pane);
+  border: 1px solid var(--ops-rim);
+  border-radius: 20px;
+  box-shadow: var(--ops-depth);
+  padding: 14px var(--z-pad);
+  color: var(--pos-s-fg);
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
+.dark .z-close .z-activity {
+  --flow-ink: #59e9c3;
+  --flow-muted: #c1c5cb;
+}
+.z-activity-head, .z-activity-head > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.z-activity-head { justify-content: space-between; }
+.z-activity-head span, .z-activity-times, .z-activity-guide {
+  color: var(--flow-muted);
+  font-weight: 550;
+}
+.z-activity-head > div:first-child span + span {
+  border-inline-start: var(--z-line);
+  padding-inline-start: 12px;
+}
+.z-activity-head .z-activity-reading {
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.z-activity-reading b {
+  color: var(--flow-ink);
+  font-size: 1.18rem;
+  line-height: 1.15;
+  border-inline-start: var(--z-line);
+  padding-inline-start: 10px;
+}
+.z-activity-plot {
+  position: relative;
+  height: clamp(80px, 13vh, 122px);
+  margin: 22px 6px 30px 32px;
+  color: var(--flow-ink);
+  cursor: crosshair;
+  touch-action: pan-y;
+  user-select: none;
+  font-size: .8rem;
+  line-height: 1.2;
+}
+.z-activity-plot:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 7px;
+  border-radius: 5px;
+}
+.z-activity-plot > * { position: absolute; pointer-events: none; }
+.z-activity-plot svg { inset: 0; width: 100%; height: 100%; overflow: visible; }
+.z-activity-guide {
+  width: 100%;
+  border-bottom: 1px dashed var(--pos-glass-rule);
+}
+.z-activity-guide span { position: absolute; right: calc(100% + 10px); transform: translateY(-50%); }
+.z-activity-mark { bottom: 0; width: 1px; }
+.z-activity-mark::after {
+  content: '';
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: currentColor;
+  border: 1px solid rgb(255 255 255 / 78%);
+}
+.z-activity-mark[data-current="true"] {
+  background: linear-gradient(currentColor, transparent);
+}
+.z-activity-mark[data-current="true"]::after {
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 16%, transparent);
+}
+.z-activity-times {
+  inset: calc(100% + 12px) 0 auto;
+  display: flex;
+  justify-content: space-between;
+  white-space: nowrap;
+}
+.z-activity-times span:not(:first-child, :last-child) {
+  position: absolute;
+  transform: translateX(-50%);
+}
+@container z-ledger (max-width: 690px) {
+  .z-activity-times span:not(:first-child, :last-child) { display: none; }
+  .z-activity-head { row-gap: 8px; }
+  .z-activity-plot { margin-inline: 25px 4px; }
+}
+@media (max-height: 820px) {
+  .z-close .z-activity { padding-block: 10px; }
+  .z-activity-plot { height: 84px; margin-block: 16px 28px; }
+}

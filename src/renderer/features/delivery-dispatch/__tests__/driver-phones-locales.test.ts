@@ -17,12 +17,20 @@ function leaves(object: Record<string, unknown>, prefix = ''): Array<[string, un
 
 const expected = [
   'title', 'settingsEntryDescription', 'functionOn', 'functionOff', 'confirmOff', 'turnOff', 'cancel', 'cardTerminalYes', 'cardTerminalNo',
-  'modeLabel', 'manual', 'suggest', 'auto', 'modeHelp', 'lastRefresh', 'drivers', 'since', 'lastSignal', 'noSignal',
+  'modeLabel', 'manual', 'suggest', 'auto', 'modeHelp.manual', 'modeHelp.suggest', 'modeHelp.auto',
+  'modeHelp.eligibleDrivers', 'lastRefresh', 'drivers', 'since', 'lastSignal', 'lastSignalHours', 'lastSignalDays', 'noSignal',
   'correct', 'pair', 'correctAtStore', 'correctAway', 'noDrivers', 'phones', 'phoneLine', 'revoke', 'confirmRevoke',
   'confirmRevokeUnnamed', 'unlabeledPhone', 'noPhones', 'pickDriver', 'everyonePaired', 'expires', 'newCode', 'expired',
-  'qrLabel', 'offline', 'offlineNoTime', 'mainTillOnly', 'driverNotFound', 'generalError', 'retry',
+  'download', 'hideDownload', 'downloadLabel', 'downloadHelp', 'qrLabel', 'offline', 'offlineNoTime', 'mainTillOnly', 'driverNotFound', 'generalError', 'retry',
   'states.atStore', 'states.away', 'states.onDuty', 'states.uncertain', 'states.onBreak', 'states.offDuty', 'states.noPhone',
   'steps.open', 'steps.scan', 'steps.pin',
+].sort();
+
+const dispatchKeys = [
+  'markFailed', 'unready', 'readySince', 'noDriver', 'driversBusy', 'declined', 'unknownDriver', 'offers',
+  'driverWaiting_one', 'driverWaiting_other', 'atStore', 'readyTime', 'late_one', 'late_other',
+  'nearby', 'give', 'giveBoth', 'offerWaiting', 'accepted', 'overdue', 'pickupRefused',
+  'refusal.ORDER_NOT_FOUND', 'refusal.ALREADY_ASSIGNED', 'refusal.SHIFT_CLOSED', 'refusal.PLATFORM_FLEET', 'refusal.other',
 ].sort();
 
 describe('Driver phones locale parity', () => {
@@ -30,6 +38,11 @@ describe('Driver phones locale parity', () => {
     const entries = leaves(locale.deliveryDispatch);
     expect(entries.map(([key]) => key).sort()).toEqual(expected);
     for (const [key, text] of entries) {
+      expect(typeof text === 'string' && text.trim().length > 0, key).toBe(true);
+    }
+    const dispatch = leaves(locale.driverDispatch);
+    expect(dispatch.map(([key]) => key).sort()).toEqual(dispatchKeys);
+    for (const [key, text] of dispatch) {
       expect(typeof text === 'string' && text.trim().length > 0, key).toBe(true);
     }
   });

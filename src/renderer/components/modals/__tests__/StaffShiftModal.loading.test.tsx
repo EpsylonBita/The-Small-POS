@@ -42,8 +42,8 @@ vi.mock('../../../../lib', async (importOriginal) => ({
 }));
 vi.mock('../../ui/pos-glass-components', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ui/pos-glass-components')>()),
-  LiquidGlassModal: ({ isOpen, children, footer, onClose }: any) => isOpen ? (
-    <div><button aria-label="Dismiss modal" onClick={onClose} />{children}{footer}</div>
+  LiquidGlassModal: ({ isOpen, children, footer, onClose, titleAccessory }: any) => isOpen ? (
+    <div><button aria-label="Dismiss modal" onClick={onClose} />{titleAccessory}{children}{footer}</div>
   ) : null,
 }));
 
@@ -120,6 +120,157 @@ describe('StaffShiftModal staff loading', { timeout: SLOW_RUNNER_TEST_TIMEOUT_MS
     expect(screen.queryByText('modals.staffShift.noStaffAvailable')).toBeNull();
     expect(screen.queryByText('unreachable')).toBeNull();
     expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('keeps a single masked PIN field and returns to the chosen row after editing a partial PIN', async () => {
+    render(<StaffShiftModal {...props} />);
+    await screen.findByText('Cached Alice');
+    const list = screen.getByTestId('staff-shift-scroll-body');
+    list.scrollTop = 93;
+    fireEvent.click(screen.getByText('Cached Alice'));
+    const input = await screen.findByLabelText('modals.staffShift.enterPIN');
+    expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveFocus();
+    expect(list.scrollTop).toBe(0);
+    const toggle = screen.getByRole('button', { name: 'login.pinKeyboard' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: '1' })).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const pad = within(screen.getByTestId('staff-pin-keypad'));
+    for (const digit of ['2', '0', '4']) fireEvent.click(pad.getByRole('button', { name: digit }));
+    expect(input).toHaveValue('204');
+    expect(screen.getByTestId('staff-pin-section').querySelectorAll('[data-filled=true]')).toHaveLength(3);
+    expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+    fireEvent.click(pad.getByRole('button', { name: 'Backspace' }));
+    expect(input).toHaveValue('20');
+    fireEvent.click(toggle);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('20');
+    expect(screen.queryByRole('button', { name: '1' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'common.actions.back' }));
+    const alice = await screen.findByText('Cached Alice');
+    expect(alice.closest('button')).toHaveFocus();
+    expect(list.scrollTop).toBe(93);
+    fireEvent.click(alice);
+    expect(await screen.findByLabelText('modals.staffShift.enterPIN')).toHaveValue('');
+  });
+
+  it('checks four typed digits once, clears an invalid PIN, then advances without opening a shift', async () => {
+    const first = deferred();
+    bridge.staffAuth.verifyCheckInPin.mockReturnValueOnce(first.promise).mockResolvedValue({ success: true });
+    bridge.shifts.getCheckInEligibility.mockResolvedValue({ requiresCashierFirst: true });
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByText('Cached Alice'));
+    const input = await screen.findByLabelText('modals.staffShift.enterPIN');
+    const summary = screen.getByTestId('checkin-selected-staff');
+    expect(screen.queryByText('modals.staffShift.continue')).toBeNull();
+    fireEvent.change(input, { target: { value: '0123' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.change(input, { target: { value: '01234' } });
+    await waitFor(() => expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledOnce());
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledWith(expect.objectContaining({ pin: '0123' }));
+    expect(input).toHaveAttribute('readonly');
+    await act(async () => first.resolve({ success: false, reasonCode: 'invalid_pin' }));
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input.closest('.staff-pin-slots')).toHaveAttribute('data-invalid', 'true');
+    expect(screen.getByTestId('staff-shift-error')).toHaveTextContent('modals.staffShift.invalidPIN');
+    expect(input).toHaveValue('');
+    expect(screen.queryByTestId('staff-role-section')).toBeNull();
+    fireEvent.change(input, { target: { value: '2' } });
+    expect(input).toHaveValue('2');
+    expect(input).toHaveAttribute('aria-invalid', 'false');
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByTestId('staff-shift-error')).toBeNull());
+    fireEvent.change(input, { target: { value: '2468' } });
+    const roles = await screen.findByTestId('staff-role-section');
+    expect(within(roles).getByTestId('checkin-selected-staff')).toBe(summary);
+    expect(within(roles).getByRole('button')).toBeDisabled();
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledTimes(2);
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'common.actions.back' }));
+    expect(await screen.findByLabelText('modals.staffShift.enterPIN')).toHaveValue('');
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps partial digits from hardware input and animates the expanded sheet into roles', async () => {
+    bridge.staffAuth.verifyCheckInPin.mockResolvedValue({ success: true });
+    bridge.shifts.getCheckInEligibility.mockResolvedValue({ requiresCashierFirst: false });
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByText('Cached Alice'));
+    const input = await screen.findByLabelText('modals.staffShift.enterPIN');
+    fireEvent.change(input, { target: { value: '01' } });
+    const toggle = screen.getByRole('button', { name: 'login.pinKeyboard' });
+    fireEvent.click(toggle);
+    const shell = screen.getByTestId('staff-checkin-shell').parentElement!;
+    shell.classList.add('staff-clock', 'staff-clock--compact');
+    Object.defineProperty(shell, 'offsetWidth', { value: 504 });
+    Object.defineProperty(shell, 'getBoundingClientRect', {
+      value: () => ({ width: 504, height: shell.offsetHeight }),
+    });
+    Object.defineProperty(shell, 'offsetHeight', {
+      get: () => shell.querySelector('[data-expanded="true"]') ? 684 : 450,
+    });
+    const cancel = vi.fn();
+    const resize = vi.fn((_frames: Keyframe[]) => ({ cancel }));
+    Object.defineProperty(shell, 'animate', { value: resize });
+    const keypad = within(screen.getByTestId('staff-pin-keypad'));
+    fireEvent.click(keypad.getByRole('button', { name: '2' }));
+    expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+    fireEvent.click(keypad.getByRole('button', { name: '3' }));
+    await screen.findByTestId('staff-role-section');
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pin: '0123' }),
+    );
+    expect(resize).toHaveBeenCalledOnce();
+    const frames = resize.mock.calls[0][0] as Keyframe[];
+    expect(frames[0].scale).toBe('1 1.52');
+    expect(frames.at(-1)?.scale).toBe('1 1');
+    expect(frames[16].borderRadius).not.toBe(frames[0].borderRadius);
+    fireEvent.click(screen.getByRole('button', { name: 'common.actions.back' }));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: 'login.pinKeyboard' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('ignores late PIN success after returning to the list', async () => {
+    const pending = deferred();
+    bridge.staffAuth.verifyCheckInPin.mockReturnValue(pending.promise);
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByText('Cached Alice'));
+    fireEvent.change(await screen.findByLabelText('modals.staffShift.enterPIN'), { target: { value: '0000' } });
+    await waitFor(() => expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: 'common.actions.back' }));
+    await act(async () => pending.resolve({ success: true }));
+    expect(screen.queryByTestId('staff-role-section')).toBeNull();
+    expect(screen.getByText('Cached Alice')).toBeInTheDocument();
+    expect(bridge.shifts.getCheckInEligibility).not.toHaveBeenCalled();
+  });
+
+  it('filters active and available staff locally without selecting a shift and resets on reopen', async () => {
+    const view = render(<StaffShiftModal {...props} />);
+    await screen.findByText('Cached Alice');
+    const search = screen.getByRole('searchbox', { name: 'modals.staffShift.findStaff' });
+    const filter = (value: string) => fireEvent.change(search, { target: { value } });
+    filter('bOb');
+    expect(within(screen.getByTestId('checkin-active-shifts')).getByText('Cached Bob')).toBeInTheDocument();
+    expect(screen.queryByText('Cached Alice')).toBeNull();
+    filter('Alice');
+    expect(within(screen.getByTestId('checkin-ready-staff')).getByText('Cached Alice')).toBeInTheDocument();
+    expect(screen.queryByText('Cached Bob')).toBeNull();
+    expect(screen.queryByText('modals.staffShift.noCheckedInStaff')).toBeNull();
+    filter('no match');
+    expect(screen.getByText('common.messages.noResults')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'common.actions.clear' }));
+    expect(search).toHaveFocus();
+    expect(screen.getByText('Cached Bob')).toBeInTheDocument();
+    expect(screen.getByText('Cached Alice')).toBeInTheDocument();
+    expect(bridge.staffSchedule.list).toHaveBeenCalledTimes(1);
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+    filter('Alice');
+    view.rerender(<StaffShiftModal {...props} isOpen={false} />);
+    view.rerender(<StaffShiftModal {...props} />);
+    expect(await screen.findByRole('searchbox')).toHaveValue('');
+    await screen.findByText('Cached Bob');
   });
 
   it('renders offline cache immediately and shares one active-shift snapshot with the network refresh', async () => {
@@ -241,12 +392,13 @@ describe('StaffShiftModal staff loading', { timeout: SLOW_RUNNER_TEST_TIMEOUT_MS
     bridge.staffAuth.verifyCheckInPin.mockReturnValue(verification.promise);
     render(<StaffShiftModal {...props} />);
     fireEvent.click(await screen.findByText('Cached Alice'));
+    fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
     const digit = await screen.findByRole('button', { name: '1', exact: true });
     for (let i = 0; i < 4; i += 1) fireEvent.click(digit);
-    fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
     await waitFor(() => expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledTimes(1));
     await act(async () => refresh.resolve(schedule(cached)));
-    expect(screen.getByRole('button', { name: 'modals.staffShift.authenticating' })).toBeDisabled();
+    expect(screen.getByText('modals.staffShift.authenticating')).toBeInTheDocument();
+    expect(digit).toBeDisabled();
     await act(async () => verification.resolve({ success: false, reasonCode: 'invalid_pin' }));
   });
 
@@ -277,9 +429,9 @@ describe('StaffShiftModal staff loading', { timeout: SLOW_RUNNER_TEST_TIMEOUT_MS
     bridge.shifts.open.mockRejectedValue('The cashier shift was closed. Open a cashier shift first.');
     render(<StaffShiftModal {...props} />);
     fireEvent.click(await screen.findByText('Ana Waiter'));
+    fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
     const digit = await screen.findByRole('button', { name: '1', exact: true });
     for (let i = 0; i < 4; i += 1) fireEvent.click(digit);
-    fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
     fireEvent.click(await screen.findByRole('button', { name: /waiter/i }));
     expect(bridge.shifts.open).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'modals.staffShift.skipCash' }));

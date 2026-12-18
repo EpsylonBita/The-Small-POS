@@ -475,10 +475,12 @@ fn local_end_discards_a_pending_batch_with_bounded_durable_commits() {
     }
     let commits = Arc::new(AtomicUsize::new(0));
     let counter = commits.clone();
-    e.db.conn.commit_hook(Some(move || {
-        counter.fetch_add(1, Ordering::AcqRel);
-        false
-    }));
+    e.db.conn
+        .commit_hook(Some(move || {
+            counter.fetch_add(1, Ordering::AcqRel);
+            false
+        }))
+        .unwrap();
     let at = std::time::Instant::now();
     e.end(&a.session_id, now()).unwrap();
     assert!(at.elapsed() < std::time::Duration::from_secs(1));

@@ -66,6 +66,42 @@ pub(crate) struct Admission {
     pub(crate) status: Option<String>,
 }
 
+// Optional support actions consult the same scoped answer in memory. An
+// absent or contended answer never admits a support card leg.
+#[cfg(test)]
+thread_local! {
+    static TEST_CARD_MARK: std::cell::RefCell<Option<Admission>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(test))]
+static CARD_MARK: std::sync::RwLock<Option<Admission>> = std::sync::RwLock::new(None);
+
+pub(crate) fn manual_card_mark(scope: &OpeningScope) -> Option<bool> {
+    #[cfg(test)]
+    return TEST_CARD_MARK.with(|mark| {
+        mark.borrow()
+            .as_ref()
+            .filter(|admission| same_scope(admission, scope))
+            .map(|admission| !admission.admitted)
+    });
+    #[cfg(not(test))]
+    {
+        let mark = CARD_MARK.try_read().ok()?;
+        mark.as_ref()
+            .filter(|admission| same_scope(admission, scope))
+            .map(|admission| !admission.admitted)
+    }
+}
+
+fn remember_card(admission: &Admission) {
+    #[cfg(test)]
+    TEST_CARD_MARK.with(|mark| *mark.borrow_mut() = Some(admission.clone()));
+    #[cfg(not(test))]
+    if let Ok(mut mark) = CARD_MARK.write() {
+        *mark = Some(admission.clone());
+    }
+}
+
 /// The two device types this till knows; anything else is never admitted.
 pub(crate) fn known_device_type(device_type: &str) -> Option<&'static str> {
     match device_type.trim() {
@@ -171,6 +207,9 @@ fn store(
     };
     let raw = serde_json::to_string(&admission).map_err(|error| error.to_string())?;
     db::set_setting(conn, CATEGORY, key, &raw)?;
+    if device_type == CARD_TERMINAL {
+        remember_card(&admission);
+    }
     Ok(admission)
 }
 
@@ -317,6 +356,9 @@ pub(crate) async fn refresh_and_publish(db: &db::DbState) -> Result<(), String> 
 /// The renderer's view of both admissions (`ecr_get_device_admission`).
 pub(crate) fn snapshot(conn: &Connection) -> Value {
     let card = last_known(conn, CARD_TERMINAL);
+    if let Some(admission) = &card {
+        remember_card(admission);
+    }
     let fiscal = last_known(conn, CASH_REGISTER);
     json!({
         "success": true,

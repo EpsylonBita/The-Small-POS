@@ -69,7 +69,7 @@ fn critical_open_interrupts_executor_sqlite_transaction_within_250ms() {
     let gate = CriticalOpGate::new();
     let root = std::env::temp_dir().join(format!("support-preempt-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
-    let conn = rusqlite::Connection::open(root.join("business.db")).unwrap();
+    let mut conn = rusqlite::Connection::open(root.join("business.db")).unwrap();
     conn.execute_batch(
         "CREATE TABLE test(value INTEGER); BEGIN IMMEDIATE; INSERT INTO test VALUES (1);",
     )
@@ -87,7 +87,8 @@ fn critical_open_interrupts_executor_sqlite_transaction_within_250ms() {
                 let _ = started_tx.send(());
                 Instant::now() >= deadline
             }),
-        );
+        )
+        .unwrap();
         let result=conn.query_row("WITH RECURSIVE cnt(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM cnt WHERE x<1000000000) SELECT sum(x) FROM cnt",[],|r|r.get::<_,i64>(0));
         assert!(result.is_err());
         conn.execute_batch("ROLLBACK").unwrap();
@@ -238,6 +239,59 @@ fn sale_completes_while_the_overrunning_support_write_is_cancelled() {
     drop(sale);
     std::fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn cancelled_optional_write_disarms_preemption_before_rollback() {
+    let gate = CriticalOpGate::new();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE test_rows(id INTEGER)")
+        .unwrap();
+    let permit = gate
+        .try_begin_support_write(Arc::new(conn.get_interrupt_handle()))
+        .unwrap();
+    let tx = permit.begin_write_nowait(&conn).unwrap();
+    tx.execute("INSERT INTO test_rows VALUES(1)", []).unwrap();
+    let _critical = gate.begin_critical(CriticalKind::Checkout);
+    assert!(permit.is_cancelled());
+    drop(tx);
+    assert!(conn.is_autocommit());
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM test_rows", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        permit.begin_write(&conn).unwrap_err(),
+        "PREEMPTED_BY_CRITICAL_OPERATION"
+    );
+    conn.execute("INSERT INTO test_rows VALUES(2)", []).unwrap();
+}
+
+#[test]
+fn expired_state_commit_does_not_poison_the_next_transaction() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    // A deferred foreign key guarantees the statement cannot commit even
+    // if SQLite checks the deadline only at the end of its bytecode.
+    conn.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         CREATE TABLE parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE test_rows(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+    )
+    .unwrap();
+    let tx = crate::support::db::transaction(&conn).unwrap();
+    tx.execute("INSERT INTO test_rows VALUES(1)", []).unwrap();
+    // Simulate an expired deadline at COMMIT without clock sleeps.
+    crate::sqlite_progress::install(&conn, 1, || true).unwrap();
+    assert!(tx.commit().is_err());
+    assert!(conn.is_autocommit());
+    let next = crate::support::db::transaction(&conn).unwrap();
+    assert_eq!(
+        next.query_row("SELECT count(*) FROM test_rows", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    next.commit().unwrap();
+}
+
 #[test]
 fn read_permit_cannot_open_support_write() {
     let gate = CriticalOpGate::new();
@@ -536,4 +590,22 @@ fn deregistered_process_is_not_cancelled_and_explicit_cancel_is_sticky() {
     assert!(registration.is_cancelled());
     gate.cancel_support();
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn failed_nested_optional_write_preserves_the_outer_deadline() {
+    let gate = crate::support::critical_op::CriticalOpGate::new();
+    let permit = gate.try_begin_support(true, None).unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let outer = crate::db::immediate_transaction(&conn).unwrap();
+    crate::sqlite_progress::install(&conn, 1, || true).unwrap();
+    assert!(permit.begin_write_nowait(&conn).is_err());
+    let err = outer.execute_batch("SELECT 1").unwrap_err();
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::OperationInterrupted)
+    );
+    crate::sqlite_progress::clear(&conn);
+    outer.rollback().unwrap();
+    assert!(conn.is_autocommit());
 }

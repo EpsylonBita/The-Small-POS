@@ -1,6 +1,8 @@
 import React, { lazy, useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowRight } from 'lucide-react';
+import { shiftSky, shiftWaves } from '../../../../shared/pos/shift-horizon';
+import './ShiftStartCard.css';
 import { CashierGateContext, CashierRecovery, CashierWaiterContext, RecoveryActionsContext, useCashierOperationsLocked } from '../contexts/cashier-gate-context';
 import { useCashierDayGate } from '../hooks/useCashierDayGate';
 import { useFeatures } from '../hooks/useFeatures';
@@ -8,6 +10,8 @@ import { useEndOfDayStatus } from '../hooks/useEndOfDayStatus';
 import { PHONE_SHIFT_STAFF_OPEN_EVENT } from '../hooks/usePhoneShiftNotices';
 import { ShiftManager, type ShiftManagerRef } from './ShiftManager';
 import { DeferredModal } from './ui/DeferredModal';
+const skyUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(shiftSky);
+const wavesUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(shiftWaves);
 const loadZReportModal = () => import('./modals/ZReportModal');
 const ZReportModal = lazy(loadZReportModal);
 
@@ -41,21 +45,29 @@ export function CashierOperationalBoundary({ children }: { children: React.React
   }, [locked, actions?.resolving]);
   return <div className="relative h-full min-h-0">
     <div ref={content} className={`h-full min-h-0 ${locked ? 'invisible' : ''}`} inert={locked} aria-hidden={locked || undefined} data-cashier-operational="true">{children}</div>
-    {locked && actions && <div ref={prompt} data-cashier-recovery="true" className="absolute inset-0 z-40 flex items-center justify-center p-4">
-      <div role={actions.resolving ? "status" : "alert"} aria-live="polite" className="pos-card w-full max-w-md shadow-xl">
-        {actions.resolving ? <div className="flex items-center justify-center gap-3 p-6 sm:p-8">
-          <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+    {locked && actions && <div ref={prompt} data-cashier-recovery="true" className="shift-prompt absolute inset-0 z-40">
+      <div role={actions.resolving ? 'status' : 'alert'} aria-live="polite" data-depth="off" className="shift-panel">
+        {actions.resolving ? <div className="shift-panel__checking">
+          <span aria-hidden="true" className="h-5 w-5 animate-spin motion-reduce:animate-none rounded-full border-2 border-current border-t-transparent" />
           <p>{t('cashierGate.checking')}</p>
-        </div> : <div className="p-6 sm:p-8">
-          <div className="text-center">
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{t(actions.resolving ? 'cashierGate.checking' : 'cashierGate.title')}</h1>
-            <p className="mx-auto mt-3 max-w-sm text-sm leading-relaxed text-(--pos-s-muted)">{t(actions.waiter ? 'cashierGate.waiterBody' : 'cashierGate.body')}</p>
+        </div> : <>
+          <div className="shift-panel__horizon" aria-hidden="true">
+            <img className="shift-panel__sky" src={skyUrl} alt="" width="480" height="132" draggable={false} />
+            <img className="shift-panel__waves" src={wavesUrl} alt="" width="480" height="132" draggable={false} />
           </div>
-          <div className="mt-7 space-y-3">
-            <button onClick={actions.checkIn} className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary w-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--pos-s-fg) focus-visible:ring-offset-2">{t('navigation.checkIn')}<ArrowRight size={18} aria-hidden="true" /></button>
-            {actions.pendingZ && !actions.waiter && <button onClick={actions.completeZ} className="pos-solid-btn pos-solid-btn--md w-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--pos-s-fg)">{t('shift.actions.completeZReport')}</button>}
+          <div className="shift-panel__body">
+            <h1>{t('cashierGate.title')}</h1>
+            <p>{t(actions.waiter ? 'cashierGate.waiterBody' : 'cashierGate.body')}</p>
+            <button type="button" onClick={() => actions.checkIn('shift-card')} className="shift-panel__start">
+              {t('navigation.checkIn')}<ArrowRight size={20} aria-hidden="true" />
+            </button>
+            {actions.pendingZ && !actions.waiter && (
+              <button type="button" onClick={actions.completeZ} className="shift-panel__z">
+                {t('shift.actions.completeZReport')}
+              </button>
+            )}
           </div>
-        </div>}
+        </>}
       </div>
     </div>}
   </div>;
@@ -112,7 +124,7 @@ export function GlobalCashierGate({ children }: { children: React.ReactNode }) {
   }, [locked]);
   return <CashierWaiterContext.Provider value={features.isMobileWaiter}><CashierGateContext.Provider value={locked}>
     <RecoveryActionsContext.Provider value={{ resolving: day.isResolving, waiter: features.isMobileWaiter,
-      pendingZ: isPendingLocalSubmit, checkIn: () => shiftManager.current?.openCheckin(), completeZ: () => setShowZ(true) }}>
+      pendingZ: isPendingLocalSubmit, checkIn: origin => shiftManager.current?.openCheckin(origin === 'shift-card' ? origin : undefined), completeZ: () => setShowZ(true) }}>
       {children}
     </RecoveryActionsContext.Provider>
     <CashierRecovery>

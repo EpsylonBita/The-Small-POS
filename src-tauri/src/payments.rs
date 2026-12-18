@@ -2992,6 +2992,37 @@ pub(crate) fn valid_manual_twint_metadata(metadata: &Value) -> bool {
                 )))
 }
 
+pub(crate) fn record_drawer_collection(
+    conn: &Connection,
+    shift: &str,
+    drawer: Option<&str>,
+    method: &str,
+    amount: f64,
+    cents: i64,
+    at: &str,
+) -> Result<(), String> {
+    let column = match method {
+        "cash" => "total_cash_sales",
+        "card" => "total_card_sales",
+        _ => return Ok(()),
+    };
+    let changed = conn
+        .execute(
+            &format!(
+                "UPDATE cash_drawer_sessions SET
+            {column}=COALESCE({column},0)+?1,
+            {column}_cents=COALESCE({column}_cents,0)+?2,
+            updated_at=?3 WHERE staff_shift_id=?4 AND (?5 IS NULL OR id=?5)"
+            ),
+            params![amount, cents, at, shift, drawer],
+        )
+        .map_err(crate::edit_settlement_recovery::storage_error)?;
+    if drawer.is_some() && changed != 1 {
+        return Err("PAID_EDIT_DRAWER_UNAVAILABLE".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn record_payment_in_connection(
     conn: &Connection,
     input: &PaymentRecordInput,
@@ -3631,29 +3662,15 @@ pub(crate) fn record_payment_in_connection(
 
     if options.update_cash_drawer {
         if let Some(ref sid) = resolved_shift_id {
-            if input.method == "cash" {
-                // W4c dual-write: mirror total_cash_sales onto cents.
-                conn.execute(
-                    "UPDATE cash_drawer_sessions SET
-                        total_cash_sales = COALESCE(total_cash_sales, 0) + ?1,
-                        total_cash_sales_cents = COALESCE(total_cash_sales_cents, 0) + ?2,
-                        updated_at = ?3
-                     WHERE staff_shift_id = ?4",
-                    params![input.amount, amount_cents, updated_at, sid],
-                )
-                .map_err(crate::edit_settlement_recovery::storage_error)?;
-            } else if input.method == "card" {
-                // W4c dual-write: mirror total_card_sales onto cents.
-                conn.execute(
-                    "UPDATE cash_drawer_sessions SET
-                        total_card_sales = COALESCE(total_card_sales, 0) + ?1,
-                        total_card_sales_cents = COALESCE(total_card_sales_cents, 0) + ?2,
-                        updated_at = ?3
-                     WHERE staff_shift_id = ?4",
-                    params![input.amount, amount_cents, updated_at, sid],
-                )
-                .map_err(crate::edit_settlement_recovery::storage_error)?;
-            }
+            record_drawer_collection(
+                conn,
+                sid,
+                None,
+                &input.method,
+                input.amount,
+                amount_cents,
+                &updated_at,
+            )?;
         }
     }
 
@@ -4234,13 +4251,43 @@ pub(crate) fn verified_platform_settlement_ids(
 /// everything else, so no other order is ever touched by
 /// [`auto_record_kiosk_requested_payment`]. A table check is settled through
 /// its table, a room order through its folio, and a delivery order by the
-/// driver who carries it. Android mirrors this in
-/// `shared/pos/orders/kiosk-requested-tender.ts`.
+/// driver who carries it ([`kiosk_delivery_requested_tender`]). Android
+/// mirrors this in `shared/pos/orders/kiosk-order.ts`.
 pub(crate) fn kiosk_requested_tender(
     raw_metadata: Option<&str>,
     order_type: &str,
     table_session_id: Option<&str>,
 ) -> Option<&'static str> {
+    let (entry_mode, method) = kiosk_entry_and_tender(raw_metadata)?;
+    if matches!(entry_mode.as_str(), "table" | "room" | "delivery")
+        || order_type.trim().eq_ignore_ascii_case("delivery")
+        || table_session_id.is_some_and(|id| !id.trim().is_empty())
+    {
+        return None;
+    }
+    Some(method)
+}
+
+/// The tender a kiosk customer chose for a DELIVERY the store's own driver
+/// carries: `cash` or `card`. The driver takes that money at the door, so it
+/// is recorded on the driver's shift when the order is given to the driver
+/// (`platform_cash_assignment`), never in the cashier's drawer.
+pub(crate) fn kiosk_delivery_requested_tender(
+    raw_metadata: Option<&str>,
+    order_type: &str,
+    table_session_id: Option<&str>,
+) -> Option<&'static str> {
+    let (entry_mode, method) = kiosk_entry_and_tender(raw_metadata)?;
+    if matches!(entry_mode.as_str(), "table" | "room")
+        || !order_type.trim().eq_ignore_ascii_case("delivery")
+        || table_session_id.is_some_and(|id| !id.trim().is_empty())
+    {
+        return None;
+    }
+    Some(method)
+}
+
+fn kiosk_entry_and_tender(raw_metadata: Option<&str>) -> Option<(String, &'static str)> {
     let metadata: Value = serde_json::from_str(raw_metadata?.trim()).ok()?;
     let kiosk = metadata.get("kiosk")?.as_object()?;
     let entry_mode = kiosk
@@ -4249,12 +4296,6 @@ pub(crate) fn kiosk_requested_tender(
         .and_then(Value::as_str)
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    if matches!(entry_mode.as_str(), "table" | "room" | "delivery")
-        || order_type.trim().eq_ignore_ascii_case("delivery")
-        || table_session_id.is_some_and(|id| !id.trim().is_empty())
-    {
-        return None;
-    }
     let method = kiosk
         .get("paymentMethod")
         .or_else(|| kiosk.get("payment_method"))
@@ -4262,10 +4303,24 @@ pub(crate) fn kiosk_requested_tender(
         .trim()
         .to_ascii_lowercase();
     match method.as_str() {
-        "cash" => Some("cash"),
-        "card" => Some("card"),
+        "cash" => Some((entry_mode, "cash")),
+        "card" => Some((entry_mode, "card")),
         _ => None,
     }
+}
+
+/// The card terminal answer that makes a card a plain record, when this till
+/// kept one (the admin reviews a manual card by it).
+pub(crate) fn manual_card_metadata(conn: &Connection) -> Option<Value> {
+    crate::device_admission::last_known(conn, crate::device_admission::CARD_TERMINAL).map(
+        |admission| {
+            serde_json::json!({
+                "payment_origin": "manual",
+                "admission_basis": "cached",
+                "admission_checked_at": admission.fetched_at,
+            })
+        },
+    )
 }
 
 pub(crate) fn unpaid_order_header_sql(column: &str) -> String {
@@ -4380,17 +4435,7 @@ pub(crate) fn auto_record_kiosk_requested_payment(
     }
 
     let metadata = if method == "card" {
-        // The card terminal answer that made this a plain record, when this
-        // till kept one (the admin reviews a manual card by it).
-        crate::device_admission::last_known(conn, crate::device_admission::CARD_TERMINAL).map(
-            |admission| {
-                serde_json::json!({
-                    "payment_origin": "manual",
-                    "admission_basis": "cached",
-                    "admission_checked_at": admission.fetched_at,
-                })
-            },
-        )
+        manual_card_metadata(conn)
     } else {
         None
     };
@@ -4860,6 +4905,41 @@ pub fn resolve_unsettled_payment_blocker_payment(
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let actual_order_id =
         resolve_order_id(&conn, &order_id_raw).ok_or_else(|| "Order not found".to_string())?;
+    resolve_blocker_payment_on_connection(&conn, &actual_order_id, method, payload, None)
+}
+
+pub(crate) fn support_blocker_repair_shift(
+    conn: &Connection,
+    order_id: &str,
+) -> Result<String, String> {
+    resolve_historical_cashier_repair_context(conn, order_id).map(|context| context.shift_id)
+}
+
+/// The staff repair owner on the caller's support transaction.
+pub(crate) fn support_record_blocker_payment(
+    conn: &Connection,
+    order_id: &str,
+    method: &str,
+    cents: i64,
+    approval: &crate::support::app_commands::BusinessApproval<'_>,
+) -> Result<Value, String> {
+    let actor = approval.actor(conn, "payment.record")?;
+    resolve_blocker_payment_on_connection(
+        conn,
+        order_id,
+        method,
+        &serde_json::json!({"amountCents": cents,"approvalVia":"support_founder_confirmed"}),
+        Some(actor),
+    )
+}
+
+fn resolve_blocker_payment_on_connection(
+    conn: &Connection,
+    actual_order_id: &str,
+    method: &str,
+    payload: &Value,
+    support_actor: Option<&str>,
+) -> Result<Value, String> {
     // Item F: the amount the operator confirmed keys the payment
     // (`z-record:<order>:<cents>`), so a second tap, or a replayed request,
     // finds the payment it already recorded instead of recording it twice.
@@ -4879,8 +4959,7 @@ pub fn resolve_unsettled_payment_blocker_payment(
             .optional()
             .map_err(|e| format!("look up a recorded blocker payment: {e}"))?
         {
-            let remaining =
-                payment_integrity::load_order_payment_blockers(&conn, &actual_order_id)?;
+            let remaining = payment_integrity::load_order_payment_blockers(conn, actual_order_id)?;
             return Ok(serde_json::json!({
                 "success": true,
                 "alreadyRecorded": true,
@@ -4894,7 +4973,7 @@ pub fn resolve_unsettled_payment_blocker_payment(
             }));
         }
     }
-    let blockers = payment_integrity::load_order_payment_blockers(&conn, &actual_order_id)?;
+    let blockers = payment_integrity::load_order_payment_blockers(conn, actual_order_id)?;
     let Some(blocker) = blockers.first() else {
         return Ok(build_payment_blocker_failure(
             "This order no longer has a payment blocker. Refresh the payment blockers and try again.",
@@ -4909,7 +4988,7 @@ pub fn resolve_unsettled_payment_blocker_payment(
         ));
     }
 
-    let balance_snapshot = load_order_payment_balance_snapshot(&conn, &actual_order_id)?;
+    let balance_snapshot = load_order_payment_balance_snapshot(conn, actual_order_id)?;
     let outstanding_amount = balance_snapshot.outstanding_amount;
     let outstanding_cents = Cents::round_half_even(outstanding_amount).as_i64();
     let idempotency_key = format!(
@@ -4920,6 +4999,9 @@ pub fn resolve_unsettled_payment_blocker_payment(
     // commentary) is now structurally impossible because `Cents` doesn't
     // permit arbitrary literals — every comparison goes through
     // `round_half_even`.
+    if support_actor.is_some() && confirmed_cents != Some(outstanding_cents) {
+        return Err("EDIT_COLLECTION_AMOUNT_MISMATCH".into());
+    }
     if outstanding_cents <= 0 {
         return Ok(build_payment_blocker_failure(
             "This order no longer has a collectible outstanding balance. Refresh the payment blockers and try again.",
@@ -4945,27 +5027,29 @@ pub fn resolve_unsettled_payment_blocker_payment(
         .filter(|value| !value.is_empty())
     {
         Some(shift_id) => match resolve_checkout_cashier_repair_context(
-            &conn,
-            &actual_order_id,
+            conn,
+            actual_order_id,
             shift_id,
             requested_staff_id,
         ) {
             Ok(context) => context,
             Err(error) => return Ok(build_payment_blocker_failure(error, &blockers)),
         },
-        None => match resolve_historical_cashier_repair_context(&conn, &actual_order_id) {
+        None => match resolve_historical_cashier_repair_context(conn, actual_order_id) {
             Ok(context) => context,
             Err(error) => return Ok(build_payment_blocker_failure(error, &blockers)),
         },
     };
 
     let now = repair_context.recorded_at.clone();
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .map_err(|e| format!("begin transaction: {e}"))?;
+    if support_actor.is_none() {
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("begin transaction: {e}"))?;
+    }
 
     let result = (|| -> Result<Value, String> {
         let record_payload = serde_json::json!({
-            "orderId": actual_order_id.clone(),
+            "orderId": actual_order_id,
             "method": method,
             "amount": outstanding_amount,
             "cashReceived": if method == "cash" { Some(outstanding_amount) } else { None::<f64> },
@@ -4983,11 +5067,11 @@ pub fn resolve_unsettled_payment_blocker_payment(
         options.created_at = Some(now.clone());
         options.updated_at = Some(now.clone());
 
-        let recorded = record_payment_in_connection(&conn, &input, &options)?;
+        let recorded = record_payment_in_connection(conn, &input, &options)?;
         write_blocker_record_audit(
-            &conn,
+            conn,
             BlockerRecordAudit {
-                order_id: &actual_order_id,
+                order_id: actual_order_id,
                 payment_id: &recorded.payment_id,
                 blocker_reason_code: &blocker_reason_code,
                 method,
@@ -4995,6 +5079,7 @@ pub fn resolve_unsettled_payment_blocker_payment(
                 idempotency_key: &idempotency_key,
                 cashier_shift_id: &repair_context.shift_id,
                 recorded_by: recorded_by.as_deref(),
+                support_actor,
                 approval_via: approval_via.as_deref(),
                 recorded_at: &now,
             },
@@ -5002,23 +5087,23 @@ pub fn resolve_unsettled_payment_blocker_payment(
 
         if repair_context.shift_status == "closed" {
             shifts::recompute_closed_cashier_shift_financial_snapshot(
-                &conn,
+                conn,
                 &repair_context.shift_id,
                 &now,
             )?;
             shifts::replace_unfinished_shift_sync_rows_with_current_snapshot(
-                &conn,
+                conn,
                 &repair_context.shift_id,
                 &now,
             )?;
         }
 
         let remaining_blockers =
-            payment_integrity::load_order_payment_blockers(&conn, &actual_order_id)?;
+            payment_integrity::load_order_payment_blockers(conn, actual_order_id)?;
 
         Ok(serde_json::json!({
             "success": true,
-            "orderId": actual_order_id.clone(),
+            "orderId": actual_order_id,
             "paymentId": recorded.payment_id,
             "method": method,
             "amount": outstanding_amount,
@@ -5030,6 +5115,9 @@ pub fn resolve_unsettled_payment_blocker_payment(
         }))
     })();
 
+    if support_actor.is_some() {
+        return result;
+    }
     match result {
         Ok(value) => {
             conn.execute_batch("COMMIT")
@@ -5052,6 +5140,7 @@ struct BlockerRecordAudit<'a> {
     idempotency_key: &'a str,
     cashier_shift_id: &'a str,
     recorded_by: Option<&'a str>,
+    support_actor: Option<&'a str>,
     /// How the money approval was given: `shift_session`, or `manager_pin`
     /// with nobody on shift at this terminal.
     approval_via: Option<&'a str>,
@@ -5083,7 +5172,11 @@ fn write_blocker_record_audit(
         Cents::new(audit.amount_cents).to_f64_dp2(),
         audit.method
     );
-    let actor = order_ownership::resolve_audit_actor(conn, audit.recorded_by);
+    let actor = if audit.support_actor.is_some() {
+        order_ownership::AuditActor::default()
+    } else {
+        order_ownership::resolve_audit_actor(conn, audit.recorded_by)
+    };
     conn.execute(
         "INSERT INTO recovery_action_log (
              id, action_id, issue_code, entity_type, entity_id, order_id, order_number,
@@ -5104,7 +5197,7 @@ fn write_blocker_record_audit(
                 "amountCents": audit.amount_cents,
                 "idempotencyKey": audit.idempotency_key,
                 "cashierShiftId": audit.cashier_shift_id,
-                "recordedBy": actor.staff_id,
+                "recordedBy": audit.support_actor.or(actor.staff_id.as_deref()),
                 "approvalVia": audit.approval_via,
                 "recordedAt": audit.recorded_at,
                 "charged": false,

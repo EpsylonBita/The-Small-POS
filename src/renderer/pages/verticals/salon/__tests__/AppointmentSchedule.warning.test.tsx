@@ -15,11 +15,20 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(), patch: vi.fn(), t: ((key: string) => key) as (key: string, options?: unknown) => string,
   /** Who is on shift at this till; null = nobody (admin unlock or a local-only PIN). */
   shiftStaffId: '9a9a9a9a-1111-4222-8333-444455556666' as string | null,
+  markedShift: false,
+  shiftRowPresent: false,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: unknown) => mocks.t(key, options) }) }));
 vi.mock('../../../../utils/api-helpers', () => ({ posApiGet: mocks.get, posApiPatch: mocks.patch }));
 vi.mock('../../../../contexts/shift-context', () => ({
-  useOptionalShift: () => (mocks.shiftStaffId ? { staff: { staffId: mocks.shiftStaffId }, activeShift: { staff_id: mocks.shiftStaffId } } : undefined),
+  useOptionalShift: () => ({
+    staff: mocks.shiftStaffId ? { staffId: mocks.shiftStaffId, signedInAt: '2026-01-02T10:00:01.000Z' } : null,
+    activeShift: mocks.shiftRowPresent || mocks.shiftStaffId ? {
+      staff_id: '9a9a9a9a-1111-4222-8333-444455556666',
+      check_in_time: '2026-01-02T10:00:00.000Z',
+      notes: mocks.markedShift ? '[OPENED_BY_SUPPORT]' : null,
+    } : null,
+  }),
 }));
 import { AppointmentRescheduleModal } from '../AppointmentRescheduleCancel';
 import { SCHEDULE_WARNING_KINDS, scheduleWarningText, scheduleWarningsOfBody } from '../../../../utils/scheduleWarningText';
@@ -55,7 +64,12 @@ const renderMove = (onToast = vi.fn(), onDone = vi.fn()) => {
 };
 
 beforeAll(async () => { mocks.t = await translator('el'); });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => {
+  cleanup(); vi.clearAllMocks();
+  mocks.markedShift = false;
+  mocks.shiftRowPresent = false;
+  mocks.shiftStaffId = '9a9a9a9a-1111-4222-8333-444455556666';
+});
 
 describe('schedule warning words on the Windows till (salon #84)', () => {
   it('knows every kind the server sends', () => {
@@ -91,6 +105,31 @@ describe('schedule warning words on the Windows till (salon #84)', () => {
 });
 
 describe('moving a booking into the schedule gap (salon #84)', () => {
+  it.each([
+    ['marked shift requires a named staff confirmer', true, false],
+    ['marked shift lets the person confirm after Staff PIN sign-in', true, true],
+    ['unmarked shift still provides the confirmer when staff is absent', false, false],
+  ] as const)('%s', async (_case, marked, checkedIn) => {
+    const staffId = '9a9a9a9a-1111-4222-8333-444455556666';
+    mocks.markedShift = marked;
+    mocks.shiftRowPresent = true;
+    mocks.shiftStaffId = checkedIn ? staffId : null;
+    mocks.get.mockResolvedValue(slotsAnswer);
+    mocks.patch.mockResolvedValue({ success: true, data: { success: true } });
+    const { onDone } = renderMove();
+    const outside = await screen.findByTestId('appointment-reschedule-schedule-slots');
+    fireEvent.click(within(outside).getByRole('button', { name: '13:00' }));
+    const confirm = screen.getByRole('button', { name: mocks.t('appointments.scheduleWarning.confirm') }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(marked && !checkedIn);
+    fireEvent.click(confirm);
+    if (marked && !checkedIn) {
+      expect(screen.getByTestId('appointment-schedule-needs-staff')).toBeTruthy();
+      expect(mocks.patch).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(mocks.patch.mock.calls[0][1]).toMatchObject({ schedule_override: { confirmed_by_staff_id: staffId } });
+    }
+  });
   it('offers the break time apart, names the reason, and saves it only as a confirmed move', async () => {
     mocks.get.mockResolvedValue(slotsAnswer);
     mocks.patch.mockResolvedValue({ success: true, data: { success: true } });

@@ -3,6 +3,9 @@ import { AnimatePresence, motion, stagger, useIsPresent, useReducedMotion, type 
 import { useI18n } from '../contexts/i18n-context';
 import { User, CheckCircle, Pencil, Ban, Eraser, Map as MapIcon, Eye, RotateCcw, PackageCheck } from 'lucide-react';
 import type { TabId } from './OrderTabsBar';
+import type { Order } from '../types/orders';
+import { useDispatchPlan } from '../features/delivery-dispatch/dispatch-plan-store';
+import { dispatchReadyAction } from '../features/delivery-dispatch/dispatch-ready';
 import './BulkActionsBar.css';
 
 interface BulkActionsBarProps {
@@ -13,6 +16,7 @@ interface BulkActionsBarProps {
   // still advance to 'ready' — the button relays prepared/ready to the
   // platform, summoning the platform's own rider.
   platformReadySelectionEligible?: boolean;
+  selectedOrderObjects?: readonly Order[];
   activeTab: TabId;
   onBulkAction: (action: string) => void;
   onClearSelection: () => void;
@@ -130,11 +134,16 @@ const BulkActionsBar: React.FC<BulkActionsBarProps> = React.memo(({
   selectionType = null,
   deliverySelectionCanBeCompleted = false,
   platformReadySelectionEligible = false,
+  selectedOrderObjects,
   activeTab,
   onBulkAction,
-  onClearSelection
+  onClearSelection,
+  isLoading,
 }) => {
   const { t } = useI18n();
+  const ready = useDispatchPlan(({ mode, marks }) => activeTab === 'orders' && selectionType === 'delivery' &&
+    !platformReadySelectionEligible && selectedOrderObjects && selectedOrderObjects.length === selectedCount
+    ? dispatchReadyAction(selectedOrderObjects, mode, marks) : null);
 
   const reduced = useReducedMotion();
 
@@ -186,6 +195,11 @@ const BulkActionsBar: React.FC<BulkActionsBarProps> = React.memo(({
                     <PackageCheck aria-hidden="true" />{t('bulkActions.ready')}
                   </ActionDrop>
                 )}
+                {ready && (
+                  <ActionDrop className={getButtonStyles('success')} disabled={isLoading} onClick={(e) => { e.preventDefault(); onBulkAction('dispatch_ready'); }}>
+                    <PackageCheck aria-hidden="true" />{t(ready === 'undo' ? 'driverDispatch.unready' : 'bulkActions.ready')}
+                  </ActionDrop>
+                )}
                 {deliverySelectionCanBeCompleted && (
                   <ActionDrop className={getButtonStyles('success')} onClick={(e) => { e.preventDefault(); onBulkAction('delivered'); }}>
                     <CheckCircle aria-hidden="true" />{t('bulkActions.delivered')}
@@ -197,11 +211,7 @@ const BulkActionsBar: React.FC<BulkActionsBarProps> = React.memo(({
                 <ActionDrop className={getButtonStyles('danger')} onClick={(e) => { e.preventDefault(); onBulkAction('cancel'); }}>
                   <Ban aria-hidden="true" />{t('bulkActions.cancel')}
                 </ActionDrop>
-                {/* Multi-stop route planner: meaningful from TWO deliveries up
-                    (the founder's spec, 2026-08-18). A single delivery already
-                    has its own store→customer route on the order card's pin,
-                    so showing this button for one selection produced two
-                    buttons for the same job that opened different maps. */}
+                {/* Single-stop directions live in the order details modal. */}
                 {selectedCount >= 2 && (
                   <ActionDrop className={getButtonStyles('map')} onClick={(e) => { e.preventDefault(); onBulkAction('map'); }}>
                     <MapIcon aria-hidden="true" />{t('bulkActions.map')}

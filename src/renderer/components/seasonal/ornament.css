@@ -1,0 +1,82 @@
+.winter-toggle {
+  position: absolute;
+  bottom: calc(100% + 18px);
+  left: 50%;
+  translate: -50% 0;
+  width: clamp(46px, 8.8vh, 76px);
+  height: clamp(55px, 11vh, 95px);
+  border: 0;
+  background: none;
+  padding: 0;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+.winter-toggle:focus-visible {
+  outline: 3px solid var(--pos-s-yellow, #facc15);
+  outline-offset: 5px;
+}
+.winter-toggle span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: center 0;
+  background: center / contain no-repeat url('./bauble.svg');
+  filter: drop-shadow(0 5px 5px #2c081b55);
+  animation: winter-pendulum 3.5s ease-in-out infinite;
+}
+.winter-toggle[aria-pressed='true'] span {
+  filter: drop-shadow(0 1px 6px #ffe06380) drop-shadow(0 3px 4px #40132677);
+}
+.winter-toggle span::after {
+  content: '';
+  position: absolute;
+  top: 34%;
+  left: 19%;
+  width: 23%;
+  aspect-ratio: 1;
+  background: white;
+  clip-path: polygon(50% 0, 59% 40%, 100% 50%, 59% 60%, 50% 100%, 41% 60%, 0 50%, 41% 40%);
+  animation: winter-twinkle 4.4s ease-in-out infinite;
+}
+.winter-toggle:active span {
+  scale: 0.9;
+  transition: scale 100ms ease-out;
+}
+@keyframes winter-pendulum {
+  0%,
+  100% {
+    transform: rotate(-7deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+}
+@keyframes winter-twinkle {
+  0%,
+  33%,
+  65%,
+  100% {
+    opacity: 0;
+    transform: scale(0.4) rotate(0);
+  }
+  46% {
+    opacity: 1;
+    transform: scale(1) rotate(35deg);
+  }
+}
+@media (max-height: 490px) {
+  .winter-toggle {
+    left: auto;
+    right: calc(100% + 2px);
+    bottom: calc(100% - 20px);
+    translate: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .winter-toggle span,
+  .winter-toggle span::after {
+    animation: none;
+  }
+}

@@ -85,10 +85,10 @@ struct MenuSyncCredentials {
     admin_url: String,
 }
 
-const MENU_IDENTITY_KEY: &str = "store_menu_identity";
+pub(crate) const MENU_IDENTITY_KEY: &str = "store_menu_identity";
 
 /// One active snapshot, labelled by org/store/terminal and the opaque menu epoch.
-fn current_menu_scope(db: &DbState) -> Value {
+pub(crate) fn current_menu_scope(db: &DbState) -> Value {
     let branch = current_branch_id(db);
     let organization = storage::get_credential("organization_id");
     let terminal = storage::get_credential("terminal_id");
@@ -134,7 +134,7 @@ fn current_menu_scope_without_lock(conn: &Connection, branch: Option<&str>) -> V
     })
 }
 
-fn cache_matches_scope(conn: &Connection, scope: &Value) -> bool {
+pub(crate) fn cache_matches_scope(conn: &Connection, scope: &Value) -> bool {
     cached_menu_identity(conn).is_none_or(|identity| identity["scope"] == *scope)
 }
 
@@ -190,7 +190,7 @@ fn read_cache(db: &DbState, cache_key: &str) -> Vec<Value> {
     read_cache_rows(&conn, cache_key)
 }
 
-fn read_cache_rows(conn: &Connection, cache_key: &str) -> Vec<Value> {
+pub(crate) fn read_cache_rows(conn: &Connection, cache_key: &str) -> Vec<Value> {
     let json_str: Option<String> = conn
         .query_row(
             "SELECT data FROM menu_cache WHERE cache_key = ?1",
@@ -266,21 +266,38 @@ pub fn get_categories(db: &DbState) -> Vec<Value> {
 
 /// Get cached subcategories.
 pub fn get_subcategories(db: &DbState) -> Vec<Value> {
-    read_cache(db, "subcategories")
-        .into_iter()
-        .map(|mut item| {
-            let class = item
-                .get("vat_class")
-                .or_else(|| item.get("vatClass"))
-                .and_then(Value::as_str)
-                .unwrap_or("standard")
-                .to_string();
-            if let Some(object) = item.as_object_mut() {
-                object.insert("vat_class".into(), Value::String(class));
-            }
-            item
-        })
-        .collect()
+    let mut items = read_cache(db, "subcategories");
+    normalize_subcategory_vat(&mut items);
+    items
+}
+
+pub(crate) fn normalize_subcategory_vat(items: &mut [Value]) {
+    for item in items {
+        let class = item
+            .get("vat_class")
+            .or_else(|| item.get("vatClass"))
+            .and_then(Value::as_str)
+            .unwrap_or("standard")
+            .to_string();
+        if let Some(object) = item.as_object_mut() {
+            object.insert("vat_class".into(), Value::String(class));
+        }
+    }
+}
+
+/// Support requires an installed snapshot for its exact scope. Revision can
+/// advance during ordinary sync within the same menu epoch.
+pub(crate) fn availability_menu_identity(conn: &Connection, scope: &Value) -> Option<Value> {
+    let identity = cached_menu_identity(conn)?;
+    if identity["scope"] != *scope {
+        return None;
+    }
+    let store = identity.get("store_menu")?;
+    if store.is_null() {
+        return Some(Value::Null);
+    }
+    validate_store_menu(Some(store), None, scope["branch_id"].as_str()).ok()?;
+    Some(serde_json::json!({"mode":store["mode"],"epoch":store["epoch"]}))
 }
 
 /// Get cached ingredients (menu items).
@@ -690,6 +707,53 @@ fn read_effective_rows(db: &DbState, section: &str, resource_column: &str) -> Ve
     let rows = read_cache_rows(&conn, section);
     let index = load_branch_override_index(&conn, branch_id.as_deref());
     merge_branch_overrides(rows, &index, resource_column)
+}
+
+pub(crate) fn read_support_pickup_rows(
+    conn: &Connection,
+    scope: &Value,
+) -> Option<(Vec<Value>, Vec<Value>, Vec<Value>)> {
+    availability_menu_identity(conn, scope)?;
+    let index = load_branch_override_index(conn, scope["branch_id"].as_str());
+    let mut items = merge_branch_overrides(
+        read_cache_rows(conn, "subcategories"),
+        &index,
+        "subcategory_id",
+    );
+    normalize_subcategory_vat(&mut items);
+    let ingredients = merge_branch_overrides(
+        read_cache_rows(conn, "ingredients"),
+        &index,
+        "ingredient_id",
+    );
+    Some((items, ingredients, read_cache_rows(conn, "categories")))
+}
+
+pub(crate) fn support_non_menu_item(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    if read_cache_rows(conn, "combos")
+        .iter()
+        .any(|combo| combo["id"] == id)
+    {
+        return Ok(true);
+    }
+    // Retail and service IDs live in separate catalogues. Consult only the
+    // same on-till read cache when classifying an otherwise unknown ID.
+    conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM local_settings s,
+                json_tree(CASE WHEN json_valid(s.setting_value) THEN s.setting_value END, '$.data') j
+            WHERE s.setting_category='local'
+              AND (s.setting_key GLOB 'admin_api_get::/api/pos/products*'
+                OR s.setting_key GLOB 'admin_api_get::/api/pos/services*'
+                OR s.setting_key GLOB 'admin_api_get::/api/pos/appointments*'
+                OR s.setting_key GLOB 'admin_api_get::/api/pos/sync/retail_products*'
+                OR s.setting_key GLOB 'admin_api_get::/api/pos/sync/services*'
+                OR s.setting_key GLOB 'admin_api_get::/api/pos/sync/appointment_services*')
+              AND j.key IN ('id','product_id','service_id','variant_id') AND j.value=?1
+        )",
+        [id],
+        |row| row.get(0),
+    )
 }
 
 /// Menu items (subcategories) as this branch sells them (K4).

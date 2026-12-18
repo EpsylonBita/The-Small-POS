@@ -78,13 +78,7 @@ test('humanized fallback turns a snake_case slug into a readable label', () => {
   assert.doesNotMatch(humanize('any_unknown_role'), /_/);
 });
 
-// --- Round 313 (live QA, Greek/dark, 1282x802): the Start Shift -> PIN step had a dots input + Continue
-// but NO on-screen keypad, so a touchscreen cashier couldn't enter a PIN without a physical keyboard. A
-// numeric keypad now drives the SAME enteredPin state (append up to 4 / clear / backspace) WITHOUT
-// auto-submitting; the Continue button remains the only click-submit. The shared check-in eyebrow style is
-// also calmed from shouty uppercase/letter-spacing to normal case. Auth/check-in logic is untouched. ---
-
-test('Round 313: the PIN step has a touch numeric keypad wired to enteredPin, with no auto-submit', () => {
+test('The touch keypad and keyboard share one fourth-digit submission path', () => {
   const pinStart = modalSource.indexOf('data-testid="staff-pin-section"');
   const pinEnd = modalSource.indexOf('data-testid="staff-role-section"', pinStart);
   assert.ok(pinStart > 0 && pinEnd > pinStart, 'the PIN step section must be found');
@@ -92,42 +86,24 @@ test('Round 313: the PIN step has a touch numeric keypad wired to enteredPin, wi
 
   // The keypad exists.
   assert.match(pinStep, /data-testid="staff-pin-keypad"/);
-  // 1-9 grid + a 0 key; digits append to the SAME enteredPin state, capped at length 4.
-  assert.match(pinStep, /\['1', '2', '3', '4', '5', '6', '7', '8', '9'\]\.map/);
-  assert.match(pinStep, /setEnteredPin\(\(prev\) => \(prev\.length >= 4 \? prev : prev \+ digit\)\)/);
-  assert.match(pinStep, /setEnteredPin\(\(prev\) => \(prev\.length >= 4 \? prev : prev \+ '0'\)\)/);
-  // Clear empties; backspace removes the last digit.
-  assert.match(pinStep, /onClick=\{\(\) => setEnteredPin\(''\)\}/);
-  assert.match(pinStep, /setEnteredPin\(\(prev\) => prev\.slice\(0, -1\)\)/);
-
-  // Keyboard entry still works exactly as before: numeric onChange + Enter submits at length 4.
-  assert.match(pinStep, /onChange=\{\(e\) => setEnteredPin\(e\.target\.value\.replace\(\/\\D\/g, ''\)\)\}/);
-  assert.match(pinStep, /onKeyDown=\{\(e\) => e\.key === 'Enter' && enteredPin\.length === 4 && handlePinSubmit\(\)\}/);
-
-  // No auto-submit: the keypad itself never calls handlePinSubmit.
-  const keypadStart = pinStep.indexOf('data-testid="staff-pin-keypad"');
-  const keypad = pinStep.slice(keypadStart, pinStep.indexOf('</div>', pinStep.indexOf('Delete className')));
-  assert.doesNotMatch(keypad, /handlePinSubmit/, 'the keypad must not submit -- Continue stays the only submit');
-  // Within the PIN body, handlePinSubmit fires ONLY from the Enter-key handler (Round 313 3rd follow-up
-  // hoisted the Continue button into renderCheckInFooter so its footer can pin to the viewport).
-  const bodySubmits = pinStep.match(/handlePinSubmit\(\)/g) ?? [];
-  assert.equal(bodySubmits.length, 1, 'in the PIN body only the Enter handler calls handlePinSubmit (no auto-submit)');
-
-  // The Continue submit button lives in the hoisted check-in footer with the exact same gating, so it stays
-  // the only click-submit and is visible at the bottom on first open.
-  const footerStart = modalSource.indexOf('const renderCheckInFooter = () => {');
-  const footerEnd = modalSource.indexOf('// Keyboard Shortcuts', footerStart);
-  assert.ok(footerStart > 0 && footerEnd > footerStart, 'renderCheckInFooter must exist');
-  const footer = modalSource.slice(footerStart, footerEnd);
-  assert.match(footer, /void handlePinSubmit\(\);/, 'the Continue button is the click-submit path');
-  assert.match(footer, /disabled=\{loading \|\| enteredPin\.length !== 4\}/, 'Continue stays disabled until a 4-digit PIN');
-  assert.match(footer, /renderCheckInBackButton\('select-staff'\)/, 'the PIN-step Back action is in the footer');
+  assert.match(pinStep, /changeStaffPin\(enteredPin \+ digit\)/);
+  assert.match(pinStep, /changeStaffPin\(enteredPin \+ '0'\)/);
+  assert.match(pinStep, /changeStaffPin\(event\.currentTarget\.value\)/);
+  assert.match(modalSource, /if \(next\.length === 4\) void handlePinSubmit\(next\)/);
+  assert.doesNotMatch(modalSource, /handlePinSubmit\(\)|modals\.staffShift\.continue'/);
+  assert.match(modalSource, /titleAccessory=[\s\S]*?\{renderCheckInBackButton\(\)\}/);
+  assert.match(pinStep, /maxLength=\{4\}/);
+  assert.match(pinStep, /autoFocus/);
+  assert.match(pinStep, /readOnly=\{loading\}/);
 
   // Touch-first + on-palette: >=44px keys (the shared kit key class, founder 01/11), no hover, no native
   // title, no blue/cyan/purple/indigo/violet/sky.
   assert.match(modalSource, /const checkInKeyClass =\s*'flex min-h-touch(?![\w.-])/);
   // Every keypad button (the 1-9 map, 0, clear, backspace) uses the shared key class.
-  const keypadButtons = (pinStep.match(/<button\b/g) ?? []).length;
+  const keypad = pinStep.slice(pinStep.indexOf('data-testid="staff-pin-keypad"'));
+  assert.match(pinStep, /aria-expanded=\{showPinPad\}/);
+  assert.match(pinStep, /inert=\{!showPinPad\}/);
+  const keypadButtons = (keypad.match(/<button\b/g) ?? []).length;
   const keyClassUses = (pinStep.match(/className=\{(?:checkInKeyClass|`\$\{checkInKeyClass\} liquid-glass-modal-text-muted`)\}/g) ?? []).length;
   assert.equal(keypadButtons, 4);
   assert.equal(keyClassUses, keypadButtons);
@@ -154,7 +130,9 @@ test('Round 313 follow-up: the PIN step is compact (no tall py-5/text-4xl input,
 
   // The oversized PIN input (py-5 / text-4xl) that pushed the bottom keypad row + footer below the fold is gone.
   assert.doesNotMatch(pinStep, /py-5 text-center text-4xl/, 'the tall PIN input must be compacted');
-  assert.match(pinStep, /py-2\.5 text-center text-3xl/, 'the PIN input is compact (py-2.5 / text-3xl)');
+  assert.match(pinStep, /className="staff-pin-input"/, 'one native input overlays four compact masked slots');
+  assert.match(pinStep, /type="password"/);
+  assert.match(pinStep, /data-filled=\{slot < enteredPin.length\}/);
 
   // Tighter keypad rhythm, but every key is still a >=44px touch target (the shared kit key class).
   assert.match(pinStep, /data-testid="staff-pin-keypad" className="mt-3 grid grid-cols-3 gap-1\.5"/);
@@ -192,8 +170,8 @@ test('Round 313 (2nd follow-up): keypad keys are exactly-44px (no py-3 overshoot
 
   // The keypad still has all 12 controls wired to enteredPin (preserved from Round 313) -- no behavior change.
   assert.match(pinStep, /\['1', '2', '3', '4', '5', '6', '7', '8', '9'\]\.map/);
-  assert.match(pinStep, /onClick=\{\(\) => setEnteredPin\(''\)\}/);
-  assert.match(pinStep, /setEnteredPin\(\(prev\) => prev\.slice\(0, -1\)\)/);
+  assert.match(pinStep, /onClick=\{\(\) => changeStaffPin\(''\)\}/);
+  assert.match(pinStep, /changeStaffPin\(enteredPin\.slice\(0, -1\)\)/);
 });
 
 // --- Round 313 (3rd follow-up, live QA): Back + Continue were STILL below the fold. Root cause: the
@@ -266,14 +244,15 @@ test('start-shift disabled states keep readable text without fading the whole ca
   assert.match(footer, /pos-solid-btn pos-solid-btn--md pos-solid-btn--primary/, 'actions are kit buttons (kit disabled state)');
 });
 
-test('cashier-first notice uses readable semantic text on its light yellow surface', () => {
-  const noticeStart = modalSource.indexOf('{cashierFirstGateActive &&');
+test('cashier-first notice keeps readable text and explains both eligibility states', () => {
+  const noticeStart = modalSource.indexOf('{cashierFirstGateActive ?');
   const noticeEnd = modalSource.indexOf('{selectedStaffRoles.map', noticeStart);
   assert.ok(noticeStart > 0 && noticeEnd > noticeStart);
   const notice = modalSource.slice(noticeStart, noticeEnd);
 
-  // Wave ΣΤ5 + founder 01/11: the kit warn notice (warn line + solid warn tint, fg words in both themes).
-  assert.match(notice, /className="pos-notice pos-notice--warn mt-4 text-sm"/);
+  assert.match(notice, /className="staff-role-notice" role="status"/);
+  assert.match(notice, /cashierFirstCheckInHelper/);
+  assert.match(notice, /cashierFirstCheckInBlocked/);
   assert.doesNotMatch(notice, /text-white/, 'white copy is unreadable on the light warning surface');
 });
 
@@ -304,7 +283,7 @@ test('StaffShiftModal uses frosted panels, fields and raised choices without inn
   // Money/state colours and the unchanged primary actions remain explicit.
   assert.match(modalSource, /data-expected-in-drawer className=\{[^\n]*checkoutAmountClass\(breakdown\.expected, 'text-\(--pos-s-ok\)'\)/);
   assert.match(modalSource, /actual === null \? 'text-\(--pos-s-warn\)'[\s\S]*?: 'text-rose-500 dark:text-rose-300'/);
-  assert.match(modalSource, /disabled=\{loading \|\| enteredPin\.length !== 4\}\s*className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary/);
+  assert.match(modalSource, /className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary/);
 });
 
 test('StaffShiftModal reveals conditional blocks with reduced motion and retires their old controls immediately', () => {

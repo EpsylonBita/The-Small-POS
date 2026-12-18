@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('../../../lib', async (original) => ({ ...(await original<typeof import('../../../lib')>()), getBridge: () => fixture.bridge }));
 
-import { ShiftProvider, useShift } from '../shift-context';
+import { actingStaffId, ShiftProvider, useShift } from '../shift-context';
 import { emitCompatEvent } from '../../../lib';
 import { getCachedTerminalCredentials } from '../../services/terminal-credentials';
 import { financialOpening, FinancialOpeningInvalidatedError } from '../../lib/financial-opening';
@@ -152,6 +152,114 @@ describe('ShiftProvider dedicated financial authority lifecycle', () => {
     expect(bridge.shifts.getActiveCashierByTerminal).toHaveBeenCalledWith(SCOPE.branchId, SCOPE.terminalId);
     if (lookup === 'loose') expect(bridge.shifts.getActiveCashierByTerminalLoose).toHaveBeenCalledWith(SCOPE.terminalId);
     expect(bridge.shifts.getActiveByTerminal).not.toHaveBeenCalled();
+  });
+
+  it.each(['terminal', 'cached'] as const)('keeps a marked shift unsigned on %s restore', async (source) => {
+    const markedShift = { ...row(), notes: '[OPENED_BY_SUPPORT] Opened by remote support | close note' };
+    if (source === 'terminal') {
+      bridge.shifts.getActiveCashierByTerminal.mockResolvedValue({ success: true, data: markedShift });
+    } else {
+      localStorage.setItem('activeShift', JSON.stringify(markedShift));
+      bridge.shifts.getActive.mockResolvedValue({ success: true, data: markedShift });
+    }
+    await mount();
+    expect(shiftApi().activeShift).toEqual(markedShift);
+    expect(shiftApi().staff).toBeNull();
+    expect(localStorage.getItem('staff')).toBeNull();
+  });
+
+  it.each(['terminal', 'cached'] as const)('keeps the named Staff PIN sign-in on %s restore of a marked shift', async (source) => {
+    const marked = { ...row(), notes: '[OPENED_BY_SUPPORT] Opened by remote support' };
+    // StaffShiftModal publishes this identity through setStaff after a successful own-PIN check-in.
+    const signed = { ...staffFor(CASHIER), signedInAt: marked.check_in_time };
+    localStorage.setItem('staff', JSON.stringify(signed));
+    if (source === 'cached') localStorage.setItem('activeShift', JSON.stringify(marked));
+    bridge.shifts.getActiveCashierByTerminal.mockResolvedValue({ success: true, data: marked });
+    bridge.shifts.getActive.mockResolvedValue({ success: true, data: marked });
+    await mount();
+    expect(shiftApi().staff).toMatchObject(signed);
+    expect(shiftApi().activeShift).toEqual(marked);
+    act(() => shiftApi().setStaff(staffFor('admin-user'), { restoringLogin: true }));
+    expect(shiftApi().staff).toMatchObject(signed);
+    expect(JSON.parse(localStorage.getItem('staff') || 'null')).toMatchObject(signed);
+  });
+
+  it('restores staff from an unmarked cached shift as before', async () => {
+    const ordinary = row();
+    localStorage.setItem('activeShift', JSON.stringify(ordinary));
+    bridge.shifts.getActive.mockResolvedValue({ success: true, data: ordinary });
+    await mount();
+    expect(shiftApi().staff?.staffId).toBe(CASHIER);
+    expect(shiftApi().activeShift).toEqual(ordinary);
+  });
+
+  it.each([
+    ['marked shift without Staff PIN leaves optional acting identity empty', true, false, null],
+    ['marked shift with Staff PIN supplies the named acting identity', true, true, CASHIER],
+    ['unmarked shift retains the acting identity fallback', false, false, CASHIER],
+  ] as const)('%s', (_case, marked, signedIn, expected) => {
+    expect(actingStaffId(signedIn ? { ...staffFor(CASHIER), signedInAt: row().check_in_time } : null, {
+      ...row(), notes: marked ? '[OPENED_BY_SUPPORT]' : undefined,
+    })).toBe(expected);
+  });
+
+  it('uses the site’s HEAD fallback on ordinary shifts and applies stamps only to the marked shift’s own person', () => {
+    const ordinary = row();
+    const marked = { ...ordinary, notes: '[OPENED_BY_SUPPORT]' };
+    const oldOwnOperator = { ...staffFor(CASHIER), signedInAt: '2026-09-29T08:10:10.999Z' };
+    const otherOperator = staffFor('another-staff-member');
+    expect(actingStaffId(staffFor(CASHIER), marked)).toBeNull();
+    expect(actingStaffId(oldOwnOperator, marked)).toBeNull();
+    expect(actingStaffId(oldOwnOperator, ordinary)).toBe(CASHIER);
+    expect(actingStaffId(otherOperator, ordinary)).toBe(otherOperator.staffId);
+    expect(actingStaffId(otherOperator, ordinary, ordinary.staff_id)).toBe(CASHIER);
+    expect(actingStaffId(otherOperator, marked, ordinary.staff_id)).toBe(otherOperator.staffId);
+  });
+
+  it('restores a support opening when the context is empty or holds a closed shift', async () => {
+    await mount();
+    const send = async (payload: object) => {
+      await act(async () => { emitCompatEvent('shift-updated', payload); });
+      await settle();
+    };
+    const lookup = bridge.shifts.getActiveCashierByTerminal;
+    const markedShift = { ...row(), notes: '[OPENED_BY_SUPPORT] Opened by remote support' };
+    lookup.mockResolvedValue({ success: true, data: markedShift });
+    bridge.shifts.getActive.mockResolvedValue({ success: true, data: markedShift });
+    lookup.mockClear();
+
+    await send({ action: 'open', shift: { shiftId: 'shift-1' } });
+    await send({ action: 'close', bySupport: true });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(shiftApi().activeShift).toBeNull();
+
+    await send({ action: 'open', bySupport: true, shift: { shiftId: 'shift-1' } });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(shiftApi().activeShift?.id).toBe('shift-1');
+    expect(shiftApi().staff).toBeNull();
+    expect(localStorage.getItem('staff')).toBeNull();
+
+    const replacement = { ...markedShift, id: 'second-shift', staff_id: 'cashier-2' };
+    lookup.mockResolvedValue({ success: true, data: replacement });
+    bridge.shifts.getById.mockResolvedValue(markedShift);
+    await send({ action: 'open', bySupport: true, shift: { shiftId: 'second-shift' } });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(shiftApi().activeShift?.id).toBe('shift-1');
+
+    bridge.shifts.getById.mockResolvedValue({ ...markedShift, status: 'closed' });
+    await send({ action: 'open', bySupport: true, shift: { shiftId: 'second-shift' } });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(shiftApi().activeShift).toEqual(replacement);
+
+    const delayed = deferred();
+    lookup.mockImplementationOnce(() => delayed.promise);
+    act(() => shiftApi().clearShift());
+    await act(async () => { emitCompatEvent('shift-updated', { action: 'open', bySupport: true }); });
+    expect(lookup).toHaveBeenCalledTimes(3);
+    act(() => shiftApi().setActiveShiftImmediate(row()));
+    delayed.resolve({ success: true, data: row(opening({ shiftId: 'second-shift' })) });
+    await settle();
+    expect(shiftApi().activeShift?.id).toBe('shift-1');
   });
 
   it('verifies scope while an active shift exists and keeps that shift', async () => {

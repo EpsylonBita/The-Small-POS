@@ -1,15 +1,21 @@
 import React, { useState, useEffect, forwardRef, useImperativeHandle } from 'react';
 import { AlertTriangle, CheckCircle } from 'lucide-react';
 import { useShift } from '../contexts/shift-context';
-import { StaffShiftModal } from './modals/StaffShiftModal';
+import { DeferredModal } from './ui/DeferredModal';
 import { toast } from 'react-hot-toast';
 import { useI18n } from '../contexts/i18n-context';
 import { useFeatures } from '../hooks/useFeatures';
 import { formatCurrency } from '../utils/format';
 
+import type { ShiftLaunch } from './modals/StaffShiftModal';
+
+const StaffShiftModal = React.lazy(() =>
+  import('./modals/StaffShiftModal').then(module => ({ default: module.StaffShiftModal }))
+);
+
 export interface ShiftManagerRef {
   openCheckout: () => void;
-  openCheckin: () => void;
+  openCheckin: (origin?: ShiftLaunch) => void;
 }
 
 interface ShiftManagerProps {
@@ -21,7 +27,8 @@ export const ShiftManager = forwardRef<ShiftManagerRef, ShiftManagerProps>(({ su
   const { staff, activeShift, isShiftActive } = useShift();
   const { isFeatureEnabled, isMobileWaiter } = useFeatures();
   const hasCashDrawer = isFeatureEnabled('cashDrawer');
-  const [showShiftModal, setShowShiftModal] = useState(false);
+  const [shiftModalOrigin, setShiftModalOrigin] = useState<ShiftLaunch | null>(null);
+  const showShiftModal = shiftModalOrigin !== null;
   const [shiftModalMode, setShiftModalMode] = useState<'checkin' | 'checkout'>('checkin');
   const [hasPromptedCheckIn, setHasPromptedCheckIn] = useState(false);
 
@@ -31,7 +38,7 @@ export const ShiftManager = forwardRef<ShiftManagerRef, ShiftManagerProps>(({ su
       // Small delay to ensure UI is ready
       const timer = setTimeout(() => {
         setShiftModalMode('checkin');
-        setShowShiftModal(true);
+        setShiftModalOrigin('default');
         setHasPromptedCheckIn(true);
       }, 500);
 
@@ -49,20 +56,20 @@ export const ShiftManager = forwardRef<ShiftManagerRef, ShiftManagerProps>(({ su
     openCheckout: () => {
       if (isShiftActive) {
         setShiftModalMode('checkout');
-        setShowShiftModal(true);
+        setShiftModalOrigin('default');
       } else {
         toast.error(t('shiftManager.noActiveShift'));
       }
     },
-    openCheckin: () => {
+    openCheckin: (origin: ShiftLaunch = 'default') => {
       setShiftModalMode('checkin');
-      setShowShiftModal(true);
+      setShiftModalOrigin(origin);
     }
   }));
 
   const handleShiftStarted = () => {
     toast.success(t('shiftManager.shiftStarted'));
-    setShowShiftModal(false);
+    setShiftModalOrigin(null);
   };
 
   const handleShiftEnded = (variance?: number) => {
@@ -80,24 +87,28 @@ export const ShiftManager = forwardRef<ShiftManagerRef, ShiftManagerProps>(({ su
     } else {
       toast.success(t('shiftManager.shiftEnded'));
     }
-    setShowShiftModal(false);
+    setShiftModalOrigin(null);
   };
 
   const handleOpenCheckout = () => {
     if (isShiftActive) {
       setShiftModalMode('checkout');
-      setShowShiftModal(true);
+      setShiftModalOrigin('default');
     }
   };
 
+  const closeShift = () => setShiftModalOrigin(null);
   return (
-    <StaffShiftModal
-      isOpen={showShiftModal}
-      onClose={() => setShowShiftModal(false)}
-      mode={shiftModalMode}
-      hideCashDrawer={!hasCashDrawer}
-      isMobileWaiter={isMobileWaiter}
-    />
+    <DeferredModal isOpen={showShiftModal} onClose={closeShift}>
+      <StaffShiftModal
+        isOpen={showShiftModal}
+        onClose={closeShift}
+        mode={shiftModalMode}
+        openedFrom={shiftModalOrigin ?? 'default'}
+        hideCashDrawer={!hasCashDrawer}
+        isMobileWaiter={isMobileWaiter}
+      />
+    </DeferredModal>
   );
 });
 

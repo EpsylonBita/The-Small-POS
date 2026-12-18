@@ -425,9 +425,23 @@ fn the_owner_filter_guard_keeps_its_meaning_and_asks_once() {
         steps[guard].contains("idx_orders_repair_settlement"),
         "{plan}"
     );
+    // SQLite 3.55 can hoist EXISTS to an outer loop before scanning q.
+    // Both plans test the indexed guard once, never once per queue row.
+    let scalar = guard > 0 && steps[guard - 1].starts_with("SCALAR SUBQUERY");
+    let outer_exists = guard == 0
+        && steps[guard].starts_with("SCAN repair_settlement_guard EXISTS USING ")
+        && steps.get(1).is_some_and(|step| *step == "SCAN q");
     assert!(
-        guard > 0 && steps[guard - 1].starts_with("SCALAR SUBQUERY"),
-        "the guard must be an uncorrelated subquery: {plan}"
+        scalar || outer_exists,
+        "guard must run outside the queue loop: {plan}"
+    );
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|step| step.contains("repair_settlement_guard"))
+            .count(),
+        1,
+        "{plan}"
     );
     assert!(!plan.contains("SCAN repair_owner"), "{plan}");
 }
@@ -459,9 +473,9 @@ fn the_lookalike_quarantine_reads_its_partial_index() {
         "now",
     );
     TRACED.with(|traced| traced.borrow_mut().clear());
-    conn.trace(Some(trace_statement));
+    crate::tests::trace_statements(&mut conn, Some(trace_statement));
     let parked = quarantine_reserved_repair_lookalikes(&conn).expect("quarantine");
-    conn.trace(None);
+    crate::tests::trace_statements(&mut conn, None);
     assert_eq!(parked, 1, "only the new look-alike; q-07 is already parked");
     let status: (String, Option<String>) = conn
         .query_row(

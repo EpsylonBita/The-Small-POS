@@ -43,6 +43,7 @@ import { useShift } from '../../contexts/shift-context';
 import { useTheme } from '../../contexts/theme-context';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import toast from 'react-hot-toast';
+import { priceMenuCartLine } from '../../utils/menu-cart-price';
 import { menuService, type Ingredient, type MenuCategory, type MenuItem } from '../../services/MenuService';
 import { resolveCartLineUnitPrice, reconcileHydratedUnitPrice } from '../../utils/edit-order-pricing';
 import { formatCompactOrderNumberForDisplay } from '../../utils/orderNumberUtils';
@@ -80,7 +81,8 @@ import { buildPickupOrderDetails, pickupCustomerIdentity, readPickupCustomerDraf
 import { couponEligibilityError, resolveCouponErrorKey, COUPON_ERROR_FALLBACKS } from '../../utils/couponErrors';
 import { shouldBypassPaymentForTableOrder } from '../../utils/tableOrderFlow';
 import { posApiPost } from '../../utils/api-helpers';
-import { getBridge, isBrowser, offEvent, onEvent } from '../../../lib';
+import { getBridge, isBrowser } from '../../../lib';
+import { subscribeToMenuSnapshot } from '../../services/menuSnapshot';
 import { getCachedTerminalCredentials, refreshTerminalCredentialCache } from '../../services/terminal-credentials';
 import { confirmAppointmentClaimsBeforePayment } from '../../services/appointment-checkout-claims';
 import { appointmentClaimRefusalMessage } from '../../pages/verticals/salon/appointment-claim-message';
@@ -1690,10 +1692,12 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
+    let generation = 0;
     const loadCategories = async () => {
+      const request = ++generation;
       try {
         const categoriesData = await menuService.getMenuCategories();
-        if (cancelled) return;
+        if (cancelled || request !== generation) return;
 
         // Helper to get category icon
         const getCategoryIcon = (name: string): string => {
@@ -1736,7 +1740,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
         setCategories(uniqueCategories);
       } catch (error) {
-        if (cancelled) return;
+        if (cancelled || request !== generation) return;
         console.error('Error loading categories in MenuModal:', error);
         // Fallback to default categories
         setCategories([
@@ -1746,7 +1750,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     };
 
     void loadCategories();
-    return () => { cancelled = true; };
+    const unsubscribe = subscribeToMenuSnapshot(loadCategories);
+    return () => { cancelled = true; unsubscribe(); };
   }, [isOpen]);
 
   // Category labels are display/receipt metadata, not a prerequisite for a
@@ -1778,7 +1783,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
     let cancelled = false;
 
+    let generation = 0;
     const loadMenuItemsForCategoryTabs = async (showInitialLoading = false) => {
+      const request = ++generation;
       if (showInitialLoading) {
         setIsMenuCatalogLoading(true);
       }
@@ -1786,7 +1793,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
       try {
         const items = await menuService.getMenuItems();
-        if (!cancelled) {
+        if (!cancelled && request === generation) {
           setMenuItemsForCategoryTabs(items);
           if (menuService.getLoadingStatus().menuItems === 'error' && items.length === 0) {
             setMenuCatalogError(t('menu.grid.error'));
@@ -1794,14 +1801,14 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         }
       } catch (error) {
         console.warn('[MenuModal] Unable to load menu item flavor availability for category tabs:', error);
-        if (!cancelled) {
+        if (!cancelled && request === generation) {
           if (showInitialLoading) {
             setMenuItemsForCategoryTabs([]);
           }
           setMenuCatalogError(t('menu.grid.error'));
         }
       } finally {
-        if (!cancelled && showInitialLoading) {
+        if (!cancelled && request === generation) {
           setIsMenuCatalogLoading(false);
         }
       }
@@ -1809,18 +1816,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
     void loadMenuItemsForCategoryTabs(true);
 
-    const handleMenuCatalogRefresh = () => {
-      menuService.clearCacheEntry('menu_items');
-      void loadMenuItemsForCategoryTabs(false);
-    };
-
-    onEvent('menu:sync', handleMenuCatalogRefresh);
-    window.addEventListener('menu-sync:refreshed', handleMenuCatalogRefresh);
-
+    const unsubscribe = subscribeToMenuSnapshot(() => void loadMenuItemsForCategoryTabs(false));
     return () => {
       cancelled = true;
-      offEvent('menu:sync', handleMenuCatalogRefresh);
-      window.removeEventListener('menu-sync:refreshed', handleMenuCatalogRefresh);
+      unsubscribe();
     };
   }, [isOpen, t]);
 
@@ -2413,42 +2412,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       item.categoryName, item.category_name, item.category?.name, editingCartItem?.categoryName,
     ) || null;
 
-    // Ensure item has required properties
-    // Use order-type-specific price: three-tier pricing (pickup, delivery, dine-in)
-    const getItemPrice = () => {
-      if (orderType === 'pickup') return item.pickup_price ?? item.price ?? 0;
-      if (orderType === 'delivery') return item.delivery_price ?? item.price ?? 0;
-      if (orderType === 'dine-in') return item.dine_in_price ?? item.pickup_price ?? item.price ?? 0;
-      return item.price ?? 0;
-    };
-    const basePrice = getItemPrice();
-    const itemQuantity = quantity || 1;
-
-    // Calculate customization price per item
-    // customizations is an array of SelectedIngredient objects: { ingredient: Ingredient, quantity: number }
-    // Only count ingredients that are NOT marked as "without"
-    const customizationPrice = customizations.reduce((sum, c) => {
-      // Skip "without" items - they don't add to price
-      if (c.isWithout) return sum;
-
-      // Get the ingredient price based on order type (three-tier pricing)
-      const getIngredientPrice = () => {
-        if (orderType === 'pickup') return c.ingredient?.pickup_price ?? c.ingredient?.price ?? 0;
-        if (orderType === 'delivery') return c.ingredient?.delivery_price ?? c.ingredient?.price ?? 0;
-        if (orderType === 'dine-in') return c.ingredient?.dine_in_price ?? c.ingredient?.pickup_price ?? c.ingredient?.price ?? 0;
-        return c.ingredient?.price ?? 0;
-      };
-      const ingredientPrice = getIngredientPrice();
-
-      return sum + (ingredientPrice * c.quantity);
-    }, 0);
-    const pricePerItem = basePrice + customizationPrice;
+    const { basePrice, itemQuantity, pricePerItem, totalPriceWithQuantity } =
+      priceMenuCartLine(item, customizations, quantity, orderType);
 
     // Generate truly unique ID using timestamp, random number, and counter
     const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}-${Math.random().toString(36).slice(2, 11)}`;
-
-    // totalPrice should be the TOTAL price for this cart item (including quantity)
-    const totalPriceWithQuantity = pricePerItem * itemQuantity;
 
     const cartItem = {
       // Spread item properties first (but we'll override id)

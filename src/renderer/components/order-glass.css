@@ -1,0 +1,13 @@
+/* One surface for the tab strip and order rows. The card owns its status edge. */
+.order-tab-strip, .order-card-glass {
+  border-radius: 23px;
+  background: linear-gradient(109deg, #ffffff90, #fff5 30%, #f7f4ed48), #fff3;
+  --order-glass-rim: #ffffffeb;
+  box-shadow: inset 1px 1px 1px #ffffffd9, inset -1px -1px 3px #27272a10,
+    var(--pos-tabs-light, 0 0 transparent), 0 1px 3px #30281b09, 0 5px 16px #27272a11;
+}
+.dark .order-tab-strip, .order-card-glass[data-theme="dark"] {
+  background: linear-gradient(115deg, #fff1, transparent 68%), #ffffff08;
+  --order-glass-rim: #ffffff26;
+  box-shadow: inset 1px 1px 1px #ffffff17, var(--pos-tabs-light, 0 0 transparent), 0 6px 18px #0002;
+}

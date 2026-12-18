@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="tide" x1="0" x2=".3" y1="0" y2="1">
+      <stop stop-color="#dc8708" stop-opacity=".48"/>
+      <stop offset=".16" stop-color="#ffc21e" stop-opacity=".3"/>
+      <stop offset=".65" stop-color="#fffcdc" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".86"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" x2="1" y1=".65" y2=".2">
+      <stop stop-color="white" stop-opacity=".2"/>
+      <stop offset=".36" stop-color="white"/>
+      <stop offset=".76" stop-color="#fff2a5" stop-opacity=".24"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tide)" d="M3 38C21 82 57 22 91 42Q101 48 96 65C83 105 21 109 6 69Q1 53 3 38Z"/>
+  <path fill="url(#light)" opacity=".56" d="M5 43C22 76 64 16 95 45C62 21 24 80 5 43Z"/>
+  <path fill="url(#light)" d="M12 56C17 72 42 96 74 80C49 103 16 83 12 56ZM82 17Q97 30 93 52Q90 29 82 17Z"/>
+  <g fill="#fffddc" stroke="#fff" stroke-width=".65">
+    <circle cx="21" cy="63" r="1.8" fill-opacity=".38"/>
+    <circle cx="27" cy="68" r=".9"/>
+    <circle cx="79" cy="29" r="1.35" fill-opacity=".4"/>
+  </g>
+</svg>

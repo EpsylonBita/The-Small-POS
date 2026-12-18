@@ -1,21 +1,30 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
-use crate::commands::orders::{driver_return_reset_allowed, reset_order_to_active_in_transaction};
+use crate::commands::orders::{
+    assign_driver_locally_with_platform_cash, driver_return_reset_allowed,
+    finish_driver_assignment, reset_order_to_active_in_transaction, DriverAssignmentCash,
+};
 use crate::db::{self, DbState};
+use crate::dispatch_ready::{self, LocalOrder, Mode};
+use crate::order_ownership::{resolve_audit_actor, resolve_driver_shift_id};
 use crate::shifts::{open_driver_handins, DriverHandin};
 use crate::support::critical_op;
 
 const RETURNS: &str = "/api/pos/delivery-dispatch/returns";
 const HANDIN: &str = "/api/pos/delivery-dispatch/handin";
 const RECEIPTS: &str = "driver_return_receipt";
+const PICKUPS: &str = "/api/pos/delivery-dispatch/pickups";
+const PICKUP_RECEIPTS: &str = "driver_pickup_receipt";
+const WRITER_FAILURE_LIMIT: Duration = Duration::from_secs(120);
+const PLAN_EVENT: &str = "driver_dispatch_read";
 pub(crate) const ORDER_METADATA: &str = "driver_return_order_metadata";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDIN_DEBOUNCE: Duration = Duration::from_secs(3);
@@ -55,15 +64,15 @@ fn read_assignments(response: &Value, received_at_ms: i64) -> Option<AssignmentR
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Scope {
-    organization: String,
-    branch: String,
-    terminal: String,
-    origin: String,
+pub(crate) struct Scope {
+    pub(crate) organization: String,
+    pub(crate) branch: String,
+    pub(crate) terminal: String,
+    pub(crate) origin: String,
 }
 
 impl Scope {
-    fn read(db: &DbState) -> Self {
+    pub(crate) fn read(db: &DbState) -> Self {
         let (organization, branch, terminal, origin) =
             crate::commands::modules::current_module_identity(db);
         Self {
@@ -74,7 +83,7 @@ impl Scope {
         }
     }
 
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         json!([self.organization, self.branch, self.terminal, self.origin]).to_string()
     }
 }
@@ -158,11 +167,11 @@ fn receipt_key(scope: &Scope, return_id: Uuid) -> String {
     format!("{}:{return_id}", scope.key())
 }
 
-fn read_receipt(conn: &Connection, key: &str) -> Result<Option<Receipt>, String> {
+fn read_receipt(conn: &Connection, category: &str, key: &str) -> Result<Option<Receipt>, String> {
     let raw: Option<String> = conn
         .query_row(
             "SELECT setting_value FROM local_settings WHERE setting_category=?1 AND setting_key=?2",
-            params![RECEIPTS, key],
+            params![category, key],
             |row| row.get(0),
         )
         .optional()
@@ -171,13 +180,47 @@ fn read_receipt(conn: &Connection, key: &str) -> Result<Option<Receipt>, String>
         .transpose()
 }
 
-fn write_receipt(conn: &Connection, key: &str, receipt: &Receipt) -> Result<(), String> {
+fn write_receipt(
+    conn: &Connection,
+    category: &str,
+    key: &str,
+    receipt: &Receipt,
+) -> Result<(), String> {
     db::set_setting(
         conn,
-        RECEIPTS,
+        category,
         key,
         &serde_json::to_string(receipt).map_err(|e| e.to_string())?,
     )
+}
+
+/// The support writer sets a zero busy timeout on its connection. Restore the
+/// business connection's setting before releasing its mutex to a sale.
+pub(crate) struct DispatchBusyTimeout<'a> {
+    conn: &'a Connection,
+    original: Duration,
+}
+
+impl<'a> DispatchBusyTimeout<'a> {
+    pub(crate) fn nowait(conn: &'a Connection) -> Result<Self, String> {
+        let milliseconds = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))
+            .map_err(|error| error.to_string())?;
+        conn.busy_timeout(Duration::ZERO)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            conn,
+            original: Duration::from_millis(milliseconds),
+        })
+    }
+}
+
+impl Drop for DispatchBusyTimeout<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.conn.busy_timeout(self.original) {
+            tracing::warn!(%error, "Could not restore the business database busy timeout");
+        }
+    }
 }
 
 fn restored_status(details: Option<&str>, plugin: &str, metadata: Option<&str>) -> String {
@@ -227,9 +270,10 @@ fn apply_driver_return(
     now: &str,
 ) -> Result<(Settlement, Option<Value>), String> {
     let permit = critical_op::global().try_begin_support(true, None)?;
+    let _busy_timeout = DispatchBusyTimeout::nowait(conn)?;
     let tx = permit.begin_write_nowait(conn)?;
     let key = receipt_key(scope, request.return_id);
-    if let Some(receipt) = read_receipt(&tx, &key)? {
+    if let Some(receipt) = read_receipt(&tx, RECEIPTS, &key)? {
         return Ok((receipt.settlement, None));
     }
     let order = tx.query_row(
@@ -344,6 +388,7 @@ fn apply_driver_return(
     let settlement = Settlement::applied(target);
     write_receipt(
         &tx,
+        RECEIPTS,
         &key,
         &Receipt {
             settlement: settlement.clone(),
@@ -370,17 +415,28 @@ fn apply_driver_return(
 fn ready(db: &DbState, scope: &Scope) -> bool {
     !critical_op::global().active()
         && crate::commands::settings::try_terminal_connection_stable(db)
-        && !scope.organization.is_empty()
-        && !scope.branch.is_empty()
-        && !scope.terminal.is_empty()
-        && Scope::read(db) == *scope
-        && crate::read_module_cache(db).is_ok_and(|cache| {
-            cache["apiModules"].as_array().is_some_and(|modules| {
-                modules
-                    .iter()
-                    .any(|module| module["module_id"] == "delivery_dispatch")
-            })
-        })
+        && has_dispatch_module(db, scope)
+}
+
+fn dispatch_module(db: &DbState, scope: &Scope) -> Option<bool> {
+    if scope.organization.is_empty()
+        || scope.branch.is_empty()
+        || scope.terminal.is_empty()
+        || Scope::read(db) != *scope
+    {
+        return None;
+    }
+    let cache = crate::read_module_cache(db).ok()?;
+    let modules = cache["apiModules"].as_array()?;
+    Some(
+        modules
+            .iter()
+            .any(|module| module["module_id"] == "delivery_dispatch"),
+    )
+}
+
+pub(crate) fn has_dispatch_module(db: &DbState, scope: &Scope) -> bool {
+    dispatch_module(db, scope) == Some(true)
 }
 
 fn is_dispatch_denial(error: &crate::api::AdminFetchError) -> bool {
@@ -391,6 +447,310 @@ fn is_dispatch_denial(error: &crate::api::AdminFetchError) -> bool {
         )
 }
 
+#[derive(Deserialize)]
+struct OpenPickup {
+    pickup_id: Uuid,
+    order_id: Uuid,
+    driver_staff_id: Uuid,
+    staff_shift_id: Uuid,
+    // The API already sorts by receipt time, which can differ from phone time.
+    #[serde(rename = "picked_up_at")]
+    _picked_up_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct DispatchPlan {
+    mode: Mode,
+    ready: Vec<PlanReadyOrder>,
+    offers: Vec<PlanOffer>,
+    waiting: Vec<PlanWaitingOrder>,
+    queue: Vec<PlanDriver>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PlanReadyOrder {
+    order_id: Uuid,
+    ready_at: DateTime<Utc>,
+    late: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PlanOffer {
+    driver_staff_id: Uuid,
+    reason: String,
+    orders: Vec<PlanOfferedOrder>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PlanOfferedOrder {
+    order_id: Uuid,
+    accepted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PlanWaitingOrder {
+    order_id: Uuid,
+    reason: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PlanDriver {
+    staff_id: Uuid,
+    since: DateTime<Utc>,
+    held: u32,
+}
+
+#[derive(Clone, Serialize)]
+struct DispatchRead {
+    received_at_ms: i64,
+    server_time: DateTime<Utc>,
+    #[serde(flatten)]
+    plan: DispatchPlan,
+}
+
+fn read_plan(response: &Value) -> Option<DispatchPlan> {
+    serde_json::from_value(response["dispatch"].clone()).ok()
+}
+
+fn read_pickups(response: &Value) -> Vec<OpenPickup> {
+    serde_json::from_value(response["dispatch"]["pickups"].clone()).unwrap_or_default()
+}
+
+fn filter_plan(conn: &Connection, scope: &Scope, plan: &mut DispatchPlan) {
+    let mut eligible = HashMap::new();
+    let mut allowed = |id: Uuid| {
+        *eligible.entry(id).or_insert_with(|| {
+            LocalOrder::read(conn, scope, &id.to_string(), true)
+                .ok()
+                .flatten()
+                .is_some_and(|order| {
+                    order.active_delivery()
+                        && order.driver_id.is_none()
+                        && order.earning_id.is_none()
+                        && order.permits_store_driver()
+                })
+        })
+    };
+    plan.ready.retain(|order| allowed(order.order_id));
+    plan.waiting.retain(|order| allowed(order.order_id));
+    for offer in &mut plan.offers {
+        offer.orders.retain(|order| allowed(order.order_id));
+    }
+    plan.offers.retain(|offer| !offer.orders.is_empty());
+}
+
+struct PickupAssignment<'a> {
+    id: Uuid,
+    order_server_id: &'a str,
+    driver_id: &'a str,
+    shift_id: &'a str,
+}
+
+type DriverAssignmentWrite = (String, Option<String>, String, Option<String>);
+
+enum PickupAttempt {
+    Applied(Option<DriverAssignmentWrite>),
+    Refused(&'static str, PickupNotice),
+    WriterFailed(String, PickupNotice),
+}
+
+struct PickupNotice {
+    order_number: String,
+    driver_name: String,
+}
+
+impl PickupNotice {
+    fn read(conn: &Connection, scope: &Scope, pickup: &PickupAssignment<'_>, number: &str) -> Self {
+        let driver_name = conn
+            .query_row(
+                "SELECT NULLIF(TRIM(staff_name),'') FROM staff_shifts
+             WHERE id=?1 AND staff_id=?2 AND branch_id=?3 AND terminal_id=?4",
+                params![
+                    pickup.shift_id,
+                    pickup.driver_id,
+                    scope.branch,
+                    scope.terminal
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| pickup.driver_id.to_owned());
+        Self {
+            order_number: number.to_owned(),
+            driver_name,
+        }
+    }
+}
+
+fn pickup_applied() -> Settlement {
+    Settlement {
+        outcome: "applied".into(),
+        reason_code: None,
+        restored_status: None,
+    }
+}
+
+fn pickup_writer_deferred(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    error.contains(crate::sync_queue::SYNC_QUEUE_FULL)
+        || error.contains(crate::sync_queue::SYNC_QUEUE_CONFLICTS_FULL)
+        || error.contains("EDIT_LOCAL_STORAGE_BUSY")
+        || error.contains("EDIT_LOCAL_STORAGE_LOCKED")
+        || lower.contains("database is locked")
+        || lower.contains("database table is locked")
+        || lower.contains("database schema is locked")
+        || lower.contains("database is busy")
+        || lower.contains("sqlite_busy")
+        || lower.contains("sqlite_locked")
+        || lower.contains("interrupted")
+}
+
+/// The writer and successful receipt have one commit. The receipt is checked
+/// before looking at mutable order data, including on replay after restart.
+fn apply_pickup(
+    conn: &Connection,
+    scope: &Scope,
+    pickup: &PickupAssignment<'_>,
+    now: &str,
+    signed_in_staff: impl FnOnce(&Connection) -> Option<String>,
+) -> Result<PickupAttempt, String> {
+    let permit = critical_op::global().try_begin_support(true, None)?;
+    let _busy_timeout = DispatchBusyTimeout::nowait(conn)?;
+    let tx = permit.begin_write_nowait(conn)?;
+    let key = receipt_key(scope, pickup.id);
+    if read_receipt(&tx, PICKUP_RECEIPTS, &key)?.is_some() {
+        return Ok(PickupAttempt::Applied(None));
+    }
+    let order = LocalOrder::read(&tx, scope, pickup.order_server_id, true)?;
+    let notice = || {
+        PickupNotice::read(
+            &tx,
+            scope,
+            pickup,
+            order
+                .as_ref()
+                .map_or(pickup.order_server_id, |order| &order.number),
+        )
+    };
+    let refused = |code| Ok(PickupAttempt::Refused(code, notice()));
+    let Some(order) = order.as_ref() else {
+        return refused("ORDER_NOT_FOUND");
+    };
+    if order.cancelled {
+        return refused("ORDER_CANCELLED");
+    }
+
+    let mut assignment = None;
+    if order.earning_id.is_some() || order.driver_id.is_some() {
+        // Some older imports have only one of the two records. If both exist,
+        // both must point to this pickup's driver and shift.
+        let same_earning = order.earning_id.is_none()
+            || (order.earning_driver.as_deref() == Some(pickup.driver_id)
+                && order.earning_shift.as_deref() == Some(pickup.shift_id));
+        let same_order_driver = order.driver_id.is_none()
+            || (order.driver_id.as_deref() == Some(pickup.driver_id)
+                && order.shift_id.as_deref() == Some(pickup.shift_id));
+        if !same_earning || !same_order_driver {
+            return refused("ALREADY_ASSIGNED");
+        }
+    } else {
+        if !order.permits_store_driver() {
+            return refused("PLATFORM_FLEET");
+        }
+        if !order.active_delivery() {
+            return refused("TILL_REFUSED");
+        }
+        let active_shift = resolve_driver_shift_id(&tx, pickup.driver_id, None)?;
+        // The writer's historical shift lookup treats a failed read as no
+        // shift. A second, fallible read also checks this assignment's scope.
+        let shift_on_till: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM staff_shifts
+             WHERE id=?1 AND staff_id=?2 AND branch_id=?3 AND terminal_id=?4
+               AND role_type='driver' AND status='active')",
+                params![
+                    pickup.shift_id,
+                    pickup.driver_id,
+                    scope.branch,
+                    scope.terminal
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if permit.is_cancelled() {
+            return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
+        }
+        if !shift_on_till || active_shift.as_deref() != Some(pickup.shift_id) {
+            return refused("SHIFT_CLOSED");
+        }
+        let syncing_earning: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM parity_sync_queue
+             WHERE table_name='driver_earnings' AND status='processing' AND organization_id=?3
+               AND CASE WHEN json_valid(data) THEN
+                   coalesce(json_extract(data,'$.order_id'),json_extract(data,'$.orderId'))
+                     IN (?1,?2) ELSE 0 END)",
+                params![order.id, pickup.order_server_id, scope.organization],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if syncing_earning {
+            return Err("DRIVER_EARNING_SYNC_IN_PROGRESS".into());
+        }
+        let signed_in_staff = signed_in_staff(&tx);
+        let actor = resolve_audit_actor(&tx, signed_in_staff.as_deref());
+        match assign_driver_locally_with_platform_cash(
+            &tx,
+            &order.id,
+            pickup.driver_id,
+            None,
+            now,
+            DriverAssignmentCash::Direct {
+                actor: actor.staff_id.as_deref(),
+            },
+        ) {
+            Ok(written) if written.0 == order.id => assignment = Some(written),
+            Ok(_) => {
+                return Ok(PickupAttempt::WriterFailed(
+                    "ORDER_ID_MISMATCH".into(),
+                    notice(),
+                ))
+            }
+            Err(error) if permit.is_cancelled() || pickup_writer_deferred(&error) => {
+                return Err(error)
+            }
+            Err(error) => return Ok(PickupAttempt::WriterFailed(error, notice())),
+        }
+    }
+    write_receipt(
+        &tx,
+        PICKUP_RECEIPTS,
+        &key,
+        &Receipt {
+            settlement: pickup_applied(),
+            acknowledged: false,
+        },
+    )?;
+    if permit.is_cancelled() {
+        return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(PickupAttempt::Applied(assignment))
+}
+
+fn writer_failure_refusal(
+    failures: &mut HashMap<Uuid, Instant>,
+    id: Uuid,
+    now: Instant,
+) -> Option<&'static str> {
+    (now.duration_since(*failures.entry(id).or_insert(now)) >= WRITER_FAILURE_LIMIT)
+        .then_some("TILL_REFUSED")
+}
+
+fn clear_reads(app: &AppHandle) {
+    let _ = app.emit(ASSIGNMENT_EVENT, Option::<AssignmentRead>::None);
+    let _ = app.emit(PLAN_EVENT, Option::<DispatchRead>::None);
+}
+
 #[derive(Default)]
 pub(crate) struct DispatchTick {
     scope: Option<Scope>,
@@ -398,33 +758,357 @@ pub(crate) struct DispatchTick {
     reported_missing_assignment_identity: bool,
     refused: HashMap<Uuid, Settlement>,
     acknowledged: HashMap<String, DriverHandin>,
+    refused_pickups: HashMap<Uuid, (&'static str, PickupNotice)>,
+    pickup_failures: HashMap<Uuid, Instant>,
+    forget_ready_mode: bool,
 }
 
 impl DispatchTick {
     pub(crate) async fn run(&mut self, app: &AppHandle, db: &DbState) {
         let scope = Scope::read(db);
         if self.scope.as_ref() != Some(&scope) {
-            let _ = app.emit(ASSIGNMENT_EVENT, Option::<AssignmentRead>::None);
+            clear_reads(app);
             *self = Self {
                 scope: Some(scope.clone()),
                 ..Self::default()
             };
         }
+        if dispatch_module(db, &scope) == Some(false) {
+            self.forget_ready_mode = true;
+            dispatch_ready::deny_mode(&scope);
+            clear_reads(app);
+        }
+        self.clear_denied_mode(app, db, &scope);
         if !ready(db, &scope) {
             return;
         }
         if let Ok(conn) = db.conn.try_lock() {
             let _ = prune_closed_return_metadata(&conn, &scope);
         }
+        if !self.forget_ready_mode && !self.returns_blocked() {
+            self.publish_marks(app, db, &scope).await;
+        }
         self.poll_returns(app, db, &scope).await;
         self.publish_handins(db, &scope).await;
     }
 
-    async fn poll_returns(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
-        if self
-            .returns_blocked_until
+    fn returns_blocked(&self) -> bool {
+        self.returns_blocked_until
             .is_some_and(|until| Instant::now() < until)
-        {
+    }
+
+    fn clear_denied_mode(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
+        if !self.forget_ready_mode {
+            return;
+        }
+        let event = {
+            let Ok(conn) = db.conn.try_lock() else { return };
+            let Ok(changed) = dispatch_ready::save_settings(&conn, scope, None) else {
+                return;
+            };
+            self.forget_ready_mode = false;
+            changed
+                .then(|| dispatch_ready::state(&conn, scope, Mode::Manual).ok())
+                .flatten()
+        };
+        if let Some(event) = event {
+            let _ = app.emit(dispatch_ready::READY_EVENT, event);
+        }
+    }
+
+    fn deny_reads(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
+        clear_reads(app);
+        self.returns_blocked_until = Some(Instant::now() + Duration::from_secs(600));
+        self.forget_ready_mode = true;
+        dispatch_ready::deny_mode(scope);
+        self.clear_denied_mode(app, db, scope);
+    }
+
+    async fn publish_marks(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
+        if !ready(db, scope) {
+            return;
+        }
+        let sent_at = Utc::now();
+        let prepared = {
+            let Ok(conn) = db.conn.try_lock() else { return };
+            dispatch_ready::prepare_marks(&conn, scope, sent_at)
+        };
+        let Ok((marks, changed)) = prepared else {
+            return;
+        };
+        if let Some(changed) = changed {
+            let _ = app.emit(dispatch_ready::READY_EVENT, changed);
+        }
+        if marks.is_empty() || !ready(db, scope) {
+            return;
+        }
+        let result = crate::admin_fetch_detailed_with_timeout(
+            None,
+            dispatch_ready::READY_ROUTE,
+            "POST",
+            Some(json!({ "sent_at": sent_at, "marks": marks })),
+            REQUEST_TIMEOUT,
+        )
+        .await;
+        if Scope::read(db) != *scope {
+            return;
+        }
+        match result {
+            Ok(response) if response["success"] == true && ready(db, scope) => {
+                if let Ok(results) = serde_json::from_value(response["results"].clone()) {
+                    if let Ok(conn) = db.conn.try_lock() {
+                        let _ = dispatch_ready::apply_mark_results(&conn, scope, &marks, results);
+                    }
+                }
+            }
+            Err(error) if is_dispatch_denial(&error) => self.deny_reads(app, db, scope),
+            Err(error)
+                if error.status() == Some(403) && error.code() == Some("DISPATCH_DISABLED") =>
+            {
+                self.forget_ready_mode = true;
+                dispatch_ready::deny_mode(scope);
+                self.clear_denied_mode(app, db, scope);
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_reads(
+        &mut self,
+        app: &AppHandle,
+        db: &DbState,
+        scope: &Scope,
+        response: &Value,
+        received_at_ms: i64,
+    ) {
+        let assignments = read_assignments(response, received_at_ms);
+        let plan = read_plan(response);
+        let (dispatch, changed) = if let Ok(conn) = db.conn.try_lock() {
+            let mut config = dispatch_ready::settings(&conn, scope);
+            if let Some(plan) = &plan {
+                config.mode = plan.mode;
+            } else if response["success"] == true && response.get("dispatch").is_none() {
+                // The older endpoint has no dispatch mode. A null from the
+                // newer endpoint represents a failed read and keeps the mode.
+                config.mode = Mode::Manual;
+            }
+            let changed = if response["success"] == true {
+                let config = (config != dispatch_ready::Settings::default()).then_some(&config);
+                dispatch_ready::save_settings(&conn, scope, config)
+                    .ok()
+                    .inspect(|_| self.forget_ready_mode = false)
+                    .filter(|changed| *changed)
+                    .and_then(|_| {
+                        let mode = config.map_or(Mode::Manual, |config| config.mode);
+                        dispatch_ready::state(&conn, scope, mode).ok()
+                    })
+            } else {
+                None
+            };
+            let dispatch = assignments
+                .as_ref()
+                .zip(plan)
+                .and_then(|(assignments, mut plan)| {
+                    let permit = critical_op::global().try_begin_support(false, None).ok()?;
+                    let deadline = Instant::now() + Duration::from_millis(250);
+                    permit.guard_connection(&conn, deadline).ok()?;
+                    if plan.mode == Mode::Manual {
+                        plan.ready.clear();
+                        plan.offers.clear();
+                        plan.waiting.clear();
+                        plan.queue.clear();
+                    } else {
+                        filter_plan(&conn, scope, &mut plan);
+                    }
+                    crate::sqlite_progress::clear(&conn);
+                    (!permit.is_cancelled() && Instant::now() < deadline).then_some(DispatchRead {
+                        received_at_ms,
+                        server_time: assignments.server_time,
+                        plan,
+                    })
+                });
+            (dispatch, changed)
+        } else {
+            (None, None)
+        };
+        let _ = app.emit(ASSIGNMENT_EVENT, assignments);
+        let _ = app.emit(PLAN_EVENT, dispatch);
+        if let Some(changed) = changed {
+            let _ = app.emit(dispatch_ready::READY_EVENT, changed);
+        }
+    }
+
+    async fn process_pickups(
+        &mut self,
+        app: &AppHandle,
+        db: &DbState,
+        scope: &Scope,
+        response: &Value,
+    ) {
+        let mut pending = {
+            let Ok(conn) = db.conn.try_lock() else { return };
+            let Ok(receipts) = pending_receipts(&conn, scope, PICKUP_RECEIPTS) else {
+                return;
+            };
+            receipts
+        };
+        let pickups = read_pickups(response);
+        if response["dispatch"]["pickups"].is_array() {
+            let open: HashSet<_> = pickups.iter().map(|pickup| pickup.pickup_id).collect();
+            self.pickup_failures.retain(|id, _| open.contains(id));
+        }
+        let mut deferred_orders = HashSet::new();
+        for item in pickups {
+            if pending.contains_key(&item.pickup_id)
+                || self.refused_pickups.contains_key(&item.pickup_id)
+                || deferred_orders.contains(&item.order_id)
+            {
+                continue;
+            }
+            if !ready(db, scope) {
+                return;
+            }
+            let order = item.order_id.to_string();
+            let driver = item.driver_staff_id.to_string();
+            let shift = item.staff_shift_id.to_string();
+            let attempt = {
+                let Ok(conn) = db.conn.try_lock() else { break };
+                apply_pickup(
+                    &conn,
+                    scope,
+                    &PickupAssignment {
+                        id: item.pickup_id,
+                        order_server_id: &order,
+                        driver_id: &driver,
+                        shift_id: &shift,
+                    },
+                    &Utc::now().to_rfc3339(),
+                    |conn| {
+                        app.try_state::<crate::auth::AuthState>().and_then(|auth| {
+                            crate::auth::get_session_json_in_connection(&auth, conn)
+                                ["databaseStaffId"]
+                                .as_str()
+                                .map(str::to_owned)
+                        })
+                    },
+                )
+            };
+            match attempt {
+                Ok(PickupAttempt::Applied(assignment)) => {
+                    self.pickup_failures.remove(&item.pickup_id);
+                    pending.insert(item.pickup_id, pickup_applied());
+                    if let Some(assignment) = assignment {
+                        // Use the existing print worker path after releasing
+                        // the transaction; printing never holds up this tick.
+                        let scope = scope.clone();
+                        let _print = tauri::async_runtime::spawn_blocking(move || {
+                            let app = crate::main_thread::shared();
+                            let db = app.state::<DbState>();
+                            if Scope::read(&db) == scope {
+                                let local_id = assignment.0.clone();
+                                finish_driver_assignment(
+                                    &db,
+                                    app,
+                                    &local_id,
+                                    &driver,
+                                    None,
+                                    assignment,
+                                    |event, payload| {
+                                        let _ = crate::main_thread::emit(event, payload);
+                                    },
+                                );
+                            }
+                        });
+                    }
+                }
+                Ok(PickupAttempt::Refused(reason, notice)) => {
+                    self.pickup_failures.remove(&item.pickup_id);
+                    self.refused_pickups
+                        .insert(item.pickup_id, (reason, notice));
+                }
+                Ok(PickupAttempt::WriterFailed(error, notice)) => {
+                    tracing::debug!(%error, "Dispatch pickup assignment failed");
+                    if let Some(reason) = writer_failure_refusal(
+                        &mut self.pickup_failures,
+                        item.pickup_id,
+                        Instant::now(),
+                    ) {
+                        self.pickup_failures.remove(&item.pickup_id);
+                        self.refused_pickups
+                            .insert(item.pickup_id, (reason, notice));
+                    } else {
+                        deferred_orders.insert(item.order_id);
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "Dispatch pickup deferred");
+                    self.pickup_failures.remove(&item.pickup_id);
+                    deferred_orders.insert(item.order_id);
+                }
+            }
+        }
+        pending.extend(
+            self.refused_pickups
+                .iter()
+                .map(|(&id, &(reason, _))| (id, Settlement::refused(reason))),
+        );
+        for (id, settlement) in pending {
+            if !ready(db, scope) {
+                break;
+            }
+            let path = format!("{PICKUPS}/{id}/settle");
+            let mut body = json!({ "outcome": settlement.outcome });
+            if let Some(code) = &settlement.reason_code {
+                body["reason_code"] = json!(code);
+            }
+            match crate::admin_fetch_detailed_with_timeout(
+                None,
+                &path,
+                "POST",
+                Some(body),
+                REQUEST_TIMEOUT,
+            )
+            .await
+            {
+                Ok(response) if response["success"] == true => {
+                    if let Some((reason, notice)) = self.refused_pickups.remove(&id) {
+                        // The in-flight entry delivers the notice once, even
+                        // if the successful settle reply was lost and retried.
+                        // Settled pickups are absent from a fresh returns read.
+                        if reason != "ORDER_CANCELLED"
+                            && response["outcome"] == "refused"
+                            && Scope::read(db) == *scope
+                        {
+                            let _ = app.emit(
+                                "driver_pickup_refused",
+                                json!({
+                                    "order_number": notice.order_number,
+                                    "driver_name": notice.driver_name,
+                                    "reason_code": reason,
+                                }),
+                            );
+                        }
+                    }
+                    if settlement.outcome == "applied" && ready(db, scope) {
+                        if let Ok(conn) = db.conn.try_lock() {
+                            let _ = acknowledge_dispatch_receipt(&conn, scope, PICKUP_RECEIPTS, id);
+                        }
+                    }
+                }
+                Err(error) if is_dispatch_denial(&error) => {
+                    if Scope::read(db) == *scope {
+                        self.deny_reads(app, db, scope);
+                    }
+                    break;
+                }
+                Err(error) if error.is_transport_failure() => break,
+                _ => {}
+            }
+        }
+    }
+
+    async fn poll_returns(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
+        if self.returns_blocked() || !ready(db, scope) {
             return;
         }
         // ready() used the non-waiting form of the fetcher's rebind check.
@@ -439,22 +1123,25 @@ impl DispatchTick {
         {
             Ok(response) => response,
             Err(error) => {
-                let _ = app.emit(ASSIGNMENT_EVENT, Option::<AssignmentRead>::None);
-                if is_dispatch_denial(&error) {
-                    self.returns_blocked_until = Some(Instant::now() + Duration::from_secs(600));
+                clear_reads(app);
+                if is_dispatch_denial(&error) && Scope::read(db) == *scope {
+                    self.deny_reads(app, db, scope);
                 }
                 return;
             }
         };
         let received_at_ms = Utc::now().timestamp_millis();
         if !ready(db, scope) {
-            let _ = app.emit(ASSIGNMENT_EVENT, Option::<AssignmentRead>::None);
+            clear_reads(app);
             return;
         }
-        let _ = app.emit(
-            ASSIGNMENT_EVENT,
-            read_assignments(&response, received_at_ms),
-        );
+        self.emit_reads(app, db, scope, &response, received_at_ms);
+        if response["success"] == true {
+            self.process_pickups(app, db, scope, &response).await;
+        }
+        if self.returns_blocked() {
+            return;
+        }
         let Ok(returns) = serde_json::from_value::<Vec<OpenReturn>>(response["returns"].clone())
         else {
             return;
@@ -543,8 +1230,9 @@ impl DispatchTick {
                     }
                 }
                 Err(error) if is_dispatch_denial(&error) => {
-                    let _ = app.emit(ASSIGNMENT_EVENT, Option::<AssignmentRead>::None);
-                    self.returns_blocked_until = Some(Instant::now() + Duration::from_secs(600));
+                    if Scope::read(db) == *scope {
+                        self.deny_reads(app, db, scope);
+                    }
                     break;
                 }
                 Err(error) if error.is_transport_failure() => break,
@@ -609,10 +1297,10 @@ fn handin_snapshot(db: &DbState, scope: &Scope) -> Option<(String, Vec<DriverHan
     let conn = db.conn.try_lock().ok()?;
     let permit = critical_op::global().try_begin_support(false, None).ok()?;
     let deadline = Instant::now() + Duration::from_millis(250);
-    permit.guard_connection(&conn, deadline);
+    permit.guard_connection(&conn, deadline).ok()?;
     let now = Utc::now().to_rfc3339();
     let snapshot = open_driver_handins(&conn, &scope.branch, &scope.terminal, &now);
-    conn.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&conn);
     if permit.is_cancelled() || Instant::now() >= deadline {
         None
     } else {
@@ -636,6 +1324,7 @@ fn prune_closed_return_metadata(conn: &Connection, scope: &Scope) -> Result<(), 
         .map_err(|e| e.to_string())?;
     if present {
         let permit = critical_op::global().try_begin_support(true, None)?;
+        let _busy_timeout = DispatchBusyTimeout::nowait(conn)?;
         let tx = permit.begin_write_nowait(conn)?;
         tx.execute(
             &format!("DELETE FROM local_settings WHERE {predicate}"),
@@ -651,6 +1340,14 @@ fn pending_applied_returns(
     conn: &Connection,
     scope: &Scope,
 ) -> Result<HashMap<Uuid, Settlement>, String> {
+    pending_receipts(conn, scope, RECEIPTS)
+}
+
+fn pending_receipts(
+    conn: &Connection,
+    scope: &Scope,
+    category: &str,
+) -> Result<HashMap<Uuid, Settlement>, String> {
     let scope_prefix = format!("{}:", scope.key());
     let mut stmt = conn
         .prepare(
@@ -660,7 +1357,7 @@ fn pending_applied_returns(
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![RECEIPTS, scope_prefix], |row| {
+        .query_map(params![category, scope_prefix], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|e| e.to_string())?;
@@ -675,12 +1372,24 @@ fn pending_applied_returns(
 }
 
 fn acknowledge_receipt(conn: &Connection, scope: &Scope, id: Uuid) -> Result<(), String> {
+    acknowledge_dispatch_receipt(conn, scope, RECEIPTS, id)
+}
+
+fn acknowledge_dispatch_receipt(
+    conn: &Connection,
+    scope: &Scope,
+    category: &str,
+    id: Uuid,
+) -> Result<(), String> {
     let permit = critical_op::global().try_begin_support(true, None)?;
+    let _busy_timeout = DispatchBusyTimeout::nowait(conn)?;
     let tx = permit.begin_write_nowait(conn)?;
     let key = receipt_key(scope, id);
-    if let Some(mut receipt) = read_receipt(&tx, &key)? {
-        receipt.acknowledged = true;
-        write_receipt(&tx, &key, &receipt)?;
+    if let Some(mut receipt) = read_receipt(&tx, category, &key)? {
+        if !receipt.acknowledged {
+            receipt.acknowledged = true;
+            write_receipt(&tx, category, &key, &receipt)?;
+        }
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -818,6 +1527,285 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    fn pickup() -> PickupAssignment<'static> {
+        PickupAssignment {
+            id: Uuid::new_v4(),
+            order_server_id: fixture::REMOTE_ORDER,
+            driver_id: "driver-1",
+            shift_id: "driver-shift",
+        }
+    }
+
+    #[test]
+    fn pickup_commits_one_earning_and_one_receipt_and_replays_without_another_write() {
+        let _gate = critical_op::install_test_gate();
+        let conn = setup_order("preparing", None);
+        conn.busy_timeout(Duration::from_millis(5000)).unwrap();
+        let scope = scope();
+        let pickup = pickup();
+        assert!(matches!(
+            apply_pickup(&conn, &scope, &pickup, NOW, |_| None).unwrap(),
+            PickupAttempt::Applied(Some(_))
+        ));
+        let counts: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM driver_earnings),
+                    (SELECT count(*) FROM local_settings WHERE setting_category=?1)",
+                [PICKUP_RECEIPTS],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1));
+        let timeout = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        assert_eq!(
+            pending_receipts(&conn, &scope, PICKUP_RECEIPTS)
+                .unwrap()
+                .get(&pickup.id),
+            Some(&pickup_applied())
+        );
+        let before = conn.total_changes();
+        assert!(matches!(
+            apply_pickup(&conn, &scope, &pickup, NOW, |_| None).unwrap(),
+            PickupAttempt::Applied(None)
+        ));
+        assert_eq!(before, conn.total_changes());
+        acknowledge_dispatch_receipt(&conn, &scope, PICKUP_RECEIPTS, pickup.id).unwrap();
+        assert!(pending_receipts(&conn, &scope, PICKUP_RECEIPTS)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn pickup_recognizes_the_existing_driver_and_shift_before_checking_status() {
+        let _gate = critical_op::install_test_gate();
+        let conn = assigned("preparing", None);
+        assert!(matches!(
+            apply_pickup(&conn, &scope(), &pickup(), NOW, |_| None).unwrap(),
+            PickupAttempt::Applied(None)
+        ));
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM driver_earnings", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let mut another = pickup();
+        another.driver_id = "driver-2";
+        let before = conn.total_changes();
+        assert!(matches!(
+            apply_pickup(&conn, &scope(), &another, NOW, |_| None).unwrap(),
+            PickupAttempt::Refused("ALREADY_ASSIGNED", _)
+        ));
+        assert_eq!(before, conn.total_changes());
+    }
+
+    #[test]
+    fn pickup_checks_order_scope_cancellation_and_the_active_driver_shift() {
+        let _gate = critical_op::install_test_gate();
+        for (mutation, reason) in [
+            ("UPDATE orders SET supabase_id=NULL", "ORDER_NOT_FOUND"),
+            (
+                "UPDATE orders SET organization_id='elsewhere'",
+                "ORDER_NOT_FOUND",
+            ),
+            ("UPDATE orders SET branch_id='elsewhere'", "ORDER_NOT_FOUND"),
+            (
+                "UPDATE orders SET status='cancelled',driver_id='someone'",
+                "ORDER_CANCELLED",
+            ),
+            (
+                "UPDATE staff_shifts SET status='closed' WHERE id='driver-shift'",
+                "SHIFT_CLOSED",
+            ),
+            (
+                "UPDATE staff_shifts SET id='different-shift' WHERE id='driver-shift'",
+                "SHIFT_CLOSED",
+            ),
+            ("UPDATE orders SET status='completed'", "TILL_REFUSED"),
+        ] {
+            let conn = setup_order("confirmed", None);
+            conn.execute_batch(mutation).unwrap();
+            let before = conn.total_changes();
+            match apply_pickup(&conn, &scope(), &pickup(), NOW, |_| None).unwrap() {
+                PickupAttempt::Refused(actual, _) => assert_eq!(actual, reason),
+                _ => panic!("expected {reason} for {mutation}"),
+            }
+            assert_eq!(before, conn.total_changes(), "{mutation}");
+        }
+    }
+
+    #[test]
+    fn pickup_requires_a_readable_store_delivery_declaration_on_platform_orders() {
+        let _gate = critical_op::install_test_gate();
+        for (plugin, metadata, allowed) in [
+            (
+                "efood",
+                r#"{"food_delivery":{"delivery_provider":"platform_delivery"}}"#,
+                false,
+            ),
+            ("efood", r#"{"food_delivery":"unreadable"}"#, false),
+            (
+                "efood",
+                r#"{"food_delivery":{"delivery_provider":"VENDOR_DELIVERY"}}"#,
+                false,
+            ),
+            ("efood", "unreadable", false),
+            ("wolt", r#"{"food_delivery":{}}"#, false),
+            (
+                "box",
+                r#"{"food_delivery":{"delivery_provider":"vendor_delivery","box_daas":true}}"#,
+                false,
+            ),
+            (
+                "box",
+                r#"{"food_delivery":{"delivery_provider":"vendor_delivery","box_daas":false,"box_daas_declared":"unreadable"}}"#,
+                false,
+            ),
+            (
+                "efood",
+                r#"{"food_delivery":{"delivery_provider":"vendor_delivery"}}"#,
+                true,
+            ),
+            (
+                "wolt",
+                r#"{"food_delivery":{"delivery_provider":"vendor_delivery"}}"#,
+                true,
+            ),
+            (
+                "box",
+                r#"{"food_delivery":{"delivery_provider":"vendor_delivery","box_daas":false,"box_daas_declared":"absent"}}"#,
+                true,
+            ),
+            (
+                "box",
+                r#"{"food_delivery":{"delivery_provider":"vendor_delivery"}}"#,
+                true,
+            ),
+        ] {
+            let conn = setup_order("confirmed", Some(plugin));
+            conn.execute("UPDATE orders SET ghost_metadata=?1", [metadata])
+                .unwrap();
+            let before = conn.total_changes();
+            let attempt = apply_pickup(&conn, &scope(), &pickup(), NOW, |_| None).unwrap();
+            if allowed {
+                assert!(
+                    matches!(attempt, PickupAttempt::Applied(Some(_))),
+                    "{plugin} {metadata}"
+                );
+            } else {
+                assert!(
+                    matches!(attempt, PickupAttempt::Refused("PLATFORM_FLEET", _)),
+                    "{plugin} {metadata}"
+                );
+                assert_eq!(before, conn.total_changes(), "{plugin} {metadata}");
+            }
+        }
+    }
+
+    #[test]
+    fn pickup_succeeds_even_when_the_ordinary_writer_holds_completion() {
+        let _gate = critical_op::install_test_gate();
+        let conn = setup_order("preparing", None);
+        let id = crate::sync_queue::enqueue(
+            &conn,
+            &crate::sync_queue::EnqueueInput {
+                table_name: "orders".into(), record_id: fixture::ORDER.into(), operation: "UPDATE".into(),
+                data: json!({"customer_name":"Corrected","client_event_id":"refused-event","expected_version":1}).to_string(),
+                organization_id: fixture::ORG.into(), priority: None, module_type: None,
+                conflict_strategy: None, version: None,
+            },
+        ).unwrap();
+        conn.execute(
+            "UPDATE parity_sync_queue SET status='conflict',error_message='UNKNOWN_CONFLICT_REVIEW' WHERE id=?1",
+            [id],
+        ).unwrap();
+        let PickupAttempt::Applied(Some((_, _, status, refusal))) =
+            apply_pickup(&conn, &scope(), &pickup(), NOW, |_| None).unwrap()
+        else {
+            panic!("held completion must still apply")
+        };
+        assert_eq!(status, "preparing");
+        assert!(refusal.is_some());
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM driver_earnings", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn pickup_defers_when_the_permit_is_busy() {
+        let _gate = critical_op::install_test_gate();
+        let conn = setup_order("preparing", None);
+        let before = conn.total_changes();
+        let _busy = critical_op::global()
+            .try_begin_support(false, None)
+            .unwrap();
+        assert!(matches!(
+            apply_pickup(&conn, &scope(), &pickup(), NOW, |_| None),
+            Err(error) if error == "CONCURRENT_OPERATION"
+        ));
+        assert_eq!(conn.total_changes(), before);
+    }
+
+    #[test]
+    fn repeated_writer_failure_reaches_the_till_refusal_deadline() {
+        let _gate = critical_op::install_test_gate();
+        let conn = setup_order("preparing", None);
+        conn.execute_batch(
+            "CREATE TRIGGER break_assign BEFORE INSERT ON driver_earnings
+             BEGIN SELECT RAISE(ABORT,'assignment test failed'); END;",
+        )
+        .unwrap();
+        let pickup = pickup();
+        let now = Instant::now();
+        let mut failures = HashMap::new();
+        for seconds in [0, 119, 120] {
+            assert!(matches!(
+                apply_pickup(&conn, &scope(), &pickup, NOW, |_| { None }).unwrap(),
+                PickupAttempt::WriterFailed(_, _)
+            ));
+            assert_eq!(
+                writer_failure_refusal(
+                    &mut failures,
+                    pickup.id,
+                    now + Duration::from_secs(seconds)
+                ),
+                (seconds == 120).then_some("TILL_REFUSED"),
+            );
+        }
+        let driver: Option<String> = conn
+            .query_row("SELECT driver_id FROM orders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(driver, None);
+        assert!(pending_receipts(&conn, &scope(), PICKUP_RECEIPTS)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn returns_without_a_dispatch_plan_still_carry_assignments() {
+        let mut response = assignments_answer();
+        for dispatch in [None, Some(Value::Null)] {
+            if let Some(dispatch) = dispatch {
+                response["dispatch"] = dispatch;
+            }
+            assert!(read_plan(&response).is_none());
+            assert!(read_pickups(&response).is_empty());
+            assert_eq!(read_assignments(&response, 1).unwrap().assignments.len(), 1);
+        }
+        response["unknown_answer_field"] = json!({"value": true});
+        response["dispatch"] = json!({
+            "mode":"manual","ready":[],"offers":[],"waiting":[],"queue":[],
+            "pickups":[{"pickup_id":EARNING,"order_id":fixture::REMOTE_ORDER,"driver_staff_id":EARNING,
+                        "staff_shift_id":EARNING,"picked_up_at":NOW,"future_field":true}],
+            "future_field":true
+        });
+        assert_eq!(read_plan(&response).unwrap().mode, Mode::Manual);
+        assert_eq!(read_pickups(&response).len(), 1);
+        assert_eq!(read_assignments(&response, 1).unwrap().assignments.len(), 1);
     }
 
     fn before_status(conn: &Connection, order: &str) -> String {

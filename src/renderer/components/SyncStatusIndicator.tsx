@@ -168,6 +168,8 @@ interface QueueFailureInfo {
 // Helpers
 // ---------------------------------------------------------------------------
 
+const HEALTH_HEART_PATH = 'M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.218l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z';
+
 const createDefaultFinancialStats = (): DiagnosticsFinancialQueueStatus => ({
   driver_earnings: { pending: 0, failed: 0 },
   staff_payments: { pending: 0, failed: 0 },
@@ -737,6 +739,11 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   const [systemLoading, setSystemLoading] = useState(false);
   const systemLoaded = useRef(false);
   const healthReadId = useRef(0);
+  const syncEventVersion = useRef(0);
+  const healthReadsInFlight = useRef(0);
+  const healthChangedWhileReading = useRef(false);
+  const lastKnownOnline = useRef(false);
+  const loadSystemHealthRef = useRef<((live?: boolean) => Promise<boolean>) | null>(null);
   const healthScope = useRef<string | null>(null);
   const [healthReadFailures, setHealthReadFailures] = useState<string[]>([]);
   const [zRefreshEpoch, setZRefreshEpoch] = useState(0);
@@ -825,12 +832,15 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     };
 
     const handleSyncStatusUpdate = async (status: any) => {
+      syncEventVersion.current += 1;
       setSyncStatus(normalizeStatus(status));
       setFinancialStats(normalizeFinancialStats(status?.financialStats));
     };
 
     const handleNetworkStatus = ({ isOnline }: { isOnline: boolean }) => {
       setSyncStatus((prev) => ({ ...prev, isOnline }));
+      lastKnownOnline.current = isOnline;
+      setSystemHealth((prev) => (prev ? { ...prev, isOnline } : prev));
     };
 
     const handleParitySyncStatus = (snapshot: ParitySyncSnapshot | null) => {
@@ -888,15 +898,21 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
 
   // --- System health loading (eager — loads on mount) ---
 
-  /** Resolves true when a fresh health snapshot was read. */
-  const loadSystemHealth = useCallback(async (): Promise<boolean> => {
+  /**
+   * Resolves true when a fresh health snapshot was read. `live` is a refresh
+   * after a change on the till: it reads the till only, shows no loading state
+   * and leaves the buttons as they are.
+   */
+  const loadSystemHealth = useCallback(async (live = false): Promise<boolean> => {
     const readId = ++healthReadId.current;
+    const syncVersion = syncEventVersion.current;
+    healthReadsInFlight.current += 1;
     setZRefreshEpoch(epoch => epoch + 1);
-    setSystemLoading(true);
+    if (!live) setSystemLoading(true);
     try {
       const [healthResult, financialResult, integrityResult, parityResult, actionsResult] =
         await Promise.allSettled([
-          bridge.diagnostics.getSystemHealth(),
+          live ? bridge.diagnostics.getSystemHealth({ localOnly: true }) : bridge.diagnostics.getSystemHealth(),
           bridge.sync.getFailedFinancialItems(250),
           bridge.sync.validateFinancialIntegrity(),
           getSyncQueueBridge().listItems({ limit: 250 }),
@@ -936,7 +952,19 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
         setHealthAvailability(systemLoaded.current ? 'stale' : 'unavailable');
         return false;
       }
-      setSystemHealth(data);
+      if (typeof data.isOnline === 'boolean') lastKnownOnline.current = data.isOnline;
+      setSystemHealth({ ...data, isOnline: data.isOnline ?? lastKnownOnline.current });
+      // A fresh zero matters: a previous sync event may still report a failure.
+      // Retain the live network/in-progress flags and any newer sync event.
+      const counts = data.syncStatusSummary;
+      if (counts && syncVersion === syncEventVersion.current) {
+        setSyncStatus(previous => ({
+          ...previous,
+          pendingItems: counts.pendingItems ?? counts.pendingChanges ?? previous.pendingItems,
+          pendingPaymentItems: counts.pendingPaymentItems ?? previous.pendingPaymentItems,
+          failedPaymentItems: counts.failedPaymentItems ?? previous.failedPaymentItems,
+        }));
+      }
       setFinancialStats(
         normalizeFinancialStats(
           data.financialQueueStatus ?? data.syncStatusSummary?.financialStats,
@@ -966,19 +994,36 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       }
       return false;
     } finally {
+      healthReadsInFlight.current -= 1;
       if (readId === healthReadId.current) setSystemLoading(false);
+      if (healthChangedWhileReading.current && healthReadsInFlight.current === 0) {
+        healthChangedWhileReading.current = false;
+        void loadSystemHealthRef.current?.(true);
+      }
     }
   }, [bridge]);
+  loadSystemHealthRef.current = loadSystemHealth;
 
   useEffect(() => {
     if (!systemLoaded.current) {
       loadSystemHealth();
     }
 
-    const handleHealthUpdate = () => { void loadSystemHealth(); };
+    // The till announces a change of its own about a second after it, and a
+    // timed check every 30 seconds. One reading at a time: a change during a
+    // reading is read right after it, so the last word is always the newest.
+    const handleHealthUpdate = (payload?: { isOnline?: unknown }) => {
+      if (typeof payload?.isOnline === 'boolean') lastKnownOnline.current = payload.isOnline;
+      if (healthReadsInFlight.current > 0) {
+        healthChangedWhileReading.current = true;
+        return;
+      }
+      void loadSystemHealth(true);
+    };
     onEvent('database-health-update', handleHealthUpdate);
     return () => {
       healthReadId.current += 1;
+      healthChangedWhileReading.current = false;
       offEvent('database-health-update', handleHealthUpdate);
     };
   }, [loadSystemHealth]);
@@ -1248,6 +1293,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   // opening Health (review 30/09/2026).
   const printingStallActive = isPrintingStallActive({
     isShiftActive,
+    printerConfigured: systemHealth?.printerStatus?.configured === true,
     printQueue: printQueueSignal,
   });
 
@@ -1495,6 +1541,12 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   );
   const online = services.internet !== 'offline';
   const availableToAsk = canAskSupport && online && !remoteSupportUnavailable;
+  // Heartbeats invalidate the previous availability until the new reply.
+  // Keep only the wording during that gap. The request always requires live permission.
+  const supportOffer = !online || remoteSupportUnavailable || !supportSession ? 'details'
+    : !availability ? null
+    : !supportProtocolAvailable ? 'details'
+    : supportSession.snapshot?.can_connect ? 'request' : 'permission';
   const parkedOnly = parityQueueStatus.total > 0 && parityQueueStatus.conflicts === parityQueueStatus.total;
   const canSend = simpleHealthSummary.primaryAction === 'syncNow' && !parkedOnly;
   const currentSendState = primaryActionBusy ? 'working' : sendState;
@@ -1587,7 +1639,8 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       data-heart-tone={tone === 'ok' ? 'healthy' : tone === 'bad' ? 'error' : tone === 'neutral' ? 'checking' : 'attention'} data-health-tone={tone}
       aria-haspopup="dialog" aria-expanded={showDetailPanel} aria-controls={showDetailPanel ? healthDialogId : undefined}>
       <svg className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.218l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
+        {(tone === 'warn' || tone === 'bad') && <path className="till-health-glow" d={HEALTH_HEART_PATH} />}
+        <path d={HEALTH_HEART_PATH} />
       </svg>
     </button>
     {capacityWarning && <button type="button" onClick={() => { setShowDetailPanel(true); void loadSystemHealth(); }}
@@ -1597,9 +1650,9 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       syncInProgress={syncStatus.syncInProgress} unsyncedChangeCount={unsyncedChangeCount}
       isShiftActive={isShiftActive} online={online} lastChecked={lastHealthCheckedAt} dayStart={endOfDayStatus.dayStartAt ?? null}
       busy={systemLoading || actions.busy || Boolean(primaryActionBusy)} refreshing={systemLoading} canAskSupport={availableToAsk}
-      supportCanConnect={supportProtocolAvailable && online && !remoteSupportUnavailable}
+      supportOffer={supportOffer}
       supportUnavailable={Boolean(remoteSupportUnavailable)} supportFlowOpen={!focus?.orderId && supportLive} focusKey={focus?.orderId} orderDetails={orderDetails}
-      onClose={closeHealth} onRefresh={() => void loadSystemHealth()} onAskSupport={() => { void supportSession?.start(); }}
+      onClose={closeHealth} onRefresh={() => loadSystemHealth()} onAskSupport={() => { if (availableToAsk) void supportSession?.start(); }}
       onCardAction={(card, action) => {
         if (action && card.issue) actions.handleActionClick(card.issue, action);
         else if (card.localAction === 'printer') handleOpenPrinterSettings();

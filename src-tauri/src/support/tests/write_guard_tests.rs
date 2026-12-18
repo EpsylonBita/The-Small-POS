@@ -30,8 +30,8 @@ pub(super) fn fixture() -> Connection {
 }
 #[test]
 fn native_guards_default_deny_immutable_columns_old_new_rows_and_ddl() {
-    let c = fixture();
-    let policy = guards::install(&c, &scope()).unwrap();
+    let mut c = fixture();
+    let policy = guards::install(&mut c, &scope()).unwrap();
     for sql in [
         "UPDATE parity_sync_queue SET table_name='payments'",
         "INSERT INTO orders(id) VALUES('x')",
@@ -63,10 +63,10 @@ fn native_guards_default_deny_immutable_columns_old_new_rows_and_ddl() {
         1
     );
     assert!(c.execute_batch("DROP TABLE orders").is_err());
-    let c = fixture();
+    let mut c = fixture();
     c.execute("INSERT INTO order_payments VALUES('p','o')", [])
         .unwrap();
-    let policy = guards::install(&c, &scope()).unwrap();
+    let policy = guards::install(&mut c, &scope()).unwrap();
     assert!(authorizer::payload(&c, &policy, "UPDATE orders SET status='cancelled'").is_err());
     assert!(c
         .db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
@@ -105,16 +105,16 @@ fn old_and_new_order_evidence_and_null_settings_fail_closed() {
         "INSERT INTO z_reports VALUES('2029-01-01','2031-01-01')",
         "INSERT INTO parity_sync_queue VALUES('f','orders','o','fiscal',0,NULL,'a')",
     ] {
-        let c = fixture();
+        let mut c = fixture();
         c.execute_batch(evidence).unwrap();
-        let policy = guards::install(&c, &scope()).unwrap();
+        let policy = guards::install(&mut c, &scope()).unwrap();
         assert!(
             authorizer::payload(&c, &policy, "UPDATE orders SET status='cancelled'").is_err(),
             "{evidence}"
         );
     }
-    let c = fixture();
-    let policy = guards::install(&c, &scope()).unwrap();
+    let mut c = fixture();
+    let policy = guards::install(&mut c, &scope()).unwrap();
     for sql in [
         "UPDATE local_settings SET setting_value='x' WHERE setting_key LIKE '%'",
         "UPDATE local_settings SET setting_value=NULL",
@@ -177,8 +177,8 @@ fn fresh_scratch_dryrun_records_targets_without_changing_live_rows() {
 
 #[test]
 fn guarded_connection_bounds_native_value_allocations_before_admission() {
-    let c = fixture();
-    let _policy = guards::install(&c, &scope()).unwrap();
+    let mut c = fixture();
+    let _policy = guards::install(&mut c, &scope()).unwrap();
     let limit =
         unsafe { rusqlite::ffi::sqlite3_limit(c.handle(), rusqlite::ffi::SQLITE_LIMIT_LENGTH, -1) };
     assert_eq!(

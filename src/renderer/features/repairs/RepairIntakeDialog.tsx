@@ -11,6 +11,7 @@ import {
   type CustomerMessagingPreferenceSelection,
 } from '../customer-messaging/CustomerMessagingPreferencePicker'
 import { customerMessagingService } from '../customer-messaging/service'
+import { currentCustomerMessagingAssignment, useCustomerMessagingAssignment } from '../../services/store-acquisitions'
 import type {
   RepairCommand,
   RepairCustomerSnapshot,
@@ -128,6 +129,7 @@ export function RepairIntakeDialog({
   const [deviceName, setDeviceName] = useState('')
   const [manufacturer, setManufacturer] = useState('')
   const [model, setModel] = useState('')
+  const messagingAssignment = useCustomerMessagingAssignment()
   const [preferenceWorkspace, setPreferenceWorkspace] = useState<CustomerMessagingPosWorkspace | null>(null)
   const [preferenceBusy, setPreferenceBusy] = useState(false)
   const [preferenceError, setPreferenceError] = useState<string | null>(null)
@@ -169,14 +171,16 @@ export function RepairIntakeDialog({
     const requestId = ++preferenceRequest.current
     setPreferenceWorkspace(null)
     setPreferenceError(null)
-    if (!isOpen || !customerId || connectivity !== 'online') {
+    preferenceOperation.current = null
+    if (messagingAssignment === null || !isOpen || !customerId || connectivity !== 'online') {
       setPreferenceBusy(false)
       return
     }
 
     setPreferenceBusy(true)
     void customerMessagingService.history(customerId).then((nextWorkspace) => {
-      if (preferenceRequest.current === requestId && selectedCustomerId.current === customerId) {
+      if (preferenceRequest.current === requestId && selectedCustomerId.current === customerId
+        && nextWorkspace.customerId === customerId && messagingAssignment === currentCustomerMessagingAssignment()) {
         setPreferenceWorkspace(nextWorkspace)
       }
     }).catch(() => {
@@ -184,7 +188,8 @@ export function RepairIntakeDialog({
     }).finally(() => {
       if (preferenceRequest.current === requestId) setPreferenceBusy(false)
     })
-  }, [connectivity, isOpen, selectedCustomer?.id])
+    return () => { preferenceRequest.current += 1 }
+  }, [connectivity, isOpen, messagingAssignment, selectedCustomer?.id])
 
   const intakeUnavailable = !settings || (isQuick && !settings.quickServiceEnabled)
 
@@ -314,7 +319,10 @@ export function RepairIntakeDialog({
     if (
       !customerId
       || connectivity !== 'online'
-      || !preferenceWorkspace?.permissions.link
+      || messagingAssignment === null
+      || messagingAssignment !== currentCustomerMessagingAssignment()
+      || preferenceWorkspace?.customerId !== customerId
+      || !preferenceWorkspace.permissions.link
       || preferenceWorkspace.operationalLocked
       || preferenceOperation.current !== null
     ) return
@@ -325,8 +333,11 @@ export function RepairIntakeDialog({
     setPreferenceError(null)
     try {
       await customerMessagingService.preference({ customerId, ...selection })
+      if (preferenceRequest.current !== requestId || selectedCustomerId.current !== customerId
+        || messagingAssignment !== currentCustomerMessagingAssignment()) return
       const nextWorkspace = await customerMessagingService.history(customerId)
-      if (preferenceRequest.current === requestId && selectedCustomerId.current === customerId) {
+      if (preferenceRequest.current === requestId && selectedCustomerId.current === customerId
+        && nextWorkspace.customerId === customerId && messagingAssignment === currentCustomerMessagingAssignment()) {
         setPreferenceWorkspace(nextWorkspace)
       }
     } catch {
@@ -510,7 +521,7 @@ export function RepairIntakeDialog({
           </section></motion.div>
         )}</AnimatePresence>
 
-        <AnimatePresence initial={false}>{selectedCustomer && connectivity === 'online' && (preferenceWorkspace || preferenceError) && (
+        {messagingAssignment !== null && <AnimatePresence initial={false}>{selectedCustomer && connectivity === 'online' && (preferenceWorkspace?.customerId === selectedCustomer.id || preferenceError) && (
           <motion.div key="glass-reveal-11" {...revealMotion}><section className="pos-glass-form-card space-y-2" aria-label={t('customerMessaging.preferenceTitle')}>
             <AnimatePresence initial={false}>{preferenceError && (
               <motion.div key="glass-reveal-12" {...revealMotion}><p role={preferenceError === 'customerMessaging.preferenceFailed' ? 'alert' : 'status'}
@@ -523,7 +534,7 @@ export function RepairIntakeDialog({
                 onSelect={(selection) => void choosePreference(selection)} />
             )}
           </section></motion.div>
-        )}</AnimatePresence>
+        )}</AnimatePresence>}
 
         <div className="pos-glass-form-card grid gap-3 sm:grid-cols-2">
           <label className="text-sm font-semibold liquid-glass-modal-text-muted">{t('repairs.intake.title')}<input value={title} onChange={(event) => setTitle(event.target.value)} className="mt-1 min-h-11 w-full pos-glass-field px-3" /></label>

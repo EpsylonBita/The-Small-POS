@@ -15,7 +15,11 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
-const RESET_STATUS_DIR: &str = "the-small-pos-reset";
+const RESET_STATUS_DIR: &str = if crate::ONBOARDING_PREVIEW {
+    "the-small-pos-onboarding-preview-reset"
+} else {
+    "the-small-pos-reset"
+};
 const RESET_STATUS_FILE: &str = "status.json";
 const RESET_OWNERSHIP_FILE: &str = "ownership.json";
 const RESET_OWNERSHIP_VERSION: u8 = 2;
@@ -1287,6 +1291,10 @@ fn validate_bound_reset_helper(
 }
 
 fn compiled_app_identifier_from_build_config() -> Result<String, String> {
+    // The reset helper starts before Tauri constructs its merged config.
+    if crate::ONBOARDING_PREVIEW {
+        return Ok(crate::PREVIEW_IDENTIFIER.to_string());
+    }
     let config = serde_json::from_str::<serde_json::Value>(include_str!("../tauri.conf.json"))
         .map_err(|_| "COMPILED_APP_CONFIG_INVALID".to_string())?;
     config

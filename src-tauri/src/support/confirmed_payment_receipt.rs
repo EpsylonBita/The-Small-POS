@@ -747,12 +747,12 @@ fn apply(
     receipt: Prepared,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
-    let conn = crate::order_notice_recovery::observer_connection(live, true)?;
+    let mut conn = crate::order_notice_recovery::observer_connection(live, true)?;
     let schema = guards::schema(&conn)?;
     if super::contracts::payload_hash(&json!(schema)) != snap.schema_sha256 {
         return Err("PAYLOAD_DRIFT".into());
     }
-    let effects = super::confirmed_actions::Effects::install(&conn);
+    let effects = super::confirmed_actions::Effects::install(&mut conn)?;
     let deadline = Instant::now() + Duration::from_millis(250);
     check()?;
     let tx = writer.begin_write_nowait(&conn)?;

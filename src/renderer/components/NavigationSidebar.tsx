@@ -763,11 +763,11 @@ const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
     >
       {/* Theme-aware Sidebar */}
       <div
-        className="pointer-events-auto relative h-full"
+        className="pos-nav-body pointer-events-auto relative flex min-h-0 flex-col"
         style={{ touchAction: 'pan-y' }}
         onClickCapture={handleClickCapture}
       >
-        <div className="pos-nav-glass flex h-full flex-col overflow-hidden">
+        <div className="pos-nav-glass flex min-h-0 flex-col overflow-hidden">
           <nav className="flex min-h-0 flex-1 select-none flex-col">
             {/* Top persistent action area: Check In stays reachable without scrolling the module list. */}
             <div data-navigation-top-actions className="flex shrink-0 flex-col items-center">

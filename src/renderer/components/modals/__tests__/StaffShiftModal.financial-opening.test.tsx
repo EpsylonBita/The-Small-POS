@@ -35,7 +35,7 @@ vi.mock('../../../utils/api-helpers', () => ({ posApiGet: vi.fn(async () => ({ s
 vi.mock('../../../utils/fiscal-integration-entitlement', async (original) => ({ ...(await original<typeof import('../../../utils/fiscal-integration-entitlement')>()), loadFiscalOrderReportingEntitlement: vi.fn(async () => false) }));
 vi.mock('../../../../lib', async (original) => ({ ...(await original<typeof import('../../../../lib')>()), getBridge: () => fixture.bridge }));
 vi.mock('../../ui/pos-glass-components', async (original) => ({ ...(await original<typeof import('../../ui/pos-glass-components')>()),
-  LiquidGlassModal: ({ isOpen, children, footer, onClose }: any) => isOpen ? <div><button aria-label="Dismiss modal" onClick={onClose} />{children}{footer}</div> : null }));
+  LiquidGlassModal: ({ isOpen, children, footer, onClose, titleAccessory }: any) => isOpen ? <div><button aria-label="Dismiss modal" onClick={onClose} />{titleAccessory}{children}{footer}</div> : null }));
 
 import { StaffShiftModal } from '../StaffShiftModal';
 import { parseOpeningCents } from '../../../lib/financial-opening';
@@ -72,9 +72,9 @@ let nativeOriginal: ShiftFinancialOpeningView | undefined;
 let mainSession: Record<string, string>;
 async function enterCash(name = 'Cashier Alice') {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }));
+  fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
   const digit = await screen.findByRole('button', { name: '1', exact: true });
   for (let count = 0; count < 4; count += 1) fireEvent.click(digit);
-  fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
   fireEvent.click(await screen.findByRole('button', { name: /cashier.*modals.staffShift.cashierRoleHelper/i }));
   await screen.findByTestId('staff-cash-section');
   await waitFor(() => expect(screen.queryByText('modals.staffShift.financialOpeningChecking')).toBeNull());
@@ -223,9 +223,9 @@ describe('StaffShiftModal native financial opening', { timeout: SLOW_RUNNER_TEST
     await screen.findByTestId('staff-pin-section');
     expect(bridge.shiftFinancialOpening.begin).toHaveBeenCalledTimes(1);
     const first = bridge.shiftFinancialOpening.begin.mock.calls[0][0];
+    fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
     const digit = await screen.findByRole('button', { name: '2', exact: true });
     for (let count = 0; count < 4; count += 1) fireEvent.click(digit);
-    fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
     fireEvent.click(await screen.findByRole('button', { name: /cashier.*modals.staffShift.cashierRoleHelper/i }));
     await screen.findByRole('button', { name: 'modals.staffShift.financialOpeningResume' }); resume();
     await waitFor(() => expect(bridge.shiftFinancialOpening.begin).toHaveBeenCalledTimes(2));
@@ -281,9 +281,9 @@ describe('StaffShiftModal native financial opening', { timeout: SLOW_RUNNER_TEST
     const pending = deferred(); fixture.getStatus.mockReturnValueOnce(pending.promise);
     render(<StaffShiftModal {...props} />);
     fireEvent.click(await screen.findByRole('button', { name: /Cashier Alice/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
     const digit = await screen.findByRole('button', { name: '1', exact: true });
     for (let count = 0; count < 4; count += 1) fireEvent.click(digit);
-    fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
     fireEvent.click(await screen.findByRole('button', { name: /cashier.*modals.staffShift.cashierRoleHelper/i }));
     await waitFor(() => expect(fixture.getStatus).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'common.actions.back' }));

@@ -243,7 +243,7 @@ pub(super) fn checkout_under_held_support() {
             ).unwrap();
             let mutex = Mutex::new(source);
             let tracker = crate::database_lock::LockTracker::new();
-            let conn = crate::database_lock::lock_with(
+            let mut conn = crate::database_lock::lock_with(
                 &mutex,
                 ["support_read", "support_replica"][index],
                 &tracker,
@@ -266,7 +266,7 @@ pub(super) fn checkout_under_held_support() {
                     release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
                 }
                 cancelled.load(Ordering::Acquire)
-            }));
+            })).unwrap();
             let result = if index == 0 {
                 conn.query_row("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n", [], |r| r.get::<_, i64>(0)).map(|_| ())
             } else {
@@ -274,7 +274,7 @@ pub(super) fn checkout_under_held_support() {
             };
             assert!(result.is_err(), "paused support work must be interrupted");
             assert!(permit.is_cancelled());
-            conn.progress_handler(0, None::<fn() -> bool>);
+            conn.progress_handler(0, None::<fn() -> bool>).unwrap();
             if !conn.is_autocommit() { conn.execute_batch("ROLLBACK").unwrap(); }
         }));
     }
@@ -406,7 +406,7 @@ fn checkout_during_matcher_evaluation_has_zero_business_mutex_waits() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         {
-            let conn = matcher.db.conn.lock().unwrap();
+            let mut conn = matcher.db.conn.lock().unwrap();
             let cancel = matcher.permit.cancelled.clone();
             let mut announced = false;
             conn.progress_handler(
@@ -419,7 +419,8 @@ fn checkout_during_matcher_evaluation_has_zero_business_mutex_waits() {
                     }
                     cancel.load(Ordering::Acquire)
                 }),
-            );
+            )
+            .unwrap();
         }
         matcher.collect()
     });

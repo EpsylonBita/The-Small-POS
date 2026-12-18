@@ -50,7 +50,7 @@ pub(crate) fn outputs(
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    assert!(read.is_readonly(rusqlite::DatabaseName::Main).unwrap());
+    assert!(read.is_readonly(rusqlite::MAIN_DB).unwrap());
     let mut out = Vec::new();
     for (name, value) in [
         ("till_health", collectors::health::collect(&read)),

@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn<() => unknown>(),
   openOrder: vi.fn<(id: string) => void>(),
   locked: false,
+  assignment: null as string | null,
+  revoke: vi.fn(),
   staff: { staffId: '55555555-5555-4555-8555-555555555555', organizationId: 'org-a', branchId: 'branch-a', terminalId: 'till-a' },
   listeners: new Map<string, (data?: unknown) => void>(),
 }))
@@ -29,6 +31,12 @@ vi.mock('../../../../lib', () => ({
   onEvent: (event: string, callback: (data?: unknown) => void) => mocks.listeners.set(event, callback),
   offEvent: (event: string) => mocks.listeners.delete(event),
 }))
+vi.mock('../../../services/store-acquisitions', () => ({
+  currentAiReceptionistAssignment: () => mocks.assignment,
+  useAiReceptionistAssignment: () => mocks.assignment,
+  revokeAiReceptionist: () => { mocks.assignment = null; mocks.revoke() },
+}))
+vi.mock('../../../services/terminal-credentials', () => ({ getCachedTerminalCredentials: () => scope }))
 vi.mock('../../../contexts/cashier-gate-context', () => ({ useCashierOperationsLocked: () => mocks.locked }))
 vi.mock('../../../contexts/shift-context', () => ({ useShift: () => ({ staff: mocks.staff, activeShift: { id: 'shift-a' } }) }))
 vi.mock('../../../lib/secure-session-cache', () => ({ getSecureSessionSync: mocks.getSession }))
@@ -72,6 +80,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-11-24T16:00:00Z'))
   mocks.locked = false
+  mocks.assignment = token
+  mocks.revoke.mockReset()
   mocks.invoke.mockReset()
   mocks.getById.mockReset()
   mocks.openOrder.mockReset()
@@ -97,6 +107,40 @@ afterEach(() => {
 })
 
 describe('AI Receptionist till surface', () => {
+  it('registers no inbox transport and reads no caller data without a fresh assignment', async () => {
+    mocks.assignment = null
+    const view = render(<Surface />)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('online'))
+      mocks.listeners.get('ai-receptionist-updated')?.()
+    })
+    expect(mocks.listeners.has('ai-receptionist-updated')).toBe(false)
+    expect(mocks.invoke).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button')).toBeNull()
+    mocks.assignment = token
+    view.rerender(<Surface />)
+    await openInbox()
+    mocks.assignment = null
+    view.rerender(<Surface />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(mocks.listeners.has('ai-receptionist-updated')).toBe(false)
+  })
+
+  it.each([
+    { ...scope, mark: { active: false, inboxRevision: 2, token } },
+    { ...scope, mark: { active: true, inboxRevision: 2, token: sessionId } },
+    { ...scope, terminalId: 'other', mark: { active: true, inboxRevision: 2, token } },
+  ])('rejects an inactive, stale or foreign native binding', async value => {
+    mocks.invoke.mockResolvedValueOnce({ ...value, timeZone: 'Europe/Athens', language: 'el' })
+    render(<Surface />)
+    await waitFor(() => expect(mocks.revoke).toHaveBeenCalledTimes(1))
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('ai_receptionist_state')
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('reads the retained mark on mount, gates the header and notice, and hides the open list upon lock', async () => {
     mocks.locked = true
     const view = render(<Surface />)

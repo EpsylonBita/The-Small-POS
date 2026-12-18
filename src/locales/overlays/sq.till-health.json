@@ -2,6 +2,8 @@
   "tillHealth": {
     "title": "Gjendja e arkës",
     "lastChecked": "Kontrolli i fundit në {{time}}",
+    "recheckCompleted": "Kontrolli përfundoi në orën {{time}}",
+    "recheckFailed": "Kontrolli dështoi. Provo përsëri.",
     "notChecked": "Në pritje të kontrollit të parë",
     "checkedServices": "Arka në {{time}}",
     "capacity": "Po grumbullohen ndryshime. Hapni gjendjen e arkës.",
@@ -156,6 +158,7 @@
       "not_applicable": "Në arkën kryesore"
     },
     "help": {
+      "details": "Mund të përgatitni një raport për mbështetjen e The Small.",
       "title": "Keni nevojë për ndihmë?",
       "available": "The Small mund të lidhet me këtë arkë. Do të shihni një kod që mund t’ia jepni.",
       "unavailable": "Mbështetja nga larg nuk u nis. Kërkojini përgjegjësit të organizojë një vizitë. Mund të ruani ende një raport.",
@@ -197,6 +200,10 @@
         "platformCash": {
           "recorded_one": "Një porosi nga platforma me para në dorë iu caktua një shpërndarësi të dyqanit. Arka i regjistroi paratë në turnin e tij.",
           "recorded_other": "{{count}} porosi nga platforma me para në dorë iu caktuan shpërndarësve të dyqanit. Arka i regjistroi paratë në turnin e secilit."
+        },
+        "kioskPayment": {
+          "recorded_one": "Një porosi nga kiosku iu caktua një shpërndarësi të dyqanit. Arka regjistroi në turnin e tij pagesën që zgjodhi klienti.",
+          "recorded_other": "{{count}} porosi nga kiosku iu caktuan shpërndarësve të dyqanit. Arka regjistroi në turnin e secilit pagesën që zgjodhi klienti."
         },
         "managerApproval": { "recorded": "U regjistrua një miratim me PIN." },
         "paymentApproval": { "recorded": "Një rimbursim ose ndryshim pagese u miratua me PIN." },

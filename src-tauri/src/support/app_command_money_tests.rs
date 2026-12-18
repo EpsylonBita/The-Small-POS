@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
-    device_admission, fiscal::active_cache, gift_financial_opening::OpeningScope,
-    manual_order_cancellation::ProviderAdmission,
+    device_admission,
+    fiscal::active_cache,
+    gift_financial_opening::OpeningScope,
+    manual_order_cancellation::{CanonicalReceipts, ProviderAdmission, ReturnEvidence},
 };
 
 const PAYMENT: &str = "support-local-payment";
@@ -462,7 +464,7 @@ fn card_legs_require_the_native_none_mark_for_this_scope() {
 }
 
 #[test]
-fn both_money_steps_check_scope_provenance_tables_fiscal_and_owner_refusals_on_each_read() {
+fn both_money_steps_check_scope_provenance_fiscal_and_owner_refusals_on_each_read() {
     let _keys = fake_keyring::install_empty();
     let f = paid_fixture();
     open_drawer(&f);
@@ -497,22 +499,6 @@ fn both_money_steps_check_scope_provenance_tables_fiscal_and_owner_refusals_on_e
             "external_plugin_order_id=NULL",
             DENIED,
             Some("live_plugin"),
-        ),
-        (
-            "orders",
-            "id='support-order-local'",
-            "table_id='table'",
-            "table_id=NULL",
-            DENIED,
-            Some("approver_session"),
-        ),
-        (
-            "orders",
-            "id='support-order-local'",
-            "table_session_id='session'",
-            "table_session_id=NULL",
-            DENIED,
-            Some("approver_session"),
         ),
         (
             "orders",
@@ -686,7 +672,11 @@ fn both_money_steps_check_scope_provenance_tables_fiscal_and_owner_refusals_on_e
         ),
     );
     for c in &commands {
-        assert_money_refused(&f, c, DENIED, Some("approver_session"));
+        if input(c)["operation"] == "payment.change_method" {
+            assert_money_refused(&f, c, DENIED, Some("approver_session"));
+        } else {
+            assert!(money_proof(&f, c).unwrap().owner_tables().is_some());
+        }
     }
     sql(&f, "DELETE FROM table_order_history_v1");
 
@@ -727,6 +717,49 @@ fn money_steps_refuse_ambiguous_payment_references() {
             NOT_PROVEN,
             None,
         );
+    }
+}
+
+/// What the till's own sync and the next sales change in the ten minutes a preview is valid.
+const STAMPS: &str = "UPDATE orders SET updated_at='2026-12-05T12:01:00Z',sync_status='synced';
+    UPDATE order_payments SET updated_at='2026-12-05T12:01:00Z',sync_retry_count=1;
+    UPDATE driver_earnings SET updated_at='2026-12-05T12:01:00Z';
+    UPDATE cash_drawer_sessions SET updated_at='2026-12-05T12:01:00Z',
+      total_cash_sales=COALESCE(total_cash_sales,0)+5,total_cash_sales_cents=COALESCE(total_cash_sales_cents,0)+500,
+      total_refunds=COALESCE(total_refunds,0)+1,total_refunds_cents=COALESCE(total_refunds_cents,0)+100";
+
+#[test]
+fn approved_money_still_runs_after_the_sync_stamped_its_rows_and_the_till_kept_selling() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    for preview in [method_preview(), refund_preview(400, "cash")] {
+        let mut f = paid_fixture();
+        open_drawer(&f);
+        card_mark(&f, BRANCH, ProviderAdmission::NotConnected);
+        let (run, p, snap) = preview_and_intent(&mut f, &preview);
+        sql(&f, STAMPS);
+        assert_eq!(run_apply(&f, &run, p, &snap).unwrap()["status"], "done");
+    }
+    for table in [false, true] {
+        let mut f = paid_fixture();
+        open_drawer(&f);
+        if table {
+            sql(&f, "UPDATE orders SET table_id='table-1',table_session_id='session-1',status='completed'");
+            let preview = refund_preview(500, "cash");
+            let proof = rehearse_money::<money::MoneyProof>(&f, &preview).unwrap();
+            let run = bind_owner_run(&mut f, &preview, &proof);
+            let snap = run_intent(&mut f, &run, &proof);
+            sql(&f, STAMPS);
+            assert_eq!(run_apply(&f, &run, proof, &snap).unwrap()["status"], "done");
+        } else {
+            let preview = paid_cancel_command("cash");
+            let proof = rehearse_money::<paid_cancel::PaidCancelProof>(&f, &preview).unwrap();
+            let run = bind_owner_run(&mut f, &preview, &proof);
+            let snap = run_intent(&mut f, &run, &proof);
+            sql(&f, STAMPS);
+            assert_eq!(run_apply(&f, &run, proof, &snap).unwrap()["status"], "done");
+        }
     }
 }
 
@@ -975,4 +1008,572 @@ fn startup_reports_money_intents_on_both_sides_of_commit() {
             );
         }
     }
+}
+
+fn paid_cancel_command(tender: &str) -> Command {
+    command(
+        "order.cancel",
+        "preview",
+        json!({"order_id":LOCAL,"tender":tender}),
+        1,
+    )
+}
+
+fn business_bytes(f: &Fixture) -> (Vec<u8>, Vec<u8>) {
+    let path = &f.db.state.db_path;
+    (
+        std::fs::read(path).unwrap(),
+        std::fs::read(format!("{}-wal", path.display())).unwrap_or_default(),
+    )
+}
+
+/// What the server answers for a store without a connected payment plugin,
+/// unless the till's own mark already names one.
+fn server_evidence(f: &Fixture, receipts: CanonicalReceipts) -> ReturnEvidence {
+    let scope = paid_cancel::opening_scope(&f.scope);
+    let admission = if device_admission::manual_card_mark(&scope) == Some(false) {
+        ProviderAdmission::Connected
+    } else {
+        ProviderAdmission::NotConnected
+    };
+    ReturnEvidence {
+        scope: Some(scope),
+        admission,
+        receipts,
+    }
+}
+
+fn rehearse_money<P: MutationProof>(f: &Fixture, c: &Command) -> Result<P, String> {
+    rehearse_with(f, c, &server_evidence(f, CanonicalReceipts::NotChecked))
+}
+
+fn rehearse_with<P: MutationProof>(
+    f: &Fixture,
+    c: &Command,
+    evidence: &ReturnEvidence,
+) -> Result<P, String> {
+    let reader = critical_op::global().try_begin_support(false, None)?;
+    owner::rehearse(
+        &f.db.state.db_path,
+        &reader,
+        Instant::now() + Duration::from_secs(20),
+        |scratch| {
+            let mut proof = P::read_owner(scratch.connection(), &f.scope, c, Some(evidence))?;
+            let (_, writes) =
+                owner::observe_writes(scratch.observer(), proof.owner_tables().unwrap(), || {
+                    proof.rehearse(scratch, &f.scope, c)
+                })?;
+            proof.set_owner_writes(writes);
+            Ok(proof)
+        },
+    )
+}
+
+fn bind_owner_run<P: MutationProof>(f: &mut Fixture, preview: &Command, proof: &P) -> Command {
+    let mut c = command(
+        input(preview)["operation"].as_str().unwrap(),
+        "run",
+        input(preview)["args"].clone(),
+        2,
+    );
+    c.payload["action"]["inputs"]["money_legs"] = proof.effect()["money_legs"].clone();
+    c.payload_sha256 = confirmed_hash::hash(&c.payload);
+    assert_eq!(validate(&c, None), Ok(()));
+    finish_preview(f, preview, proof, proof.effect());
+    preview_matches(&f.executor.db.conn, &c, proof).unwrap();
+    c
+}
+
+#[test]
+fn paid_cancel_rehearses_cash_bank_split_completed_delivered_and_prior_refunds() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    for (method, tender, status, split, partial, count, amount) in [
+        ("cash", "cash", "pending", false, false, 8, 1200),
+        ("card", "cash", "completed", false, false, 8, 1200),
+        ("card", "card", "delivered", false, false, 7, 1200),
+        ("card", "cash", "completed", true, false, 13, 500),
+        ("cash", "cash", "pending", false, true, 8, 1000),
+    ] {
+        let mut f = paid_fixture();
+        open_drawer(&f);
+        card_mark(&f, BRANCH, ProviderAdmission::NotConnected);
+        sql(
+            &f,
+            &format!(
+                "UPDATE orders SET status='{status}'; UPDATE order_payments SET method='{method}'"
+            ),
+        );
+        if split {
+            sql(&f, &format!("UPDATE order_payments SET amount=5,amount_cents=500;
+                INSERT INTO order_payments(id,order_id,remote_payment_id,method,amount,amount_cents,currency,
+                    status,payment_origin,sync_state,sync_status,created_at,updated_at)
+                 VALUES('split-cash','{LOCAL}','10000000-0000-4000-8000-000000000018','cash',7,700,'EUR',
+                    'completed','manual','applied','synced','{AT}','{AT}')"));
+        }
+        if partial {
+            sql(&f, &format!("INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,
+               amount_cents,reason,refund_method,cash_handler,created_at,updated_at)
+               VALUES('earlier','{PAYMENT}','{LOCAL}','refund',2,200,'earlier','cash','cashier_drawer','{AT}','{AT}')"));
+        }
+        let before = business_bytes(&f);
+        let preview = paid_cancel_command(tender);
+        let proof = rehearse_money::<paid_cancel::PaidCancelProof>(&f, &preview).unwrap();
+        assert_eq!(business_bytes(&f), before);
+        assert_eq!(
+            expected_writes(&proof.effect()).unwrap().1,
+            count,
+            "{}",
+            proof.effect()
+        );
+        let legs = proof.effect()["money_legs"].as_array().unwrap().clone();
+        assert!(legs
+            .iter()
+            .any(|leg| leg["payment_ref"] == PAYMENT && leg["amount_minor"] == amount));
+        let run = bind_owner_run(&mut f, &preview, &proof);
+        let snap = run_intent(&mut f, &run, &proof);
+        assert_eq!(recover_order(&f, &run)["status"], "refused");
+        let result = run_apply(&f, &run, proof, &snap).unwrap();
+        assert_eq!(result["status"], "done");
+        assert_eq!(recover_order(&f, &run), result);
+        let conn = f.db.state.conn.lock().unwrap();
+        let replay = paid_cancel::replay(&conn, &f.scope, &run, f.now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay["status"], "done");
+        assert_eq!(
+            replay["effect"]["money_legs"],
+            result["effect"]["money_legs"]
+        );
+        let audit: (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT json_extract(payload_json,'$.actor'),actor_staff_id,actor_staff_name
+             FROM recovery_action_log WHERE action_id=?1",
+                [crate::manual_order_cancellation::ACTION],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(audit, (support_actor(&run), None, None));
+        assert_eq!(conn.query_row("SELECT count(*) FROM payment_adjustments WHERE idempotency_key LIKE 'manual-cancel:support:%' AND staff_id IS NULL", [], |r| r.get::<_,i64>(0)).unwrap(), 1 + i64::from(split));
+    }
+}
+
+fn attach_driver(f: &Fixture) {
+    sql(f, &format!("INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,check_in_time,currency,created_at,updated_at)
+           VALUES('driver-shift','driver','{BRANCH}','{TERMINAL}','driver','active','{AT}','EUR','{AT}','{AT}');
+        UPDATE orders SET order_type='delivery',driver_id='driver',staff_shift_id='driver-shift';
+        UPDATE order_payments SET staff_id='driver',staff_shift_id='driver-shift';
+        INSERT INTO driver_earnings(id,driver_id,staff_shift_id,order_id,branch_id,delivery_fee,tip_amount,total_earning,
+           payment_method,cash_collected,cash_collected_cents,cash_to_return,cash_to_return_cents,card_amount,
+           card_amount_cents,settled,is_transferred,currency,created_at,updated_at)
+        VALUES('earning','driver','driver-shift','{LOCAL}','{BRANCH}',0,0,0,'cash',12,1200,12,1200,0,0,0,0,'EUR','{AT}','{AT}')"));
+}
+
+#[test]
+fn paid_cancel_returns_driver_cash_to_the_drawer_with_real_custody_and_null_staff_actor() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let mut f = paid_fixture();
+    let cashier = open_drawer(&f);
+    attach_driver(&f);
+    let preview = paid_cancel_command("cash");
+    let proof = rehearse_money::<paid_cancel::PaidCancelProof>(&f, &preview).unwrap();
+    assert_eq!(
+        proof.effect()["money_legs"][1],
+        json!({"leg_id":format!("move:{PAYMENT}"),
+        "direction":"move","payment_ref":PAYMENT,"amount_minor":1200,"currency":"EUR",
+        "tender_from":"staff_cash","tender_to":"cash"})
+    );
+    assert_eq!(
+        expected_writes(&proof.effect()).unwrap().1,
+        14,
+        "{}",
+        proof.effect()
+    );
+    let run = bind_owner_run(&mut f, &preview, &proof);
+    let snap = run_intent(&mut f, &run, &proof);
+    assert_eq!(run_apply(&f, &run, proof, &snap).unwrap()["status"], "done");
+    assert_eq!(
+        scalar::<String>(
+            &f,
+            "SELECT receiving_cashier_shift_id FROM staff_order_cash_returns"
+        ),
+        cashier
+    );
+    assert_eq!(
+        scalar::<String>(
+            &f,
+            "SELECT source_staff_shift_id FROM staff_order_cash_returns"
+        ),
+        "driver-shift"
+    );
+    assert_eq!(
+        scalar::<String>(&f, "SELECT actor_staff_id FROM staff_order_cash_returns"),
+        support_actor(&run)
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &f,
+            "SELECT driver_cash_returned_cents FROM cash_drawer_sessions"
+        ),
+        1200
+    );
+}
+
+#[test]
+fn paid_cancel_refusals_leave_business_bytes_identical() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    for (sql_change, tender, expected) in [
+        (
+            "UPDATE order_payments SET metadata='{\"provider\":\"stripe\"}'",
+            "cash",
+            "APP_COMMAND_DENIED: payment_plugin",
+        ),
+        (
+            "UPDATE order_payments SET method='gift_card'",
+            "cash",
+            UNSUPPORTED,
+        ),
+        (
+            "UPDATE order_payments SET method='other',idempotency_key='platform-settle-1'",
+            "cash",
+            "APP_COMMAND_DENIED: payment_plugin",
+        ),
+        ("DELETE FROM order_payments", "cash", UNSUPPORTED),
+        (
+            "UPDATE order_payments SET sync_status='pending'",
+            "cash",
+            NOT_PROVEN,
+        ),
+        (
+            "UPDATE order_payments SET payment_origin='sync_reconstructed'",
+            "cash",
+            NOT_PROVEN,
+        ),
+        (
+            "UPDATE order_payments SET currency='CHF'",
+            "cash",
+            UNSUPPORTED,
+        ),
+        ("DELETE FROM cash_drawer_sessions", "cash", UNSUPPORTED),
+        (
+            "UPDATE orders SET table_id='table-1'",
+            "cash",
+            "APP_COMMAND_DENIED: approver_session",
+        ),
+        (
+            "UPDATE orders SET plugin='wolt'",
+            "cash",
+            "APP_COMMAND_DENIED: live_plugin",
+        ),
+        (
+            "UPDATE orders SET receipt_number='fiscal-document'",
+            "cash",
+            orders::FISCAL,
+        ),
+        (
+            "UPDATE orders SET payment_status='unpaid'; DELETE FROM order_payments",
+            "cash",
+            EFFECT,
+        ),
+    ] {
+        let f = paid_fixture();
+        open_drawer(&f);
+        sql(&f, sql_change);
+        let before = business_bytes(&f);
+        let c = paid_cancel_command(tender);
+        assert_eq!(
+            rehearse_money::<paid_cancel::PaidCancelProof>(&f, &c)
+                .err()
+                .as_deref(),
+            Some(expected),
+            "{sql_change}"
+        );
+        assert_eq!(business_bytes(&f), before);
+    }
+    for (setup, expected) in [
+        ("provider", "APP_COMMAND_DENIED: payment_plugin"),
+        ("z", "APP_COMMAND_DENIED: z"),
+        ("checkout", BUSY),
+        ("held", NOT_PROVEN),
+        ("fiscal", orders::FISCAL),
+    ] {
+        let f = paid_fixture();
+        open_drawer(&f);
+        match setup {
+            "provider" => card_mark(&f, BRANCH, ProviderAdmission::Connected),
+            "z" => {
+                let conn = f.db.state.conn.lock().unwrap();
+                crate::db::set_setting(&conn, "system", "last_z_report_timestamp", AT).unwrap();
+            }
+            "checkout" => sql(&f, &format!("CREATE TABLE IF NOT EXISTS checkout_drafts_v1(
+                organization_id TEXT,branch_id TEXT,terminal_id TEXT,generation INTEGER,draft_json TEXT,updated_at TEXT);
+                INSERT INTO checkout_drafts_v1 VALUES('{ORG}','{BRANCH}','{TERMINAL}',1,'{{\"phase\":\"checkout_pending\"}}','{AT}');")),
+            "held" => sql(&f, &format!("INSERT INTO edit_settlement_attempts_v1(organization_id,branch_id,terminal_id,
+                client_event_id,order_id,request_json,state,created_at)
+                VALUES('{ORG}','{BRANCH}','{TERMINAL}','hold-order','{LOCAL}','{{}}','prepared','{AT}')")),
+            "fiscal" => active_cache::pin_fresh_for_test(BRANCH, Some((true, Duration::ZERO))),
+            _ => unreachable!(),
+        }
+        let before = business_bytes(&f);
+        let refused =
+            rehearse_money::<paid_cancel::PaidCancelProof>(&f, &paid_cancel_command("cash"));
+        assert_eq!(refused.err().as_deref(), Some(expected), "{setup}");
+        assert_eq!(business_bytes(&f), before);
+        card_mark(&f, BRANCH, ProviderAdmission::NotConnected);
+    }
+    let f = paid_fixture();
+    open_drawer(&f);
+    attach_driver(&f);
+    sql(&f, "UPDATE order_payments SET staff_shift_id=NULL");
+    let before = business_bytes(&f);
+    assert_eq!(
+        rehearse_money::<paid_cancel::PaidCancelProof>(&f, &paid_cancel_command("cash"))
+            .err()
+            .as_deref(),
+        Some(UNSUPPORTED)
+    );
+    assert_eq!(business_bytes(&f), before);
+}
+
+#[test]
+fn a_receipt_taken_on_another_till_is_cancelled_on_the_servers_proof_only() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let mut f = paid_fixture();
+    open_drawer(&f);
+    sql(
+        &f,
+        "UPDATE order_payments SET payment_origin='sync_reconstructed'",
+    );
+    let preview = paid_cancel_command("cash");
+    let before = business_bytes(&f);
+    for (receipts, expected) in [
+        (CanonicalReceipts::Unavailable, NOT_PROVEN),
+        (
+            CanonicalReceipts::Verified(Default::default()),
+            "APP_COMMAND_DENIED: payment_plugin",
+        ),
+    ] {
+        let refused = rehearse_with::<paid_cancel::PaidCancelProof>(
+            &f,
+            &preview,
+            &server_evidence(&f, receipts),
+        );
+        assert_eq!(refused.err().as_deref(), Some(expected));
+    }
+    let verified = CanonicalReceipts::Verified([PAYMENT.to_owned()].into());
+    let proof =
+        rehearse_with::<paid_cancel::PaidCancelProof>(&f, &preview, &server_evidence(&f, verified))
+            .unwrap();
+    assert_eq!(business_bytes(&f), before);
+    assert_eq!(proof.effect()["money_legs"][0]["amount_minor"], 1200);
+    let run = bind_owner_run(&mut f, &preview, &proof);
+    let snap = run_intent(&mut f, &run, &proof);
+    assert_eq!(run_apply(&f, &run, proof, &snap).unwrap()["status"], "done");
+    assert_eq!(
+        scalar::<String>(&f, "SELECT status FROM orders"),
+        "cancelled"
+    );
+}
+
+#[test]
+fn paid_cancel_rolls_back_changed_ledger_counts_legs_and_staff_preemption() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    for change in ["ledger", "counts", "legs", "staff"] {
+        let mut f = paid_fixture();
+        open_drawer(&f);
+        let preview = paid_cancel_command("cash");
+        let proof = rehearse_money::<paid_cancel::PaidCancelProof>(&f, &preview).unwrap();
+        let mut run = bind_owner_run(&mut f, &preview, &proof);
+        if change == "legs" {
+            run.payload["action"]["inputs"]["money_legs"][0]["amount_minor"] = json!(1199);
+            assert_eq!(
+                preview_matches(&f.executor.db.conn, &run, &proof).unwrap_err(),
+                EFFECT
+            );
+            continue;
+        }
+        let snap = run_intent(&mut f, &run, &proof);
+        if change == "ledger" {
+            sql(
+                &f,
+                "UPDATE order_payments SET remote_payment_id='changed-evidence'",
+            );
+        } else if change == "counts" {
+            sql(
+                &f,
+                "CREATE TRIGGER test_extra_update AFTER INSERT ON payment_adjustments BEGIN
+                 UPDATE orders SET total_amount=total_amount WHERE id=NEW.order_id; END;",
+            );
+        } else {
+            BEFORE_EFFECT.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|| {
+                    drop(critical_op::global().begin_critical(critical_op::CriticalKind::Checkout));
+                }))
+            });
+        }
+        let before = business_bytes(&f);
+        assert_eq!(
+            run_apply(&f, &run, proof, &snap).unwrap_err(),
+            if change == "staff" { BUSY } else { EFFECT }
+        );
+        assert_eq!(business_bytes(&f), before);
+    }
+}
+
+#[test]
+fn table_refund_uses_owner_and_preserves_session_and_seat_while_conflicts_refuse() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let mut f = paid_fixture();
+    open_drawer(&f);
+    sql(
+        &f,
+        "UPDATE orders SET table_id='table-1',table_session_id='session-1',status='completed';
+             UPDATE order_payments SET table_session_id='session-1',seat_number=2",
+    );
+    assert_money_refused(
+        &f,
+        &refund_preview(1200, "cash"),
+        DENIED,
+        Some("paid_order"),
+    );
+    let preview = refund_preview(500, "cash");
+    sql(&f, &format!("INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,created_at,status)
+        VALUES('table-conflict','orders','{LOCAL}','UPDATE','{{}}','{ORG}','{AT}','conflict')"));
+    let before = business_bytes(&f);
+    assert_money_refused(&f, &preview, DENIED, Some("approver_session"));
+    assert_eq!(business_bytes(&f), before);
+    sql(
+        &f,
+        "DELETE FROM parity_sync_queue WHERE id='table-conflict'",
+    );
+    let proof = rehearse_money::<money::MoneyProof>(&f, &preview).unwrap();
+    assert_eq!(expected_writes(&proof.effect()).unwrap().1, 5);
+    let run = bind_owner_run(&mut f, &preview, &proof);
+    let snap = run_intent(&mut f, &run, &proof);
+    assert_eq!(run_apply(&f, &run, proof, &snap).unwrap()["status"], "done");
+    assert_eq!(
+        scalar::<String>(&f, "SELECT table_session_id FROM orders"),
+        "session-1"
+    );
+    assert_eq!(
+        scalar::<String>(&f, "SELECT table_session_id FROM order_payments"),
+        "session-1"
+    );
+    assert_eq!(
+        scalar::<i64>(&f, "SELECT seat_number FROM order_payments"),
+        2
+    );
+}
+
+#[test]
+fn owner_rehearsal_outlives_sql_budget_and_is_preempted_and_deleted() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let f = paid_fixture();
+    let gate = critical_op::global();
+    let reader = gate.try_begin_support(false, None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let live = &f.db.state.db_path;
+    assert_eq!(
+        owner::rehearse(live, &reader, deadline, |scratch| {
+            std::thread::sleep(Duration::from_millis(130));
+            scratch
+                .connection()
+                .execute("UPDATE orders SET status='completed' WHERE id=?1", [LOCAL])
+                .map_err(guards::error)
+        })
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        owner::rehearse(live, &reader, deadline, |scratch| {
+            scratch
+                .connection()
+                .execute("UPDATE orders SET status='completed' WHERE id=?1", [LOCAL])
+                .map_err(guards::error)?;
+            drop(gate.begin_critical(critical_op::CriticalKind::Checkout));
+            scratch
+                .connection()
+                .query_row(
+                    "WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL
+          SELECT x+1 FROM seq WHERE x<1000000) SELECT sum(x) FROM seq",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(guards::error)
+        })
+        .unwrap_err(),
+        BUSY
+    );
+    assert_eq!(
+        scalar::<String>(&f, &format!("SELECT status FROM orders WHERE id='{LOCAL}'")),
+        "pending"
+    );
+    assert_eq!(
+        std::fs::read_dir(live.parent().unwrap().join("support-replicas"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn owner_observer_counts_implicit_replace_deletes_and_denies_another_table() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let observer = owner::WriteObserver::install(&mut conn).unwrap();
+    let conn = observer.connection();
+    conn.execute_batch(
+        "CREATE TABLE allowed(id PRIMARY KEY); CREATE TABLE unrelated(id PRIMARY KEY);
+        INSERT INTO allowed VALUES(1); BEGIN",
+    )
+    .unwrap();
+    let (_, counts) = owner::observe_writes(&observer, &["allowed"], || {
+        conn.execute("INSERT OR REPLACE INTO allowed VALUES (1)", [])
+            .map_err(guards::error)
+    })
+    .unwrap();
+    assert_eq!(counts, json!([{"table":"allowed","count":2}]));
+    conn.execute_batch("ROLLBACK; BEGIN").unwrap();
+    assert_eq!(
+        owner::observe_writes(&observer, &["allowed"], || {
+            let _ = conn.execute("INSERT INTO unrelated VALUES(1)", []);
+            Ok(())
+        })
+        .unwrap_err(),
+        EFFECT
+    );
+}
+
+#[test]
+fn cancel_legs_admit_only_refunds_and_exact_staff_cash_handbacks() {
+    let args = json!({"order_id":LOCAL,"tender":"cash"});
+    let refund = json!({"leg_id":format!("refund:{PAYMENT}"),"direction":"refund","payment_ref":PAYMENT,
+        "amount_minor":1,"currency":"EUR","tender_from":"cash"});
+    let handback = json!({"leg_id":format!("move:{PAYMENT}"),"direction":"move","payment_ref":PAYMENT,
+        "amount_minor":1,"currency":"EUR","tender_from":"staff_cash","tender_to":"cash"});
+    assert!(money_legs_fit(
+        "order.cancel",
+        &args,
+        &[refund.clone(), handback.clone()]
+    ));
+    for (field, bad) in [
+        ("leg_id", json!("any")),
+        ("payment_ref", Value::Null),
+        ("amount_minor", json!(0)),
+        ("tender_from", json!("card")),
+        ("tender_to", json!("card")),
+        ("direction", json!("payout")),
+    ] {
+        let mut leg = refund.clone();
+        leg[field] = bad;
+        assert!(!money_legs_fit("order.cancel", &args, &[leg]), "{field}");
+    }
+    let mut leg = handback;
+    leg["tender_from"] = json!("card");
+    assert!(!money_legs_fit("order.cancel", &args, &[leg]));
 }

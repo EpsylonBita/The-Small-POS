@@ -41,13 +41,13 @@ export interface TillHealthWindowProps {
   busy: boolean;
   refreshing?: boolean;
   canAskSupport: boolean;
-  supportCanConnect?: boolean;
+  supportOffer?: 'request' | 'permission' | 'details' | null;
   supportUnavailable: boolean;
   supportFlowOpen: boolean;
   focusKey?: string | null;
   orderDetails?: ReadonlyMap<string, TillHealthOrderDetails>;
   onClose: () => void;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<boolean>;
   onAskSupport: () => void;
   onCardAction: (card: TillHealthCard, action?: RecoveryActionDescriptor) => void;
   onDismissSolved: (card: TillHealthCard) => void;
@@ -81,9 +81,9 @@ function displayAmount(value: unknown): number | undefined {
   return Number.isFinite(amount) ? amount : undefined;
 }
 
-function TillHealthIssueCard({ card, order, compactBalances, disabled, stale, online, canAskSupport, supportCanConnect, onAskSupport, onOpenSupport, onAction, onDismissSolved }:
+function TillHealthIssueCard({ card, order, compactBalances, disabled, stale, online, canAskSupport, showSupportRequest, onAskSupport, onOpenSupport, onAction, onDismissSolved }:
   { card: TillHealthCard; order?: TillHealthOrderDetails; compactBalances: boolean; disabled: boolean; online: boolean; canAskSupport: boolean;
-    stale: boolean; supportCanConnect: boolean;
+    stale: boolean; showSupportRequest: boolean;
     onAskSupport: () => void; onOpenSupport: () => void;
     onAction: TillHealthWindowProps['onCardAction']; onDismissSolved: TillHealthWindowProps['onDismissSolved'] }) {
   const { t, i18n } = useTranslation();
@@ -179,8 +179,8 @@ function TillHealthIssueCard({ card, order, compactBalances, disabled, stale, on
         ? <TillHealthButton primary onClick={() => window.dispatchEvent(new CustomEvent('pos:health-sign-in', { detail: { issueId: issue.id } }))}>{t('tillHealth.action.signIn')}</TillHealthButton>
         : needsSupport
           ? <><p>{t('tillHealth.action.noSafeAction')}</p>
-            <TillHealthButton primary disabled={supportCanConnect && !canAskSupport} onClick={supportCanConnect ? onAskSupport : onOpenSupport}>
-              {t(supportCanConnect ? 'tillHealth.action.askSupport' : 'tillHealth.action.supportDetails')}
+            <TillHealthButton primary disabled={showSupportRequest && !canAskSupport} onClick={showSupportRequest ? onAskSupport : onOpenSupport}>
+              {t(showSupportRequest ? 'tillHealth.action.askSupport' : 'tillHealth.action.supportDetails')}
             </TillHealthButton></>
           : <TillHealthButton primary aria-describedby={showBalance ? summaryId : undefined}
               disabled={disabled || Boolean(onlineAction)} onClick={() => onAction(card, card.action)}>
@@ -228,8 +228,47 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
   const unavailable = props.availability === 'unavailable';
   const stale = props.state === 'stale' && !initialRead;
   const locale = i18n?.resolvedLanguage || i18n?.language;
-  const supportCanConnect = props.supportCanConnect ?? props.canAskSupport;
-  const checked = props.lastChecked ? timeAt(props.lastChecked, locale) : '';
+  const offer = props.supportOffer === undefined ? (props.canAskSupport ? 'request' : 'details') : props.supportOffer;
+  const [lastOffer, setLastOffer] = useState<NonNullable<TillHealthWindowProps['supportOffer']>>(offer ?? 'request');
+  useEffect(() => {
+    if (offer !== null) {
+      setLastOffer(offer);
+      return;
+    }
+    // Fall back to report details if the heartbeat never returns.
+    const timer = window.setTimeout(() => setLastOffer('details'), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [offer]);
+  const displayedOffer = offer ?? lastOffer;
+  const showSupportRequest = displayedOffer === 'request';
+  const checked = props.lastChecked ? formatTime(props.lastChecked, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }, locale) : '';
+  const [recheck, setRecheck] = useState<'checking' | 'completed' | 'failed' | null>(null);
+  const checking = useRef(false);
+  const onRecheck = async () => {
+    if (props.busy || checking.current) return;
+    checking.current = true;
+    setRecheck('checking');
+    try {
+      const fresh = await props.onRefresh();
+      setRecheck(fresh === true ? 'completed' : fresh === false ? 'failed' : null);
+    } catch {
+      setRecheck('failed');
+    } finally {
+      checking.current = false;
+    }
+  };
+  useEffect(() => {
+    if (recheck !== 'completed' && recheck !== 'failed') return;
+    const timer = window.setTimeout(() => setRecheck(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [recheck]);
+  const completed = recheck === 'completed' && props.availability === 'ready' && !!checked;
+  const checkLabel = recheck === 'checking' ? t('tillHealth.states.loading.title')
+    : recheck === 'failed' && stale ? t('tillHealth.recheckFailed')
+    : completed ? t('tillHealth.recheckCompleted', { time: checked })
+    : checked ? t('tillHealth.lastChecked', { time: checked }) : t('tillHealth.notChecked');
   const openSupport = () => setSupportOpen(true);
   const askSupport = () => { openSupport(); props.onAskSupport(); };
 
@@ -305,11 +344,12 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
           <span className="till-health-heart"><HeartPulse aria-hidden="true" /></span>
           <div>
             <h2 id={titleId}>{t('tillHealth.title')}</h2>
-            <p>{checked ? t('tillHealth.lastChecked', { time: checked }) : t('tillHealth.notChecked')}</p>
+            <p role="status" aria-atomic="true">{checkLabel}</p>
           </div>
-          <TillHealthButton className="till-health-refresh" primary={stale} disabled={props.busy} onClick={props.onRefresh}
-            aria-label={t('tillHealth.action.recheck')} aria-busy={props.refreshing}>
-            <RefreshCw aria-hidden="true" /><span>{t('tillHealth.action.recheck')}</span>
+          <TillHealthButton className="till-health-refresh" primary={stale} disabled={props.busy || recheck === 'checking'} onClick={onRecheck}
+            aria-label={t('tillHealth.action.recheck')} aria-busy={props.refreshing || recheck === 'checking'}>
+            {completed ? <Check aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+            <span>{t('tillHealth.action.recheck')}</span>
           </TillHealthButton>
           <button type="button" className="liquid-glass-modal-close" aria-label={t('common.actions.close')} onClick={props.onClose}>
             <X aria-hidden="true" />
@@ -330,7 +370,7 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
               {props.cards.map(card => <TillHealthIssueCard key={card.id} card={card} compactBalances={compactBalances}
                 order={card.issue?.orderId ? props.orderDetails?.get(card.issue.orderId) : undefined}
                 disabled={props.busy} stale={props.availability !== 'ready'} online={props.online}
-                canAskSupport={props.canAskSupport} supportCanConnect={supportCanConnect} onAskSupport={askSupport} onOpenSupport={openSupport}
+                canAskSupport={props.canAskSupport} showSupportRequest={showSupportRequest} onAskSupport={askSupport} onOpenSupport={openSupport}
                 onAction={props.onCardAction} onDismissSolved={props.onDismissSolved} />)}
             </div>}
             <section className="till-health-now">
@@ -364,9 +404,10 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
               <div>
                 <h3>{t('tillHealth.help.title')}</h3>
                 <p>{t(props.supportUnavailable ? 'tillHealth.help.unavailable' : !props.online ? 'tillHealth.help.offline'
-                  : props.canAskSupport ? 'tillHealth.help.available' : 'tillHealth.help.permission')}</p>
+                  : showSupportRequest ? 'tillHealth.help.available'
+                  : displayedOffer === 'permission' ? 'tillHealth.help.permission' : 'tillHealth.help.details')}</p>
               </div>
-              {supportCanConnect
+              {showSupportRequest
                 ? <TillHealthButton disabled={!props.canAskSupport} onClick={askSupport}><Headphones aria-hidden="true" />{t('tillHealth.action.askSupport')}</TillHealthButton>
                 : <TillHealthButton onClick={openSupport}>{t('tillHealth.action.supportDetails')}</TillHealthButton>}
             </section>

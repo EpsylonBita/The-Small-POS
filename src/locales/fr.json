@@ -34,6 +34,36 @@
       "other": "Autre raison"
     }
   },
+  "driverDispatch": {
+    "markFailed": "Impossible d’enregistrer que la commande est prête.",
+    "unready": "Pas prête",
+    "readySince": "Prête depuis {{time}}",
+    "noDriver": "aucun livreur au magasin",
+    "driversBusy": "les livreurs ont déjà des commandes",
+    "declined": "aucun livreur ne l’a prise",
+    "unknownDriver": "Livreur",
+    "offers": "Propositions de livraison",
+    "driverWaiting_one": "attend depuis {{count}} minute",
+    "driverWaiting_other": "attend depuis {{count}} minutes",
+    "atStore": "au magasin",
+    "readyTime": "prête à {{time}}",
+    "late_one": "prête depuis {{count}} minute",
+    "late_other": "prête depuis {{count}} minutes",
+    "nearby": "près du premier arrêt",
+    "give": "Attribuer",
+    "giveBoth": "Attribuer les deux",
+    "offerWaiting": "En attente d’acceptation · {{elapsed}}",
+    "accepted": "Acceptée à {{time}}",
+    "overdue": "Sans acceptation · {{elapsed}}",
+    "pickupRefused": "{{driver}} a récupéré la commande {{number}}, mais la caisse n’a pas pu la lui attribuer : {{reason}}.",
+    "refusal": {
+      "ORDER_NOT_FOUND": "la commande est absente de cette caisse",
+      "ALREADY_ASSIGNED": "un autre livreur l’a déjà prise",
+      "SHIFT_CLOSED": "le service du livreur est terminé",
+      "PLATFORM_FLEET": "le coursier de la plateforme assure la livraison",
+      "other": "attribuez-la au livreur avec « Livreur »"
+    }
+  },
   "deliveryDispatch": {
     "title": "Téléphones des livreurs",
     "settingsEntryDescription": "Activer ou désactiver la fonction et connecter les téléphones des livreurs",
@@ -48,11 +78,18 @@
     "manual": "Manuel",
     "suggest": "Suggestions",
     "auto": "Automatique",
-    "modeHelp": "Les modes « Suggestions » et « Automatique » ne sont pas encore disponibles.",
+    "modeHelp": {
+      "manual": "Le personnel de caisse attribue chaque commande, comme aujourd’hui.",
+      "suggest": "La caisse propose un livreur pour chaque commande prête. Le personnel de caisse appuie sur « Attribuer ».",
+      "auto": "Chaque commande prête est envoyée automatiquement sur le téléphone du livreur.",
+      "eligibleDrivers": "Seuls les livreurs au magasin dont le téléphone est connecté sont pris en compte."
+    },
     "lastRefresh": "Dernière mise à jour à {{time}}",
     "drivers": "Livreurs en service",
     "since": "depuis {{time}}",
     "lastSignal": "dernier signal il y a {{n}} min",
+    "lastSignalHours": "dernier signal il y a {{n}} h",
+    "lastSignalDays": "dernier signal il y a {{n}} jours",
     "noSignal": "aucun signal pour le moment",
     "correct": "Corriger le statut",
     "pair": "Associer un téléphone",
@@ -71,6 +108,10 @@
     "expires": "Expire dans {{time}}",
     "newCode": "Nouveau code",
     "expired": "Le code a expiré.",
+    "download": "Télécharger The Small Driver pour Android",
+    "hideDownload": "Masquer le QR de téléchargement",
+    "downloadLabel": "Code QR pour télécharger The Small Driver pour Android",
+    "downloadHelp": "Scannez avec l’appareil photo du téléphone pour télécharger The Small Driver. Après l’installation, sélectionnez « Associer un téléphone » sur la caisse.",
     "qrLabel": "QR code d’association",
     "offline": "Hors connexion. Les informations datent de {{time}}.",
     "offlineNoTime": "Hors connexion.",
@@ -1769,6 +1810,9 @@
       "printLabel": "Imprimer l'étiquette"
     },
     "messages": {
+      "diagnosticCount": "Commandes en livraison trouvées : {{count}}",
+      "diagnosticFixed": "Commandes mises à jour : {{fixed}}. Rémunérations des livreurs enregistrées : {{earnings}}.",
+      "diagnosticDriverMissing": "Livreur introuvable ou sans service.",
       "noDeliveries": "Aucune livraison active",
       "driverAssigned": "Livreur assigné",
       "driverUnassigned": "Livreur retiré",
@@ -2388,6 +2432,16 @@
       "approved": "Approuvées",
       "rejected": "Rejetées"
     }
+  },
+  "seasonalThemes": {
+    "title": "Thèmes saisonniers",
+    "christmas": {
+      "title": "Noël",
+      "help": "Touchez la boule rouge au-dessus de la barre de droite pour activer les décorations et le son festif des nouvelles commandes.",
+      "activate": "Activer le mode Noël",
+      "deactivate": "Désactiver le mode Noël"
+    },
+    "storageError": "Ce choix n’a pas pu être enregistré. Il ne s’applique qu’à cette session."
   },
   "settings": {
     "status": {
@@ -5037,6 +5091,7 @@
       "title": "Définir les prix"
     },
     "staffShift": {
+      "findStaff": "Rechercher par nom ou par rôle",
       "phoneShifts": {
         "closeWithoutHandover": {
           "action": "Clôturer le service du téléphone sans remise d’espèces",
@@ -5073,6 +5128,7 @@
       "shiftSummary": "Résumé du service",
       "duration": "Durée : {{duration}}",
       "expenses": "Dépenses",
+      "expensesReadOnly": "Les dépenses s’enregistrent à la clôture de service du caissier. Celles déjà saisies pour ce service sont affichées ici à titre d’information.",
       "closingCash": "Espèces de clôture",
       "variance": "Écart : {{variance}}",
       "staffPayment": "Paiement du personnel",
@@ -5083,6 +5139,7 @@
       "next": "Suivant",
       "cancel": "Annuler",
       "continue": "Continuer",
+      "continueShiftWithPin": "Continuer mon service avec mon PIN",
       "selectRoleForShift": "Sélectionnez votre rôle pour ce service",
       "yourAssignedRole": "Votre rôle attribué",
       "primaryRole": "Rôle principal",
@@ -5469,6 +5526,19 @@
       "ofWhichTips": "dont pourboires"
     },
     "zReport": {
+      "activity": {
+        "title": "Flux des commandes",
+        "interval": "Commandes par tranche de {{minutes}} min",
+        "peak": "Pic",
+        "partial": "Données partielles · Commandes horodatées : {{shown}}",
+        "unavailable": "Heures des commandes indisponibles",
+        "empty": "Aucune commande enregistrée",
+        "opening": "Ouverture",
+        "end": "Jusqu’à",
+        "orders": "Commandes",
+        "minute": "Commandes par minute",
+        "beforeStart": "Avant l’ouverture : {{earlier}}"
+      },
       "resolveBlockers": "Résoudre les blocages",
       "sendFinancialData": "Renvoyer",
       "nextStep": {
@@ -6848,6 +6918,10 @@
     "noAddressForDelivery": "Ce client n'a pas d'adresse enregistrée. Ajoutez une adresse pour continuer une commande en livraison."
   },
   "orderDashboard": {
+    "receiptPreviewFailed": "Impossible d’afficher l’aperçu du ticket.",
+    "convertedToPickup": "Commande modifiée pour un retrait sur place.",
+    "convertToPickupFailed": "Impossible de passer la commande en retrait sur place.",
+    "savedOffline": "Commande enregistrée sur cette caisse. Elle sera synchronisée dès le retour de la connexion.",
     "unpaidOrderLeftPending": "La commande {{orderNumber}} reste impayée dans les Commandes, en attente de paiement.",
     "delivery": "Livraison",
     "pickup": "À emporter",
@@ -8014,6 +8088,10 @@
     "connect": "Connecter et synchroniser"
   },
   "productCatalog": {
+    "notFound": "Produit introuvable",
+    "searchFailed": "La recherche du produit a échoué",
+    "quantityUpdated": "Quantité mise à jour",
+    "quantityUpdateFailed": "Impossible de modifier la quantité",
     "discountUpTo": "Remise (jusqu’à {{max}} %)",
     "allProducts": "Tous les produits",
     "customer": "Client",

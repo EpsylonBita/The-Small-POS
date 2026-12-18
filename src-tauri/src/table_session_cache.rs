@@ -49,9 +49,15 @@ pub(crate) fn scope_from_snapshot(
     })
 }
 
-fn schema(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS table_session_snapshots_v1 (
+pub(crate) fn schema(conn: &Connection) -> Result<(), String> {
+    let ready: bool = conn.query_row(
+        "SELECT count(*)=4 FROM sqlite_master WHERE type='table' AND name IN
+         ('table_session_snapshots_v1','table_order_history_v1','table_cancel_attempts_v1','order_item_edit_attempts_v1')",
+        [], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if !ready {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS table_session_snapshots_v1 (
         organization_id TEXT NOT NULL, branch_id TEXT NOT NULL,
         terminal_id TEXT NOT NULL, owner_terminal_id TEXT NOT NULL,
         session_id TEXT NOT NULL, snapshot_revision INTEGER NOT NULL,
@@ -73,8 +79,9 @@ fn schema(conn: &Connection) -> Result<(), String> {
         order_id TEXT NOT NULL, request_json TEXT NOT NULL, client_event_id TEXT NOT NULL,
         PRIMARY KEY (organization_id, branch_id, terminal_id, order_id, request_json)
     );",
-    )
-    .map_err(|error| format!("Table cache schema is unavailable: {error}"))?;
+        )
+        .map_err(|error| format!("Table cache schema is unavailable: {error}"))?;
+    }
     let has_actor:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('table_cancel_attempts_v1') WHERE name='approved_staff_id')",[],|row|row.get(0))
         .map_err(|error|error.to_string())?;
     if !has_actor {
@@ -279,7 +286,7 @@ pub(crate) fn cancellation_attempt(
 /// same approval, and otherwise gives way to a new event; so does an attempt
 /// whose server refusal is proven (review 06/10/2026). A frozen return always
 /// travels under its own event, so the request sent is the one saved.
-fn cancellation_attempt_scoped(
+pub(crate) fn cancellation_attempt_scoped(
     conn: &Connection,
     scope: &Scope,
     session_id: &str,
@@ -313,6 +320,13 @@ fn cancellation_attempt_scoped(
     };
     let replacement = match event_money_state(conn, &scope.organization, &scope.branch, &event)? {
         EventMoneyState::Unresolved | EventMoneyState::Applied => {
+            if previous_actor
+                .as_deref()
+                .is_some_and(crate::table_manual_cancellation::is_support_actor)
+                && !same_approval
+            {
+                return Err("TABLE_CANCELLATION_PENDING".into());
+            }
             if requested.is_some_and(|id| id != event) {
                 return Err("TABLE_CANCELLATION_PENDING: A cancellation of this check is saved and may already be recorded. Resume it with its original reason and approver, or ask a manager to clear it. The table was not released.".into());
             }
@@ -376,7 +390,15 @@ pub(crate) fn pinned_cancellation_actor(
     };
     Ok(
         match event_money_state(conn, &scope.organization, &scope.branch, &event)? {
-            EventMoneyState::Unresolved | EventMoneyState::Applied => actor,
+            EventMoneyState::Unresolved | EventMoneyState::Applied => {
+                if actor
+                    .as_deref()
+                    .is_some_and(crate::table_manual_cancellation::is_support_actor)
+                {
+                    return Err("TABLE_CANCELLATION_PENDING".into());
+                }
+                actor
+            }
             EventMoneyState::None | EventMoneyState::Refused => None,
         },
     )

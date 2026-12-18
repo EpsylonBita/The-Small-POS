@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { QrCode, X } from 'lucide-react';
+import { DRIVER_APK_AVAILABLE, driverQr } from '../../../../../shared/pos/driver-download';
 import { Trans, useTranslation } from 'react-i18next';
 import { SegmentedControl, SettingsGroup, SettingsRow, StatusLine, solidButton } from '../../components/settings/SettingsKit';
 import { encodeSupportQr, supportCountdown } from '../../components/support/SupportCodeScreen';
@@ -6,6 +8,7 @@ import { POSGlassSwitch } from '../../components/ui/pos-glass-components';
 import { posApiPost, posApiPut } from '../../utils/api-helpers';
 import { dispatchApi, type DispatchDevice, type DispatchDriver, type PairingCode } from './dispatch-api';
 import { useDriverPhones } from './useDriverPhones';
+import type { DispatchMode } from './dispatch-plan-store';
 import { formatGridOrderNumber } from '../../utils/gridOrderNumber';
 import { ACCEPTANCE_WARNING } from './DriverAcceptanceLine';
 import { useAcceptanceOrders, type AcceptanceOrderRow } from './useAcceptanceOrders';
@@ -28,11 +31,20 @@ function driverState(driver: DispatchDriver, hasPhone: boolean) {
   return 'onDuty';
 }
 
+/** Minutes, then hours from 2 hours and days from 2 days: a phone off since yesterday must not read «900 λεπτά». */
+function signalAge(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 120) return { key: 'lastSignal', n: minutes };
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? { key: 'lastSignalHours', n: hours } : { key: 'lastSignalDays', n: Math.floor(hours / 24) };
+}
+
 function DriverStatus({ driver, hasPhone }: { driver: DispatchDriver; hasPhone: boolean }) {
   const { t } = useTranslation();
   const state = driverState(driver, hasPhone);
   const since = formatTimestamp(driver.availability_since);
   const uncertain = hasPhone && driver.location_uncertain;
+  const signal = driver.location_age_seconds === null ? null : signalAge(driver.location_age_seconds);
   return (
     <span className="driver-phones__detail">
       {/* Colour only for the state that matters: green when the driver is at the store and free. */}
@@ -44,9 +56,7 @@ function DriverStatus({ driver, hasPhone }: { driver: DispatchDriver; hasPhone: 
         <span>{t('deliveryDispatch.since', { time: since })}</span>
       )}
       {uncertain && (
-        <span>{driver.location_age_seconds === null
-          ? t('deliveryDispatch.noSignal')
-          : t('deliveryDispatch.lastSignal', { n: Math.floor(driver.location_age_seconds / 60) })}</span>
+        <span>{signal ? t(`deliveryDispatch.${signal.key}`, { n: signal.n }) : t('deliveryDispatch.noSignal')}</span>
       )}
     </span>
   );
@@ -84,23 +94,11 @@ function DispatchSwitch({ label, checked, disabled, onChange }: {
   );
 }
 
-function PairingQr({ pairing, label }: { pairing: PairingCode; label: string }) {
-  const qr = useMemo(() => {
-    if (pairing.qr_payload !== `thesmall-driver://pair?v=1&code=${pairing.code}`) return null;
-    try {
-      const { size, cells } = encodeSupportQr(pairing.qr_payload);
-      const path = cells.flatMap((dark, index) =>
-        dark ? [`M${index % size + 4} ${Math.floor(index / size) + 4}h1v1h-1z`] : [],
-      ).join('');
-      return { size: size + 8, path };
-    } catch {
-      return null;
-    }
-  }, [pairing]);
-
+function DriverQr({ source, label }: { source: PairingCode | 'download'; label: string }) {
+  const qr = useMemo(() => driverQr(source, encodeSupportQr), [source]);
   if (!qr) return null;
   return (
-    <svg className="driver-phones__qr" role="img" aria-label={label} width={168} height={168}
+    <svg className="driver-phones__qr" role="img" aria-label={label} width={qr.width} height={qr.width}
       viewBox={`0 0 ${qr.size} ${qr.size}`} shapeRendering="crispEdges">
       <rect width={qr.size} height={qr.size} fill="#ffffff" />
       <path d={qr.path} fill="#000000" />
@@ -141,7 +139,7 @@ type Confirmation =
   | { kind: 'correct'; staffId: string }
   | { kind: 'revoke'; deviceId: string };
 
-type SettingsPatch = { is_enabled: boolean } | { mode: 'manual' } | { thresholds: { drivers_have_card_terminal: boolean } };
+type SettingsPatch = { is_enabled: boolean } | { mode: DispatchMode } | { thresholds: { drivers_have_card_terminal: boolean } };
 
 export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded = false }: {
   actorStaffId: string | null;
@@ -153,12 +151,14 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded 
   const { screen, pairing, setPairing, remainingMs, focused, setNow, busy, mutate, refresh } = useDriverPhones(onModuleLost);
   const acceptanceOrders = useAcceptanceOrders();
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [downloadOpen, setDownloadOpen] = useState(false);
   const titleId = useId();
   const live = screen.status === 'live';
   const offline = screen.status === 'offline';
   const snapshot = 'snapshot' in screen ? screen.snapshot : undefined;
   const updatedAt = formatTimestamp(snapshot?.updatedAt ?? null);
   const enabled = snapshot?.settings.settings?.is_enabled === true;
+  const mode = snapshot?.settings.settings?.mode ?? 'manual';
   const hasCardTerminal = snapshot?.settings.thresholds?.drivers_have_card_terminal ?? true;
   const drivers = snapshot?.drivers ?? [];
   const devices = snapshot?.devices ?? [];
@@ -193,6 +193,7 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded 
   };
   const pair = (staffId: string) => {
     if (!actions || busy) return;
+    setDownloadOpen(false);
     setPairing(null);
     void mutate(
       () => posApiPost<PairingCode>(`${dispatchApi}/pairing-codes`, { staff_id: staffId, ...actor }),
@@ -235,21 +236,22 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded 
               checked={enabled} disabled={busy} onChange={next => next ? saveSettings({ is_enabled: true }) : setConfirmation({ kind: 'disable' })} />
             <DispatchSwitch label={t(hasCardTerminal ? 'deliveryDispatch.cardTerminalYes' : 'deliveryDispatch.cardTerminalNo')}
               checked={hasCardTerminal} disabled={busy} onChange={next => saveSettings({ thresholds: { drivers_have_card_terminal: next } })} />
-            <div>
-              <SegmentedControl
+            <div className="driver-phones__mode">
+              <SegmentedControl<DispatchMode>
                 ariaLabel={t('deliveryDispatch.modeLabel')}
-                value={snapshot?.settings.settings?.mode === 'suggest' || snapshot?.settings.settings?.mode === 'auto' ? null : 'manual'}
+                value={mode}
                 options={[
                   { value: 'manual', label: t('deliveryDispatch.manual') },
-                  { value: 'suggest', label: t('deliveryDispatch.suggest'), disabled: true },
-                  { value: 'auto', label: t('deliveryDispatch.auto'), disabled: true },
+                  { value: 'suggest', label: t('deliveryDispatch.suggest') },
+                  { value: 'auto', label: t('deliveryDispatch.auto') },
                 ]}
                 disabled={busy}
-                onChange={mode => {
-                  if (mode === 'manual' && snapshot?.settings.settings?.mode !== 'manual') saveSettings({ mode });
+                onChange={next => {
+                  if (next !== mode) saveSettings({ mode: next });
                 }}
               />
-              <p className="driver-phones__muted">{t('deliveryDispatch.modeHelp')}</p>
+              <p className="driver-phones__muted">{t(`deliveryDispatch.modeHelp.${mode}`)}</p>
+              {mode !== 'manual' && <p className="driver-phones__muted">{t('deliveryDispatch.modeHelp.eligibleDrivers')}</p>}
             </div>
           </div>
         )}
@@ -264,6 +266,21 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded 
         <div className="driver-phones__error">
           <p role="alert">{t(`deliveryDispatch.${screen.error}`)}</p>
           <button type="button" className={solidButton()} onClick={() => void refresh()}>{t('deliveryDispatch.retry')}</button>
+        </div>
+      )}
+      {actions && DRIVER_APK_AVAILABLE && (
+        <div className="driver-phones__download">
+          <button type="button" className={solidButton()} aria-expanded={downloadOpen}
+            onClick={() => setDownloadOpen(open => !open)}>
+            {downloadOpen ? <X size={18} aria-hidden /> : <QrCode size={18} aria-hidden />}
+            {t(downloadOpen ? 'deliveryDispatch.hideDownload' : 'deliveryDispatch.download')}
+          </button>
+          {downloadOpen && (
+            <div className="driver-phones__code-layout">
+              <DriverQr source="download" label={t('deliveryDispatch.downloadLabel')} />
+              <p className="driver-phones__muted">{t('deliveryDispatch.downloadHelp')}</p>
+            </div>
+          )}
         </div>
       )}
       {snapshot && (
@@ -322,12 +339,12 @@ export default function DriverPhonesView({ actorStaffId, onModuleLost, embedded 
                       </div>
                     )}
                     {!selectedDriver && <p className="driver-phones__muted">{t('deliveryDispatch.pickDriver')}</p>}
-                    {selectedDriver && focused && (
+                    {selectedDriver && focused && !downloadOpen && (
                       <>
                         <div className="driver-phones__code-layout">
                           {liveCode && (
                             <div data-support-secret>
-                              <PairingQr pairing={liveCode} label={t('deliveryDispatch.qrLabel')} />
+                              <DriverQr source={liveCode} label={t('deliveryDispatch.qrLabel')} />
                             </div>
                           )}
                           <div>

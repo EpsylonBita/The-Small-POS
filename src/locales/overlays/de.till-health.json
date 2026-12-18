@@ -2,6 +2,8 @@
   "tillHealth": {
     "title": "Kassenstatus",
     "lastChecked": "Zuletzt geprüft um {{time}}",
+    "recheckCompleted": "Prüfung um {{time}} abgeschlossen",
+    "recheckFailed": "Prüfung fehlgeschlagen. Bitte erneut versuchen.",
     "notChecked": "Die erste Prüfung steht aus",
     "checkedServices": "Die Kasse um {{time}}",
     "capacity": "Es warten immer mehr Änderungen. Öffnen Sie den Kassenstatus.",
@@ -156,6 +158,7 @@
       "not_applicable": "An der Hauptkasse"
     },
     "help": {
+      "details": "Sie können einen Bericht für den Support von The Small erstellen.",
       "title": "Brauchen Sie Hilfe?",
       "available": "The Small kann sich mit dieser Kasse verbinden. Sie sehen einen Code, den Sie weitergeben.",
       "unavailable": "Die Fernhilfe konnte nicht starten. Bitten Sie die Leitung, einen Besuch vom Support zu vereinbaren. Ein Bericht kann weiterhin gespeichert werden.",
@@ -197,6 +200,10 @@
         "platformCash": {
           "recorded_one": "Eine Plattformbestellung mit Barzahlung wurde einem Fahrer des Geschäfts zugewiesen. Die Kasse hat das Bargeld in seiner Schicht erfasst.",
           "recorded_other": "{{count}} Plattformbestellungen mit Barzahlung wurden Fahrern des Geschäfts zugewiesen. Die Kasse hat das Bargeld in der jeweiligen Schicht erfasst."
+        },
+        "kioskPayment": {
+          "recorded_one": "Eine Kiosk-Bestellung wurde einem Fahrer des Geschäfts zugewiesen. Die Kasse hat die vom Kunden gewählte Zahlung in seiner Schicht erfasst.",
+          "recorded_other": "{{count}} Kiosk-Bestellungen wurden Fahrern des Geschäfts zugewiesen. Die Kasse hat die vom Kunden gewählte Zahlung jeweils in der Schicht des Fahrers erfasst."
         },
         "managerApproval": { "recorded": "Eine PIN-Freigabe wurde erfasst." },
         "paymentApproval": { "recorded": "Eine Rückerstattung oder Zahlungsänderung wurde per PIN genehmigt." },

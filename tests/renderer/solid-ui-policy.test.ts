@@ -327,17 +327,18 @@ for (const [area, files] of Object.entries(SWEPT_AREAS)) {
 
 test('Wave ΣΤ1: shared styles carry no coloured glow or wash', () => {
   const css = read('styles', 'glassmorphism.css');
-  // The floating "+" is the founder's pearl (31/10): a frosted white disc whose pastel sheen and iridescent
-  // glow turn slowly, in opaque pastels (no coloured rgba), stopped under reduce-motion. The old orb variables
-  // and keyframes stay gone.
-  assert.doesNotMatch(css, /--pos-fab-|pos-fab-halo-pulse|pos-fab-orb-wobble|\.pos-fab__gradient-layer \{[^}]*background/);
-  // A water drop: half see-through white, no outline (border 0), its edge drawn by an inner light.
-  assert.match(css, /\.pos-fab \{[^}]*border: 0;[^}]*background: rgba\(255, 255, 255, 0\.3\);[^}]*backdrop-filter: blur\(4px\) saturate\(1\.25\);/);
-  // Two colours like ink in water (founder 31/10): a yellow drop and an opposite drop drifting round together.
-  assert.match(css, /\.pos-fab-halo::before \{\s*background: radial-gradient\(circle, #facc15[^}]*animation: pos-pearl-ink-a 16s ease-in-out infinite;/);
-  assert.match(css, /\.pos-fab-halo::after \{\s*background: radial-gradient\(circle, #18181b[^}]*animation: pos-pearl-ink-b 16s ease-in-out infinite;/);
-  assert.match(css, /\.pos-fab__button-layer \{[^}]*animation: pos-pearl-turn 16s linear infinite;/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.pos-fab-halo::before,[\s\S]*?animation: none !important;/);
+  // The water button owns its material and motion. Keep the shared glass
+  // free of the retired pearl halo and its rotating shadows.
+  assert.doesNotMatch(css, /--pos-fab-|pos-fab-halo-pulse|pos-fab-orb-wobble|pos-pearl-ink|pos-pearl-turn/);
+  const orb = read('components', 'ui', 'water-orb.css');
+  assert.match(orb, /\.pos-fab \{[^}]*border: 0;[^}]*background: transparent;/);
+  const drop = read('components', 'ui', 'WaterDrop.tsx');
+  assert.match(drop, /if \(!animated \|\| !drop\?\.animate\) return;/);
+  assert.match(drop, /prefers-reduced-motion: reduce/);
+  assert.match(drop, /if \(motion\?\.matches\) return;/);
+  assert.match(orb, /@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*?\.pos-fab--animated:not\(:disabled\) \.pos-fab__current/);
+  assert.match(orb, /\.pos-fab__current \{ animation: water-current/);
+  assert.match(orb, /\.pos-water-splash \{[^}]*pointer-events: none;/);
   // Tone classes: neutral solid surface, the tone is the colour of the words.
   const tones = css.slice(css.indexOf('/* Liquid glass variant tones (wave ΣΤ1)'), css.indexOf('.liquid-glass-modal-text {'));
   assert.ok(tones.length > 100, 'found the tone classes');

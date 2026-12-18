@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -112,17 +113,36 @@ function parseRustCommandDefinitions() {
   return defs;
 }
 
+// The sync queue sends named IPC arguments through this.invokeFn<T>(...).
+// Parse call expressions so nested type arguments, comments and strings cannot
+// hide a real call or introduce a fictitious command.
+export function collectInvokedChannels(file, text, channels = new Set()) {
+  if (!text.includes('invoke')) return channels;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  function visit(node) {
+    if (ts.isCallExpression(node)) {
+      const callee = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name
+        : node.expression;
+      const [argument] = node.arguments;
+      if (ts.isIdentifier(callee) && (callee.text === 'invoke' || callee.text === 'invokeFn') &&
+          argument && ts.isStringLiteralLike(argument)) {
+        channels.add(argument.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return channels;
+}
+
 function parseRendererInvokedChannels() {
   const rendererRoot = path.join(rootDir, 'src', 'renderer');
   const files = walk(rendererRoot, ['.ts', '.tsx']);
   const channels = new Set();
 
   for (const file of files) {
-    const text = fs.readFileSync(file, 'utf8');
-    const regex = /invoke\s*\(\s*['"]([^'"]+)['"]/g;
-    for (const m of text.matchAll(regex)) {
-      channels.add(m[1]);
-    }
+    collectInvokedChannels(file, fs.readFileSync(file, 'utf8'), channels);
   }
   return channels;
 }
@@ -259,4 +279,4 @@ function main() {
   console.log('\nParity gate passed.');
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) main();

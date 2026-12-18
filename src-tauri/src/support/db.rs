@@ -624,14 +624,20 @@ impl StateTransaction<'_> {
 }
 impl Drop for StateTransaction<'_> {
     fn drop(&mut self) {
-        self.conn.progress_handler(0, None::<fn() -> bool>);
+        crate::sqlite_progress::clear(self.conn);
+        drop(self.transaction.take());
+        // A failed COMMIT consumes the transaction. Its automatic rollback
+        // can itself be interrupted until the deadline handler is removed.
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
     }
 }
 pub fn transaction(conn: &Connection) -> rusqlite::Result<StateTransaction<'_>> {
     conn.busy_timeout(Duration::from_millis(100))?;
     let transaction = crate::db::immediate_transaction(conn)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    conn.progress_handler(100, Some(move || std::time::Instant::now() >= deadline));
+    crate::sqlite_progress::install(conn, 100, move || std::time::Instant::now() >= deadline)?;
     Ok(StateTransaction {
         conn,
         transaction: Some(transaction),

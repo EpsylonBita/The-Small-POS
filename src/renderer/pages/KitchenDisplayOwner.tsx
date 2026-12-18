@@ -1,5 +1,6 @@
 // The kitchen display's persistent owner. App mounts the provider for the whole session, so this
 // module loads eagerly; the board itself (KitchenDisplayPage) stays a lazy chunk.
+import { resolveExternalDisplayKind } from '../utils/externalDisplayKind';
 import React, { createContext, useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { KdsReadCoordinator } from '../services/KdsReadCoordinator';
 import {
@@ -47,6 +48,8 @@ import {
 import { useModules } from '../contexts/module-context';
 import { useResolvedPosIdentity } from '../hooks/useResolvedPosIdentity';
 import { useOrderStore } from '../hooks/useOrderStore';
+import { useDispatchPlan } from '../features/delivery-dispatch/dispatch-plan-store';
+import { canMarkDispatchReady, markKitchenDispatchReady } from '../features/delivery-dispatch/dispatch-ready';
 
 /** Kitchen board stage. "Collected" orders leave the board; none of these is a canonical order status. */
 export type KitchenStatus = KitchenBoardStatus;
@@ -69,6 +72,7 @@ export interface KitchenOrder {
   isDraft: boolean;
   draftSessionId?: string;
   sourceTerminalId?: string;
+  canUndoDispatchReady?: boolean;
 }
 
 interface KitchenOrderItem {
@@ -109,17 +113,8 @@ const createKdsDisplaySessionId = (): string => {
   return `kds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 };
 
-function readSearchParam(name: string): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return new URLSearchParams(window.location.search).get(name);
-  } catch {
-    return null;
-  }
-}
-
 export function isKitchenExternalDisplayWindow(): boolean {
-  return readSearchParam('externalDisplay') === KITCHEN_DISPLAY_CONTENT_TYPE;
+  return resolveExternalDisplayKind('') === KITCHEN_DISPLAY_CONTENT_TYPE;
 }
 
 const mapLocalOrderToKitchenOrder = (order: Record<string, unknown>): KitchenOrder | null => {
@@ -249,6 +244,7 @@ function useKitchenDisplayOwner(pageActive: boolean) {
   const localDrafts = useSyncExternalStore(subscribeKdsLocalDrafts, getKdsLocalDrafts);
   // The app-level LocalPreparationScopeSync selects the store scope; this owner only reads and marks.
   const preparation = useLocalPreparationSnapshot();
+  const dispatchMarks = useDispatchPlan(state => state.mode === 'manual' ? null : state.marks);
   const [stationFilter, setStationFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -366,10 +362,17 @@ function useKitchenDisplayOwner(pageActive: boolean) {
   // Same-scope read failure: keep the last good board with a banner. First failure: fail closed.
   const stale = Boolean(phaseState && phaseError);
   const error = !phaseState && phaseError ? t('kitchen.loadError', 'Unable to load orders') : null;
-  const orders = useMemo(
-    () => (phaseState ? applyLocalPhases(baseOrders, phaseState) : []),
-    [baseOrders, phaseState]
-  );
+  const orders = useMemo(() => {
+    const board = phaseState ? applyLocalPhases(baseOrders, phaseState) : [];
+    if (!dispatchMarks || !phaseState) return board;
+    const eligible = new Map(localOrders
+      .filter(canMarkDispatchReady)
+      .map(order => [order.id, order.status]));
+    return board.map(order => order.status === 'ready' && eligible.has(order.id) &&
+      (dispatchMarks.has(order.id) || (eligible.get(order.id) !== 'ready' &&
+        findLocalPreparationMark(phaseState, kitchenOrderKeys(order))?.phase === 'ready'))
+      ? { ...order, canUndoDispatchReady: true } : order);
+  }, [baseOrders, phaseState, localOrders, dispatchMarks]);
   const stations = useMemo<KdsStation[]>(() => {
     const ids = new Set<string>();
     orders.forEach((order) => order.items.forEach((item) => { if (item.station) ids.add(item.station); }));
@@ -403,6 +406,17 @@ function useKitchenDisplayOwner(pageActive: boolean) {
       await localPreparationStore.mark(bumpScope, current.id, next, findLocalPreparationMark(state, keys)?.phase ?? null, keys);
       if (scopeRef.current !== bumpScope) return;
       if (soundEnabled) playAppAudioFile('/sounds/bump.mp3');
+      if (next === 'ready' && useDispatchPlan.getState().mode !== 'manual') {
+        const local = useOrderStore.getState().orders.find(order => order.id === current.id);
+        if (local) {
+          try {
+            const result = await markKitchenDispatchReady(local, true);
+            if (result?.skipped.length) toast.error(t('driverDispatch.markFailed'));
+          } catch {
+            if (scopeRef.current === bumpScope) toast.error(t('driverDispatch.markFailed'));
+          }
+        }
+      }
     } catch (err) {
       if (scopeRef.current !== bumpScope) return;
       if (err instanceof LocalPreparationConflictError) {
@@ -413,6 +427,36 @@ function useKitchenDisplayOwner(pageActive: boolean) {
       console.error('Failed to save local kitchen state:', err);
       toast.error(t('kitchen.bumpError', 'Failed to update order'));
     } finally { bumping.current.delete(orderId); }
+  };
+
+  const handleUndoReady = async (orderId: string) => {
+    const { scope, state } = localPreparationStore.getSnapshot();
+    const { mode } = useDispatchPlan.getState();
+    if (mode === 'manual' || !ownerActive || !state || scope !== identityScope ||
+      scope !== scopeRef.current || bumping.current.has(orderId)) return;
+    const current = baseOrdersRef.current.find(order => order.id === orderId);
+    const local = useOrderStore.getState().orders.find(order => order.id === orderId);
+    if (!current || !local || current.isDraft || readKitchenStatus(current, state) !== 'ready' ||
+      !canMarkDispatchReady(local)) return;
+    const keys = kitchenOrderKeys(current);
+    const hasLocalReady = current.status !== 'ready' && findLocalPreparationMark(state, keys)?.phase === 'ready';
+    if (!hasLocalReady && !useDispatchPlan.getState().marks.has(orderId)) return;
+    bumping.current.add(orderId);
+    try {
+      const result = await markKitchenDispatchReady(local, false);
+      if (scopeRef.current !== scope || useDispatchPlan.getState().mode === 'manual') return;
+      if (result?.skipped.length) {
+        toast.error(t('driverDispatch.markFailed'));
+        return;
+      }
+      if (hasLocalReady) {
+        await localPreparationStore.mark(scope, current.id, 'preparing', 'ready', keys, true);
+      }
+    } catch {
+      if (scopeRef.current === scope) toast.error(t('driverDispatch.markFailed'));
+    } finally {
+      bumping.current.delete(orderId);
+    }
   };
 
   // Without a screen the native side picks the first free external one (Auto).
@@ -515,7 +559,7 @@ function useKitchenDisplayOwner(pageActive: boolean) {
       void presentation.release(bridge).catch(() => {});
     };
   }, [bridge, coordinator, identityScope, presentation]);
-  return { identityScope, sessionId, loading, orders, stations, stationFilter, viewMode, soundEnabled, autoRefresh, error, stale, isLive, displayCapabilities, displayNotice, displayError, isDisplayBusy, isIdentityResolving, isIdentityReady, missing, activeExternalDisplay, externalDisplays, setStationFilter, setViewMode, setSoundEnabled, setAutoRefresh, refreshIdentity, fetchOrders, handleBumpOrder, openExternalDisplay, closeExternalDisplay };
+  return { identityScope, sessionId, loading, orders, stations, stationFilter, viewMode, soundEnabled, autoRefresh, error, stale, isLive, displayCapabilities, displayNotice, displayError, isDisplayBusy, isIdentityResolving, isIdentityReady, missing, activeExternalDisplay, externalDisplays, setStationFilter, setViewMode, setSoundEnabled, setAutoRefresh, refreshIdentity, fetchOrders, handleBumpOrder, handleUndoReady, openExternalDisplay, closeExternalDisplay };
 }
 
 export type KdsModel = ReturnType<typeof useKitchenDisplayOwner>;
@@ -552,6 +596,7 @@ export function KitchenDisplayProvider({ children }: { children: React.ReactNode
         if (!current.sessionId || payload.session !== current.sessionId) return;
         switch (payload.action) {
           case 'bump': if (typeof payload.value === 'string' && isKitchenStatus(payload.status)) void current.handleBumpOrder(payload.value, payload.status); break;
+          case 'undo-ready': if (typeof payload.value === 'string') void current.handleUndoReady(payload.value); break;
           case 'refresh': void current.fetchOrders(true); break;
           case 'station': if (typeof payload.value === 'string') current.setStationFilter(payload.value); break;
           case 'view': if (payload.value === 'grid' || payload.value === 'list') current.setViewMode(payload.value); break;

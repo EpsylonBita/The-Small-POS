@@ -2221,7 +2221,7 @@ pub(crate) fn require_fulfillment_capability(
     Ok(())
 }
 
-fn schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS edit_settlement_attempts_v1 (
         organization_id TEXT NOT NULL, branch_id TEXT NOT NULL, terminal_id TEXT NOT NULL,
@@ -2296,7 +2296,9 @@ pub(crate) fn proven_not_applied(
     let Some(journal) = inspect(conn, event, order)? else {
         return Ok(false);
     };
-    if !matches!(journal["state"].as_str(), Some("prepared" | "refused")) {
+    if journal["request"]["support"].is_object()
+        || !matches!(journal["state"].as_str(), Some("prepared" | "refused"))
+    {
         return Ok(false);
     }
     has_no_application_records(conn, event)
@@ -2587,12 +2589,45 @@ fn discard_actor(conn: &Connection, session: &Value) -> Result<Value, String> {
         .ok_or("STAFF_SESSION_EXPIRED")?;
     let scope = table_session_cache::current_scope(conn)?;
     let terminal_session = matches!(staff, "staff-user" | "admin-user");
-    let mut actor = conn.query_row("SELECT id,staff_id,NULLIF(TRIM(staff_name),'') FROM staff_shifts
+    // PIN-free discard borrows the shift's identity. Staff can first enter their own PIN
+    // through the existing check-in step, leaving this edit open in the meantime.
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,staff_id,NULLIF(TRIM(staff_name),''),
+        instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time FROM staff_shifts
         WHERE (?1 OR staff_id=?2) AND branch_id=?3 AND terminal_id=?4 AND status='active'
         AND role_type IN ('cashier','manager')
-        ORDER BY check_in_time DESC,id LIMIT 1", params![terminal_session,staff,scope.branch,scope.terminal], |row|
-        Ok(json!({"staffId":row.get::<_,String>(1)?,"staffShiftId":row.get::<_,String>(0)?,"name":row.get::<_,Option<String>>(2)?})))
-        .optional().map_err(storage_error)?.ok_or_else(|| "CASHIER_REQUIRED".to_string())?;
+        ORDER BY check_in_time DESC,id",
+        )
+        .map_err(storage_error)?;
+    let mut rows = stmt
+        .query(params![
+            terminal_session,
+            staff,
+            scope.branch,
+            scope.terminal
+        ])
+        .map_err(storage_error)?;
+    let now = chrono::Utc::now();
+    let mut actor = loop {
+        let row = rows
+            .next()
+            .map_err(storage_error)?
+            .ok_or("CASHIER_REQUIRED")?;
+        let staff_id: String = row.get(1).map_err(storage_error)?;
+        if !terminal_session
+            || crate::auth::shift_can_lend_authority(
+                &staff_id,
+                &scope.terminal,
+                row.get(3).map_err(storage_error)?,
+                &row.get::<_, String>(4).map_err(storage_error)?,
+                now,
+                || crate::hosted_staff_sessions::usable(&staff_id, now),
+            )
+        {
+            break json!({"staffId":staff_id,"staffShiftId":row.get::<_,String>(0).map_err(storage_error)?,"name":row.get::<_,Option<String>>(2).map_err(storage_error)?});
+        }
+    };
     if actor["name"].is_null() {
         let directory = db::get_setting(
             conn,
@@ -2808,7 +2843,7 @@ pub(crate) fn pending_financial_edits(
     if !exists {
         return Ok(Vec::new());
     }
-    let mut statement=conn.prepare("SELECT DISTINCT order_id FROM edit_settlement_attempts_v1 WHERE state IN ('prepared','refused') AND (?1='' OR branch_id=?1) AND (NOT json_valid(request_json) OR json_extract(request_json,'$.action.type') IN ('collect','refund'))").map_err(storage_error)?;
+    let mut statement=conn.prepare("SELECT DISTINCT order_id FROM edit_settlement_attempts_v1 WHERE state IN ('prepared','refused') AND (?1='' OR branch_id=?1) AND (NOT json_valid(request_json) OR json_extract(request_json,'$.action.type') IN ('collect','refund') OR json_type(request_json,'$.support')='object')").map_err(storage_error)?;
     let rows = statement
         .query_map([branch], |row| row.get::<_, String>(0))
         .map_err(storage_error)?;
@@ -2827,7 +2862,7 @@ pub(crate) fn pending_financial_events(
     }
     let scope = table_session_cache::current_scope(conn)?;
     let mut statement=conn.prepare("SELECT client_event_id FROM edit_settlement_attempts_v1 WHERE order_id=?1 AND organization_id=?2 AND branch_id=?3 AND terminal_id=?4 AND state IN ('prepared','refused')
-        AND (NOT json_valid(request_json) OR json_extract(request_json,'$.action.type') IN ('collect','refund')) ORDER BY created_at,client_event_id").map_err(storage_error)?;
+        AND (NOT json_valid(request_json) OR json_extract(request_json,'$.action.type') IN ('collect','refund') OR json_type(request_json,'$.support')='object') ORDER BY created_at,client_event_id").map_err(storage_error)?;
     let rows = statement
         .query_map(
             params![order, scope.organization, scope.branch, scope.terminal],
@@ -2858,6 +2893,18 @@ pub(crate) fn inspect(
 ) -> Result<Option<Value>, String> {
     schema(conn)?;
     let scope = table_session_cache::current_scope(conn)?;
+    inspect_existing(conn, &scope, event, order)
+}
+
+pub(crate) fn inspect_existing(
+    conn: &Connection,
+    scope: &table_session_cache::Scope,
+    event: &str,
+    order: &str,
+) -> Result<Option<Value>, String> {
+    if !crate::payment_review::table_exists(conn, "edit_settlement_attempts_v1")? {
+        return Ok(None);
+    }
     let row: Option<(String, String, Option<String>)> = conn.query_row(
         "SELECT request_json,state,response_json FROM edit_settlement_attempts_v1
          WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND client_event_id=?4 AND order_id=?5",
@@ -2927,7 +2974,7 @@ pub(crate) fn run(
     schema(conn)?;
     let scope = table_session_cache::current_scope(conn)?;
     if let Some(original) = inspect(conn, event, order)? {
-        if original["request"] != *request {
+        if original["request"]["support"].is_object() || original["request"] != *request {
             return Err("RECOVERY_ORIGINAL_REQUEST_REQUIRED".into());
         }
         match original["state"].as_str() {
@@ -2975,10 +3022,14 @@ pub(crate) fn run(
     // used to leave the declared cash untraced: no journal, no Z blocker.
     // The applied receipt still commits WITH all financial writes.
     db::with_full_sync(conn, |conn| {
-        conn.execute("INSERT OR IGNORE INTO edit_settlement_attempts_v1
-            (organization_id,branch_id,terminal_id,client_event_id,order_id,request_json,state,created_at)
-            VALUES(?1,?2,?3,?4,?5,?6,'prepared',?7)",
-            params![scope.organization,scope.branch,scope.terminal,event,order,request.to_string(),chrono::Utc::now().to_rfc3339()]).map_err(storage_error)?;
+        journal_prepared(
+            conn,
+            &scope,
+            event,
+            order,
+            request,
+            &chrono::Utc::now().to_rfc3339(),
+        )?;
         // Reusing an event for another order is never a new operation.
         let owner:String=conn.query_row("SELECT order_id FROM edit_settlement_attempts_v1 WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND client_event_id=?4",
             params![scope.organization,scope.branch,scope.terminal,event],|row|row.get(0)).map_err(storage_error)?;
@@ -3034,7 +3085,23 @@ pub(crate) fn run(
     })
 }
 
-fn finish(
+pub(crate) fn journal_prepared(
+    conn: &Connection,
+    scope: &table_session_cache::Scope,
+    event: &str,
+    order: &str,
+    request: &Value,
+    at: &str,
+) -> Result<usize, String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO edit_settlement_attempts_v1
+         (organization_id,branch_id,terminal_id,client_event_id,order_id,request_json,state,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,'prepared',?7)",
+        params![scope.organization, scope.branch, scope.terminal, event, order, request.to_string(), at],
+    ).map_err(storage_error)
+}
+
+pub(crate) fn finish(
     conn: &Connection,
     scope: &table_session_cache::Scope,
     event: &str,
@@ -3335,3 +3402,63 @@ pub(crate) fn release_legacy_edit_dependents(
 #[cfg(test)]
 #[path = "admission_tests/adoption.rs"]
 mod admission_regression_tests;
+
+#[cfg(test)]
+mod discard_actor_tests {
+    use super::*;
+
+    fn assert_discard_actor(marked: bool, checked_in: bool) {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let staff = "c019e7a0-c77e-47b5-86c4-24595f484950";
+        let terminal = "marked-discard-till";
+        let now = chrono::Utc::now();
+        for (key, value) in [
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+            ("terminal_id", terminal),
+        ] {
+            db::set_setting(&conn, "terminal", key, value).unwrap();
+        }
+        conn.execute("INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at,notes)
+          VALUES('discard-shift',?1,'Maria','branch',?2,'cashier',?3,'active',?3,?3,?4)",
+          params![staff,terminal,(now-chrono::Duration::minutes(5)).to_rfc3339(),marked.then_some(crate::shifts::SUPPORT_OPENING_NOTE)]).unwrap();
+        if checked_in {
+            let reply = crate::hosted_staff_sessions::check_in_reply(
+                staff,
+                "47bdb9be-000f-48a3-b728-2a14dd7aeccf",
+                terminal,
+                "cashier",
+                &[],
+                now + chrono::Duration::hours(1),
+            );
+            crate::hosted_staff_sessions::record_check_in(&reply, staff, now);
+        }
+        let session = json!({"staffId":"staff-user"});
+        let actor = discard_actor(&conn, &session);
+        if marked && !checked_in {
+            assert_eq!(actor.unwrap_err(), "CASHIER_REQUIRED");
+        } else {
+            assert_eq!(
+                actor.unwrap(),
+                json!({"staffId":staff,"staffShiftId":"discard-shift","name":"Maria"})
+            );
+        }
+    }
+
+    #[test]
+    fn marked_cashier_without_own_pin_cannot_discard() {
+        assert_discard_actor(true, false);
+    }
+
+    #[test]
+    fn marked_cashier_can_discard_after_own_pin_check_in() {
+        assert_discard_actor(true, true);
+    }
+
+    #[test]
+    fn unmarked_cashier_keeps_the_pin_free_discard() {
+        assert_discard_actor(false, false);
+    }
+}

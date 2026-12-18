@@ -9,14 +9,30 @@ const source = readFileSync(
   'utf8',
 );
 
+const styles = readFileSync(path.join(projectRoot, 'src', 'renderer', 'pages', 'OnboardingPage.css'), 'utf8');
+
+test('the native clipboard commands cannot read stale pairing codes or cache new ones in SQLite', () => {
+  const commands = readFileSync(path.join(projectRoot, 'src-tauri', 'src', 'commands', 'system_ui.rs'), 'utf8');
+  assert.doesNotMatch(commands, /clipboard_fallback_text/);
+  for (const method of ['clipboard_read_text', 'clipboard_write_text']) {
+    const handler = commands.split('pub async fn ' + method + '(')[1]?.split('\n}')[0];
+    assert.ok(handler, 'expected the native ' + method + ' handler');
+    assert.doesNotMatch(handler, /DbState|read_local_json|write_local_json/);
+    assert.match(handler, /run_blocking_command|spawn_blocking/);
+  }
+});
+
 test('OnboardingPage uses touch-first yellow setup styling without mojibake', () => {
-  assert.match(source, /text-yellow-300/);
-  assert.match(source, /language === option\.code \? 'border-\(--pos-s-sel-bg\) bg-\(--pos-s-sel-bg\) text-\(--pos-s-sel-fg\)'/);
-  assert.match(source, /focus-visible:ring-yellow-400/);
-  assert.match(source, /focus:ring-\(--pos-s-fg\)/);
-  assert.match(source, /bg-yellow-400 text-black font-semibold/);
-  assert.match(source, /rounded-3xl/);
-  assert.match(source, /rounded-2xl/);
+  assert.match(styles, /\.setup-choice\[aria-pressed="true"\]/);
+  assert.match(styles, /button:focus-visible[^}]+var\(--setup-yellow\)/);
+  assert.match(styles, /\.setup-field:focus-within[^}]+var\(--setup-yellow\)/);
+  assert.match(styles, /\.setup-submit\s*\{[^}]+background: var\(--setup-yellow\)/);
+  assert.match(styles, /\.setup-choice\s*\{[^}]+min-height: clamp\(84px/);
+  assert.match(styles, /grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.doesNotMatch(styles, /:hover|hover: hover/);
+  assert.match(styles, /@media \(prefers-reduced-motion: no-preference\)/);
+  assert.match(styles, /\.setup-code\s*\{[^}]+-webkit-text-security: disc/);
+  assert.match(source, /React\.lazy\(.*RecoveryPanel/);
   assert.match(source, /name: 'Français'/);
   assert.match(source, /useReducedMotion/);
   assert.match(source, /aria-expanded=\{recoveryOpen\}/);

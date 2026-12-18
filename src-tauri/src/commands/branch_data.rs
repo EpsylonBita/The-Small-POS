@@ -284,6 +284,24 @@ fn read_cache_entry(
     }))
 }
 
+/// Read the same branch snapshot used by automatic menu offers on the till.
+pub(crate) fn cached_menu_offers(
+    conn: &rusqlite::Connection,
+    branch: &str,
+) -> Result<Vec<Value>, String> {
+    let key = normalize_scope_key(&[Some("menu"), Some("active")]);
+    let cache = read_cache_entry(conn, branch, CACHE_KEY_CATALOG_OFFERS, &key)?;
+    match cache.map(|entry| entry.payload) {
+        Some(Value::Array(empty)) if empty.is_empty() => Ok(empty), // module unavailable
+        Some(mut payload) if payload["branch_id"].as_str().is_none_or(|id| id == branch) => payload
+            .get_mut("offers")
+            .and_then(|offers| offers.as_array_mut())
+            .map(std::mem::take)
+            .ok_or_else(|| "Invalid cached menu offers".into()),
+        _ => Err("Menu offers snapshot unavailable".into()),
+    }
+}
+
 fn cache_age_ms(synced_at: &str) -> Option<i64> {
     let parsed = DateTime::parse_from_rfc3339(synced_at).ok()?;
     Some(

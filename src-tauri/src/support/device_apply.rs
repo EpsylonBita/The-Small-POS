@@ -446,7 +446,7 @@ pub fn undo(
 
 pub(super) fn private_business(app: &tauri::AppHandle) -> Result<crate::db::DbState, String> {
     let path = app.state::<crate::db::DbState>().db_path.clone();
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         &path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -456,7 +456,8 @@ pub(super) fn private_business(app: &tauri::AppHandle) -> Result<crate::db::DbSt
     conn.execute_batch("PRAGMA query_only=ON")
         .map_err(|_| "INTERNAL_ERROR")?;
     let deadline = Instant::now() + std::time::Duration::from_secs(2);
-    conn.progress_handler(100, Some(move || Instant::now() >= deadline));
+    conn.progress_handler(100, Some(move || Instant::now() >= deadline))
+        .map_err(|_| "INTERNAL_ERROR")?;
     Ok(crate::db::DbState {
         conn: std::sync::Mutex::new(conn),
         db_path: path,
@@ -610,7 +611,7 @@ fn device_write_connection(path: &std::path::Path) -> Result<Connection, String>
         config::DbConfig,
         hooks::{AuthAction, AuthContext, Authorization},
     };
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -675,7 +676,8 @@ fn device_write_connection(path: &std::path::Path) -> Result<Connection, String>
             Authorization::Allow
         }
         _ => Authorization::Deny,
-    }));
+    }))
+    .map_err(|_| "INTERNAL_ERROR")?;
     Ok(conn)
 }
 

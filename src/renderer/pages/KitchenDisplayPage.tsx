@@ -80,6 +80,7 @@ function ExternalKitchenDisplayPage() {
     fetchOrders: () => intent('refresh'),
     handleBumpOrder: (id: string, status?: KitchenStatus) =>
       intent('bump', id, status ?? snapshot.orders.find(order => order.id === id)?.status),
+    handleUndoReady: (id: string) => intent('undo-ready', id),
     openExternalDisplay: async () => {}, closeExternalDisplay: async () => {},
   } as KdsModel;
   return <KitchenDisplayView model={model} externalWindow />;
@@ -89,7 +90,7 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
   const { t } = useTranslation();
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
-  const { loading, stations, stationFilter, viewMode, soundEnabled, autoRefresh, error, stale, isLive, displayCapabilities, displayNotice, displayError, isDisplayBusy, isIdentityResolving, isIdentityReady, missing, activeExternalDisplay, externalDisplays, setStationFilter, setViewMode, setSoundEnabled, setAutoRefresh, refreshIdentity, fetchOrders, handleBumpOrder, openExternalDisplay, closeExternalDisplay } = model;
+  const { loading, stations, stationFilter, viewMode, soundEnabled, autoRefresh, error, stale, isLive, displayCapabilities, displayNotice, displayError, isDisplayBusy, isIdentityResolving, isIdentityReady, missing, activeExternalDisplay, externalDisplays, setStationFilter, setViewMode, setSoundEnabled, setAutoRefresh, refreshIdentity, fetchOrders, handleBumpOrder, handleUndoReady, openExternalDisplay, closeExternalDisplay } = model;
   const freeExternalDisplays = externalDisplays.filter(isExternalDisplayFree);
   const runningDisplayId = activeExternalDisplay
     ? liveExternalPresentation(displayCapabilities, KITCHEN_DISPLAY_CONTENT_TYPE)?.displayId
@@ -243,6 +244,12 @@ function KitchenDisplayView({ model, externalWindow }: { model: KdsModel; extern
             ) : (
               <><HandPlatter className="w-4 h-4 inline mr-2" />{t('kitchen.markCollected', 'Mark Collected')}</>
             )}
+          </button>
+        )}
+        {order.canUndoDispatchReady && (
+          <button type="button" className="pos-solid-btn mt-2 min-h-touch w-full active:scale-[0.98]"
+            onClick={() => void handleUndoReady(order.id)}>
+            {t('driverDispatch.unready')}
           </button>
         )}
       </motion.div>

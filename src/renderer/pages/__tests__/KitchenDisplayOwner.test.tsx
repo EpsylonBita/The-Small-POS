@@ -117,6 +117,13 @@ import { clearAllKdsLocalDrafts, clearKdsLocalDraft, publishKdsLocalDraft } from
 import { localPreparationStore } from '../../services/KdsLocalPhaseStore';
 import { LocalPreparationScopeSync } from '../../hooks/useLocalPreparation';
 import { selectActiveKitchenStage } from '../../components/order/KitchenStageBadge';
+import { resetDispatchPlan, setDispatchReadyState, type ReadyState } from '../../features/delivery-dispatch/dispatch-plan-store';
+
+const dispatch = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async importOriginal => ({
+  ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
+  invoke: dispatch.invoke,
+}));
 
 const SCOPE = 'org|branch|terminal';
 const PHASE_KEY = 'local.kds_phase_org_branch_terminal';
@@ -142,6 +149,8 @@ async function showConnectedDisplay() { window.history.replaceState({}, '', '/?e
 
 describe('persistent Windows KDS owner (strictly local)', () => {
   beforeEach(() => {
+    resetDispatchPlan();
+    dispatch.invoke.mockReset();
     vi.useFakeTimers();
     vi.stubGlobal('fetch', state.fetch);
     localPreparationStore.resetForTests();
@@ -282,6 +291,25 @@ describe('persistent Windows KDS owner (strictly local)', () => {
     expect(state.setLocal.mock.calls.map(([update]) => `${update.category}.${update.key}`)).toEqual([PHASE_KEY, PHASE_KEY, PHASE_KEY]);
     expect(JSON.parse(state.storage.get(PHASE_KEY)!).marks).toEqual({ 'order-1': { phase: 'collected', at: expect.any(String) } });
     expect(state.local.orders).toEqual([expect.objectContaining({ id: 'order-1', status: 'pending' })]);
+  });
+
+  it.each([false, true])('sets dispatch Ready in the kitchen and takes it back (already marked: %s)', async alreadyMarked => {
+    state.local.orders = [order('order-1', { order_type: 'delivery' })];
+    const marks: ReadyState['marks'] = [{ order_id: 'order-1', ready_at: new Date().toISOString(), source: 'button' }];
+    setDispatchReadyState({ mode: 'suggest', marks: alreadyMarked ? marks : [], skipped: [] });
+    dispatch.invoke.mockImplementation(async (_command, { ready }) =>
+      ({ mode: 'suggest', marks: ready ? [{ ...marks[0], source: 'kitchen' }] : [], skipped: [] }));
+    render(<Harness />); await flush();
+    fireEvent.click(screen.getByText('Start Preparing')); await flush();
+    fireEvent.click(screen.getByText('Mark Ready')); await flush();
+    if (alreadyMarked) expect(dispatch.invoke).not.toHaveBeenCalled();
+    else expect(dispatch.invoke).toHaveBeenCalledExactlyOnceWith('dispatch_mark_ready', { orderIds: ['order-1'], ready: true, source: 'kitchen' });
+    fireEvent.click(screen.getByText('driverDispatch.unready')); await flush();
+    expect(dispatch.invoke).toHaveBeenLastCalledWith('dispatch_mark_ready', { orderIds: ['order-1'], ready: false, source: 'kitchen' });
+    expect(screen.getByText('Mark Ready')).toBeInTheDocument();
+    expect(state.local.orders[0]).toMatchObject({ status: 'pending' });
+    expect(cloudCalls()).toBe(0);
+    resetDispatchPlan();
   });
 
   it('a canonical ready order stays until collected; closed, financial, ghost, Z, repair and foreign orders never show', async () => {
@@ -447,13 +475,13 @@ describe('persistent Windows KDS owner (strictly local)', () => {
     expect(state.snapshot.orders).toEqual([]);
   });
 
-  it('the connected-display window is a read-only receiver of the native snapshot', async () => {
+  it.each(['/?externalDisplay=kitchen_display', '/#/display?externalDisplay=kds'])('the connected-display window is a read-only receiver of the native snapshot (%s)', async (url) => {
     state.snapshot = {
       identityScope: SCOPE, sessionId: 'owner-session', loading: false, stations: [], stationFilter: 'all', viewMode: 'grid', soundEnabled: true, autoRefresh: true, error: null, stale: false, isLive: true,
       isIdentityResolving: false, isIdentityReady: true, missing: { branch: false, organization: false }, activeExternalDisplay: true,
       orders: [{ id: 'order-1', order_number: '1', order_type: 'pickup', status: 'pending', created_at: new Date().toISOString(), priority: 'normal', source: 'local-order', isDraft: false, items: [{ id: 'item', name: 'Soup', quantity: 1, station: 'hot', status: 'pending' }] }],
     };
-    window.history.replaceState({}, '', '/?externalDisplay=kitchen_display');
+    window.history.replaceState({}, '', url);
     render(<KitchenDisplayPage />); await flush();
     fireEvent.click(screen.getByText('Start Preparing')); await flush();
     expect(state.invoke).toHaveBeenCalledWith('kds-display-intent', { scope: SCOPE, session: 'owner-session', action: 'bump', value: 'order-1', status: 'pending' });

@@ -52,6 +52,7 @@ mod delivery_dispatch;
 mod device_admission;
 mod diagnostics;
 mod diagnostics_outbox;
+mod dispatch_ready;
 mod drawer;
 mod ecr;
 mod edit_settlement_recovery;
@@ -61,6 +62,7 @@ mod gift_financial_closing;
 mod gift_financial_opening;
 mod group_scope;
 mod hardware_manager;
+mod health_changes;
 mod hosted_staff_sessions;
 mod hotel_folio;
 mod idempotency;
@@ -110,6 +112,7 @@ mod scale;
 mod scanner;
 mod serial;
 mod shifts;
+mod sqlite_progress;
 mod staff_cash_returns;
 mod staff_pin_vault;
 mod startup_recovery;
@@ -736,30 +739,100 @@ async fn updater_manifest_is_reachable() -> Result<bool, String> {
 
 // -- Modules -----------------------------------------------------------------
 
-pub(crate) fn read_system_clipboard_text() -> Result<String, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let output = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-Clipboard -Raw",
-            ])
-            .output()
-            .map_err(|e| format!("read clipboard: {e}"))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).to_string();
-            return Err(format!("read clipboard failed: {err}"));
+#[cfg(target_os = "windows")]
+pub(crate) fn read_system_clipboard_text(limit: usize) -> Result<String, String> {
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, SetLastError, HGLOBAL},
+        System::{
+            DataExchange::{
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            },
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+    };
+
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            // SAFETY: created only after this thread successfully opened the clipboard.
+            unsafe { CloseClipboard() };
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_string())
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Clipboard read is not implemented on this platform".into())
+    struct Locked(HGLOBAL);
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            // SAFETY: every successful lock is released before closing the clipboard.
+            unsafe { GlobalUnlock(self.0) };
+        }
     }
+
+    // A copy from another app may briefly hold the lock. This runs on a
+    // blocking worker and never waits on the WebView event loop.
+    for attempt in 0..5 {
+        // SAFETY: a null owner is supported for read-only clipboard access.
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            break;
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(5) {
+            return Err("Clipboard access denied".into());
+        }
+        if attempt == 4 {
+            return Err("Clipboard busy".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    let _open = Open;
+    // SAFETY: CF_UNICODETEXT supplies a system-owned, NUL-terminated UTF-16
+    // allocation. Read only within GlobalSize and never free the system handle.
+    unsafe {
+        let format = CF_UNICODETEXT.0.into();
+        if IsClipboardFormatAvailable(format) == 0 {
+            return Err("No text on clipboard".into());
+        }
+        SetLastError(0);
+        let handle = GetClipboardData(format);
+        if handle.is_null() {
+            let status = GetLastError();
+            #[cfg(debug_assertions)]
+            warn!(status, "Windows did not provide clipboard text");
+            return Err(clipboard_read_error(status).into());
+        }
+        let capacity = GlobalSize(handle) / std::mem::size_of::<u16>();
+        let ptr = GlobalLock(handle).cast::<u16>();
+        if ptr.is_null() {
+            return Err("Cannot lock clipboard text".into());
+        }
+        let _locked = Locked(handle);
+        decode_clipboard_text((0..capacity.min(limit + 1)).map(|i| ptr.add(i).read()))
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn clipboard_read_error(status: u32) -> &'static str {
+    // ERROR_ACCESS_DENIED can occur even after a successful OpenClipboard.
+    match status {
+        5 => "Clipboard access denied",
+        _ => "Clipboard text unavailable",
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn decode_clipboard_text(units: impl Iterator<Item = u16>) -> Result<String, String> {
+    let mut text = String::new();
+    for ch in char::decode_utf16(units) {
+        match ch {
+            Ok('\0') => return Ok(text),
+            Ok(c) => text.push(c),
+            Err(_) => return Err("Invalid clipboard text".into()),
+        }
+    }
+    Err("Clipboard text is oversized or unterminated".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn read_system_clipboard_text(_limit: usize) -> Result<String, String> {
+    Err("Clipboard read is not implemented on this platform".into())
 }
 
 pub(crate) fn write_system_clipboard_text(text: &str) -> Result<(), String> {
@@ -959,6 +1032,23 @@ fn strip_release_webview_config(context: &mut tauri::Context<tauri::Wry>) {
     );
 }
 
+// The CLI merges the preview config, while the keyring is selected at compile
+// time. A partial invocation must never combine one profile with the other.
+const PREVIEW_IDENTIFIER: &str = "com.thesmall.pos.onboardingpreview";
+const ONBOARDING_PREVIEW: bool = cfg!(all(
+    debug_assertions,
+    feature = "onboarding-preview",
+    not(test)
+));
+
+fn preview_configuration_matches(identifier: &str, feature: bool, debug: bool) -> bool {
+    if feature {
+        debug && identifier == PREVIEW_IDENTIFIER
+    } else {
+        !identifier.eq_ignore_ascii_case(PREVIEW_IDENTIFIER)
+    }
+}
+
 pub fn run() {
     strip_release_webview_debugging_port();
     let startup_mode = match startup_recovery::parse_process_startup_mode() {
@@ -987,6 +1077,14 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     strip_release_webview_config(&mut context);
     let compiled_identifier = context.config().identifier.clone();
+    if !preview_configuration_matches(
+        &compiled_identifier,
+        cfg!(feature = "onboarding-preview"),
+        cfg!(debug_assertions),
+    ) {
+        eprintln!("Invalid setup preview profile. Start the preview with Start-POS-Preview.cmd.");
+        std::process::exit(2);
+    }
     let emergency_mode = matches!(
         startup_mode,
         startup_recovery::StartupMode::EmergencyRecovery
@@ -1313,10 +1411,14 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                         return;
                     };
                     let came_online = match last_online.lock() {
-                        Ok(mut last) => online && last.replace(online) != Some(true),
+                        Ok(mut last) => {
+                            let previous = last.replace(online);
+                            online && previous != Some(true)
+                        }
                         Err(_) => false,
                     };
                     if came_online {
+                        tauri::async_runtime::spawn(support::app_commands::settle_open());
                         tauri::async_runtime::spawn(async move {
                             if let Err(error) = lan_transport::restore_startup().await {
                                 warn!(error = %error, "Saved LAN receiver could not restart after reconnection; cloud sync remains available");
@@ -1325,6 +1427,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                     }
                 });
             }
+
+            tauri::async_runtime::spawn(support::app_commands::settle_open());
 
             // Start background sync loop (15s interval)
             if let Some(db_for_sync) = db_for_sync {
@@ -1419,6 +1523,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                         30,
                         cancel_token.clone(),
                     );
+                    // ...and at once when the till writes something it shows.
+                    health_changes::start(cancel_token.clone());
                 }
                 Err(e) => {
                     error!("Failed to init system health database: {e} â€” system health monitor disabled");
@@ -1699,6 +1805,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::orders::order_approve,
             commands::orders::order_decline,
             commands::orders::order_assign_driver,
+            dispatch_ready::dispatch_ready_state,
+            dispatch_ready::dispatch_mark_ready,
             commands::orders::order_change_driver,
             commands::orders::order_cancel_with_approval,
             commands::orders::order_reset_to_active,
@@ -1814,6 +1922,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::shifts::shift_record_satellite_handover,
             satellite_handover::shift_satellite_handover_recovery,
             commands::shifts::shift_get_by_id,
+            commands::shifts::shift_can_lend_authority,
             commands::shifts::shift_get_sync_state,
             commands::shifts::shift_get_active_by_terminal,
             commands::shifts::shift_get_active_by_terminal_loose,
@@ -2217,6 +2326,28 @@ mod admission_tests;
 
 #[cfg(test)]
 mod release_webview_tests {
+    #[test]
+    fn onboarding_preview_requires_both_debug_feature_and_isolated_config() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../onboarding-preview.json")).unwrap();
+        let preview = config["identifier"].as_str().unwrap();
+        let production = "com.thesmall.pos";
+        assert!(super::preview_configuration_matches(preview, true, true));
+        assert!(!super::preview_configuration_matches(preview, true, false));
+        assert!(!super::preview_configuration_matches(preview, false, true));
+        assert!(!super::preview_configuration_matches(
+            production, true, true
+        ));
+        assert!(super::preview_configuration_matches(
+            production, false, false
+        ));
+        assert!(super::preview_configuration_matches(
+            "com.thesmall.pos.sim",
+            false,
+            true
+        ));
+    }
+
     #[test]
     #[serial_test::serial]
     fn release_environment_is_sanitized_and_dev_environment_is_untouched() {

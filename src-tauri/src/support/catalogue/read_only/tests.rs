@@ -412,7 +412,7 @@ fn checkout_generation_change_during_collection_returns_unknown() {
     let _keys = crate::tests::fake_keyring::install_empty();
     crate::tests::fake_keyring::before_each_read(|key| panic!("unexpected keyring read: {key}"));
     let fixture = crate::tests::harness::TestDb::open();
-    let conn = fixture.state.conn.lock().unwrap();
+    let mut conn = fixture.state.conn.lock().unwrap();
     for (key, value) in [
         ("organization_id", "your_org"),
         ("branch_id", "your_branch"),
@@ -440,7 +440,8 @@ fn checkout_generation_change_during_collection_returns_unknown() {
                 .unwrap();
         }
         Authorization::Allow
-    }));
+    }))
+    .unwrap();
     let value = checkout(&conn, &fixture.state);
     assert!(reads.load(Ordering::Acquire) >= 2);
     assert_eq!(value["complete"], false);

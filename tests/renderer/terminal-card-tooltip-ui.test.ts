@@ -34,6 +34,9 @@ test('TerminalCardCompact controls + default-star badge use aria-label, no nativ
 
   // No native browser tooltip anywhere on the compact card.
   assert.doesNotMatch(source, /\btitle=/);
+  assert.match(source, /const bluetoothNoticeId = useId\(\)/);
+  assert.match(source, /aria-describedby=\{bluetoothUnavailable \? bluetoothNoticeId : undefined\}/);
+  assert.match(source, /<p id=\{bluetoothNoticeId\}[^>]*>\s*\{bluetoothUnavailableMessage\}/);
 
   // Non-interactive default-star badge: accessible image pattern (role="img" + aria-label), not a
   // hover tooltip.

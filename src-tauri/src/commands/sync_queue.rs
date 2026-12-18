@@ -241,7 +241,11 @@ pub async fn sync_queue_list_items(
 ) -> Result<Vec<sync_queue::SyncQueueItem>, String> {
     run_blocking_command("sync_queue_list_items", move || {
         let db = app.state::<DbState>();
-        let conn = db
+        // Health reads this after every change: never through the sale's lock.
+        let reader = crate::diagnostics::open_health_reader(&db);
+        let conn = reader
+            .as_ref()
+            .unwrap_or(&db)
             .lock_traced("sync_queue_list_items")
             .map_err(|e| format!("db lock: {e}"))?;
         sync_queue::renderer_list_actionable_items(&conn, &query.unwrap_or_default())

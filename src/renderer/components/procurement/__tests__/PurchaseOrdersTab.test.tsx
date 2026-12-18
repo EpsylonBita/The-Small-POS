@@ -368,6 +368,28 @@ describe('PurchaseOrdersTab', () => {
       expect(resolveReceiptStaffId({ staffId: '44444444-4444-4444-8444-444444444444' }, null))
         .toBe('44444444-4444-4444-8444-444444444444');
     });
+
+    it.each([
+      ['marked receiver needs their own PIN', true, false, false],
+      ['marked receiver is named after Staff PIN sign-in', true, true, true],
+      ['unmarked shift still supplies the receiver', false, false, true],
+    ] as const)('%s', (_case, marked, signedIn, expected) => {
+      const staffId = '9c8b5321-71a2-4c41-b2a7-099781e253df';
+      expect(resolveReceiptStaffId({ staffId: signedIn ? staffId : 'admin-user',
+        signedInAt: signedIn ? '2026-01-02T10:00:01.000Z' : undefined }, {
+        staff_id: staffId, status: 'active', notes: marked ? '[OPENED_BY_SUPPORT]' : null,
+        check_in_time: '2026-01-02T10:00:00.000Z',
+      })).toBe(expected ? staffId : null);
+    });
+
+    it('keeps HEAD’s database actor ahead of the operator and the unmarked shift owner', () => {
+      const databaseStaffId = '30000000-0000-4000-8000-000000000002';
+      expect(resolveReceiptStaffId({
+        databaseStaffId, staffId: '30000000-0000-4000-8000-000000000003',
+      }, {
+        staff_id: '30000000-0000-4000-8000-000000000004', status: 'active',
+      })).toBe(databaseStaffId);
+    });
   });
 
   it('surfaces a PO state conflict outcome without dropping the dialog state', async () => {

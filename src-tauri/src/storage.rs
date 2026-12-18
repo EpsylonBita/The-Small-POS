@@ -18,8 +18,10 @@ use zeroize::Zeroizing;
 // `the-small-pos-test` namespace under `#[cfg(test)]` isolates test
 // state completely so production keyring entries survive any number of
 // test runs.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(all(debug_assertions, feature = "onboarding-preview"))))]
 const DEFAULT_SERVICE_NAME: &str = "the-small-pos";
+#[cfg(all(not(test), debug_assertions, feature = "onboarding-preview"))]
+const DEFAULT_SERVICE_NAME: &str = "the-small-pos-onboarding-preview";
 #[cfg(test)]
 const DEFAULT_SERVICE_NAME: &str = "the-small-pos-test";
 
@@ -29,7 +31,7 @@ const DEFAULT_SERVICE_NAME: &str = "the-small-pos-test";
 /// so it never reads or overwrites the credentials of the till installed on
 /// that machine. Release builds and tests ignore the variable.
 fn service_name() -> &'static str {
-    #[cfg(all(debug_assertions, not(test)))]
+    #[cfg(all(debug_assertions, not(test), not(feature = "onboarding-preview")))]
     {
         static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         if let Some(name) = OVERRIDE
@@ -1234,17 +1236,23 @@ fn advance_repair_session_generation(generation: &mut u64) -> Result<(), String>
 }
 
 pub(crate) fn repair_session_snapshot() -> Result<(u64, Option<Zeroizing<String>>), String> {
-    let generation = REPAIR_SESSION_GENERATION
+    repair_session_snapshot_with_source().map(|(generation, session, _)| (generation, session))
+}
+
+/// Include whether the effective session was published from the shift roster.
+pub(crate) fn repair_session_snapshot_with_source(
+) -> Result<(u64, Option<Zeroizing<String>>, bool), String> {
+    let guard = REPAIR_SESSION_GENERATION
         .lock()
         .map_err(|_| "REPAIR_SESSION_UNAVAILABLE".to_string())?;
-    Ok((
-        repair_session_generation(*generation),
-        if repair_session_ineligible() {
-            None
-        } else {
-            effective_repair_session_strict()?
-        },
-    ))
+    let generation = repair_session_generation(*guard);
+    if repair_session_ineligible() {
+        return Ok((generation, None, false));
+    }
+    if let Some(shift_session) = repair_shift_session() {
+        return Ok((generation, Some(shift_session), true));
+    }
+    Ok((generation, session_get_strict()?, false))
 }
 
 #[cfg(test)]
@@ -1337,7 +1345,8 @@ pub fn session_clear() -> Result<(), String> {
 /// and on shift here, stays.
 pub(crate) fn session_expire(on_shift: Option<&str>) -> Result<(), String> {
     end_session(|| {
-        let holder = crate::repair_transport::checked_in_repair_right_holder();
+        let holder = crate::repair_transport::checked_in_repair_right_holder()
+            .map(|session| session.staff_id);
         holder.is_some() && holder.as_deref() == on_shift
     })
 }

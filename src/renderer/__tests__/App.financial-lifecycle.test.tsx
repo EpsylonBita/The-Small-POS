@@ -74,7 +74,10 @@ vi.mock('../pages/KitchenDisplayOwner', () => ({ KitchenDisplayProvider: ({ chil
 vi.mock('../pages/LoginPage', async () => {
   const { useShift } = await import('../contexts/shift-context');
   return {
-    default: function LoginPageStub() { fixture.shiftApi = useShift(); return <div data-testid="login" />; },
+    default: function LoginPageStub({ onLogin }: { onLogin: (pin: string) => Promise<boolean> }) {
+      fixture.shiftApi = useShift();
+      return <button data-testid="login" onClick={() => void onLogin('1111')}>Sign in</button>;
+    },
     // The sign-in layer's timings (founder 31/10): signing out fades the till into gold over a second.
     LOGIN_TILL_REVEAL_DELAY_S: 0.77,
     LOGIN_TILL_REVEAL_S: 0.45,
@@ -249,6 +252,24 @@ describe('App dedicated financial authority lifecycle', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     resetBridge();
   });
+
+  it('keeps connection recovery behind staff login and resumes it after a valid PIN', async () => {
+    bridge.auth.login.mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({ success: true, user: SESSION });
+    render(<App />);
+    const login = await appears('login');
+    act(() => {
+      window.dispatchEvent(new CustomEvent('pos:recovery-route', {
+        detail: { screen: 'connectionSettings', params: { section: 'connection' } },
+      }));
+    });
+    expect(screen.queryByTestId('connection-section')).toBeNull();
+    fireEvent.click(login);
+    await settle();
+    expect(bridge.auth.login).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('connection-section')).toBeNull();
+    fireEvent.click(login);
+    expect((await appears('connection-section')).textContent).toBe('connection');
+  }, 12_000);
 
   it('opens the requested connection field without a second rejected config refresh', async () => {
     await mountSignedIn();

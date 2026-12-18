@@ -80,9 +80,9 @@ let nativeOriginal: ShiftFinancialOpeningView | undefined;
 let mainSession: Record<string, string>;
 async function enterCash(name = 'Cashier Alice') {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }));
+  fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
   const digit = await screen.findByRole('button', { name: '1', exact: true });
   for (let count = 0; count < 4; count += 1) fireEvent.click(digit);
-  fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
   fireEvent.click(await screen.findByRole('button', { name: /cashier.*modals.staffShift.cashierRoleHelper/i }));
   await screen.findByTestId('staff-cash-section');
   await waitFor(() => expect(screen.queryByText('modals.staffShift.financialOpeningChecking')).toBeNull());

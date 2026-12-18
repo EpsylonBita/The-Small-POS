@@ -70,10 +70,14 @@ export function CustomerMessagingPanel(props: CustomerMessagingPanelProps) {
   }, [props.customerId, props.online])
 
   useEffect(() => {
+    activeCustomerId.current = props.customerId
     retryOperationKeys.current = {}
     setWorkspace(current => current?.customerId === props.customerId ? current : null)
     void load()
-    return () => { loadRequest.current += 1 }
+    return () => {
+      activeCustomerId.current = null
+      loadRequest.current += 1
+    }
   }, [load, props.customerId])
 
   const send = async () => {
@@ -117,6 +121,7 @@ export function CustomerMessagingPanel(props: CustomerMessagingPanelProps) {
     if (!customerId || !activeWorkspace?.permissions.link || activeWorkspace.operationalLocked || !props.online || !beginOperation()) return
     try {
       const result = await customerMessagingService.link({ customerId, connectionId, expiresInSeconds: 600 })
+      if (activeCustomerId.current !== customerId) return
       if (!safeProviderLink.test(result.deepLink) || !await openExternalUrl(result.deepLink)) throw new Error('LINK_REJECTED')
       if (activeCustomerId.current === customerId) setNotice('customerMessaging.linkOpened')
     } catch {

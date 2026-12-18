@@ -1,5 +1,5 @@
-import React, { memo, useEffect, useLayoutEffect, useRef, lazy, Suspense, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
+import React, { memo, useEffect, useLayoutEffect, useRef, lazy, Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ReceiptText } from 'lucide-react';
 
@@ -14,6 +14,7 @@ import '../styles/page-surfaces.css';
 import '../styles/compact-operations-pages.css';
 import { useTheme } from '../contexts/theme-context';
 import { useShift } from '../contexts/shift-context';
+import { openedBySupport } from '../contexts/shift-actor';
 import { CashierGateContext, useOperationalShift, useCashierOperationsLocked } from '../contexts/cashier-gate-context';
 import { CashierOperationalBoundary, useCashierRecoveryActions } from './GlobalCashierGate';
 import { useModules, useModuleAccess, getModuleAccessStatic } from '../contexts/module-context';
@@ -199,12 +200,22 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   const [currentView, setCurrentView] = React.useState<string>('dashboard');
   const [repairIntent, setRepairIntent] = React.useState<RepairIntent | null>(null);
   const [showZReport, setShowZReport] = React.useState(false);
-  const [isOffline, setIsOffline] = React.useState(
+  const [browserOffline, setBrowserOffline] = React.useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
   );
   const [repairConnectivity, setRepairConnectivity] = React.useState<RepairConnectivity>('unknown');
-  const [offlineBundleStatus, setOfflineBundleStatus] = React.useState<any>(null);
+  // An active network adapter does not imply a reachable POS server.
+  const isOffline = browserOffline || repairConnectivity === 'offline';
   const { staff, activeShift, isShiftActive } = useShift();
+  const offlineScope = isOffline && staff?.branchId
+    ? JSON.stringify([staff.organizationId, staff.branchId, staff.terminalId])
+    : null;
+  const [bundle, setBundle] = useState<{ scope: string; status: {
+    hasRequiredCoreData?: boolean;
+    missingAdvisoryDatasets?: string[];
+    missingRequiredDatasets?: string[];
+  } } | null>(null);
+  const offlineBundleStatus = bundle && bundle.scope === offlineScope ? bundle.status : null;
   const cashierLocked = useCashierOperationsLocked();
   const rootGate = React.useContext(CashierGateContext);
   const isOperationalShiftActive = useOperationalShift(isShiftActive);
@@ -218,16 +229,20 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   const shiftStaffId = isShiftActive && isRealStaffId(activeShift?.staff_id) ? activeShift!.staff_id : null;
   // Native alone decides whether the till's own sign-in names a person (then nothing is published): the shift
   // context's `staff` is the person on shift, not the till login.
-  useRepairShiftActor(bridge, shiftStaffId);
+  const markedShift = openedBySupport(activeShift) ? activeShift : null;
+  useRepairShiftActor(bridge, shiftStaffId, markedShift ? staff?.signedInAt ?? staff?.staffId : undefined);
+  // The PIN renewal only needs the shift's scope and whose PIN to ask for.
+  const repairBranchId = staff?.branchId ?? markedShift?.branch_id ?? null;
+  const repairTerminalId = staff?.terminalId ?? markedShift?.terminal_id ?? null;
   const secureRepairSessionId = repairShiftActor?.sessionId ?? getSecureSessionSync()?.sessionId ?? null;
   const repairActorStaffId = repairShiftActor?.staffId ?? staff?.staffId;
   const repairActorKey = isShiftActive
     && secureRepairSessionId
     && repairActorStaffId
-    && staff?.branchId
-    && staff.terminalId
+    && repairBranchId
+    && repairTerminalId
     && activeShift?.id
-    ? [secureRepairSessionId, repairActorStaffId, staff.branchId, staff.terminalId, activeShift.id].join(':')
+    ? [secureRepairSessionId, repairActorStaffId, repairBranchId, repairTerminalId, activeShift.id].join(':')
     : null;
   const { endOfDayStatus, isPendingLocalSubmit, isZIssuedAwaitingFinalization } = useEndOfDayStatus(staff?.branchId || null);
 
@@ -405,7 +420,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
 
   useEffect(() => {
     const handleNetworkState = () => {
-      setIsOffline(!navigator.onLine);
+      setBrowserOffline(!navigator.onLine);
     };
 
     window.addEventListener('online', handleNetworkState);
@@ -418,19 +433,22 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
 
   useEffect(() => {
     let cancelled = false;
+    let receivedEvent = false;
     const applyNativeNetworkStatus = (payload: unknown) => {
-      if (!payload || typeof payload !== 'object') return;
+      if (cancelled || !payload || typeof payload !== 'object') return;
       const isOnline = (payload as { isOnline?: unknown }).isOnline;
-      if (typeof isOnline === 'boolean') setRepairConnectivity(isOnline ? 'online' : 'offline');
+      if (typeof isOnline !== 'boolean') return;
+      receivedEvent = true;
+      setRepairConnectivity(isOnline ? 'online' : 'offline');
     };
 
     onEvent<unknown>('network:status', applyNativeNetworkStatus);
     void bridge.sync.getNetworkStatus()
       .then((status) => {
-        if (!cancelled) applyNativeNetworkStatus(status);
+        if (!receivedEvent) applyNativeNetworkStatus(status);
       })
       .catch(() => {
-        if (!cancelled) setRepairConnectivity('unknown');
+        if (!cancelled && !receivedEvent) setRepairConnectivity('unknown');
       });
     return () => {
       cancelled = true;
@@ -439,8 +457,8 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
   }, [bridge]);
 
   useEffect(() => {
-    if (!staff?.branchId) {
-      setOfflineBundleStatus(null);
+    if (!offlineScope || !staff?.branchId) {
+      setBundle(null);
       return;
     }
 
@@ -451,7 +469,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
         if (cancelled || !result?.success) {
           return;
         }
-        setOfflineBundleStatus(result.data ?? null);
+        setBundle(result.data ? { scope: offlineScope, status: result.data } : null);
       })
       .catch((error) => {
         if (!cancelled) {
@@ -462,7 +480,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
     return () => {
       cancelled = true;
     };
-  }, [bridge.branchData, staff?.branchId, isOffline]);
+  }, [bridge.branchData, staff?.branchId, offlineScope]);
 
   // Handle logout
   const handleLogout = () => {
@@ -591,8 +609,9 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
             currentStaffId={repairShiftActor?.staffId ?? staff?.databaseStaffId ?? null}
             shiftStaffId={shiftStaffId}
             shiftStaffName={activeShift?.staff_name ?? null}
-            organizationId={staff?.organizationId ?? null}
-            branchId={staff?.branchId ?? null}
+            shiftOpenedBySupport={Boolean(markedShift)}
+            organizationId={staff?.organizationId ?? (markedShift ? repairShiftActor?.organizationId : null) ?? null}
+            branchId={repairBranchId}
           />
         </Suspense>
       );
@@ -653,7 +672,7 @@ export const RefactoredMainLayout = memo<RefactoredMainLayoutProps>(({
           onViewChange={handleViewChange}
           onLogout={handleLogout}
           onEndShift={handleEndShift}
-          onStartShift={handleStartShift}
+          onStartShift={() => shiftManagerRef.current?.openCheckin('clock')}
           onOpenZReport={handleOpenZReport}
           isZReportOpen={showZReport}
           hasPendingLocalSubmit={isPendingLocalSubmit}

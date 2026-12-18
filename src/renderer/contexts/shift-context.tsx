@@ -7,6 +7,7 @@ import {
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { getSecureSessionSync } from '../lib/secure-session-cache';
 import { invalidateFinancialOpening, isFinancialOpeningAuthorizedFor } from '../lib/financial-opening';
+import { openedBySupport } from './shift-actor';
 
 interface StaffData {
   staffId: string;
@@ -16,13 +17,14 @@ interface StaffData {
   branchId: string;
   terminalId: string;
   organizationId?: string;
+  signedInAt?: string;
 }
 
 interface ShiftContextType {
   staff: StaffData | null;
   activeShift: StaffShift | null;
   isShiftActive: boolean;
-  setStaff: (staff: StaffData | null) => void;
+  setStaff: (staff: StaffData | null, options?: { restoringLogin?: boolean }) => void;
   refreshActiveShift: (overrideStaffId?: string) => Promise<void>;
   setActiveShiftImmediate: (shift: StaffShift | null) => void;
   clearShift: () => void;
@@ -75,8 +77,11 @@ function normalizeStoredStaff(value: unknown): StaffData | null {
     branchId,
     terminalId,
     organizationId: organizationId ?? undefined,
+    signedInAt: typeof candidate.signedInAt === 'string' ? candidate.signedInAt : undefined,
   };
 }
+
+export { actingStaffId, openedBySupport } from './shift-actor';
 
 function normalizeStoredShift(value: unknown): StaffShift | null {
   if (!value || typeof value !== 'object') {
@@ -139,7 +144,10 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
     }
   }, []);
   // Attempt to restore active shift by terminal (used on startup and when settings arrive)
-  const attemptRestoreByTerminal = async (): Promise<boolean> => {
+  const attemptRestoreByTerminal = async (
+    canRestore?: () => boolean,
+    replaceShift?: StaffShift | null,
+  ): Promise<boolean> => {
     try {
       // Resolve branchId with multiple fallbacks
       let branchId: string | null = null;
@@ -212,19 +220,21 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
         }
       }
       if (s && s.status === 'active') {
+        if (canRestore && !canRestore()) return false;
         // Validate organization context if we have it
         if (organizationId && s.organization_id && organizationId !== s.organization_id) {
           console.warn('[ShiftContext] Organization mismatch - clearing shift', {
             expected: organizationId,
             found: s.organization_id
           });
-          clearShift();
+          if (!canRestore) clearShift();
           return false;
         }
 
         console.log('[ShiftContext] Restored active shift by terminal', { branchId, terminalId, shiftId: s.id });
-        setActiveShift(s);
-        if (!staff) {
+        setActiveShift(current => !canRestore || current === replaceShift ? s : current);
+        // Restoring shift presence does not lend a marked shift's staff identity.
+        if (!staff && !openedBySupport(s)) {
           setStaffState(prev => prev ?? {
             staffId: s.staff_id,
             name: (JSON.parse(localStorage.getItem('staff') || 'null')?.name) || 'Staff',
@@ -243,6 +253,27 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  useEffect(() => {
+    let listening = true;
+    const restoreSupportOpening = async (event: { action?: string; bySupport?: boolean } | null) => {
+      if (event?.action !== 'open' || event.bySupport !== true) return;
+      if (activeShift) {
+        try {
+          const reply = await bridge.shifts.getById(activeShift.id);
+          if (reply?.success === false || (reply?.data ?? reply)?.status === 'active') return;
+        } catch {
+          return;
+        }
+      }
+      if (listening) await attemptRestoreByTerminal(() => listening, activeShift);
+    };
+    onEvent('shift-updated', restoreSupportOpening);
+    return () => {
+      listening = false;
+      offEvent('shift-updated', restoreSupportOpening);
+    };
+  }, [activeShift, staff]);
+
   // Restore active shift from localStorage on mount and validate against DB
   useEffect(() => {
     try {
@@ -251,8 +282,8 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
         const parsed = normalizeStoredShift(JSON.parse(storedShift));
         if (parsed && parsed.status === 'active') {
           setActiveShift(parsed);
-          // If staff not present, derive minimal staff from stored shift so UI can operate
-          if (!staff) {
+          // A cached row can restore presence. A marked row needs the person's own PIN to name staff.
+          if (!staff && !openedBySupport(parsed)) {
             setStaffState(prev => prev ?? {
               staffId: parsed.staff_id,
               name: (JSON.parse(localStorage.getItem('staff') || 'null')?.name) || 'Staff',
@@ -476,7 +507,19 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
   }, [activeShift?.id, activeShift?.staff_id, activeShift?.status, activeShift?.sync_status]);
 
 
-  const setStaff = (newStaff: StaffData | null) => {
+  const setStaff: ShiftContextType['setStaff'] = (newStaff, options) => {
+    // The restored till login and the operator who continued a marked shift are separate.
+    if (options?.restoringLogin && newStaff && !newStaff.databaseStaffId) {
+      try {
+        const storedStaff = normalizeStoredStaff(JSON.parse(localStorage.getItem('staff') || 'null'));
+        const storedShift = normalizeStoredShift(JSON.parse(localStorage.getItem('activeShift') || 'null'));
+        if (storedStaff?.signedInAt && storedShift && openedBySupport(storedShift) &&
+            storedStaff.branchId === newStaff.branchId && storedStaff.terminalId === newStaff.terminalId &&
+            storedShift.branch_id === newStaff.branchId && storedShift.terminal_id === newStaff.terminalId) {
+          newStaff = storedStaff;
+        }
+      } catch { }
+    }
     // Dedicated financial authority survives only an unchanged staff scope or the exact tuple of a
     // current usable, authorized native projection (same-cashier publication by the opening modal).
     if (!newStaff || !(isFinancialOpeningAuthorizedFor(newStaff) || sameStaffScope(staffRef.current, newStaff))) {

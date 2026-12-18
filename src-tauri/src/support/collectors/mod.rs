@@ -13,11 +13,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 pub fn rows(conn: &Connection, sql: &str) -> Result<Vec<Value>, String> {
     let mut stmt = conn.prepare(sql).map_err(replica::sql_error)?;
-    let cols = stmt
-        .column_names()
-        .iter()
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
+    let cols = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
     let mut cursor = stmt.query([]).map_err(replica::sql_error)?;
     let mut result = Vec::new();
     while let Some(row) = cursor.next().map_err(replica::sql_error)? {

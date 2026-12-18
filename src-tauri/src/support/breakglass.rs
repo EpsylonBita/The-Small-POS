@@ -262,12 +262,12 @@ pub fn write_sql(
     let result = match result {
         Ok(post) => tx.commit().map(|_| post).map_err(guards::error),
         Err(e) => {
-            c.progress_handler(0, None::<fn() -> bool>);
+            crate::sqlite_progress::clear(c);
             drop(tx);
             Err(e)
         }
     };
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(c);
     if !c.is_autocommit() {
         let _ = c.execute_batch("ROLLBACK");
     }
@@ -589,18 +589,18 @@ fn run_inner(
         let result = match result {
             Ok(post) => tx.commit().map(|_| post).map_err(guards::error),
             Err(e) => {
-                conn.progress_handler(0, None::<fn() -> bool>);
+                crate::sqlite_progress::clear(&conn);
                 drop(tx);
                 Err(e)
             }
         };
-        conn.progress_handler(0, None::<fn() -> bool>);
+        crate::sqlite_progress::clear(&conn);
         if !conn.is_autocommit() {
             let _ = conn.execute_batch("ROLLBACK");
         }
         result
     };
-    conn.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&conn);
     let outcome = recover_outcome(&conn, &c.command_id);
     store
         .execute(
@@ -721,12 +721,12 @@ pub fn local_restore_group(
     let result = match result {
         Ok(post) => tx.commit().map(|_| post).map_err(guards::error),
         Err(e) => {
-            c.progress_handler(0, None::<fn() -> bool>);
+            crate::sqlite_progress::clear(&c);
             drop(tx);
             Err(e)
         }
     };
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     let post = result?;
     quarantine::mark_restored(
         store,

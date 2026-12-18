@@ -103,7 +103,7 @@ pub(crate) async fn build_system_health_payload(
     db: &db::DbState,
     sync_state: &sync::SyncState,
 ) -> Result<Value, String> {
-    let mut health = diagnostics::get_system_health(db)?;
+    let mut health = local_system_health_payload(db, sync_state)?;
 
     // Augment with live online/offline status
     let network = sync::check_network_status().await;
@@ -112,12 +112,23 @@ pub(crate) async fn build_system_health_payload(
         .or_else(|| network.get("online"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    health["isOnline"] = serde_json::json!(is_online);
+    Ok(health)
+}
+
+/// Health from this till alone: no server call and no wait for the internet.
+/// `isOnline` is null, meaning not asked; the screen keeps the last answer.
+fn local_system_health_payload(
+    db: &db::DbState,
+    sync_state: &sync::SyncState,
+) -> Result<Value, String> {
+    let mut health = diagnostics::get_system_health(db)?;
 
     // Last sync time from sync state
     let last_sync = sync_state.last_sync.lock().ok().and_then(|g| g.clone());
 
     if let Some(obj) = health.as_object_mut() {
-        obj.insert("isOnline".into(), serde_json::json!(is_online));
+        obj.insert("isOnline".into(), Value::Null);
         obj.insert("lastSyncTime".into(), serde_json::json!(last_sync));
     }
 
@@ -752,9 +763,19 @@ pub async fn diagnostics_get_about() -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn diagnostics_get_system_health(
+    arg0: Option<Value>,
     db: tauri::State<'_, db::DbState>,
-    sync_state: tauri::State<'_, std::sync::Arc<sync::SyncState>>,
+    sync_state: tauri::State<'_, Arc<sync::SyncState>>,
 ) -> Result<Value, String> {
+    // A refresh after a change on the till reads the till only.
+    if arg0.is_some_and(|options| options["localOnly"] == true) {
+        return run_blocking_command("diagnostics_get_system_health", move || {
+            let db = crate::main_thread::state::<db::DbState>();
+            let sync_state = crate::main_thread::state::<Arc<sync::SyncState>>();
+            local_system_health_payload(&db, &sync_state)
+        })
+        .await;
+    }
     build_system_health_payload(&db, &sync_state).await
 }
 

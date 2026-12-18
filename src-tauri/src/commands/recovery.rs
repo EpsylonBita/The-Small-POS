@@ -602,12 +602,16 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
     let branch = auth::terminal_identity_value(conn, "branch_id");
     let mut shift_actor = conn
         .prepare(
-            "SELECT CASE WHEN COUNT(*) = 1 THEN MAX(NULLIF(TRIM(staff_name), '')) END
+            // Historical attribution lends identity. A hosted check-in must already
+            // have existed when the action happened.
+            "SELECT staff_id, NULLIF(TRIM(staff_name), ''), terminal_id, check_in_time,
+                    instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0
          FROM staff_shifts
          WHERE terminal_id = ?1 AND (?2 IS NULL OR branch_id = ?2)
            AND role_type IN ('cashier', 'manager')
            AND julianday(check_in_time) <= julianday(?3)
-           AND (check_out_time IS NULL OR julianday(check_out_time) >= julianday(?3))",
+           AND (check_out_time IS NULL OR julianday(check_out_time) >= julianday(?3))
+         LIMIT 2",
         )
         .map_err(|error| format!("prepare historical shift actor lookup: {error}"))?;
     let mut stmt = conn
@@ -670,10 +674,42 @@ fn list_recovery_action_log(conn: &rusqlite::Connection, limit: i64) -> Result<V
                         .as_deref()
                         .is_none_or(|id| Uuid::parse_str(id.trim()).is_err())
                 {
-                    staff_name = shift_actor
-                        .query_row(rusqlite::params![terminal, branch, created_at], |row| {
-                            row.get(0)
-                        })?;
+                    let mut matches =
+                        shift_actor.query(rusqlite::params![terminal, branch, created_at])?;
+                    if let Some(shift) = matches.next()? {
+                        let id: String = shift.get(0)?;
+                        let name: Option<String> = shift.get(1)?;
+                        let terminal_id: String = shift.get(2)?;
+                        let opened_at: String = shift.get(3)?;
+                        let marked: bool = shift.get(4)?;
+                        let now = chrono::Utc::now();
+                        let action_time = chrono::DateTime::parse_from_rfc3339(&created_at)
+                            .map(|time| time.with_timezone(&chrono::Utc))
+                            .or_else(|_| {
+                                chrono::NaiveDateTime::parse_from_str(
+                                    &created_at,
+                                    "%Y-%m-%d %H:%M:%S%.f",
+                                )
+                                .map(|time| time.and_utc())
+                            })
+                            .ok();
+                        if matches.next()?.is_none()
+                            && auth::shift_can_lend_authority(
+                                &id,
+                                &terminal_id,
+                                marked,
+                                &opened_at,
+                                action_time.unwrap_or(now),
+                                || {
+                                    action_time.and_then(|_| {
+                                        crate::hosted_staff_sessions::usable(&id, now)
+                                    })
+                                },
+                            )
+                        {
+                            staff_name = name;
+                        }
+                    }
                     shift_inferred = staff_name.is_some();
                 }
                 let mut entry = json!({
@@ -759,7 +795,14 @@ pub async fn recovery_list_action_log(
             .and_then(|value| value_field_i64(value, "limit"))
             .unwrap_or(25)
             .clamp(1, 100);
-        let conn = db.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        // Health reads this after every change: never through the sale's lock.
+        let reader = crate::diagnostics::open_health_reader(&db);
+        let conn = reader
+            .as_ref()
+            .unwrap_or(&db)
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock: {e}"))?;
         Ok(Value::Array(list_recovery_action_log(&conn, limit)?))
     })
     .await
@@ -1274,7 +1317,7 @@ async fn recovery_execute_action_core(
                         tx.commit().map_err(|e| e.to_string())?;
                         Ok(value)
                     })();
-                    conn.progress_handler(0, None::<fn() -> bool>);
+                    crate::sqlite_progress::clear(conn);
                     result
                 },
             )
@@ -2644,6 +2687,23 @@ pub(crate) mod tests {
         let entries = list_recovery_action_log(&conn, 10).unwrap();
         assert_eq!(entries[0]["actor"]["staffName"], "Alexandra");
         assert_eq!(entries[0]["actorSource"], "shift");
+
+        conn.execute(
+            "UPDATE staff_shifts SET notes=?1 WHERE id='cashier'",
+            [crate::shifts::SUPPORT_OPENING_NOTE],
+        )
+        .unwrap();
+        let entries = list_recovery_action_log(&conn, 10).unwrap();
+        assert!(entries[0]["actor"]["staffName"].is_null());
+        assert!(entries[0]["actorSource"].is_null());
+        conn.execute("UPDATE recovery_action_log SET actor_staff_id='a3ffdc09-f948-4faf-ba15-ccd519accaea', actor_staff_name='Alexandra' WHERE id='old'", []).unwrap();
+        assert_eq!(
+            list_recovery_action_log(&conn, 10).unwrap()[0]["actor"]["staffName"],
+            "Alexandra"
+        );
+        conn.execute("UPDATE recovery_action_log SET actor_staff_id='staff-user',actor_staff_name=NULL WHERE id='old'", []).unwrap();
+        conn.execute("UPDATE staff_shifts SET notes=NULL WHERE id='cashier'", [])
+            .unwrap();
 
         shift(
             "overlap",

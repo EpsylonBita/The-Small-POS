@@ -10,8 +10,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-// The parity runner executes the esbuild bundle from .cache/parity-tests with
-// the project root as cwd, so paths resolve from process.cwd(), never from this file's URL.
 const ROOT = process.cwd()
 // The board is split into its persistent owner (always loaded) and the lazy page.
 const source = ['KitchenDisplayOwner.tsx', 'KitchenDisplayPage.tsx']

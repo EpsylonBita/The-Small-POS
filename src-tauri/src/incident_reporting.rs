@@ -359,28 +359,12 @@ pub fn classify_incidents(health: &Value) -> Vec<PosIncidentCandidate> {
     }
 
     let failed_printer_jobs = printer_failed_job_count(health);
-    // A till with no printer profile at all has no printer to stop responding:
-    // its jobs fail with "no hardware printer profile". Report a quiet warning
-    // (stored for support, never paged) instead of the high printer alarm that
-    // paged every 30 minutes from a printerless dev till (founder 31/10/2026).
-    // Only an explicit `configured: false` counts; a missing flag keeps the alarm.
+    // Printing is optional. An explicit empty or disabled setup creates no
+    // incident. Older snapshots without a configuration flag retain their alarms.
     let no_printer_configured = value_path(health, &["printerStatus", "configured"])
         .and_then(Value::as_bool)
         == Some(false);
-    if failed_printer_jobs >= 3 && no_printer_configured {
-        incidents.push(PosIncidentCandidate {
-            issue_code: "printer.not_configured".to_string(),
-            severity: PosIncidentSeverity::Warning,
-            fingerprint: format!("{terminal_id}:printer.not_configured:no_profile"),
-            summary: "No printer is set up on this POS, so its print jobs cannot print."
-                .to_string(),
-            evidence: json!({
-                "failedRecentJobs": failed_printer_jobs,
-                "configured": false,
-            }),
-            should_report: true,
-        });
-    } else if failed_printer_jobs >= 3 {
+    if !no_printer_configured && failed_printer_jobs >= 3 {
         incidents.push(PosIncidentCandidate {
             issue_code: "printer.critical_failure".to_string(),
             severity: PosIncidentSeverity::High,
@@ -401,7 +385,7 @@ pub fn classify_incidents(health: &Value) -> Vec<PosIncidentCandidate> {
     // this file reported it healthy. Age of the oldest pending job is the signal
     // that actually catches it.
     if let Some(stalled_minutes) = oldest_pending_print_job_age_minutes(health, Utc::now()) {
-        if stalled_minutes >= PRINT_JOB_STALL_ALERT_MINUTES {
+        if !no_printer_configured && stalled_minutes >= PRINT_JOB_STALL_ALERT_MINUTES {
             incidents.push(PosIncidentCandidate {
                 issue_code: "printer.jobs_not_printing".to_string(),
                 severity: PosIncidentSeverity::High,
@@ -1559,6 +1543,7 @@ fn printer_failed_job_count(health: &Value) -> i64 {
     };
 
     jobs.iter()
+        .filter(|job| !bool_path(job, &["noPrinterProfile"]))
         .filter(|job| {
             string_path(job, &["status"])
                 .map(|status| status.to_ascii_lowercase().contains("fail"))
@@ -2638,17 +2623,23 @@ mod tests {
     }
 
     #[test]
-    fn a_till_without_any_printer_reports_a_quiet_warning_not_the_printer_alarm() {
-        let candidates = classify_incidents(&failed_print_health(Some(false)));
-        let codes: Vec<&str> = candidates.iter().map(|c| c.issue_code.as_str()).collect();
-        assert_eq!(codes, vec!["printer.not_configured"]);
-        assert_eq!(candidates[0].severity, PosIncidentSeverity::Warning);
-        assert_eq!(
-            candidates[0].fingerprint,
-            "term-1:printer.not_configured:no_profile"
-        );
-        assert!(candidates[0].should_report);
-        // A failed printerStatus read still holds this incident open.
+    fn no_printer_means_no_incident_for_failed_or_stalled_jobs() {
+        let mut health = failed_print_health(Some(false));
+        health["printerStatus"]["pendingJobs"] = json!({
+            "count": 2,
+            "oldestCreatedAt": (Utc::now() - ChronoDuration::minutes(90)).to_rfc3339(),
+        });
+        assert!(classify_incidents(&health).is_empty());
+
+        // Jobs from before setup are still in the five most recent jobs.
+        let mut configured = failed_print_health(Some(true));
+        let jobs = configured["printerStatus"]["recentJobs"]
+            .as_array_mut()
+            .unwrap();
+        jobs[0]["noPrinterProfile"] = json!(true);
+        assert!(classify_incidents(&configured).is_empty());
+
+        // Still recognise old fingerprints during a failed diagnostics read.
         let unreadable = unreadable_fingerprints(&json!({
             "terminalContext": { "terminalId": "term-1" },
             "readFailures": ["printerStatus"],

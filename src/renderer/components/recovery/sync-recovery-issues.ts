@@ -10,6 +10,7 @@ import type {
   UnsettledPaymentBlocker,
 } from '../../../lib';
 import type { SyncQueueItem } from '../../../../../shared/pos/sync-queue-types';
+import { parseQueueTimestampMs } from '../../../../../shared/pos/health/queue-classification';
 import { unitShiftsQueueReasonNames } from '../../../lib/unit-shifts-queue-reason';
 
 /**
@@ -38,6 +39,8 @@ interface BuildSyncRecoveryIssuesInput {
 export type DesktopRecoveryIssue = RecoveryIssue & {
   businessEventKey?: string;
   collectorIssueIds?: string[];
+  /** Presentation only. Diagnostics retain the full payment issue. */
+  orderWaitUntilMs?: number;
 };
 
 export interface BuildSyncRecoveryIssuesResult {
@@ -1998,13 +2001,40 @@ const buildParityModuleIssues = (
   return issues;
 };
 
-const parseIssueTimestamp = (value?: string | null): number | null => {
-  if (!value) {
-    return null;
-  }
+// A cash/card receipt is recorded before its parent order has necessarily
+// reached the server. Keep its integrity record, but only alert the cashier
+// for an actual fault or a wait that outlives the order-notice grace period.
+const paymentOrderWaitUntil = (
+  issue: SyncFinancialIntegrityIssue,
+  parityItems: SyncQueueItem[],
+  financialItems: SyncFinancialQueueItem[],
+  health: DiagnosticsSystemHealth,
+): number | undefined => {
+  if (issue.syncState !== 'waiting_parent' || !issue.orderId || !issue.paymentId ||
+      !['pending', 'queued', 'syncing', 'synced'].includes(issue.parentSyncState ?? '') ||
+      (issue.queueStatus != null && !['pending', 'deferred', 'in_progress', 'queued_remote'].includes(issue.queueStatus))) return;
+  const created = parseQueueTimestampMs(issue.createdAt);
+  const now = Date.now();
+  if (created == null || created > now) return;
+  const until = created + WAITING_PARENT_BLOCKING_AGE_MS;
+  if (until <= now) return;
 
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : null;
+  const reason = issue.lastError?.trim().toLowerCase() ?? '';
+  const update = reason === 'waiting for parent order update sync' || reason === 'order update not yet synced';
+  if (!update && (issue.parentHasRemoteIdentity !== false || issue.parentSyncState === 'synced' ||
+      !['', 'waiting for parent order sync', 'order not yet synced'].includes(reason))) return;
+
+  // The native integrity query reads the legacy queue. New payments live in
+  // parity, whose failure can arrive before the local mirror is updated.
+  const rows = parityItems.filter(row => row.tableName === 'payments' && row.recordId === issue.paymentId);
+  if (!rows.length && issue.queueId == null) return;
+  if (rows.some(row => row.status === 'failed' || row.status === 'conflict' ||
+      (row.errorMessage && row.errorMessage.trim().toLowerCase() !== reason))) return;
+  if (financialItems.some(row => row.entityId === issue.paymentId && row.status === 'failed') ||
+      health.syncBlockerDetails?.some(row => row.paymentId === issue.paymentId || row.entityId === issue.paymentId ||
+        (issue.queueId != null && row.queueId === issue.queueId)) ||
+      health.orderNotices?.some(notice => notice.orderId === issue.orderId && notice.kind === 'payment_not_on_server')) return;
+  return until;
 };
 
 const isWaitingParentIssueBlocking = (
@@ -2019,8 +2049,10 @@ const isWaitingParentIssueBlocking = (
     return false;
   }
 
-  const timestamp =
-    parseIssueTimestamp(issue.updatedAt) ?? parseIssueTimestamp(issue.createdAt);
+  // A queue retry updates updatedAt. It must not make an old payment young again.
+  const timestamp = issue.reasonCode === 'order_payment_waiting_parent'
+    ? parseQueueTimestampMs(issue.createdAt)
+    : parseQueueTimestampMs(issue.updatedAt) ?? parseQueueTimestampMs(issue.createdAt);
   if (timestamp === null || timestamp === undefined) {
     return true;
   }
@@ -2303,7 +2335,7 @@ const getLegacyFinancialParityKey = (
 };
 
 function buildPrinterBrandRecoveryIssues(health: DiagnosticsSystemHealth | null): RecoveryIssue[] {
-  // Older diagnostics payloads have no printerStatus at all.
+  if (health?.printerStatus?.configured === false) return [];
   return (health?.printerStatus?.brandRecovery ?? []).flatMap(observation => {
     const age = Date.now() - Date.parse(observation.observedAt);
     if (!Number.isFinite(age) || age < 0 || age > 60_000 || observation.code !== 'printer.brand_probe_unanswered') { return []; }
@@ -2564,7 +2596,15 @@ export function buildSyncRecoveryIssues({
     ) {
       continue;
     }
-    pushIssue(issues, buildIntegrityIssue(systemHealth, integrityIssue));
+    const issue: DesktopRecoveryIssue = buildIntegrityIssue(systemHealth, integrityIssue);
+    if (integrityIssue.reasonCode === 'order_payment_waiting_parent') {
+      const until = paymentOrderWaitUntil(integrityIssue, parityItems, financialItems, systemHealth);
+      if (until !== undefined) {
+        issue.orderWaitUntilMs = until;
+        issue.status = 'recovering';
+      }
+    }
+    pushIssue(issues, issue);
   }
   for (const issue of buildFinancialQueueIssues(financialItems)) {
     pushIssue(issues, issue);

@@ -100,11 +100,9 @@
   --modal-glass-filter: blur(18px) saturate(155%);
   --modal-glass-radius: 1.9rem;
   --modal-glass-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 1px 1px var(--modal-glass-line), 0 24px 70px rgb(0 0 0 / 24%);
-  /* Notification toasts (founder 11/11): the same neutral frost, denser so a short line stays readable over any screen. */
-  --toast-glass: rgba(255, 255, 255, 0.62);
-  --toast-glass-border: rgba(255, 255, 255, 0.8);
-  --toast-glass-text: #18181b;
-  --toast-glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.18);
+  --toast-glass: color-mix(in srgb, var(--modal-glass) 72%, var(--modal-glass-selected));
+  --toast-glass-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 1px 1px var(--modal-glass-line),
+    0 3px 6px rgb(0 0 0 / 6%), 0 10px 28px rgb(0 0 0 / 14%);
   /* Fields inside a glass modal (founder 11/11): frosted like the cards, never an opaque white block. */
   --field-glass: rgba(255, 255, 255, 0.42);
   --field-glass-border: rgba(255, 255, 255, 0.78);
@@ -171,10 +169,9 @@
   --modal-glass: rgba(12, 12, 15, 0.39);
   --modal-glass-sheen: linear-gradient(132deg, rgb(255 255 255 / 7%), transparent 48%, rgb(255 255 255 / 3%));
   --modal-glass-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 1px 1px var(--modal-glass-line), 0 24px 70px rgb(0 0 0 / 36%);
-  --toast-glass: rgba(24, 24, 27, 0.6);
-  --toast-glass-border: rgba(255, 255, 255, 0.16);
-  --toast-glass-text: #fafafa;
-  --toast-glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  --toast-glass: color-mix(in srgb, var(--modal-glass) 68%, var(--modal-glass-selected));
+  --toast-glass-shadow: inset 0 1px 0 var(--modal-glass-line), inset 0 0 1px 1px var(--modal-glass-line),
+    0 3px 6px rgb(0 0 0 / 15%), 0 10px 28px rgb(0 0 0 / 32%);
   --field-glass: rgba(255, 255, 255, 0.06);
   --field-glass-border: rgba(255, 255, 255, 0.14);
   --field-glass-fg: #fafafa;
@@ -271,180 +268,6 @@
   transform: translateY(-2px) scale(0.95);
 }
 
-/* Founder 31/10 (Dribbble «Voice AI Assistant Liquid Glass Button», «σαν πέρλα»): the floating «+» is a
-   pearl shaped like a coat button — one frosted glass material, a thin lip — lit from behind by two colours
-   like ink in water: two soft drops, one on each side, drifting slowly round together, swelling and easing so
-   the edge where they meet keeps mixing (founder: «σαν μέσα σε νερό 2 χρώματα να αναμειγνύονται και να
-   πιάνουν αντίθετες πλευρές»). They sit a little below the button, like the coloured shadow it casts. Brand
-   colours: yellow and black on the light theme, yellow and white on the dark one. Opaque colours only (the
-   blur and the frost make the softness); only transforms animate (compositor); reduce-motion stops them. */
-@keyframes pos-pearl-turn {
-  to { transform: rotate(360deg); }
-}
-/* One drop: it drifts round slowly, swelling and easing as it goes; the other drop runs the same path half a
-   turn behind, so the two keep to opposite sides while the line between them ripples. */
-@keyframes pos-pearl-ink-a {
-  0% { transform: translateY(6px) rotate(0deg) translateX(13px) scale(1); }
-  25% { transform: translateY(6px) rotate(90deg) translateX(9px) scale(1.14); }
-  50% { transform: translateY(6px) rotate(180deg) translateX(14px) scale(0.96); }
-  75% { transform: translateY(6px) rotate(270deg) translateX(11px) scale(1.1); }
-  100% { transform: translateY(6px) rotate(360deg) translateX(13px) scale(1); }
-}
-@keyframes pos-pearl-ink-b {
-  0% { transform: translateY(6px) rotate(180deg) translateX(13px) scale(1.08); }
-  25% { transform: translateY(6px) rotate(270deg) translateX(14px) scale(0.95); }
-  50% { transform: translateY(6px) rotate(360deg) translateX(9px) scale(1.14); }
-  75% { transform: translateY(6px) rotate(450deg) translateX(13px) scale(1); }
-  100% { transform: translateY(6px) rotate(540deg) translateX(13px) scale(1.08); }
-}
-.pos-fab-halo {
-  border-radius: 50%;
-  background: transparent;
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.08);
-  transform: translateZ(0);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.pos-fab-halo::before,
-.pos-fab-halo::after {
-  content: "";
-  position: absolute;
-  inset: -8px;
-  z-index: -1;
-  border-radius: 50%;
-  filter: blur(13px);
-  opacity: 0.72;
-  will-change: transform;
-  pointer-events: none;
-}
-/* The yellow drop. */
-.pos-fab-halo::before {
-  background: radial-gradient(circle, #facc15 0%, #facc15 40%, #fde047 58%, transparent 80%);
-  animation: pos-pearl-ink-a 16s ease-in-out infinite;
-}
-/* The other colour's drop: black on the light theme, white on the dark one. */
-.pos-fab-halo::after {
-  background: radial-gradient(circle, #18181b 0%, #27272a 40%, #52525b 58%, transparent 80%);
-  opacity: 0.52;
-  animation: pos-pearl-ink-b 16s ease-in-out infinite;
-}
-.dark .pos-fab-halo::after {
-  background: radial-gradient(circle, #ffffff 0%, #ffffff 40%, #f4f4f5 58%, transparent 80%);
-  opacity: 0.72;
-}
-.pos-fab-halo--disabled::before,
-.pos-fab-halo--disabled::after {
-  animation: none;
-  opacity: 0.3;
-}
-.pos-fab-halo--movable {
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-.pos-fab-halo--movable .pos-fab {
-  cursor: inherit;
-  touch-action: none;
-}
-.pos-fab {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.3);
-  -webkit-backdrop-filter: blur(4px) saturate(1.25);
-  backdrop-filter: blur(4px) saturate(1.25);
-  color: #3f3f46;
-  /* No outline (founder 31/10): the edge is a whisper of light, lit on top, a hair darker underneath. */
-  box-shadow:
-    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.9),
-    inset 0 -1.5px 2px rgba(0, 0, 0, 0.03);
-  transform: translateZ(0);
-}
-/* One material over the whole button (founder 31/10: the lip is the same body as the face): a single milky
-   frost over the turning sheen, a little thinner towards the edge so the colours breathe through evenly. */
-.pos-fab::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.66) 0%, rgba(255, 255, 255, 0.52) 55%, rgba(255, 255, 255, 0.38) 100%);
-  pointer-events: none;
-}
-/* The depth of a coat button, drawn with light only: the face sits a touch lower than the rim — a faint
-   shade where the rim overhangs its top, a faint light along its bottom. No fill, so no second colour. */
-.pos-fab::after {
-  content: "";
-  position: absolute;
-  inset: 6%;
-  z-index: 2;
-  border-radius: 50%;
-  background: transparent;
-  box-shadow:
-    inset 0 4px 7px -4px rgba(0, 0, 0, 0.06),
-    inset 0 -4px 7px -4px rgba(255, 255, 255, 0.9);
-  pointer-events: none;
-}
-.pos-fab__gradient-layer,
-.pos-fab__light {
-  display: none;
-}
-/* The sheen: the same pastels turning the other way under the frost. */
-.pos-fab__button-layer {
-  position: absolute;
-  inset: -25%;
-  z-index: 1;
-  border-radius: 50%;
-  /* Light theme: the black stays in the glow round the pearl; the face keeps a clean yellow-and-pearl sheen. */
-  /* The same two colours inside, one on each side, drifting with the drops (no repeating stripes). */
-  background: linear-gradient(120deg, #facc15 0%, #fde68a 30%, #ffffff 55%, #d4d4d8 100%);
-  filter: blur(12px);
-  opacity: 0.6;
-  animation: pos-pearl-turn 16s linear infinite;
-  will-change: transform;
-  pointer-events: none;
-}
-.dark .pos-fab__button-layer {
-  background: linear-gradient(120deg, #facc15 0%, #fef08a 30%, #ffffff 60%, #ffffff 100%);
-}
-.pos-fab__overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 3;
-  border-radius: inherit;
-  color: #3f3f46;
-  pointer-events: none;
-}
-.pos-fab__overlay svg {
-  width: 2.1rem;
-  height: 2.1rem;
-  stroke-width: 1.6;
-}
-.pos-fab-halo:active:not(.pos-fab-halo--disabled) {
-  transform: scale(0.95);
-}
-.pos-fab-halo--dragging,
-.pos-fab-halo--dragging:active:not(.pos-fab-halo--disabled) {
-  cursor: grabbing;
-  transform: scale(1.03);
-}
-.pos-fab-halo--dragging .pos-fab {
-  cursor: grabbing;
-}
-.pos-fab-halo--disabled {
-  box-shadow: none;
-  opacity: 0.6;
-}
-.pos-fab--disabled,
-.pos-fab:disabled {
-  cursor: not-allowed;
-}
 }
 /* end @layer utilities (opened at the top of this file) */
 
@@ -1422,26 +1245,6 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
     animation: none;
   }
 
-  .pos-fab-halo,
-  .pos-fab-halo::before,
-  .pos-fab-halo::after,
-  .pos-fab,
-  .pos-fab::before,
-  .pos-fab::after,
-  .pos-fab__gradient-layer,
-  .pos-fab__button-layer,
-  .pos-fab__overlay {
-    animation: none !important;
-    transition: none !important;
-  }
-
-  .pos-fab-halo:active {
-    transform: none !important;
-  }
-
-  .pos-fab-halo:active .pos-fab {
-    filter: none !important;
-  }
 }
 
 /* High contrast mode adjustments */
@@ -2004,47 +1807,129 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   mix-blend-mode: overlay;
 }
 
-/* Glass card to mirror Admin login */
-.pos-login-card {
-  position: relative;
-  border-radius: 28px;
-  background: rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(48px) saturate(170%);
-  -webkit-backdrop-filter: blur(48px) saturate(170%);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  box-shadow:
-    0 20px 60px rgba(0, 0, 0, 0.1),
-    0 8px 24px rgba(0, 0, 0, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5);
-  overflow: visible;
+/* Center the whole silhouette, including the upper half of the logo.
+   Scroll only this layer on short screens so the flying logo stays viewport-relative. */
+.pos-login-layout {
+  --login-logo-size: 112px;
+  --login-overhang: calc(var(--login-logo-size) / 2);
+  padding: calc(var(--login-overhang) + 12px) 16px 12px;
+}
+.pos-login-logo-frame { top: calc(-1 * var(--login-overhang)); }
+.pos-login-logo-frame [data-login-logo] { width: var(--login-logo-size); height: var(--login-logo-size); }
+@media (max-width: 639px) {
+  .pos-login-layout { --login-logo-size: 80px; }
 }
 
+/* Keep the frosted glass and outer shadow in the page throughout the theme
+   change. Only the tinted face and keys enter the wave's clipped snapshots. */
+.pos-login-frame {
+  --pin-shade: rgb(22 28 43 / 14%);
+  border-radius: 36px;
+  backdrop-filter: blur(18px) saturate(135%);
+  box-shadow: 0 24px 56px -14px var(--pin-shade), 0 4px 12px -4px var(--pin-shade);
+}
+.dark .pos-login-frame { --pin-shade: rgb(0 0 0 / 40%); }
+.pos-login-card {
+  --pin-pane: rgb(255 255 255 / 33%);
+  --pin-glint: rgb(255 255 255 / 82%);
+  --pin-rim: rgb(255 255 255 / 44%);
+  --pin-reflection: rgb(255 255 255 / 42%);
+  --pin-key: rgb(255 255 255 / 20%);
+  --pin-solid: #f8f9fb;
+  --pin-ink: #17191f;
+  --login-space: clamp(12px, 2.3vh, 22px);
+  padding: calc(var(--login-overhang) + 10px) clamp(16px, 4vw, 30px) clamp(16px, 3.2vh, 32px);
+  position: relative;
+  border-radius: inherit;
+  border: 1px solid var(--pin-rim);
+  color: var(--pin-ink);
+  background:
+    linear-gradient(138deg, var(--pin-reflection), transparent 34%, transparent 66%, var(--pin-key)),
+    var(--pin-pane);
+  box-shadow: inset 0 1px 0 var(--pin-glint), inset 0 -8px 18px -12px var(--pin-glint);
+}
 .dark .pos-login-card {
-  background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(48px) saturate(160%);
-  -webkit-backdrop-filter: blur(48px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  --pin-pane: rgb(20 21 27 / 59%);
+  --pin-glint: rgb(255 255 255 / 32%);
+  --pin-rim: rgb(255 255 255 / 14%);
+  --pin-reflection: rgb(255 255 255 / 13%);
+  --pin-key: rgb(255 255 255 / 6%);
+  --pin-solid: #191a20;
+  --pin-ink: #f9f9fc;
+}
+.pos-login-card::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(130deg, var(--pin-glint) 8%, transparent 37%, transparent 63%, var(--pin-glint));
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.pos-login-card .pos-login-keypad > button {
+  color: var(--pin-ink);
+  border: 1px solid var(--pin-rim);
+  border-radius: 999px;
+  font-size: 1.375rem;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(160deg, var(--pin-reflection), transparent 58%), var(--pin-key);
   box-shadow:
-    0 20px 60px rgba(0, 0, 0, 0.4),
-    0 8px 24px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    inset 0 1px 0 var(--pin-glint), inset 0 -6px 10px -8px var(--pin-glint),
+    0 1px 2px var(--pin-shade), 0 7px 16px -9px var(--pin-shade);
+  transition: scale 190ms cubic-bezier(.18,.84,.24,1.22), background-color 140ms ease;
+}
+.pos-login-card button:focus-visible {
+  outline: 2px solid var(--pin-ink);
+  outline-offset: 2px;
+}
+.pos-login-card .pos-login-keypad > button:enabled:active {
+  background: var(--pos-s-sel-bg);
+  color: var(--pos-s-sel-fg);
+  box-shadow: inset 0 2px 5px var(--pin-shade), 0 1px 0 var(--pin-glint);
+  scale: .95;
+  transition-duration: 65ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-login-card .pos-login-keypad > button:enabled { transition: none; scale: 1; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .pos-login-frame { backdrop-filter: none; }
+  .pos-login-card { background: var(--pin-solid); }
+  .pos-login-card::before { display: none; }
+  .pos-login-card .pos-login-keypad > button { border-color: currentColor; box-shadow: none; }
+}
+
+/* Reserve the short-PIN enter key's touch area without shifting the digits. */
+.pos-pin-feedback {
+  display: grid;
+  align-items: center;
+  min-height: max(44px, calc(12px + var(--login-space) * 2.5));
+}
+.pos-pin-dot {
+  height: 12px;
+  width: 12px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  opacity: 0.38;
+}
+.pos-pin-dot[data-filled="true"] { background: currentColor; opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .pos-pin-dot[data-filled="true"] { animation: pos-confirm 150ms ease-out; }
+}
+.pos-login-keypad { gap: clamp(8px, 1.25vh, 12px); }
+.pos-login-keypad button { height: clamp(46px, 7.2vh, 64px); }
+.pos-login-foot { margin-top: var(--login-space); }
+@media (max-height: 640px) {
+  .pos-login-card { --login-space: 10px; padding-block: calc(var(--login-overhang) + 6px) 12px; }
 }
 
 /* Founder 31/10: while the start-up intro shows (AppIntro), its logo is on its way to the sign-in logo,
    so the real one waits hidden until the moving one is on it. */
 html[data-app-intro] [data-login-logo] {
   opacity: 0 !important;
-}
-
-.pos-login-glow {
-  position: absolute;
-  inset: -4px;
-  border-radius: 1.1rem;
-  background: radial-gradient(80% 80% at 50% 0%, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0));
-  filter: blur(16px);
-  opacity: 0.4;
-  pointer-events: none;
-  z-index: 0;
 }
 
 /* Founder 31/10: a wrong PIN shakes the PIN field once (it also empties), as the Android till does. */

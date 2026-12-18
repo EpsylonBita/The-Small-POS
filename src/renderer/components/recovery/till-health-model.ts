@@ -151,13 +151,15 @@ export function buildTillHealthCards(input: {
   const byEvent = new Map<string, TillHealthCard>();
   for (const issue of input.issues) {
     if (issue.severity === 'info' || issue.status === 'resolved' || issue.code === 'parity_module_pending_items') continue;
+    const attempt = input.attempts.find(entry => entry.issue.id === issue.id);
+    if (!attempt && issue.status === 'recovering' && issue.orderWaitUntilMs && Date.now() < issue.orderWaitUntilMs) continue;
     const id = issue.businessEventKey ?? issue.id;
     const action = staffAction(issue);
     const card = {
       id, issue, family: issueFamily(issue), action,
       secondary: issue.actions.find(action => action.id === 'keepServerOrderCustomerDetails' && action.safetyLevel === 'safe'),
       pending: issue.status === 'recovering' && !action,
-      attempt: input.attempts.find(attempt => attempt.issue.id === issue.id),
+      attempt,
     };
     const existing = byEvent.get(id);
     if (!existing || (!existing.action && card.action)) byEvent.set(id, card);

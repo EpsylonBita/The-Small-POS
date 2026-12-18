@@ -159,6 +159,7 @@ import { paymentRefusalMessage } from "../utils/paymentRefusalMessage";
 import { OrderDashboardSkeleton } from "./skeletons";
 import { ErrorDisplay } from "./error";
 import type { Order } from "../types/orders";
+import { formatOccupiedSince, readTableBalance } from "../utils/order-dashboard-table";
 import type { RestaurantTable, TableStatus } from "../types/tables";
 import type {
   PaymentIntegrityErrorPayload,
@@ -247,10 +248,13 @@ import {
   ORDER_HAS_PAYMENTS,
   ORDER_PAYMENT_NOT_RECORDED,
 } from "../utils/orderCancelGuard";
+import { announcePlatformReadyOutcome } from "../utils/platformReadyAction";
+import { DispatchOfferStrip } from "../features/delivery-dispatch/DispatchOfferStrip";
 import {
-  announcePlatformReadyOutcome,
-  markPlatformOrdersReady,
-} from "../utils/platformReadyAction";
+  canMarkDispatchReady, canNotifyPlatformReady, currentDispatchReadyAction, notifyPlatformReadyWithDispatch,
+} from "../features/delivery-dispatch/dispatch-ready";
+import { markOrdersReady } from "../features/delivery-dispatch/dispatch-plan-store";
+import { assignDeliveryOrders, currentOffer } from "../features/delivery-dispatch/driver-assignment-action";
 import { useCheckoutRequestId } from "../hooks/useCheckoutRequestId";
 import { getCheckoutDraftStore } from "../services/CheckoutDraftStore";
 import { selectRetainedCheckoutEdit, shouldAutomaticallyRestoreCheckoutDraft } from "../utils/checkoutDraftRestoration";
@@ -466,46 +470,9 @@ const composeOrderTypeAriaLabel = (title: string, description: string): string =
   return `${cleanTitle}. ${cleanDescription}`;
 };
 
-const parseDateMs = (value: unknown): number | null => {
-  if (!value) return null;
-  const parsed = new Date(String(value)).getTime();
-  return Number.isFinite(parsed) ? parsed : null;
-};
-
-const formatOccupiedSince = (value: unknown, nowMs: number): string | null => {
-  const startedMs = parseDateMs(value);
-  if (!startedMs) return null;
-
-  const elapsedMinutes = Math.max(0, Math.floor((nowMs - startedMs) / 60000));
-  const hours = Math.floor(elapsedMinutes / 60);
-  const minutes = elapsedMinutes % 60;
-  const duration = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-  const time = new Date(startedMs).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-  return `${time} · ${duration}`;
-};
-
 const getTableFloorValue = (table: RestaurantTable): string => {
   const raw = table.floorLevel ?? (table as any).floor_level ?? 1;
   return raw === null || raw === undefined || raw === "" ? "1" : String(raw);
-};
-
-const readTableBalance = (table: RestaurantTable) => {
-  const balance = table.balance || {};
-  const total = Math.max(0, Number(balance.order_total ?? 0) || 0);
-  const due = Math.max(
-    0,
-    Number(table.unpaidBalance ?? balance.outstanding_balance ?? 0) || 0,
-  );
-  const paid = Math.max(
-    0,
-    Number(balance.paid_total ?? (total > 0 ? total - due : 0)) || 0,
-  );
-  const tips = Math.max(0, Number(balance.tip_total ?? 0) || 0);
-  return { total, paid, due, tips };
 };
 
 /** The order type each sale card starts, as its button in the picker does. */
@@ -521,6 +488,7 @@ const NEW_WORK_ORDER_TYPES: Record<
 interface OrderPrimaryActionLauncherProps {
   /** Whether anything can be started right now (shift-aware, module-aware). */
   canOpen: boolean;
+  pickerOpen: boolean;
   onOpen: () => void;
 }
 
@@ -533,6 +501,7 @@ interface OrderPrimaryActionLauncherProps {
  */
 export function OrderPrimaryActionLauncher({
   canOpen,
+  pickerOpen,
   onOpen,
 }: OrderPrimaryActionLauncherProps) {
   const { t } = useI18n();
@@ -540,6 +509,7 @@ export function OrderPrimaryActionLauncher({
     <FloatingActionButton
       onClick={onOpen}
       disabled={!canOpen}
+      suspended={pickerOpen}
       movable
       positionStorageKey="pos-orders-new-order-fab-position"
       data-testid="tauri-primary-action-trigger"
@@ -1620,21 +1590,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     const platformReadySelectionEligible = React.useMemo(
       () =>
         selectedOrderObjects.length > 0 &&
-        selectedOrderObjects.every((order) => {
-          if (isBoxOrder(order)) return false;
-          const plugin =
-            order.plugin ||
-            order.order_plugin ||
-            order.platform ||
-            order.order_platform;
-          const externalId =
-            order.external_plugin_order_id || order.external_platform_order_id;
-          if (!plugin || !externalId || !isExternalPlatform(String(plugin))) {
-            return false;
-          }
-          const status = String(order.status || "").toLowerCase();
-          return ["pending", "confirmed", "preparing"].includes(status);
-        }),
+        selectedOrderObjects.every(canNotifyPlatformReady),
       [selectedOrderObjects],
     );
 
@@ -2279,31 +2235,27 @@ export const OrderDashboard = memo<OrderDashboardProps>(
     };
 
     // Handle driver assignment
-    const handleDriverAssignment = async (driver: any) => {
-      if (pendingDeliveryOrders.length === 0) return;
-
-      try {
-        const results: boolean[] = [];
-        for (const orderId of pendingDeliveryOrders) {
-          const ok = await assignDriver(orderId, driver.id);
-          results.push(Boolean(ok));
-        }
-        const successCount = results.filter(Boolean).length;
-        const failureCount = results.length - successCount;
-        if (successCount > 0) {
-          toast.success(
-            t("orderDashboard.driverAssigned", { count: successCount }),
-          );
-        }
-        if (failureCount > 0) {
-          toast.error(t("orderDashboard.driverAssignFailed"));
-        }
+    const handleDriverAssignment = (driver: { id: string }) =>
+      assignDeliveryOrders(pendingDeliveryOrders, driver.id, assignDriver, loadOrders, t, () => {
         setPendingDeliveryOrders([]);
         setShowDriverModal(false);
-        await loadOrders();
-      } catch (error) {
-        toast.error(t("orderDashboard.driverAssignFailed"));
-      }
+      });
+
+    const giveSuggestedOrders = (orderIds: readonly string[], driverId: string) =>
+      assignDeliveryOrders(orderIds, driverId, (id, staffId) => {
+        const { orders: current, isOperationLoading } = useOrderStore.getState();
+        const order = current.find(row => row.id === id);
+        if (!order || isOperationLoading(`assignDriver_${id}`) || currentOffer(order, "suggest")?.driverId !== staffId) {
+          return Promise.resolve(false);
+        }
+        return assignDriver(id, staffId);
+      }, loadOrders, t);
+
+    const chooseDriverForOffer = (orderId: string) => {
+      const order = useOrderStore.getState().orders.find(row => row.id === orderId);
+      if (!order || !canMarkDispatchReady(order)) return;
+      setPendingDeliveryOrders([orderId]);
+      setShowDriverModal(true);
     };
 
     // Handle new order FAB click
@@ -6569,13 +6521,12 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                 setReceiptPreviewOrderId(selectedOrders[0]);
                 setShowReceiptPreview(true);
               } else {
-                toast.error(
-                  result?.error || "Failed to generate receipt preview",
-                );
+                console.error("Receipt preview failed:", result?.error);
+                toast.error(t("orderDashboard.receiptPreviewFailed"));
               }
             } catch (err) {
               console.error("Receipt preview failed:", err);
-              toast.error("Failed to generate receipt preview");
+              toast.error(t("orderDashboard.receiptPreviewFailed"));
             }
           }
           return;
@@ -6606,6 +6557,18 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           return;
         }
 
+        if (action === "dispatch_ready") {
+          const readyAction = currentDispatchReadyAction(selectedOrderObjects);
+          if (!readyAction) return;
+          try {
+            const state = await markOrdersReady(selectedOrderObjects.map(order => order.id), readyAction === "mark", "button");
+            if (state?.skipped.length) toast.error(t("driverDispatch.markFailed"));
+          } catch {
+            toast.error(t("driverDispatch.markFailed"));
+          }
+          return;
+        }
+
         if (action === "platform_ready") {
           // Relay ready/prepared to the platform for every selected platform
           // order. notifyPlatformReady sets status='ready' locally, queues the
@@ -6617,14 +6580,16 @@ export const OrderDashboard = memo<OrderDashboardProps>(
           // platform's cancellation notice for it instead.
           const readyOrders = selectedOrderObjects.filter((order) => !isBoxOrder(order));
           if (readyOrders.length === 0) return;
-          const outcome = await markPlatformOrdersReady(
+          const outcome = await notifyPlatformReadyWithDispatch(
             readyOrders.map((order) => ({
               id: order.id,
+              order,
               displayNumber:
                 formatCompactOrderNumberForDisplay(getVisibleOrderNumber(order)) ||
                 order.id,
             })),
             (orderId) => bridge.orders.notifyPlatformReady(orderId),
+            () => toast.error(t("driverDispatch.markFailed")),
           );
           announcePlatformReadyOutcome(outcome, t, toast);
           if (outcome.failedOrderNumber !== null) {
@@ -7967,12 +7932,17 @@ export const OrderDashboard = memo<OrderDashboardProps>(
             selectionType={selectionType}
             deliverySelectionCanBeCompleted={deliverySelectionCanBeCompleted}
             platformReadySelectionEligible={platformReadySelectionEligible}
+            selectedOrderObjects={selectedOrderObjects}
             activeTab={activeTab}
             onBulkAction={handleBulkAction}
             onClearSelection={handleClearSelection}
             isLoading={isBulkActionLoading}
           />
         </div>
+
+        {activeTab === "orders" && (
+          <DispatchOfferStrip orders={orders} onGive={giveSuggestedOrders} onChooseDriver={chooseDriverForOffer} />
+        )}
 
         {/* Orders Grid or Tables Grid based on active tab */}
         <div ref={panelRef} className="min-h-0 flex-1 overflow-hidden">
@@ -8171,7 +8141,6 @@ export const OrderDashboard = memo<OrderDashboardProps>(
               onToggleOrderSelection={handleToggleOrderSelection}
               onOrderDoubleClick={handleOrderDoubleClick}
               activeTab={activeTab as "orders" | "delivered" | "canceled"}
-              storeMapOrigin={storeMapOrigin}
               className="h-full min-h-0"
             />
           </div>
@@ -8181,6 +8150,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         {/* Declarative +New surface; real repair screens are owned by Task 9. */}
         <OrderPrimaryActionLauncher
           canOpen={canLaunchNewWork}
+          pickerOpen={showOrderTypeModal}
           onOpen={handleNewOrderClick}
         />
 
@@ -8995,6 +8965,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
         {/* Order Detail / Approval */}
         {showApprovalPanel && selectedOrderForApproval && isViewOnlyMode && (
           <OrderDetailsModal
+            storeMapOrigin={storeMapOrigin}
             isOpen={true}
             orderId={
               selectedOrderForApproval.id ||
@@ -9344,7 +9315,7 @@ export const OrderDashboard = memo<OrderDashboardProps>(
                 "[OrderDashboard] Failed to print receipt from preview:",
                 error,
               );
-              toast.error(error?.message || "Failed to print receipt");
+              toast.error(t("orders.messages.printError"));
             } finally {
               setReceiptPreviewPrinting(false);
             }

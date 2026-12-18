@@ -530,6 +530,8 @@ export interface ZReportData {
     start?: string;
     end?: string;
   };
+  /** First shift or movement of this business day, independent of the previous Z. */
+  businessDayStartAt?: string | null;
   periodStart?: string;
   periodEnd?: string;
   /** Persisted `z_reports` id when the report is a stored row. Live previews have none. */

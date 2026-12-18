@@ -10932,10 +10932,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        connection.trace(Some(capture_janitor_sql));
+        crate::tests::trace_statements(&mut connection, Some(capture_janitor_sql));
         let report = run_startup_staging_janitor(&connection)
             .expect("an unconfigured terminal must be a janitor no-op");
-        connection.trace(None);
+        crate::tests::trace_statements(&mut connection, None);
 
         assert_eq!(report, RepairStagingJanitorReport::default());
         assert!(
@@ -11500,7 +11500,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((reached_tx, release_rx));
         let mut worker_connection = Connection::open(database.db_path()).unwrap();
-        worker_connection.trace(Some(pause_with_janitor_lease_held));
+        crate::tests::trace_statements(&mut worker_connection, Some(pause_with_janitor_lease_held));
         let worker = std::thread::spawn(move || {
             let _worker_keyring = crate::tests::fake_keyring::install_seeded(worker_keyring);
             run_startup_staging_janitor(&worker_connection)
@@ -11746,10 +11746,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        connection.trace(Some(capture_janitor_sql));
+        crate::tests::trace_statements(&mut connection, Some(capture_janitor_sql));
 
         run_startup_staging_janitor(&connection).expect("run traced startup janitor");
-        connection.trace(None);
+        crate::tests::trace_statements(&mut connection, None);
         let trace = JANITOR_SQL_TRACE
             .get_or_init(|| Mutex::new(Vec::new()))
             .lock()
@@ -16998,7 +16998,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((reached_tx, release_rx));
         let mut hook_connection = Connection::open(database.db_path()).unwrap();
-        hook_connection.trace(Some(pause_before_attachment_reconciliation_read));
+        crate::tests::trace_statements(
+            &mut hook_connection,
+            Some(pause_before_attachment_reconciliation_read),
+        );
         let context = crate::repair_transport::RepairQueueContext {
             queue_id: TEST_ATTACHMENT_OPERATION_ID.to_string(),
             claim_generation: 3,

@@ -112,7 +112,7 @@ pub fn init(app_data_dir: &Path) -> Result<DbState, String> {
     let db_path = app_data_dir.join("pos.db");
     info!("Opening database at {}", db_path.display());
 
-    let conn = match open_and_configure(&db_path) {
+    let mut conn = match open_and_configure(&db_path) {
         Ok(c) => c,
         Err(first_err) => {
             warn!(
@@ -150,6 +150,7 @@ pub fn init(app_data_dir: &Path) -> Result<DbState, String> {
     if let Err(error) = crate::support::db::initialize(app_data_dir) {
         warn!(%error, "Support state unavailable; remote support disabled");
     }
+    crate::health_changes::watch(&mut conn);
 
     Ok(DbState {
         conn: Mutex::new(conn),
@@ -8254,7 +8255,7 @@ pub fn ecr_list_transactions(
         Err(_) => return Vec::new(),
     };
 
-    let column_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let column_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
 
     let rows = stmt
         .query_map(params.as_slice(), |row| {
@@ -8281,7 +8282,7 @@ fn ecr_query_one<P: rusqlite::Params>(
     params: P,
 ) -> Option<serde_json::Value> {
     let mut stmt = conn.prepare(sql).ok()?;
-    let column_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let column_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
 
     stmt.query_row(params, |row| {
         let mut obj = serde_json::Map::new();
@@ -8303,7 +8304,7 @@ fn ecr_try_query_one<P: rusqlite::Params>(
     params: P,
 ) -> Result<Option<serde_json::Value>, String> {
     let mut stmt = conn.prepare(sql).map_err(|error| error.to_string())?;
-    let column_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let column_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
 
     match stmt.query_row(params, |row| {
         let mut obj = serde_json::Map::new();
@@ -8329,7 +8330,7 @@ fn ecr_query_many<P: rusqlite::Params>(
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
-    let column_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let column_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
 
     let rows = stmt
         .query_map(params, |row| {

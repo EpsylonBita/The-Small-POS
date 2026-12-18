@@ -388,7 +388,13 @@ fn latest_matching_preview_binds_effect_and_unpaid_evidence() {
     let second = cancel_command("preview", 2);
     sql(
         &f,
-        "UPDATE orders SET updated_at='2026-12-05T12:00:10Z' WHERE id='support-order-local'",
+        "UPDATE orders SET updated_at='2026-12-05T12:00:10Z',sync_status='synced' WHERE id='support-order-local'",
+    );
+    // The till's own sync is not a change of the order the founder agreed to.
+    assert_eq!(proof(&f, &second).unwrap().digest(), p.digest());
+    sql(
+        &f,
+        "UPDATE orders SET total_amount=13 WHERE id='support-order-local'",
     );
     let new_proof = proof(&f, &second).unwrap();
     let mut changed_order = new_proof.effect();
@@ -439,11 +445,6 @@ fn cancellation_refuses_closed_platform_table_fiscal_held_busy_and_paid_orders()
             "fiscal_document",
         ),
         (
-            "payment_status='paid'",
-            "payment_status='unpaid'",
-            "paid_order",
-        ),
-        (
             "total_amount=0,total_amount_cents=0",
             "total_amount=12,total_amount_cents=1200",
             "paid_order",
@@ -453,6 +454,9 @@ fn cancellation_refuses_closed_platform_table_fiscal_held_busy_and_paid_orders()
         assert_refused(&f, &c, DENIED, Some(reason));
         sql(&f, &format!("UPDATE orders SET {clear} WHERE id='{LOCAL}'"));
     }
+    sql(&f, "UPDATE orders SET payment_status='paid'");
+    assert_refused(&f, &c, EFFECT, None);
+    sql(&f, "UPDATE orders SET payment_status='unpaid'");
     {
         let conn = f.db.state.conn.lock().unwrap();
         crate::db::set_setting(&conn, "system", "last_z_report_timestamp", AT).unwrap();
@@ -577,7 +581,7 @@ fn payment_and_fiscal_journals_refuse_cancellation_before_the_owner() {
         "INSERT INTO order_payments(id,order_id,method,amount,created_at,updated_at)
              VALUES('paid-one','support-order-local','cash',12,datetime('now'),datetime('now'))",
     );
-    assert_refused(&f, &c, DENIED, Some("paid_order"));
+    assert_refused(&f, &c, EFFECT, None);
     sql(
         &f,
         "UPDATE order_payments SET status='voided' WHERE id='paid-one'",
@@ -695,14 +699,14 @@ fn critical_activity_and_an_unexpected_indirect_write_prevent_cancellation() {
 }
 
 #[test]
-fn paid_legs_and_unimplemented_app_operations_are_refused() {
+fn legs_without_a_return_tender_and_unimplemented_operations_are_refused() {
     let mut c = cancel_command("run", 1);
     c.payload["action"]["inputs"]["money_legs"] = json!([{"leg_id":"refund:payment-1",
         "direction":"refund","amount_minor":1200,"currency":"EUR","tender_from":"cash","payment_ref":"payment-1"}]);
-    assert_eq!(validate(&c, None), Err(DENIED));
-    let result = result_for_error(&c, DENIED, 0).unwrap();
-    app_command_result(&result);
-    assert_eq!(result["denied_reason"], "paid_order");
+    assert_eq!(validate(&c, None), Err(EFFECT));
+    app_command_result(&result_for_error(&c, EFFECT, 0).unwrap());
+    c.payload["action"]["inputs"]["args"]["tender"] = json!("cash");
+    assert_eq!(validate(&c, None), Ok(()));
     c.payload["action"]["inputs"]
         .as_object_mut()
         .unwrap()
@@ -715,8 +719,48 @@ fn paid_legs_and_unimplemented_app_operations_are_refused() {
         json!({"order_id":LOCAL,"lines":[{"line_ref":"line-1","quantity":0}]}),
         1,
     );
-    assert_eq!(validate(&correction, None), Err(UNSUPPORTED));
-    app_command_result(&result_for_error(&correction, UNSUPPORTED, 0).unwrap());
+    assert_eq!(validate(&correction, None), Ok(()));
+}
+
+#[test]
+fn fully_returned_cancellation_reuses_the_staff_owner_without_a_tender() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    // Check the cancellation and replay proof independently of Windows scheduling delays.
+    let _clock = clock::freeze_deadline_clock();
+    let mut f = fixture();
+    sql(&f,"UPDATE orders SET status='completed',payment_status='refunded' WHERE id='support-order-local';
+        INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,payment_origin,created_at,updated_at)
+        VALUES('returned-payment','support-order-local','cash',12,1200,'EUR','refunded','manual','now','now');
+        INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,created_at,updated_at)
+        VALUES('refund','returned-payment','support-order-local','refund',11,1100,'Already returned','now','now');");
+    let preview = cancel_command("preview", 1);
+    assert!(proof(&f, &preview).is_err());
+    sql(
+        &f,
+        "UPDATE payment_adjustments SET amount=12,amount_cents=1200 WHERE id='refund';",
+    );
+    let p = proof(&f, &preview).unwrap();
+    let effect = p.effect();
+    assert_eq!(effect["money_legs"], json!([]));
+    assert_eq!(p.verification(&f.scope, f.now)["payment_state"], "returned");
+    finish_preview(&mut f, &preview, &p, effect.clone());
+    let run = cancel_command("run", 2);
+    let current = proof(&f, &run).unwrap();
+    preview_matches(&f.executor.db.conn, &run, &current).unwrap();
+    let snap = run_intent(&mut f, &run, &current);
+    let result = run_apply(&f, &run, current, &snap).unwrap();
+    assert_eq!(result["status"], "done");
+    assert_eq!(result["effect"], effect);
+    assert_eq!(result["verification"]["payment_state"], "returned");
+    assert_eq!(
+        recover_order(&f, &run)["verification"]["payment_state"],
+        "returned"
+    );
+    assert_eq!(
+        scalar::<i64>(&f, "SELECT COUNT(*) FROM payment_adjustments"),
+        1
+    );
 }
 
 #[test]
@@ -755,3 +799,14 @@ fn receipt_and_cancel_refuse_scope_alias_ambiguity() {
 
 #[path = "app_command_money_tests.rs"]
 mod money_tests;
+
+#[path = "app_command_business_tests.rs"]
+mod business_tests;
+
+#[path = "app_command_shift_close_tests.rs"]
+mod shift_close_tests;
+#[path = "app_command_shift_open_tests.rs"]
+mod shift_open_tests;
+
+#[path = "app_command_create_order_tests.rs"]
+mod create_order_tests;

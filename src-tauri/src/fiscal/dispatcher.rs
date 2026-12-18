@@ -219,6 +219,14 @@ pub(crate) async fn try_post(
 /// answer, and a branch without a plugin drains its row as `skipped`. A
 /// FRESH inactive verdict only keeps the queued row from holding the Z.
 pub fn enqueue_for_order(conn: &Connection, order_id: &str) -> Result<(), String> {
+    enqueue_order_receipt(conn, order_id, false)
+}
+
+fn enqueue_order_receipt(
+    conn: &Connection,
+    order_id: &str,
+    unpaid_support: bool,
+) -> Result<(), String> {
     if super::payload_builder::folio_fiscal_lines(conn, order_id)?
         .is_some_and(|lines| lines.is_empty())
     {
@@ -242,8 +250,16 @@ pub fn enqueue_for_order(conn: &Connection, order_id: &str) -> Result<(), String
         ));
     }
 
-    let payload = super::payload_builder::build_fiscal_receipt_input(conn, order_id, &branch_id)?;
-
+    let mut payload =
+        super::payload_builder::build_fiscal_receipt_input(conn, order_id, &branch_id)?;
+    if unpaid_support {
+        if !payload["payments"].as_array().is_some_and(Vec::is_empty) {
+            return Err("An unpaid support create cannot carry a fiscal tender".into());
+        }
+        if let Some(metadata) = payload["metadata"].as_object_mut() {
+            metadata.remove("paymentMethodCode");
+        }
+    }
     enqueue_fiscal_row(conn, order_id, &branch_id, &payload)
 }
 
@@ -262,6 +278,13 @@ pub fn enqueue_with_admission_owed(conn: &Connection, order_id: &str) -> Result<
             Err(error)
         }
     }
+}
+
+/// A guarded create can roll back the order and all its fiscal bookkeeping together.
+pub(crate) fn enqueue_for_support_create(conn: &Connection, order_id: &str) -> Result<(), String> {
+    super::admission_owed::mark_owed(conn, order_id)?;
+    enqueue_order_receipt(conn, order_id, true)?;
+    super::admission_owed::clear(conn, order_id)
 }
 
 fn is_protected_repair_order(conn: &Connection, order_id: &str) -> Result<bool, String> {

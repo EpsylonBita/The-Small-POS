@@ -252,27 +252,33 @@ pub(crate) fn can_transition_locally(from_status: &str, to_status: &str) -> bool
 }
 
 fn module_cache_path(db: &db::DbState) -> PathBuf {
-    module_cache_path_for_identity(db, &crate::commands::modules::current_module_identity(db))
+    module_cache_path_for_identity(
+        &db.db_path,
+        &crate::commands::modules::current_module_identity(db),
+    )
 }
 
 fn module_cache_path_for_identity(
-    db: &db::DbState,
+    db_path: &std::path::Path,
     identity: &(String, String, String, String),
 ) -> PathBuf {
     let digest = Sha256::digest(serde_json::to_vec(identity).unwrap_or_default());
     let filename = format!("store-v3-{}-{MODULE_CACHE_FILE}", lower_hex(&digest));
-    db.db_path
+    db_path
         .parent()
         .map(|p| p.join(&filename))
         .unwrap_or_else(|| PathBuf::from(&filename))
 }
 
+fn read_module_cache_file(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("read module cache: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("parse module cache: {e}"))
+}
+
 pub(crate) fn read_module_cache(db: &db::DbState) -> Result<serde_json::Value, String> {
     let identity = crate::commands::modules::current_module_identity(db);
-    let path = module_cache_path_for_identity(db, &identity);
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("read module cache: {e}"))?;
-    let cache = serde_json::from_str::<serde_json::Value>(&raw)
-        .map_err(|e| format!("parse module cache: {e}"))?;
+    let path = module_cache_path_for_identity(&db.db_path, &identity);
+    let cache = read_module_cache_file(&path)?;
     if crate::commands::modules::current_module_identity(db) != identity {
         return Err("MODULE_SCOPE_CHANGED".to_string());
     }
@@ -282,6 +288,31 @@ pub(crate) fn read_module_cache(db: &db::DbState) -> Result<serde_json::Value, S
         return Err("MODULE_AUTHORITATIVE_SYNC_REQUIRED".to_string());
     }
     Ok(cache)
+}
+
+/// Read the cache named by the terminal scope and the support transport's origin.
+pub(crate) fn read_module_cache_for_support(
+    db_path: &std::path::Path,
+    organization_id: &str,
+    branch_id: &str,
+    terminal_id: &str,
+    admin_origin: &str,
+) -> Option<serde_json::Value> {
+    let identity = (
+        organization_id.to_owned(),
+        branch_id.to_owned(),
+        terminal_id.to_owned(),
+        admin_origin.to_owned(),
+    );
+    let cache = read_module_cache_file(&module_cache_path_for_identity(db_path, &identity)).ok()?;
+    crate::commands::modules::cache_identity_matches(
+        &cache,
+        organization_id,
+        branch_id,
+        terminal_id,
+        admin_origin,
+    )
+    .then_some(cache)
 }
 
 pub(crate) fn invalidate_module_cache(db: &db::DbState) -> Result<(), String> {
@@ -302,7 +333,7 @@ pub(crate) fn write_module_cache(
     {
         return Err("MODULE_SCOPE_CHANGED".to_string());
     }
-    let path = module_cache_path_for_identity(db, &identity);
+    let path = module_cache_path_for_identity(&db.db_path, &identity);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create cache dir: {e}"))?;
     }

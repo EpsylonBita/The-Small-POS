@@ -11,6 +11,12 @@ import type {
 } from '../contracts'
 import { formatRepairMoney, RepairsShell } from '../RepairsShell'
 
+const messaging = vi.hoisted(() => ({ assignment: 1 as number | null }))
+vi.mock('../../../services/store-acquisitions', () => ({
+  useCustomerMessagingAssignment: () => messaging.assignment,
+  currentCustomerMessagingAssignment: () => messaging.assignment,
+}))
+
 const repairs: RepairListItemSnapshot[] = [
   {
     id: '11111111-1111-4111-8111-111111111111',
@@ -120,7 +126,7 @@ const conflicts: RepairConflictSnapshot[] = [{
   createdAt: '2026-08-21T10:00:00.000Z',
 }]
 
-afterEach(() => cleanup())
+afterEach(() => { cleanup(); messaging.assignment = 1 })
 
 function renderShell(overrides: Partial<React.ComponentProps<typeof RepairsShell>> = {}) {
   const instance = i18next.createInstance()
@@ -193,6 +199,15 @@ describe('RepairsShell', () => {
     })
     // The queue card shows its own row; the open workspace keeps its newer (unassigned) value.
     expect(screen.getAllByText('Myrto')).toHaveLength(1)
+  })
+
+  it('hides communication without an assignment and skips it in keyboard navigation', () => {
+    messaging.assignment = null
+    renderShell()
+    expect(screen.queryByRole('tab', { name: 'Communication' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/No customer notification/)).not.toBeInTheDocument()
+    fireEvent.keyDown(screen.getAllByRole('tab')[0], { key: 'End' })
+    expect(screen.getByRole('tab', { name: 'Payments' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('exposes all eight tabs with arrow-key navigation', () => {

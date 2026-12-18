@@ -409,16 +409,17 @@ pub fn verify(s: &Snapshot) -> Result<(), String> {
 }
 pub fn verify_with(s: &Snapshot, permit: Option<&SupportPermit>) -> Result<(), String> {
     let work = (|| {
-        let c = Connection::open_with_flags(
+        let mut c = Connection::open_with_flags(
             s.folder.join("pos.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(guards::error)?;
         let end = Instant::now() + Duration::from_secs(30);
         if let Some(permit) = permit {
-            permit.guard_connection(&c, end);
+            permit.guard_connection(&c, end)?;
         } else {
-            c.progress_handler(100, Some(move || Instant::now() > end));
+            c.progress_handler(100, Some(move || Instant::now() > end))
+                .map_err(guards::error)?;
         }
         integrity(&c)?;
         if watermarks(&c)?.0 != s.full

@@ -42,7 +42,6 @@ pub async fn app_shutdown(app: tauri::AppHandle) -> Result<(), auth::GuardedComm
 #[tauri::command]
 pub async fn app_restart(app: tauri::AppHandle) -> Result<(), auth::GuardedCommandError> {
     run_blocking_command("app_restart", move || {
-        let mgr = app.state::<ecr::DeviceManager>();
         let db = app.state::<db::DbState>();
         let auth_state = app.state::<auth::AuthState>();
         auth::authorize_privileged_action(
@@ -50,19 +49,23 @@ pub async fn app_restart(app: tauri::AppHandle) -> Result<(), auth::GuardedComma
             &db,
             &auth_state,
         )?;
-        info!("app:restart requested");
-        let _ = app.emit(
-            "control_command_received",
-            serde_json::json!({ "command": "restart" }),
-        );
-        let _ = app.emit(
-            "app_restart_initiated",
-            serde_json::json!({ "source": "ipc" }),
-        );
-        mgr.shutdown();
-        app.restart();
+        restart_app(&app, "ipc");
     })
     .await
+}
+
+pub(crate) fn restart_app(app: &tauri::AppHandle, source: &str) -> ! {
+    info!("app:restart requested");
+    let _ = app.emit(
+        "control_command_received",
+        serde_json::json!({ "command": "restart" }),
+    );
+    let _ = app.emit(
+        "app_restart_initiated",
+        serde_json::json!({ "source": source }),
+    );
+    app.state::<ecr::DeviceManager>().shutdown();
+    app.restart()
 }
 
 #[tauri::command]

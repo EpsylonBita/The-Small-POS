@@ -783,7 +783,7 @@ fn all_desktop_tier_one_real_collectors_conform_to_closed_goldens() {
         Instant::now() + Duration::from_secs(5),
     )
     .unwrap();
-    assert!(read.is_readonly(rusqlite::DatabaseName::Main).unwrap());
+    assert!(read.is_readonly(rusqlite::MAIN_DB).unwrap());
     assert_eq!(before, std::fs::read(db.db_path()).unwrap());
 }
 

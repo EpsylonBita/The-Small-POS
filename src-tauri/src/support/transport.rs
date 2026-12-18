@@ -166,6 +166,18 @@ async fn request_detailed(
     body: Option<Value>,
     staff_session: Option<&str>,
 ) -> Result<Value, ResultDeliveryError> {
+    request_detailed_with_origin(app, path, method, body, staff_session)
+        .await
+        .map(|(reply, _)| reply)
+}
+
+async fn request_detailed_with_origin(
+    app: &tauri::AppHandle,
+    path: &str,
+    method: &str,
+    body: Option<Value>,
+    staff_session: Option<&str>,
+) -> Result<(Value, String), ResultDeliveryError> {
     use tauri::Manager;
     // Include credential resolution and reply decoding inside the deadline.
     tokio::time::timeout(REQUEST_TIMEOUT, async {
@@ -203,10 +215,12 @@ async fn request_detailed(
         } else {
             first
         };
-        reply.map_err(|e| ResultDeliveryError {
-            status: e.status(),
-            code: e.code().map(str::to_owned),
-        })
+        reply
+            .map(|value| (value, base))
+            .map_err(|e| ResultDeliveryError {
+                status: e.status(),
+                code: e.code().map(str::to_owned),
+            })
     })
     .await
     .map_err(|_| ResultDeliveryError::transient())?
@@ -395,7 +409,12 @@ fn collect_baseline(path: &std::path::Path) -> Value {
         return unavailable();
     };
     let _ = conn.busy_timeout(Duration::ZERO);
-    permit.guard_connection(&conn, Instant::now() + REQUEST_TIMEOUT);
+    if permit
+        .guard_connection(&conn, Instant::now() + REQUEST_TIMEOUT)
+        .is_err()
+    {
+        return unavailable();
+    }
     symptom_baseline(
         super::collectors::health::collect(&conn),
         super::collectors::error_codes::collect(&json!({"limit":100}), &permit),
@@ -509,8 +528,19 @@ pub(super) fn consent_decline_request(notice: &Value) -> Result<(Value, String),
         staff.into(),
     ))
 }
+type OriginFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(Value, Option<String>), String>> + Send + 'a>,
+>;
+
 pub trait SupportApi: Send + Sync {
     fn request<'a>(&'a self, path: &'a str, method: &'a str, body: Option<Value>) -> ApiFuture<'a>;
+    fn request_with_origin<'a>(&'a self, path: &'a str) -> OriginFuture<'a> {
+        Box::pin(async move {
+            self.request(path, "GET", None)
+                .await
+                .map(|reply| (reply, None))
+        })
+    }
     fn visible(&self) -> bool;
     fn post_result(&self, body: Value) -> ResultDeliveryFuture<'_> {
         Box::pin(async move {
@@ -547,6 +577,17 @@ impl SupportApi for NativeApi<'_> {
     }
     fn request<'a>(&'a self, path: &'a str, method: &'a str, body: Option<Value>) -> ApiFuture<'a> {
         Box::pin(request(self.app, path, method, body))
+    }
+    fn request_with_origin<'a>(&'a self, path: &'a str) -> OriginFuture<'a> {
+        Box::pin(async move {
+            request_detailed_with_origin(self.app, path, "GET", None, None)
+                .await
+                .map(|(reply, origin)| (reply, Some(origin)))
+                .map_err(|error| match error.status {
+                    Some(status) => refusal_code(Some(status), error.code.as_deref()).to_string(),
+                    None => error.code.unwrap_or_else(|| "TILL_OFFLINE".into()),
+                })
+        })
     }
     fn consent_decline<'a>(&'a self, body: Value, staff: &'a str) -> DeclineFuture<'a> {
         Box::pin(async move {
@@ -700,7 +741,7 @@ async fn fetch_session(
     rt: &super::session::Runtime,
     epoch: u64,
 ) -> Result<(), String> {
-    let response = api.request("/api/pos/support/session", "GET", None).await?;
+    let (response, origin) = api.request_with_origin("/api/pos/support/session").await?;
     let response: SessionFetch = serde_json::from_value(response).map_err(|_| "INVALID_INPUT")?;
     let (id, needs_confirmed_authority) = {
         let mut core = rt.core.lock().map_err(|_| "INTERNAL_ERROR")?;
@@ -732,7 +773,8 @@ async fn fetch_session(
                     }
                     core.adopt(info, &response.server_time)?;
                 }
-                let s = core.session.as_ref().ok_or("SESSION_ENDED")?;
+                let s = core.session.as_mut().ok_or("SESSION_ENDED")?;
+                s.observe_admin_origin(origin)?;
                 (
                     s.info.session_id.clone(),
                     s.info.confirmation_mode.as_deref() == Some("founder_conversation")
@@ -816,9 +858,7 @@ async fn fetch_session(
         {
             capabilities.push(super::confirmed_payment_receipt::CAPABILITY.into());
         }
-        if super::app_commands::advertise_for_session(&core.executor.db.conn, &id, &capabilities)? {
-            capabilities.push(super::app_commands::CAPABILITY.into());
-        }
+        super::app_commands::advertise_for_session(&core.executor.db.conn, &id, &mut capabilities)?;
         let mut body = ack(&id, baseline, capabilities);
         body["pinned_approver_key_ids"] = json!(ids);
         body
@@ -937,8 +977,8 @@ async fn fetch_commands(
         .append_pair("session_id", &id)
         .append_pair("after_seq", &seq.to_string())
         .finish();
-    let response = api
-        .request(&format!("/api/pos/support/commands?{query}"), "GET", None)
+    let (response, origin) = api
+        .request_with_origin(&format!("/api/pos/support/commands?{query}"))
         .await?;
     let commands = response["commands"]
         .as_array()
@@ -956,9 +996,13 @@ async fn fetch_commands(
         )
         .map_err(str::to_string)?;
     core.schedule.success();
-    let Some(s) = &core.session else {
+    let Some(s) = &mut core.session else {
         return Ok(());
     };
+    if s.info.session_id != id {
+        return Ok(());
+    }
+    s.observe_admin_origin(origin)?;
     let mut a = s.admission.clone();
     a.confirmed &= core.confirmed_authority_fresh(Instant::now());
     for value in commands {

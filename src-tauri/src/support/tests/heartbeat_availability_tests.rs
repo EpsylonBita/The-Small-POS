@@ -210,7 +210,8 @@ fn terminal_heartbeat_retains_only_scoped_ai_receptionist_signals() {
     let mark = crate::ai_receptionist::test_retained_mark(&state).unwrap();
     assert!(mark.1);
     assert_eq!(mark.2, 7);
-    assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&mark.0)).is_ok());
+    // A positive heartbeat alone cannot unlock either the cache or the API.
+    assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&mark.0)).is_err());
 
     let mut absent = valid.clone();
     absent.as_object_mut().unwrap().remove("ai_receptionist");
@@ -235,6 +236,20 @@ fn terminal_heartbeat_retains_only_scoped_ai_receptionist_signals() {
             Some(mark.clone())
         );
     }
+    let assigned = json!({"success": true, "integrations": [{
+        "provider":"ai_receptionist","plugin_id":"ai_receptionist",
+        "organization_id":"receptionist-org","branch_id":"receptionist-branch",
+        "assigned_terminal_id":"receptionist-terminal","settings":{"target_terminal_id":"receptionist-terminal"},
+        "is_enabled":true,"is_active":true,"is_purchased":true,"ai_receptionist_assigned":true,
+        "ai_receptionist_inbox_revision": 7
+    }]});
+    let token = uuid::Uuid::new_v4().to_string();
+    let read = crate::ai_receptionist::AssignmentRead::begin(&state, &token).unwrap();
+    read.accept(&db.state, &state, &assigned);
+    assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&token)).is_ok());
+    let late =
+        crate::ai_receptionist::AssignmentRead::begin(&state, &uuid::Uuid::new_v4().to_string())
+            .unwrap();
     let mut inactive = valid.clone();
     inactive["ai_receptionist"]["active"] = json!(false);
     send(inactive);
@@ -244,6 +259,12 @@ fn terminal_heartbeat_retains_only_scoped_ai_receptionist_signals() {
             .1
     );
     send(valid);
+    late.accept(&db.state, &state, &assigned);
+    assert!(
+        crate::ai_receptionist::active_scope(&db.state, &state, retained_token().as_deref())
+            .is_err()
+    );
+    assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&token)).is_err());
     assert_ne!(retained_token().as_deref(), Some(mark.0.as_str()));
     assert!(crate::ai_receptionist::active_scope(&db.state, &state, Some(&mark.0)).is_err());
 }

@@ -27,10 +27,12 @@ import { ErrorBoundary } from "./components/error/ErrorBoundary";
 import { SyncNotificationManager } from "./components/SyncNotificationManager";
 import { OrderNoticeHost } from './components/recovery/OrderNoticeHost';
 import { AiReceptionistInboxHost } from './components/notices/AiReceptionistInboxHost';
+import { revokeAiReceptionist } from './services/store-acquisitions';
 import { CaptureNotificationManager } from "./components/CaptureNotificationManager";
 import { CancellationNoticeManager } from "./components/notices/CancellationNoticeManager";
 import { DriverReturnNoticeManager } from "./components/notices/DriverReturnNoticeManager";
 import { DriverAcceptanceNoticeManager } from "./components/notices/DriverAcceptanceNoticeManager";
+import { DispatchPlanHost } from "./features/delivery-dispatch/DispatchPlanHost";
 import { WaiterServiceRequestManager } from "./components/notices/WaiterServiceRequestManager";
 import { PhoneShiftNoticeManager } from "./components/notices/PhoneShiftNoticeManager";
 import { IncomingOrderAlertManager } from "./components/notices/IncomingOrderAlertManager";
@@ -49,6 +51,7 @@ import { DeferredModal } from "./components/ui/DeferredModal";
 import { openTillHealth, type TillHealthHeadline } from "./components/recovery/till-health-model";
 import PageLoadMotion from "./components/ui/PageLoadMotion";
 import PortaledToaster from "./components/PortaledToaster";
+import { TOAST_OPTIONS } from "./components/toastOptions";
 import { AUTH_NOTICE_ID, TerminalAuthNotice } from "./components/TerminalAuthNotice";
 
 import { ActivityTracker } from "./services/ActivityTracker";
@@ -79,7 +82,7 @@ import {
 } from "./hooks/useCallerIdNotifications";
 import { useAutoUpdater } from "./hooks/useAutoUpdater";
 import { useWindowState } from "./hooks/useWindowState";
-import { environment, updateAdminUrlFromSettings } from "../config/environment";
+import { updateAdminUrlFromSettings } from "../config/environment";
 import {
   SUPABASE_RUNTIME_KEY_EVENT,
   applyRuntimeSupabaseKey,
@@ -150,22 +153,6 @@ const LOGIN_LEAVE_MAX_MS = 1600;
 const CONFIGURED_TERMINAL_HINT_KEY = 'pos-terminal-configured';
 const PARITY_QUEUE_REFRESH_INTERVAL_MS = 15_000;
 const TOAST_CONTAINER_STYLE: React.CSSProperties = { zIndex: 2147483647 };
-// Notification toasts are neutral frosted glass in both themes (founder,
-// 11/11/2026); the colours live in glassmorphism.css (--toast-glass*).
-const TOAST_OPTIONS = {
-  duration: 3000,
-  style: {
-    background: 'var(--toast-glass)',
-    color: 'var(--toast-glass-text)',
-    border: '1px solid var(--toast-glass-border)',
-    borderRadius: '14px',
-    boxShadow: 'var(--toast-glass-shadow)',
-    backdropFilter: 'blur(24px) grayscale(1)',
-    WebkitBackdropFilter: 'blur(24px) grayscale(1)',
-  },
-  success: { iconTheme: { primary: '#10B981', secondary: 'white' } },
-  error: { iconTheme: { primary: '#EF4444', secondary: 'white' } },
-} as const;
 
 type ConnectionSettingsSection = 'recovery' | 'printing' | 'connection' | null;
 function normalizeSessionIdentityValue(value: unknown): string | undefined {
@@ -958,35 +945,6 @@ function AppContent() {
     };
   }, [openConnectionSettings]);
 
-  // Auto-check for updates on app startup
-  useEffect(() => {
-    if (environment.NODE_ENV === 'development') {
-      return;
-    }
-
-    if (
-      !autoUpdater.hydrated ||
-      autoUpdater.ready ||
-      autoUpdater.installPending ||
-      !!autoUpdater.installingVersion
-    ) {
-      return;
-    }
-
-    // Wait 5 seconds after app starts to check for updates
-    const checkUpdatesTimer = setTimeout(() => {
-      console.log('[App] Auto-checking for updates on startup');
-      autoUpdater.checkForUpdates();
-    }, 5000);
-
-    return () => clearTimeout(checkUpdatesTimer);
-  }, [
-    autoUpdater.checkForUpdates,
-    autoUpdater.hydrated,
-    autoUpdater.installPending,
-    autoUpdater.installingVersion,
-    autoUpdater.ready,
-  ]);
 
   useEffect(() => {
     const handleManualUpdateShortcut = (event: KeyboardEvent) => {
@@ -1007,6 +965,7 @@ function AppContent() {
       // while this till's own sign-out runs, that must not drop the till and cut the slow gold fade short.
       if (reason === 'logout' && signingOutRef.current) return;
       invalidateFinancialOpening();
+      revokeAiReceptionist();
       stopRealtimeAuthRef.current();
       void clearSecureSession();
       setUser(null);
@@ -1036,7 +995,7 @@ function AppContent() {
   });
 
   // Start background menu version polling once a user session exists
-  useMenuVersionPolling({ enabled: !!user });
+  useMenuVersionPolling({ enabled: !!user, trackStatus: false });
 
   // Caller ID notifications (gated by module availability inside the hook).
   // The hook reads useModules(), so it runs in a child beneath the
@@ -1381,7 +1340,8 @@ function AppContent() {
                   branchId: normalizeSessionIdentityValue(enrichedUser.branchId) || '',
                   terminalId: normalizeSessionIdentityValue(enrichedUser.terminalId) || '',
                   organizationId: normalizeSessionIdentityValue(enrichedUser.organizationId),
-                });
+                  signedInAt: enrichedUser.signedInAt,
+                }, { restoringLogin: true });
                 try {
                   ActivityTracker.setContext({
                     staffId: enrichedUser.staffId,
@@ -1432,7 +1392,8 @@ function AppContent() {
                 branchId: normalizeSessionIdentityValue(enrichedUser.branchId) || '',
                 terminalId: normalizeSessionIdentityValue(enrichedUser.terminalId) || '',
                 organizationId: normalizeSessionIdentityValue(enrichedUser.organizationId),
-              });
+                signedInAt: enrichedUser.signedInAt,
+              }, { restoringLogin: true });
               try {
                 ActivityTracker.setContext({
                   staffId: enrichedUser.staffId,
@@ -1495,6 +1456,7 @@ function AppContent() {
       const userData = result?.user || result?.data?.user;
 
       if (result && result.success && userData) {
+        const signedInAt = userData.databaseStaffId ? new Date().toISOString() : undefined;
         console.log('[App.tsx handleLogin] Login successful, setting user state...');
 
         // The PIN screen signs in by itself at the PIN's length: keep the digit count (never the PIN) of
@@ -1508,7 +1470,7 @@ function AppContent() {
         });
         setLoginExit('leaving');
 
-        const enrichedUser = await withStartupTimeout(
+        const userContext = await withStartupTimeout(
           enrichSessionUserWithOrganization(userData),
           'enrichSessionUserWithOrganization(login)',
           2500,
@@ -1516,6 +1478,7 @@ function AppContent() {
           console.warn('[App.tsx handleLogin] Proceeding without enriched organization context:', error);
           return userData;
         });
+        const enrichedUser = { ...userContext, signedInAt };
 
         // Wave 1 C6: session persists through the OS keyring rather than
         // localStorage. `setSecureSession` updates the in-memory cache
@@ -1539,6 +1502,7 @@ function AppContent() {
           branchId: normalizeSessionIdentityValue(enrichedUser.branchId) || '',
           terminalId: normalizeSessionIdentityValue(enrichedUser.terminalId) || '',
           organizationId: normalizeSessionIdentityValue(enrichedUser.organizationId),
+          signedInAt,
         });
 
         // Initialize activity tracking
@@ -1574,6 +1538,7 @@ function AppContent() {
     try {
       // Fence dedicated financial authority before any await; shift/EOD state stays.
       invalidateFinancialOpening();
+      revokeAiReceptionist();
       stopRealtimeAuthRef.current();
       // Founder 31/10 («και στο Logout το ίδιο animation σε reverse»): the sign-in layer fades in over the
       // till as the gold pearl; the till leaves once it is covered (a bounded timer, never the animation's end).
@@ -1822,6 +1787,7 @@ function AppContent() {
             <CancellationNoticeManager enabled={Boolean(user)} />
             <DriverReturnNoticeManager enabled={Boolean(user)} />
             <DriverAcceptanceNoticeManager enabled={Boolean(user)} />
+            <DispatchPlanHost enabled={Boolean(user)} />
             <WaiterServiceRequestManager enabled={Boolean(user)} />
             <AiReceptionistInboxHost enabled={Boolean(user)} />
             {/* A phone shift that closes shows on the Main (founder rule

@@ -1,5 +1,6 @@
 import { translateStaffDirectoryRoleName } from '../../utils/role-labels';
 import { isWaiterRole, phoneDrawerPayout, readKeptTips, type KeptTips } from '../../utils/kept-tips';
+import { getStoreCurrency } from '../../utils/store-currency';
 import { shiftSummaryCurrency } from '../../utils/shift-currency';
 import { CashierRecovery } from '../../contexts/cashier-gate-context';
 import { recordedFolioCurrency } from '../../utils/folio-currency';
@@ -34,13 +35,19 @@ import React, { useState, useEffect, useRef } from 'react';
 import { fromCents, roundMoney, toCents } from '@shared/utils/money';
 import { toast } from 'react-hot-toast';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
+import { filterStaff, staffInitials } from '../../../../../shared/pos/staff-picker';
+import { attachStaffListFade } from './staff-list-fade';
+import { useStaffSelectionMotion } from './useStaffSelectionMotion';
+import './staff-picker.css';
 import './operations-glass.css';
 import './shift-close-glass.css';
-import { Wallet, X, Clock, FileText, Plus, AlertCircle, User, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle, XCircle, CreditCard, Star, Check, Trash2, Pencil, QrCode, Delete } from 'lucide-react';
+import { ArrowLeft, Keyboard, ChevronDown, Wallet, Truck, Utensils, ChefHat, BriefcaseBusiness, LockKeyhole, Info, X, Search, Clock, FileText, Plus, AlertCircle, User, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle, XCircle, CreditCard, Star, Check, Trash2, Pencil, QrCode, Delete } from 'lucide-react';
 import { CardsIcon, CashHandIcon, SplitReceiptIcon } from '../icons/PaymentMethodIcons';
 import { formatGridOrderNumber } from '../../utils/gridOrderNumber';
 import { useTranslation } from 'react-i18next';
 import { useShift } from '../../contexts/shift-context';
+import { openedBySupport, operatorSignedInForShift } from '../../contexts/shift-actor';
+import type { StaffShift } from '../../types';
 import { ShiftExpense, StaffPayment } from '../../types';
 import useTerminalSettings from '../../hooks/useTerminalSettings';
 import { useWorkCardStatus, WorkCardLine } from '../../hooks/useWorkCardStatus';
@@ -160,8 +167,11 @@ interface ShiftCheckInEligibility {
   businessDayStartAt?: string | null;
 }
 
+export type ShiftLaunch = 'default' | 'shift-card' | 'clock';
+
 interface StaffShiftModalProps {
   isOpen: boolean;
+  openedFrom?: ShiftLaunch;
   onClose: () => void;
   mode: 'checkin' | 'checkout';
   /** Hide cash drawer fields for mobile waiter terminals */
@@ -225,6 +235,10 @@ function isDirectoryScopeFailure(error: unknown): boolean {
 function checkoutAmountClass(amount: number, tone: string): string {
   return toCents(amount) === 0 ? 'liquid-glass-modal-text-muted' : tone;
 }
+
+const staffRoleIcons: Record<string, typeof Wallet> = {
+  cashier: Wallet, driver: Truck, server: Utensils, kitchen: ChefHat, manager: BriefcaseBusiness,
+};
 
 type CheckInStep = 'select-staff' | 'enter-pin' | 'select-role' | 'enter-cash';
 type MotionDirection = 1 | -1;
@@ -473,6 +487,10 @@ function ShiftRevealContent({ children }: { children: React.ReactNode }) {
   return useIsPresent() ? children : null;
 }
 
+function StaffInitials({ name }: { name: string }) {
+  return <span className="staff-initials" aria-hidden="true">{staffInitials(name)}</span>;
+}
+
 interface ShiftNetCollections {
   version: 1;
   total: number;
@@ -496,7 +514,7 @@ interface ShiftNetCollections {
   }>;
 }
 
-export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false, isMobileWaiter = false }: StaffShiftModalProps) {
+export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode, hideCashDrawer = false, isMobileWaiter = false }: StaffShiftModalProps) {
   const bridge = getBridge();
   const { t } = useTranslation();
   const { staff, activeShift, refreshActiveShift, setStaff, setActiveShiftImmediate } = useShift();
@@ -608,6 +626,16 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   const [availableStaff, setAvailableStaff] = useState<StaffMember[]>([]);
   const [selectedStaff, setSelectedStaff] = useState<StaffMember | null>(null);
   const [enteredPin, setEnteredPin] = useState('');
+  const verifyingPin = useRef(false);
+  const [showPinPad, setShowPinPad] = useState(false);
+  const pinPadId = React.useId();
+  const [staffQuery, setStaffQuery] = useState('');
+  const staffSearchRef = useRef<HTMLInputElement>(null);
+  const shiftScrollRef = useRef<HTMLDivElement>(null);
+  const changeStaffQuery = (query: string) => {
+    if (shiftScrollRef.current) shiftScrollRef.current.scrollTop = 0;
+    setStaffQuery(query);
+  };
   const [staffQrCode, setStaffQrCode] = useState('');
   const [resolvingStaffQr, setResolvingStaffQr] = useState(false);
   const [hasActiveErganiPlugin, setHasActiveErganiPlugin] = useState(false);
@@ -660,6 +688,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   };
   const clearFinancialAuthorization = () => {
     checkInGeneration.current += 1;
+    verifyingPin.current = false;
     financialBusy.current = false;
     if (financialTouched.current && !financialCompleted.current) {
       financialTouched.current = false;
@@ -680,7 +709,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   useEffect(() => {
     // A replaced modal identity invalidates the old operation immediately;
     // release only its UI lock and revoke its dedicated native authorization.
-    if (financialBusy.current) {
+    if (financialBusy.current || verifyingPin.current) {
       clearFinancialAuthorization();
       setLoading(false);
       setEnteredPin('');
@@ -765,15 +794,6 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   // PIN Input reference for focus management
   const pinInputRef = useRef<HTMLInputElement>(null);
 
-  // Force focus on PIN input when entering the step
-  useEffect(() => {
-    if (checkInStep === 'enter-pin' && pinInputRef.current) {
-      // Small timeout to ensure render is complete and animation has started
-      setTimeout(() => {
-        pinInputRef.current?.focus();
-      }, 100);
-    }
-  }, [checkInStep]);
   const [openingCash, setOpeningCash] = useState(''); // For cashiers: drawer count
   const [driverStartingAmount, setDriverStartingAmount] = useState(''); // For drivers: amount taken from cashier
   const [activeCashierExists, setActiveCashierExists] = useState<boolean>(true); // Default to true, updated on driver role select
@@ -789,6 +809,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
   // Track active shifts per staff
   const [staffActiveShifts, setStaffActiveShifts] = useState<Map<string, any>>(new Map());
+  const [continuingShift, setContinuingShift] = useState<StaffShift | null>(null);
+  const pinSignedInAt = useRef<string | undefined>(undefined);
   const staffLoadGeneration = useRef(0);
   const staffLoadEnabled = useRef(false);
   // Unit oversight (founder 27/08): shifts running on THIS register's satellite
@@ -1159,14 +1181,11 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       label: 'PIN',
       status: (checkInStep === 'enter-pin' ? 'active' : (selectedStaff && checkInStep !== 'select-staff') ? 'complete' : 'pending') as StepStatus
     },
-    // Optional role step
-    ...(checkInStep === 'select-role' || (selectedStaff && checkInStep === 'enter-cash' && effectiveMode === 'checkin')
-      ? [{
-        id: 'role',
-        label: t('modals.staffShift.roleStepLabel', 'Role'),
-        status: (checkInStep === 'select-role' ? 'active' : 'complete') as StepStatus
-      }]
-      : []),
+    {
+      id: 'role',
+      label: t('modals.staffShift.roleStepLabel', 'Role'),
+      status: (checkInStep === 'select-role' ? 'active' : checkInStep === 'enter-cash' ? 'complete' : 'pending') as StepStatus
+    },
     {
       id: 'action',
       label: effectiveMode === 'checkin' ? t('modals.staffShift.checkIn') : t('modals.staffShift.checkOut'),
@@ -1222,9 +1241,15 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       ),
     [selectedStaffRoles],
   );
+  const [giftRecoveryTarget, setGiftRecoveryTarget] = useState<GiftCloseRecoveryTarget | null>(null);
+  const pickerStep = !isOpen || effectiveMode !== 'checkin' || giftRecoveryTarget || satelliteCheckout
+    ? null
+    : checkInStep === 'select-staff' ? 'list' : checkInStep === 'enter-pin' ? 'pin' : checkInStep === 'select-role' ? 'role' : 'cash';
+  const compactStep = pickerStep === 'pin' || pickerStep === 'role' || pickerStep === 'cash';
+  const selectionMotion = useStaffSelectionMotion(shiftScrollRef, pickerStep, Boolean(prefersReducedMotion));
   const contentPaneKey =
     effectiveMode === 'checkin'
-      ? `checkin-${checkInStep}`
+      ? `checkin-${pickerStep ? 'directory' : checkInStep}`
       : `checkout-${effectiveShift?.id ?? localMode ?? mode}`;
   const checkInPaneVariants = {
     enter: prefersReducedMotion ? { opacity: 1, height: 'auto', y: 0 } : { opacity: 0, height: 0, y: 12, overflow: 'hidden' },
@@ -1232,14 +1257,17 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     exit: { ...revealMotion.exit, transition: { ...revealMotion.transition, overflow: { delay: 0, duration: 0 } } },
   };
 
+  const { measureSheet } = selectionMotion;
   const navigateCheckInStep = React.useCallback(
     (nextStep: CheckInStep) => {
+      if (checkInStep !== nextStep) measureSheet();
       setContentDirection(
         CHECKIN_STEP_ORDER[nextStep] >= CHECKIN_STEP_ORDER[checkInStep] ? 1 : -1,
       );
+      setShowPinPad(false);
       setCheckInStep(nextStep);
     },
-    [checkInStep],
+    [checkInStep, measureSheet],
   );
 
   const getInteractiveMotion = React.useCallback(
@@ -1316,7 +1344,6 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   const [giftCheckout, setGiftCheckout] = useState<GiftCheckoutState>({ kind: 'idle' });
   const [giftApproval, setGiftApproval] = useState<GiftCloseApproval | null>(null);
   const [giftBusy, setGiftBusy] = useState(false);
-  const [giftRecoveryTarget, setGiftRecoveryTarget] = useState<GiftCloseRecoveryTarget | null>(null);
   const [giftPending, setGiftPending] = useState<GiftClosePendingState | null>(null);
   const [giftDiscoveryNonce, setGiftDiscoveryNonce] = useState(0);
   const giftCloseOwnsCheckout = isCashierCheckoutRole &&
@@ -1748,8 +1775,11 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       setContentDirection(1);
       setCheckInStep('select-staff');
       setSelectedStaff(null);
+      setContinuingShift(null);
+      pinSignedInAt.current = undefined;
       offlineCheckInStaffId.current = null;
       setEnteredPin('');
+      setStaffQuery('');
       setStaffQrCode('');
       setResolvingStaffQr(false);
       setHasActiveErganiPlugin(false);
@@ -2548,7 +2578,10 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     setGiftRecoveryTarget(null);
     setGiftApproval(null);
     clearFinancialAuthorization();
+    setShowPinPad(false);
     setSelectedStaff(staffMember);
+    setContinuingShift(null);
+    pinSignedInAt.current = undefined;
     setSelectedRoleId(undefined);
     offlineCheckInStaffId.current = null;
     setEnteredPin('');
@@ -2616,21 +2649,48 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       return;
     }
 
-    // If this staff already has an active shift, jump to checkout view for that shift
     const existingShift = staffActiveShifts.get(staffMember.id);
+    if (existingShift?.id && existingShift.status === 'active' && openedBySupport(existingShift)) {
+      const current = captureGiftGuard();
+      const [nativeBranchId, nativeTerminalId] = await Promise.all([
+        bridge.terminalConfig.getBranchId().catch(() => null),
+        bridge.terminalConfig.getTerminalId().catch(() => null),
+      ]);
+      const branchId = normalizeContextId(nativeBranchId) ?? normalizeContextId(getSetting?.('terminal', 'branch_id'));
+      const terminalId = normalizeContextId(nativeTerminalId) ?? normalizeContextId(getSetting?.('terminal', 'terminal_id'));
+      if (!current()) return;
+      if (branchId && terminalId && existingShift.branch_id === branchId && existingShift.terminal_id === terminalId) {
+        const lendsAuthority = await bridge.shifts.canLendAuthority(existingShift.id).catch(() => false);
+        if (!current()) return;
+        const needsOperator = lendsAuthority && !operatorSignedInForShift(staff, existingShift) &&
+          await takesTillOperator(existingShift.role_type, branchId, terminalId);
+        if (!current()) return;
+        if (!lendsAuthority || needsOperator) {
+          setContinuingShift(existingShift);
+          navigateCheckInStep('enter-pin');
+          return;
+        }
+      }
+    }
     if (existingShift) {
-      setContentDirection(1);
-      setLocalMode('checkout');
-      setCheckoutShift(existingShift);
-      setShowExpenseForm(false);
-      setClosingCash('');
-      await loadExpenses(existingShift.id);
+      await selectLocalShiftForCheckout(existingShift);
       return;
     }
 
     // Otherwise continue the normal check-in flow
     loadGiftPending(staffMember.id);
     navigateCheckInStep('enter-pin');
+  };
+
+  const selectLocalShiftForCheckout = async (shift: StaffShift) => {
+    setContentDirection(1);
+    setLocalMode('checkout');
+    setCheckoutShift(shift);
+    setShowExpenseForm(false);
+    setClosingCash('');
+    setEnteredPin('');
+    setError('');
+    await loadExpenses(shift.id);
   };
 
   const handleStaffQrResolve = async () => {
@@ -2890,6 +2950,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     staffRole: string,
     current: () => boolean,
   ) => {
+    pinSignedInAt.current = new Date().toISOString();
     const eligibility = await loadCheckInEligibility(branchId, terminalId);
     if (!current()) return;
     setCheckInEligibility(eligibility);
@@ -2900,8 +2961,37 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     setError('');
   };
 
-  const handlePinSubmit = async () => {
-    if (!selectedStaff) return;
+  // Presence: any active cashier or manager on this till keeps the drawer. The continue step and the ordinary
+  // check-in both ask the strict lookup, then the terminal-only one (round-4 review, WIN-REACH-1).
+  const takesTillOperator = async (role: string, branchId: string, terminalId: string) => {
+    if (role === 'cashier' || role === 'manager') return true;
+    const isDrawerOwner = (reply: any) => {
+      const shift = reply?.data ?? reply;
+      return reply?.success !== false && shift?.status === 'active' &&
+        ['cashier', 'manager'].includes(shift.role_type);
+    };
+    try {
+      if (isDrawerOwner(await bridge.shifts.getActiveCashierByTerminal(branchId, terminalId))) return false;
+    } catch { }
+    try {
+      if (isDrawerOwner(await bridge.shifts.getActiveCashierByTerminalLoose(terminalId))) return false;
+    } catch { }
+    return true;
+  };
+
+  // All input goes through this event path. A re-render or an Enter key must
+  // never re-check the same attempt or consume a second failed attempt.
+  const changeStaffPin = (value: string) => {
+    if (loading || verifyingPin.current || !selectedStaff || checkInStep !== 'enter-pin') return;
+    const next = value.replace(/\D/g, '').slice(0, 4);
+    setError('');
+    setEnteredPin(next);
+    if (next.length === 4) void handlePinSubmit(next);
+  };
+
+  const handlePinSubmit = async (pin: string) => {
+    if (!selectedStaff || verifyingPin.current) return;
+    verifyingPin.current = true;
     const current = captureCheckInGuard();
 
     setLoading(true);
@@ -2957,10 +3047,17 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         return;
       }
 
-      if (staffAuthMetadataStatus === 'missing' && selectedStaff.has_pin !== true) {
+      const selectedShift = continuingShift;
+      if (selectedShift && (selectedShift.staff_id !== selectedStaff.id ||
+          selectedShift.branch_id !== branchId || selectedShift.terminal_id !== terminalId)) {
+        setError(t('modals.staffShift.verifyPinFailed'));
+        setEnteredPin('');
+        return;
+      }
+      if (!selectedShift && staffAuthMetadataStatus === 'missing' && selectedStaff.has_pin !== true) {
         const legacyProbe = await verifyLegacyAdminStaffPinOnline(
           selectedStaff.id,
-          enteredPin.trim(),
+          pin,
         );
         if (!current()) return;
 
@@ -2988,7 +3085,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         const authRes = await bridge.staffAuth.verifyCheckInPin({
           staffId: selectedStaff.id,
           branchId,
-          pin: enteredPin.trim(),
+          pin,
         });
         if (!current()) return;
         const normalizedAuth = authRes;
@@ -2999,6 +3096,39 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           reasonCode: normalizedAuth?.reasonCode,
           error: normalizedAuth?.error
         });
+
+        if (authSucceeded && selectedShift) {
+          const signedInAt = new Date().toISOString();
+          const [nativeOrganizationId, takesOperator] = await Promise.all([
+            bridge.terminalConfig.getOrganizationId().catch(() => null),
+            takesTillOperator(selectedShift.role_type, branchId, terminalId),
+          ]);
+          if (!current()) return;
+          // Read the same local shift last, once the PIN and drawer-presence reads have finished.
+          const reply = await bridge.shifts.getActive(selectedStaff.id);
+          const held = reply?.data ?? reply;
+          if (!current()) return;
+          if (reply?.success === false || held?.id !== selectedShift.id || held.status !== 'active' ||
+              held.staff_id !== selectedStaff.id || held.branch_id !== branchId ||
+              held.terminal_id !== terminalId || held.check_in_time !== selectedShift.check_in_time ||
+              held.role_type !== selectedShift.role_type || !openedBySupport(held)) {
+            setEnteredPin('');
+            setContinuingShift(null);
+            setError(t('modals.staffShift.verifyPinFailed'));
+            navigateCheckInStep('select-staff');
+            return;
+          }
+          setEnteredPin('');
+          if (takesOperator) {
+            setStaff({ staffId: selectedStaff.id, databaseStaffId: selectedStaff.id, name: selectedStaff.name, role: held.role_type,
+              branchId, terminalId, organizationId: normalizeContextId(nativeOrganizationId) ??
+                normalizeContextId(held.organization_id) ?? staff?.organizationId,
+              signedInAt });
+            setActiveShiftImmediate(held);
+          }
+          onClose();
+          return;
+        }
 
         if (authSucceeded) {
           offlineCheckInStaffId.current = checkedOnTill(normalizedAuth) ? selectedStaff.id : null;
@@ -3035,7 +3165,10 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       setError(t('modals.staffShift.verifyPinFailed'));
       setEnteredPin('');
     } finally {
-      if (current()) setLoading(false);
+      if (current()) {
+        verifyingPin.current = false;
+        setLoading(false);
+      }
     }
   };
 
@@ -3217,7 +3350,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       // (A keyed status returns that opening whatever its state; a keyless one lists only open openings.)
       financialAttempts.current.delete(holder);
       setEnteredPin('');
-      setStaff({ staffId: cashier.id, name: cashier.name, role: 'cashier', branchId, terminalId, organizationId });
+      setStaff({ staffId: cashier.id, name: cashier.name, role: 'cashier', branchId, terminalId, organizationId,
+        signedInAt: pinSignedInAt.current });
       setActiveShiftImmediate(shift);
       onClose();
     } catch (failure) {
@@ -3383,7 +3517,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             (held.organization_id && held.organization_id !== resolvedOrganizationId)) return false;
         setEnteredPin('');
         setStaff({ staffId: selectedStaff.id, name: selectedStaff.name, role: 'cashier',
-          branchId: resolvedBranchId, terminalId: resolvedTerminalId, organizationId: resolvedOrganizationId });
+          branchId: resolvedBranchId, terminalId: resolvedTerminalId, organizationId: resolvedOrganizationId,
+          signedInAt: pinSignedInAt.current });
         setActiveShiftImmediate(held);
         onClose();
         return true;
@@ -3452,23 +3587,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             { duration: 15000, icon: '⚠️' },
           );
         }
-        // Other staff may check in without taking ownership of this drawer.
-        let keepDrawerOwner = false;
-        if (selectedRoleType !== 'cashier' && selectedRoleType !== 'manager') {
-          const isDrawerOwner = (reply: any) => {
-            const shift = reply?.data ?? reply;
-            return reply?.success !== false && shift?.status === 'active' &&
-              ['cashier', 'manager'].includes(shift.role_type);
-          };
-          try {
-            keepDrawerOwner = isDrawerOwner(await bridge.shifts.getActiveCashierByTerminal(resolvedBranchId, resolvedTerminalId));
-          } catch { }
-          if (!keepDrawerOwner) {
-            try {
-              keepDrawerOwner = isDrawerOwner(await bridge.shifts.getActiveCashierByTerminalLoose(resolvedTerminalId));
-            } catch { }
-          }
-        }
+        const keepDrawerOwner = selectedRoleType !== 'cashier' && selectedRoleType !== 'manager' &&
+          !await takesTillOperator(selectedRoleType, resolvedBranchId, resolvedTerminalId);
         if (!current()) return;
         if (!keepDrawerOwner) {
           setStaff({
@@ -3478,6 +3598,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             branchId: resolvedBranchId,
             terminalId: resolvedTerminalId,
             organizationId: resolvedOrganizationId,
+            signedInAt: pinSignedInAt.current,
           });
           // Optimistically mark shift active immediately with a minimal stub, so UI unlocks at once
           try {
@@ -5257,7 +5378,6 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
   // Founder 01/11 («δεν έχουμε διορθώσει αυτά τα modals»): the check-in steps in the kit, one column, each
   // fact said once (the step's title and help appear once; the chosen person is one compact line).
   const checkInSurfaceClass = 'pos-glass-form-card';
-  const checkInInsetSurfaceClass = 'pos-glass-form-card p-3!';
   // Founder 02/11/2026: on glass a solid strip cut the raised buttons at its bottom edge. The footer is the
   // plain glass, with room for the buttons and their shadow (founder 11/11/2026).
   const checkInFooterClass = 'sticky bottom-0 z-10 mt-3 px-6 pb-5 pt-2';
@@ -7030,22 +7150,33 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     );
   };
 
-  const renderCheckInBackButton = (targetStep: CheckInStep) => (
-    <motion.button
-      onClick={() => {
-        clearFinancialAuthorization();
-        setEnteredPin('');
-        setLoading(false);
-        setError('');
-        navigateCheckInStep(targetStep);
-      }}
-      className="pos-solid-btn pos-solid-btn--md"
-      {...getInteractiveMotion('button')}
-    >
-      <ChevronLeft className="h-5 w-5" />
-      {t('common.actions.back')}
-    </motion.button>
-  );
+  const renderCheckInBackButton = () => {
+    if (!selectedStaff || giftRecoveryTarget || satelliteCheckout || checkInStep === 'select-staff') return null;
+    const previous = checkInStep === 'enter-pin' ? 'select-staff'
+      : checkInStep === 'select-role' ? 'enter-pin' : 'select-role';
+    return (
+      <motion.button
+        type="button"
+        className="staff-back"
+        aria-label={t('common.actions.back')}
+        title={t('common.actions.back')}
+        onClick={() => {
+          if (continuingShift) {
+            giftEpoch.current += 1;
+            setContinuingShift(null);
+          }
+          clearFinancialAuthorization();
+          setEnteredPin('');
+          setLoading(false);
+          setError('');
+          navigateCheckInStep(previous);
+        }}
+        {...getInteractiveMotion('button')}
+      >
+        <ArrowLeft size={21} aria-hidden="true" />
+      </motion.button>
+    );
+  };
 
   // The chosen person as one compact line: name, then their roles (or the role chosen for this shift).
   // The step's own title and help appear once, in the step, never repeated here.
@@ -7068,8 +7199,10 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     );
 
     return (
-      <div className="pos-glass-form-card flex items-center gap-3 px-4! py-3!" data-testid="checkin-selected-staff">
-        <User className="h-7 w-7 shrink-0 liquid-glass-modal-text-muted" strokeWidth={1.8} />
+      <div ref={selectionMotion.identity} className="staff-identity pos-glass-form-card flex items-center gap-3 px-4! py-3!" data-testid="checkin-selected-staff">
+        {compactStep ? <StaffInitials name={selectedStaff.name} /> : (
+          <User className="h-7 w-7 shrink-0 liquid-glass-modal-text-muted" strokeWidth={1.8} />
+        )}
         <div className="min-w-0 flex-1">
           <div className="truncate text-lg font-semibold liquid-glass-modal-text">{selectedStaff.name}</div>
           <div className={`truncate ${checkInMutedTextClass}`}>
@@ -7084,12 +7217,22 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
   const renderCheckInContent = () => {
     if (checkInStep === 'select-staff') {
+      // Only filter the presented rows. The full directory continues to drive
+      // eligibility, QR lookup, and which phone shifts require their own card.
+      const activeMatches = filterStaff(activeCheckInStaff, staffQuery, member => {
+        const shift = satelliteShiftsByStaffId.get(member.id) || staffActiveShifts.get(member.id);
+        return [staffShiftRoleLabel(member, shift?.role_type || member.role_name)];
+      });
+      const readyMatches = filterStaff(readyCheckInStaff, staffQuery, member => {
+        const busy = busyElsewhereByStaffId.get(member.id);
+        if (busy) return busy.role ? [staffShiftRoleLabel(member, busy.role)] : [];
+        return getStaffRoles(member).map(role =>
+          translateStaffDirectoryRoleName(t, role.role_name, role.role_display_name, role.role_is_custom),
+        );
+      });
       return (
-        <div className="space-y-4" data-testid="staff-select-section">
-          <div className="pos-pane-head">
-            <h3 className="pos-pane-title">{t('modals.staffShift.selectStaff')}</h3>
-            <p className="pos-pane-intro">{t('modals.staffShift.selectStaffStepHelper')}</p>
-          </div>
+        <div ref={attachStaffListFade} className="space-y-4" data-testid="staff-select-section">
+          <p className="sr-only">{t('modals.staffShift.selectStaffStepHelper')}</p>
 
           <AnimatePresence initial={false}>
           {hasActiveErganiPlugin && !loading && !directoryFailed && (
@@ -7136,35 +7279,44 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
               even when the directory lists nobody (founder 13/10/2026). */}
           {!loading && renderPhoneShiftSections()}
 
-          <AnimatePresence initial={false}>
+          {/* Keep the heading in place as the staff list loads. */}
+          {(loading || availableStaff.length > 0) && (
+            <div className="staff-list-heading">
+              <h3 className="staff-list-title">
+                {t('modals.staffShift.selectStaff')}
+                {!loading && <span className="staff-count">{activeMatches.length + readyMatches.length}</span>}
+              </h3>
+              {!loading && !directoryFailed && (
+                <span className={activeMatches.length ? 'staff-count staff-on-duty' : 'staff-off-duty'}>
+                  {t('modals.staffShift.checkedInNow')} · {activeMatches.length}
+                </span>
+              )}
+            </div>
+          )}
           {loading ? (
-            <motion.div key="reveal-32-yes" {...revealMotion} className={`${checkInSurfaceClass} py-12 text-center`}><ShiftRevealContent>
-              <div className="inline-block h-10 w-10 animate-spin rounded-full border-4 border-(--pos-s-border) border-t-(--pos-s-fg)" />
-              <p className={`mt-4 ${checkInMutedTextClass}`}>{t('modals.staffShift.loadingStaff')}</p>
-            </ShiftRevealContent></motion.div>
+            <div role="status" aria-busy="true">
+              <div className="staff-loading">
+                <span aria-hidden="true" className="h-5 w-5 animate-spin motion-reduce:animate-none rounded-full border-2 border-current border-t-transparent" />
+                {t('modals.staffShift.loadingStaff')}
+              </div>
+            </div>
           ) : directoryFailed ? (
             <button key="retry-staff" type="button" className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
               onClick={() => void loadStaff(true)}>
               {t('common.retry')}
             </button>
           ) : availableStaff.length === 0 ? (
-            <motion.div key="reveal-32-next-yes" {...revealMotion} className={`${checkInSurfaceClass} py-12 text-center`}><ShiftRevealContent>
+            <div className={`${checkInSurfaceClass} py-12 text-center`}>
               <User className="mx-auto mb-3 h-12 w-12 liquid-glass-modal-text-muted" strokeWidth={1.6} />
               <p className="text-base font-semibold liquid-glass-modal-text">
                 {t('modals.staffShift.noStaffAvailable')}
               </p>
-            </ShiftRevealContent></motion.div>
+            </div>
           ) : (
-            <motion.div key="reveal-32-next-next" {...revealMotion} className="space-y-4"><ShiftRevealContent>
-              {/* On shift now: one row each; the row itself opens the shift. */}
-              {/* Founder 01/11/2026 («η σκια της θα ηθελα να ειναι πρασινη»): staff on shift lift the card on a green shadow. */}
-              <section className={`pos-glass-form-card space-y-3 ${activeCheckInStaff.length > 0 ? 'pos-group--ok' : ''}`} data-testid="checkin-active-shifts">
-                <div className="flex items-center justify-between gap-3 pb-3">
-                  <h4 className="pos-group__title">{t('modals.staffShift.checkedInNow')}</h4>
-                  <span className={`text-base font-semibold ${activeCheckInStaff.length > 0 ? 'text-(--pos-s-ok)' : 'liquid-glass-modal-text-muted'}`}>{activeCheckInStaff.length}</span>
-                </div>
-                {activeCheckInStaff.length > 0 ? (
-                  activeCheckInStaff.map((staffMember) => {
+            <div className="space-y-4">
+              {activeMatches.length > 0 && (
+                <section className="staff-current space-y-3" data-testid="checkin-active-shifts" aria-label={t('modals.staffShift.checkedInNow')}>
+                  {activeMatches.map((staffMember) => {
                     // The Rust getActive lookup is staff-wide, so a satellite
                     // shift usually ALSO appears in staffActiveShifts as a
                     // plain local row without remote metadata. Prefer the
@@ -7191,7 +7343,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                       >
                         {/* Founder 01/11: staff already checked in show in green (the kit ok colour). */}
                         <span className="flex min-w-0 items-center gap-3">
-                          <User className="h-7 w-7 shrink-0 text-(--pos-s-ok)" strokeWidth={1.8} />
+                          <StaffInitials name={staffMember.name} />
                           <span className="pos-row__label">
                             <span className="truncate text-base font-semibold text-(--pos-s-ok)">{staffMember.name}</span>
                             <WorkCardLine status={workCard} staffId={staffMember.id} />
@@ -7233,21 +7385,13 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                         </span>
                       </motion.button>
                     );
-                  })
-                ) : (
-                  <p className="py-3 text-sm liquid-glass-modal-text-muted">{t('modals.staffShift.noCheckedInStaff')}</p>
-                )}
-              </section>
-
-              {/* Ready to start: a card each, two across; the card itself goes on to the PIN. */}
-              <section className="pos-glass-form-card" data-testid="checkin-ready-staff">
-                <div className="flex items-center justify-between gap-3 pb-3">
-                  <h4 className="pos-group__title">{t('modals.staffShift.readyToStart')}</h4>
-                  <span className="text-base font-semibold liquid-glass-modal-text-muted">{readyCheckInStaff.length}</span>
-                </div>
-                {readyCheckInStaff.length > 0 ? (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {readyCheckInStaff.map((staffMember) => {
+                  })}
+                </section>
+              )}
+              {readyMatches.length > 0 && (
+                <section className="staff-available" data-testid="checkin-ready-staff" aria-label={t('modals.staffShift.readyToStart')}>
+                  <div className="staff-grid">
+                    {readyMatches.map((staffMember) => {
                       const roles = getStaffRoles(staffMember);
                       const busyInfo = busyElsewhereByStaffId.get(staffMember.id);
 
@@ -7265,9 +7409,9 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                             key={staffMember.id}
                             role="presentation"
                             aria-disabled="true"
-                            className="pos-glass-form-card flex min-h-[56px] w-full items-center gap-3 p-3! cursor-not-allowed"
+                            className="pos-glass-form-card flex min-h-[56px] w-full items-center gap-3 p-3! cursor-not-allowed staff-busy"
                           >
-                            <User className="h-7 w-7 shrink-0 liquid-glass-modal-text-muted" strokeWidth={1.8} />
+                            <StaffInitials name={staffMember.name} />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-base font-semibold liquid-glass-modal-text-muted">
                                 {staffMember.name}
@@ -7291,20 +7435,22 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                       return (
                         <motion.button
                           key={staffMember.id}
-                          onClick={() => {
+                          ref={staffMember.id === selectedStaff?.id ? selectionMotion.chosen : undefined}
+                          onClick={(event) => {
+                            selectionMotion.remember(event.currentTarget);
                             void handleStaffSelect(staffMember);
                           }}
                           aria-label={`${staffMember.name} · ${t('modals.staffShift.enterPinAction')}`}
-                          className="pos-glass-tap-card flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3"
+                          className="pos-glass-tap-card flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left"
                           {...getInteractiveMotion('card')}
                         >
-                          <User className="h-7 w-7 shrink-0 liquid-glass-modal-text-muted" strokeWidth={1.8} />
+                          <StaffInitials name={staffMember.name} />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-base font-semibold liquid-glass-modal-text">
                               {staffMember.name}
                             </span>
                             <WorkCardLine status={workCard} staffId={staffMember.id} />
-                            <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                            <span className="staff-roles flex flex-wrap gap-x-3 gap-y-1">
                               {roles.map((role) =>
                                 renderRoleBadge(role, {
                                   emphasized: role.is_primary,
@@ -7317,13 +7463,13 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                       );
                     })}
                   </div>
-                ) : (
-                  <p className="py-3 text-sm liquid-glass-modal-text-muted">{t('modals.staffShift.noReadyStaff')}</p>
-                )}
-              </section>
-            </ShiftRevealContent></motion.div>
+                </section>
+              )}
+              {!readyMatches.length && !activeMatches.length && (
+                <p role="status" className="staff-no-matches">{t('common.messages.noResults')}</p>
+              )}
+            </div>
           )}
-          </AnimatePresence>
         </div>
       );
     }
@@ -7340,53 +7486,77 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             />
           </ShiftRevealContent></motion.div>}
           </AnimatePresence>
-          <div className={checkInStepColumnClass}>
-            {renderSelectedStaffSummary()}
-
-            <div className={checkInSurfaceClass}>
-              {/* One PIN heading and its help, once. */}
-              <h3 className="pos-pane-title">{t('modals.staffShift.enterPIN')}</h3>
-              <p className={`mt-0.5 ${checkInMutedTextClass}`}>{t('modals.staffShift.enterPinHelper')}</p>
-
-              <div className="mt-3">
-                <div
-                  className="relative p-2"
-                  onClick={() => pinInputRef.current?.focus()}
-                >
+          <div key="staff-summary" className="staff-pin-layout">
+            <div className="staff-pin-details">
+              {renderSelectedStaffSummary()}
+              <div key="pin" className="staff-pin-entry">
+                <h3>{t('modals.staffShift.enterPIN')}</h3>
+                <p role="status" aria-live="polite">
+                  {loading ? t('modals.staffShift.authenticating') : t('modals.staffShift.enterPinHelper')}
+                </p>
+                <div className="staff-pin-slots" data-invalid={Boolean(error)}>
                   <input
                     ref={pinInputRef}
                     type="password"
-                    inputMode="numeric"
+                    inputMode="none"
                     pattern="[0-9]*"
                     maxLength={4}
                     value={enteredPin}
-                    onChange={(e) => setEnteredPin(e.target.value.replace(/\D/g, ''))}
-                    onKeyDown={(e) => e.key === 'Enter' && enteredPin.length === 4 && handlePinSubmit()}
+                    onChange={event => changeStaffPin(event.currentTarget.value)}
+                    aria-busy={loading}
+                    aria-invalid={Boolean(error)}
                     aria-label={t('modals.staffShift.enterPIN')}
-                    className="pos-glass-field min-h-[44px] w-full py-2.5 text-center text-3xl font-black tracking-[0.7em] liquid-glass-modal-text outline-hidden"
+                    className="staff-pin-input"
                     autoFocus
                     autoComplete="off"
-                    style={{ paddingLeft: '0.7em' }}
+                    readOnly={loading}
                   />
-
-                  {enteredPin.length === 0 && (
-                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-3">
-                      {[0, 1, 2, 3].map((slot) => (
-                        <div key={slot} className="h-3 w-3 rounded-full border-2 border-(--pos-s-control)" />
-                      ))}
-                    </div>
-                  )}
+                  {[0, 1, 2, 3].map(slot => (
+                    <span
+                      key={slot}
+                      aria-hidden="true"
+                      data-filled={slot < enteredPin.length}
+                      data-next={slot === enteredPin.length}
+                    />
+                  ))}
                 </div>
+              </div>
+            </div>
 
-                {/* Round 313: on-screen numeric keypad for touchscreen PIN entry. It updates the SAME
-                    enteredPin state (append up to 4 digits / clear / backspace) and NEVER auto-submits --
-                    the Continue button stays the only submit path; keyboard entry above is unchanged. */}
-                <div data-testid="staff-pin-keypad" className="mt-3 grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              className="staff-keypad-toggle"
+              aria-label={t('login.pinKeyboard')}
+              aria-expanded={showPinPad}
+              aria-controls={pinPadId}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => {
+                selectionMotion.softCornerChange();
+                setShowPinPad(open => !open);
+                pinInputRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              <Keyboard size={19} aria-hidden="true" />
+              {t('login.pinKeyboard')}
+              <ChevronDown size={16} aria-hidden="true" />
+            </button>
+            <div
+              id={pinPadId}
+              className="staff-keypad-fold"
+              data-expanded={showPinPad}
+              inert={!showPinPad}
+              aria-hidden={!showPinPad}
+            >
+              <div className="staff-keypad-clip">
+                <div data-testid="staff-pin-keypad" className="mt-3 grid grid-cols-3 gap-1.5"
+                  onMouseDown={event => event.preventDefault()}
+                >
                   {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
                     <button
                       key={digit}
                       type="button"
-                      onClick={() => setEnteredPin((prev) => (prev.length >= 4 ? prev : prev + digit))}
+                      disabled={loading}
+                      onClick={() => changeStaffPin(enteredPin + digit)}
                       aria-label={digit}
                       className={checkInKeyClass}
                     >
@@ -7395,7 +7565,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   ))}
                   <button
                     type="button"
-                    onClick={() => setEnteredPin('')}
+                    disabled={loading}
+                    onClick={() => changeStaffPin('')}
                     aria-label={t('login.clear', 'Clear')}
                     className={`${checkInKeyClass} liquid-glass-modal-text-muted`}
                   >
@@ -7403,7 +7574,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEnteredPin((prev) => (prev.length >= 4 ? prev : prev + '0'))}
+                    disabled={loading}
+                    onClick={() => changeStaffPin(enteredPin + '0')}
                     aria-label="0"
                     className={checkInKeyClass}
                   >
@@ -7411,7 +7583,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEnteredPin((prev) => prev.slice(0, -1))}
+                    disabled={loading}
+                    onClick={() => changeStaffPin(enteredPin.slice(0, -1))}
                     aria-label={t('login.backspace', 'Backspace')}
                     className={`${checkInKeyClass} liquid-glass-modal-text-muted`}
                   >
@@ -7427,32 +7600,29 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
     if (checkInStep === 'select-role' && selectedStaff) {
       return (
-        <div className={checkInStepColumnClass} data-testid="staff-role-section">
-          {renderSelectedStaffSummary()}
+        <div className="space-y-3" data-testid="staff-role-section">
+          <div key="staff-summary" className="staff-pin-layout staff-role-layout">
+            <div className="staff-pin-details">
+              {renderSelectedStaffSummary()}
+              <div key="role" className="staff-pin-entry staff-role-entry">
+                <h3>{t('modals.staffShift.selectRoleForShift')}</h3>
+                {cashierFirstGateActive ? (
+                  <div className="staff-role-notice" role="status">
+                    <Info size={19} aria-hidden="true" />
+                    <div>
+                      <strong>{t('modals.staffShift.cashierFirstCheckInRequired')}</strong>
+                      <span>{selectedStaffHasCashierRole
+                        ? t('modals.staffShift.cashierFirstCheckInHelper')
+                        : t('modals.staffShift.cashierFirstCheckInBlocked')}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <p>{t('modals.staffShift.roleSelectionHelper')}</p>
+                )}
+              </div>
+            </div>
 
-          <div className={checkInSurfaceClass}>
-            <h3 className="pos-pane-title">{t('modals.staffShift.selectRoleForShift')}</h3>
-            <p className={`mt-0.5 ${checkInMutedTextClass}`}>{t('modals.staffShift.roleSelectionHelper')}</p>
-
-            <AnimatePresence initial={false}>
-            {cashierFirstGateActive && (
-              <motion.div key="reveal-34" {...revealMotion} className="pos-notice pos-notice--warn mt-4 text-sm"><ShiftRevealContent>
-                <AlertTriangle className="pos-notice__icon h-5 w-5" />
-                <div className="space-y-1">
-                  <p className="font-semibold">
-                    {t('modals.staffShift.cashierFirstCheckInRequired')}
-                  </p>
-                  <p>
-                    {selectedStaffHasCashierRole
-                      ? t('modals.staffShift.cashierFirstCheckInHelper')
-                      : t('modals.staffShift.cashierFirstCheckInBlocked')}
-                  </p>
-                </div>
-              </ShiftRevealContent></motion.div>
-            )}
-            </AnimatePresence>
-
-            <div className="mt-4 space-y-3">
+            <div key="roles" className="staff-role-choices" role="group" aria-label={t('modals.staffShift.selectRole')}>
               {selectedStaffRoles.map((role) => {
                 const isRoleLockedByCashierFirstGate =
                   cashierFirstGateActive &&
@@ -7460,6 +7630,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                 const roleHelper = isRoleLockedByCashierFirstGate
                   ? t('modals.staffShift.cashierFirstRoleLockedHelper')
                   : getCheckInRoleHelper(role.role_name);
+                const RoleIcon = isRoleLockedByCashierFirstGate ? LockKeyhole
+                  : staffRoleIcons[normalizeShiftRole(role.role_name) ?? ''] ?? BriefcaseBusiness;
 
                 return (
                   <motion.button
@@ -7471,8 +7643,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                     className="pos-glass-tap-card flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3"
                     {...getInteractiveMotion('card')}
                   >
-                    <User className="h-7 w-7 shrink-0 liquid-glass-modal-text-muted" strokeWidth={1.8} />
-
+                    <span className="staff-role-icon"><RoleIcon strokeWidth={1.8} aria-hidden="true" /></span>
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="text-base font-semibold liquid-glass-modal-text">
@@ -7492,7 +7663,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                       <span className={`mt-1 block ${checkInMutedTextClass}`}>{roleHelper}</span>
                     </span>
 
-                    <ChevronRight className="h-5 w-5 shrink-0 liquid-glass-modal-text" />
+                    {!isRoleLockedByCashierFirstGate && <ChevronRight className="shrink-0" aria-hidden="true" />}
                   </motion.button>
                 );
               })}
@@ -7517,6 +7688,9 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
       const cashValue = isStartingCashRole
         ? (!activeCashierExists ? '0,00' : driverStartingAmount)
         : openingCash;
+      const originalCurrency = roleType === 'cashier' && financialEntry.status !== 'ordinary';
+      const cashCurrency = originalCurrency ? financialEntry.currency ?? '—' : getStoreCurrency();
+      const cashDigits = Math.max(4, centsEntryDisplay(cashValue).length);
       const originalOpening = roleType === 'cashier' && financialEntry.scope
         ? financialAttempts.current.get(JSON.stringify(financialEntry.scope))
         : undefined;
@@ -7525,8 +7699,8 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         <div className={checkInStepColumnClass} data-testid="staff-cash-section">
           {renderSelectedStaffSummary({ highlightedRoleId: selectedRoleId })}
 
-          <div className={checkInSurfaceClass}>
-            <h3 className="pos-pane-title">{cashTitle}</h3>
+          <div className="staff-cash-entry">
+            <h3>{cashTitle}</h3>
             <p className={`mt-0.5 ${checkInMutedTextClass}`}>{cashHelper}</p>
 
             <AnimatePresence initial={false}>
@@ -7540,13 +7714,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             )}
             </AnimatePresence>
 
-            <div className={`mt-4 flex items-center gap-4 ${checkInInsetSurfaceClass}`}>
-              {roleType === 'cashier' && financialEntry.status !== 'ordinary' ? (
-                <span data-testid="financial-opening-currency" className="text-xl font-bold">{financialEntry.currency ?? '—'}</span>
-              ) : <CashHandIcon
-                className="h-10 w-10 shrink-0 liquid-glass-modal-text-muted"
-              />}
-
+            <label className="staff-cash-well mt-4" data-long={cashDigits > 9}>
               <CentsMoneyInput
                 aria-label={cashTitle}
                 value={cashValue}
@@ -7558,11 +7726,17 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
                   }
                 }}
                 placeholder="0,00"
-                className="liquid-glass-modal-input pos-glass-field min-h-[44px] flex-1 text-3xl font-black text-center"
+                className="staff-cash-value"
+                style={{ width: `calc(${cashDigits}ch + .36em)` }}
                 readOnly={!!originalOpening || financialBusy.current || (isStartingCashRole && !activeCashierExists)}
                 autoFocus
               />
-            </div>
+              {cashCurrency && (
+                <span className="staff-cash-currency" data-testid={originalCurrency ? 'financial-opening-currency' : undefined}>
+                  {cashCurrency === 'EUR' && !originalCurrency ? '€' : cashCurrency}
+                </span>
+              )}
+            </label>
 
             <AnimatePresence initial={false}>
             {originalOpening && <motion.div key="reveal-36" {...revealMotion}><ShiftRevealContent>
@@ -7623,108 +7797,81 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
     return null;
   };
 
-  // Round 313 (3rd follow-up): the check-in action footer is rendered as a SIBLING of the animated step
-  // pane (not inside it). framer-motion applies a transform to the pane, which created a containing block
-  // that trapped the footer's `sticky bottom-0` inside the pane -- so Back + Continue could never pin to the
-  // scroll viewport and fell below the fold. Hoisting the footer here makes its containing block the scroll
-  // region, so it stays visible at the bottom on first open. Handlers/behavior are unchanged.
+  // PIN and cash actions stay outside the transformed step so they can stay sticky.
   const renderCheckInFooter = () => {
     if (effectiveMode !== 'checkin') {
       return null;
     }
     let inner: React.ReactNode = null;
-    if (checkInStep === 'enter-pin' && selectedStaff) {
+    if (checkInStep === 'enter-pin' && continuingShift) {
+      // A support-opened shift can also be checked out instead of taking it over.
       inner = (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          {renderCheckInBackButton('select-staff')}
-
-          <motion.button
-            onClick={() => {
-              void handlePinSubmit();
-            }}
-            disabled={loading || enteredPin.length !== 4}
-            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary sm:min-w-[220px]"
-            {...getInteractiveMotion('primary', loading || enteredPin.length !== 4)}
-          >
-            {loading ? (
-              <>
-                <div className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                {t('modals.staffShift.authenticating')}
-              </>
-            ) : (
-              <>
-                {t('modals.staffShift.continue')}
-                <ChevronRight className="h-4 w-4" />
-              </>
-            )}
-          </motion.button>
-        </div>
+        <motion.button type="button" disabled={loading}
+          className="pos-solid-btn pos-solid-btn--md"
+          {...getInteractiveMotion('button', loading)}
+          onClick={() => void selectLocalShiftForCheckout(continuingShift)}>
+          {t('modals.staffShift.checkOut')}
+        </motion.button>
       );
-    } else if (checkInStep === 'select-role' && selectedStaff) {
-      inner = renderCheckInBackButton('enter-pin');
     } else if (checkInStep === 'enter-cash' && selectedStaff) {
       const isStartingCashRole = roleType === 'driver' || roleType === 'server';
       const cashEntryRole = roleType === 'cashier' || roleType === 'driver' || roleType === 'server';
       inner = (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          {renderCheckInBackButton('select-role')}
-
-          <div className="flex flex-col gap-3 sm:flex-row">
-            {isStartingCashRole && (
-              <motion.button
-                onClick={() => {
-                  setDriverStartingAmount('0,00');
-                  setError('');
-                  void handleCheckIn();
-                }}
-                disabled={loading}
-                className="pos-solid-btn pos-solid-btn--md"
-                {...getInteractiveMotion('button', loading)}
-              >
-                {t('modals.staffShift.skipCash')}
-              </motion.button>
-            )}
-
+        <div className="staff-cash-actions">
+          {isStartingCashRole && (
             <motion.button
               onClick={() => {
+                setDriverStartingAmount('0,00');
                 setError('');
                 void handleCheckIn();
               }}
-              disabled={
-                loading ||
-                  (roleType === 'cashier' && (financialEntry.status === 'checking' || financialEntry.status === 'blocked')) ||
-                  (cashEntryRole &&
+              disabled={loading}
+              className="pos-solid-btn pos-solid-btn--md"
+              {...getInteractiveMotion('button', loading)}
+            >
+              {t('modals.staffShift.skipCash')}
+            </motion.button>
+          )}
+
+          <motion.button
+            onClick={() => {
+              setError('');
+              void handleCheckIn();
+            }}
+            disabled={
+              loading ||
+                (roleType === 'cashier' && (financialEntry.status === 'checking' || financialEntry.status === 'blocked')) ||
+                (cashEntryRole &&
+                (roleType === 'driver' || roleType === 'server') &&
+                !activeCashierExists &&
+                parseMoneyInputValue(driverStartingAmount || '0') > 0)
+            }
+            className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary sm:min-w-[220px]"
+            {...getInteractiveMotion(
+              'primary',
+              loading ||
+                (cashEntryRole &&
                   (roleType === 'driver' || roleType === 'server') &&
                   !activeCashierExists &&
-                  parseMoneyInputValue(driverStartingAmount || '0') > 0)
-              }
-              className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary sm:min-w-[220px]"
-              {...getInteractiveMotion(
-                'primary',
-                loading ||
-                  (cashEntryRole &&
-                    (roleType === 'driver' || roleType === 'server') &&
-                    !activeCashierExists &&
-                    parseMoneyInputValue(driverStartingAmount || '0') > 0),
-              )}
-            >
-              {loading ? (
-                <>
-                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                  {t('modals.staffShift.openingShift')}
-                </>
-              ) : (
-                <>
-                  {t(roleType === 'cashier' && financialEntry.status === 'checking'
-                    ? 'modals.staffShift.financialOpeningChecking'
-                    : roleType === 'cashier' && financialEntry.scope && financialAttempts.current.has(JSON.stringify(financialEntry.scope))
-                      ? 'modals.staffShift.financialOpeningResume'
-                      : 'modals.staffShift.startShift')}
-                  <Check className="h-4 w-4" />
-                </>
-              )}
-            </motion.button>
-          </div>
+                  parseMoneyInputValue(driverStartingAmount || '0') > 0),
+            )}
+          >
+            {loading ? (
+              <>
+                <div className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                {t('modals.staffShift.openingShift')}
+              </>
+            ) : (
+              <>
+                {t(roleType === 'cashier' && financialEntry.status === 'checking'
+                  ? 'modals.staffShift.financialOpeningChecking'
+                  : roleType === 'cashier' && financialEntry.scope && financialAttempts.current.has(JSON.stringify(financialEntry.scope))
+                    ? 'modals.staffShift.financialOpeningResume'
+                    : 'modals.staffShift.startShift')}
+                <Check className="h-4 w-4" />
+              </>
+            )}
+          </motion.button>
         </div>
       );
     }
@@ -7747,7 +7894,6 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
 
     if (effectiveMode === 'checkin') {
       if (checkInStep === 'enter-cash') handleCheckIn();
-      else if (checkInStep === 'enter-pin' && enteredPin.length === 4) handlePinSubmit();
     } else if (effectiveMode === 'checkout') {
       handleCheckOut();
     }
@@ -7778,7 +7924,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
         blur
         isOpen={isOpen}
         onClose={handleModalClose}
-        title={effectiveMode === 'checkin' ? t('modals.staffShift.checkIn')
+        title={effectiveMode === 'checkin' ? t('modals.staffShift.startShift')
           : cashierClose ? t('shift.endShift', 'End shift') : t('modals.staffShift.checkOut')}
         titleAccessory={cashierClose ? (
           <div className="shift-close-tools">
@@ -7788,13 +7934,23 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             </div>
             {renderCheckoutBackButton()}
           </div>
-        ) : undefined}
+        ) : effectiveMode === 'checkin' && (
+          <>
+            <ProgressStepper steps={progressSteps} className="staff-steps" />
+            {renderCheckInBackButton()}
+          </>
+        )}
         size="xl"
-        className={
+        className={[
+          cashierClose ? 'shift-close-glass' : '',
+          compactStep ? 'staff-clock--compact' : '',
+          pickerStep === 'cash' ? 'staff-clock--cash' : '',
+          pickerStep === 'list' && (availableStaff.length > 8 || (loading && !availableStaff.length)) ? 'staff-clock--large' : '',
           effectiveMode === 'checkout'
-            ? `staff-close ${cashierClose ? 'shift-close-glass' : ''} max-w-5xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!`
-            : 'max-w-4xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!'
-        }
+            ? 'staff-close max-w-5xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!'
+            : 'staff-clock max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!',
+          openedFrom === 'shift-card' ? 'staff-clock--sunrise' : openedFrom === 'clock' ? 'staff-clock--dial' : '',
+        ].join(' ')}
         closeOnBackdrop={false}
         closeOnEscape={!isModalCloseBlocked}
       >
@@ -7803,10 +7959,40 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
           className={`pos-progressive-form relative flex ${effectiveMode === 'checkout' ? 'flex-1 min-h-0' : 'max-h-[84vh]'} flex-col`}
           data-testid={effectiveMode === 'checkout' ? 'staff-checkout-shell' : 'staff-checkin-shell'}
         >
+          {effectiveMode === 'checkin' && checkInStep === 'select-staff' &&
+            !giftRecoveryTarget && !satelliteCheckout && (loading || availableStaff.length > 0) && (
+            <div className="staff-find">
+              <Search size={19} aria-hidden="true" />
+              <input
+                ref={staffSearchRef}
+                type="search"
+                disabled={loading && !availableStaff.length}
+                autoComplete="off"
+                spellCheck={false}
+                value={staffQuery}
+                aria-label={t('modals.staffShift.findStaff')}
+                placeholder={t('modals.staffShift.findStaff')}
+                onChange={event => changeStaffQuery(event.currentTarget.value)}
+              />
+              {staffQuery && (
+                <button
+                  type="button"
+                  aria-label={t('common.actions.clear')}
+                  onClick={() => {
+                    changeStaffQuery('');
+                    staffSearchRef.current?.focus();
+                  }}
+                >
+                  <X size={17} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
           <div
             className={`pos-scroll-room flex-1 min-h-0 space-y-4 overflow-y-auto scrollbar-hide ${
               effectiveMode === 'checkout' && checkoutFooterData && !cashierClose ? 'pb-36' : ''
             }`}
+            ref={shiftScrollRef}
             data-testid="staff-shift-scroll-body"
           >
           {effectiveMode === 'checkout' && !satelliteCheckout && shiftSummary?.netCollections && renderNetCollections(shiftSummary.netCollections)}
@@ -7822,18 +8008,6 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
               <ChevronLeft size={18} strokeWidth={2.5} />
               {t('modals.staffShift.satelliteCheckout.back', { defaultValue: 'Back' })}
             </button>
-          )}
-
-          {/* Progress Stepper used during Check In/Out */}
-          {effectiveMode === 'checkin' && (
-            <motion.div
-              className="mb-2"
-              initial={false}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: CHECKIN_MOTION.base, ease: CHECKIN_MOTION_EASE }}
-            >
-              <ProgressStepper steps={progressSteps} />
-            </motion.div>
           )}
 
           {/* Error/Success Messages */}
@@ -7897,9 +8071,7 @@ export function StaffShiftModal({ isOpen, onClose, mode, hideCashDrawer = false,
             </ShiftRevealContent></motion.div>
           </AnimatePresence>
 
-          {/* Round 313 (3rd follow-up): the check-in action footer lives here -- a sibling of the animated
-              pane, so its `sticky bottom-0` pins to the scroll viewport (not trapped inside the pane's
-              transform) and Back + Continue stay visible at the bottom on first open. */}
+          {/* The action footer stays outside the transformed pane. */}
           {renderCheckInFooter()}
 
           {false && effectiveMode === 'checkout' && (

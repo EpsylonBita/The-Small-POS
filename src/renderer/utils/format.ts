@@ -15,20 +15,26 @@ const resolveLocale = (locale?: string): string => {
   return candidate
 }
 
+// A grid usually displays one currency and locale. Keep just the last
+// formatter, never a price or a store-specific default.
+let lastMoneyFormat: { locale: string; currency: string | null; formatter: Intl.NumberFormat } | undefined
+
 export function formatCurrency(amount: number, currency: string | null = getStoreCurrency(), locale?: string): string {
   const resolvedLocale = resolveLocale(locale)
   const raw = Number.isFinite(amount) ? amount : 0
   const safe = Object.is(raw, -0) ? 0 : raw
-  // An unresolved store has no money unit to display; never invent EUR from locale.
-  if (!currency) return formatNumber(safe, { minimumFractionDigits: 2, maximumFractionDigits: 2 }, locale)
   try {
-    return new Intl.NumberFormat(resolvedLocale, {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(safe)
+    if (lastMoneyFormat?.locale !== resolvedLocale || lastMoneyFormat.currency !== currency) {
+      const formatter = new Intl.NumberFormat(resolvedLocale, {
+        ...(currency ? { style: 'currency', currency } : {}),
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+      lastMoneyFormat = { locale: resolvedLocale, currency, formatter }
+    }
+    return lastMoneyFormat.formatter.format(safe)
   } catch {
+    if (!currency) return String(safe)
     // Fallback in case of unsupported locale/currency
     const prefix = currency === 'EUR' ? '\u20AC' : `${currency} `
     return `${prefix}${safe.toFixed(2)}`

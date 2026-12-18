@@ -34,6 +34,36 @@
       "other": "Anderer Grund"
     }
   },
+  "driverDispatch": {
+    "markFailed": "Die Versandbereitschaft konnte nicht gespeichert werden.",
+    "unready": "Nicht bereit",
+    "readySince": "Bereit seit {{time}}",
+    "noDriver": "kein Fahrer im Laden",
+    "driversBusy": "die Fahrer haben schon Bestellungen",
+    "declined": "niemand hat die Bestellung übernommen",
+    "unknownDriver": "Fahrer",
+    "offers": "Liefervorschläge",
+    "driverWaiting_one": "wartet seit {{count}} Minute",
+    "driverWaiting_other": "wartet seit {{count}} Minuten",
+    "atStore": "im Laden",
+    "readyTime": "bereit seit {{time}}",
+    "late_one": "seit {{count}} Minute bereit",
+    "late_other": "seit {{count}} Minuten bereit",
+    "nearby": "in der Nähe des ersten Stopps",
+    "give": "Zuweisen",
+    "giveBoth": "Beide zuweisen",
+    "offerWaiting": "Wartet auf Annahme · {{elapsed}}",
+    "accepted": "Angenommen um {{time}}",
+    "overdue": "Keine Annahme · {{elapsed}}",
+    "pickupRefused": "{{driver}} hat {{number}} abgeholt, aber die Kasse konnte die Bestellung nicht zuweisen: {{reason}}.",
+    "refusal": {
+      "ORDER_NOT_FOUND": "die Bestellung fehlt auf dieser Kasse",
+      "ALREADY_ASSIGNED": "ein anderer Fahrer hat die Bestellung",
+      "SHIFT_CLOSED": "die Schicht des Fahrers ist beendet",
+      "PLATFORM_FLEET": "der Kurier der Plattform liefert die Bestellung",
+      "other": "weisen Sie die Bestellung über „Fahrer“ zu"
+    }
+  },
   "deliveryDispatch": {
     "title": "Fahrerhandys",
     "settingsEntryDescription": "Funktion ein- oder ausschalten und die Handys der Fahrer verbinden",
@@ -48,11 +78,18 @@
     "manual": "Manuell",
     "suggest": "Vorschläge",
     "auto": "Automatisch",
-    "modeHelp": "„Vorschläge“ und „Automatisch“ sind noch nicht verfügbar.",
+    "modeHelp": {
+      "manual": "Das Kassenpersonal weist jede Bestellung wie bisher zu.",
+      "suggest": "Die Kasse schlägt für jede fertige Bestellung einen Fahrer vor. Das Kassenpersonal tippt auf „Zuweisen“.",
+      "auto": "Jede fertige Bestellung geht automatisch an das Handy des Fahrers.",
+      "eligibleDrivers": "Es zählen nur Fahrer, die im Laden sind und ein verbundenes Handy haben."
+    },
     "lastRefresh": "Zuletzt aktualisiert um {{time}}",
     "drivers": "Fahrer im Dienst",
     "since": "seit {{time}} Uhr",
     "lastSignal": "letztes Signal vor {{n}} Min.",
+    "lastSignalHours": "letztes Signal vor {{n}} Std.",
+    "lastSignalDays": "letztes Signal vor {{n}} Tagen",
     "noSignal": "noch kein Signal",
     "correct": "Status korrigieren",
     "pair": "Handy koppeln",
@@ -71,6 +108,10 @@
     "expires": "Läuft in {{time}} ab",
     "newCode": "Neuer Code",
     "expired": "Der Code ist abgelaufen.",
+    "download": "The Small Driver für Android herunterladen",
+    "hideDownload": "Download-QR-Code ausblenden",
+    "downloadLabel": "QR-Code zum Herunterladen von The Small Driver für Android",
+    "downloadHelp": "Mit der Handykamera scannen und The Small Driver herunterladen. Nach der Installation an der Kasse „Handy koppeln“ wählen.",
     "qrLabel": "QR-Code zum Koppeln",
     "offline": "Offline. Die Daten sind von {{time}} Uhr.",
     "offlineNoTime": "Offline.",
@@ -1769,6 +1810,9 @@
       "printLabel": "Etikett drucken"
     },
     "messages": {
+      "diagnosticCount": "Gefundene Lieferbestellungen: {{count}}",
+      "diagnosticFixed": "Aktualisierte Bestellungen: {{fixed}}. Erfasste Fahrervergütungen: {{earnings}}.",
+      "diagnosticDriverMissing": "Fahrer nicht gefunden oder keine Schichten vorhanden.",
       "noDeliveries": "Keine aktiven Lieferungen",
       "driverAssigned": "Fahrer erfolgreich zugewiesen",
       "driverUnassigned": "Fahrer abgemeldet",
@@ -2388,6 +2432,16 @@
       "approved": "Genehmigt",
       "rejected": "Abgelehnt"
     }
+  },
+  "seasonalThemes": {
+    "title": "Saisonale Themen",
+    "christmas": {
+      "title": "Weihnachten",
+      "help": "Tippen Sie auf die rote Kugel über der rechten Leiste, um die Dekoration und den festlichen Ton für eingehende Bestellungen einzuschalten.",
+      "activate": "Weihnachtsmodus einschalten",
+      "deactivate": "Weihnachtsmodus ausschalten"
+    },
+    "storageError": "Die Auswahl konnte nicht gespeichert werden. Sie gilt nur für diese Sitzung."
   },
   "settings": {
     "status": {
@@ -5037,6 +5091,7 @@
       "title": "Preis festlegen"
     },
     "staffShift": {
+      "findStaff": "Nach Name oder Rolle suchen",
       "phoneShifts": {
         "closeWithoutHandover": {
           "action": "Handyschicht ohne Bargeldübergabe schließen",
@@ -5073,6 +5128,7 @@
       "shiftSummary": "Schichtzusammenfassung",
       "duration": "Dauer: {{duration}}",
       "expenses": "Ausgaben",
+      "expensesReadOnly": "Ausgaben werden beim Kassenabschluss des Kassierers erfasst. Vorhandene Ausgaben der Schicht werden hier nur zur Information angezeigt.",
       "closingCash": "Endbestand Kasse",
       "variance": "Abweichung: {{variance}}",
       "staffPayment": "Personalzahlung",
@@ -5083,6 +5139,7 @@
       "next": "Weiter",
       "cancel": "Abbrechen",
       "continue": "Fortfahren",
+      "continueShiftWithPin": "Schicht mit meiner PIN fortsetzen",
       "selectRoleForShift": "Wählen Sie Ihre Rolle für diese Schicht",
       "yourAssignedRole": "Ihre zugewiesene Rolle",
       "primaryRole": "Hauptrolle",
@@ -5469,6 +5526,19 @@
       "ofWhichTips": "davon Trinkgeld"
     },
     "zReport": {
+      "activity": {
+        "title": "Bestellverlauf",
+        "interval": "Bestellungen je {{minutes}} Min.",
+        "peak": "Spitzenzeit",
+        "partial": "Unvollständige Daten · Bestellungen mit Uhrzeit: {{shown}}",
+        "unavailable": "Bestellzeiten nicht verfügbar",
+        "empty": "Keine Bestellungen erfasst",
+        "opening": "Öffnung",
+        "end": "Bis",
+        "orders": "Bestellungen",
+        "minute": "Bestellungen pro Minute",
+        "beforeStart": "Vor Öffnung: {{earlier}}"
+      },
       "resolveBlockers": "Blocker beheben",
       "sendFinancialData": "Erneut senden",
       "nextStep": {
@@ -6848,6 +6918,10 @@
     "noAddressForDelivery": "Dieser Kunde hat keine gespeicherte Adresse. Fügen Sie eine Adresse hinzu, um mit einer Lieferbestellung fortzufahren."
   },
   "orderDashboard": {
+    "receiptPreviewFailed": "Die Belegvorschau konnte nicht geladen werden.",
+    "convertedToPickup": "Bestellung auf Abholung umgestellt.",
+    "convertToPickupFailed": "Bestellung konnte nicht auf Abholung umgestellt werden.",
+    "savedOffline": "Bestellung an dieser Kasse gespeichert. Sie wird synchronisiert, sobald die Verbindung wiederhergestellt ist.",
     "unpaidOrderLeftPending": "Bestellung {{orderNumber}} bleibt unbezahlt in den Bestellungen und wartet auf Zahlung.",
     "delivery": "Lieferung",
     "pickup": "Abholung",
@@ -8014,6 +8088,10 @@
     "connect": "Verbinden & Synchronisieren"
   },
   "productCatalog": {
+    "notFound": "Produkt nicht gefunden",
+    "searchFailed": "Produktsuche fehlgeschlagen",
+    "quantityUpdated": "Menge aktualisiert",
+    "quantityUpdateFailed": "Menge konnte nicht aktualisiert werden",
     "discountUpTo": "Rabatt (bis {{max}} %)",
     "allProducts": "Alle Produkte",
     "customer": "Kunde",

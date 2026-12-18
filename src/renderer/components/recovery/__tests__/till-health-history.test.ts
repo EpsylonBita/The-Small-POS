@@ -24,7 +24,7 @@ describe('Health history: what a row says', () => {
   });
 
   it('reads the listed audit records as recorded, only when they were written', () => {
-    for (const actionId of ['manual_payment_method_correction', 'platform_cash_at_assignment', 'manager_approval']) {
+    for (const actionId of ['manual_payment_method_correction', 'platform_cash_at_assignment', 'kiosk_tender_at_assignment', 'manager_approval']) {
       expect(historyState(entry({ actionId, success: true }))).toBe('recorded');
       expect(historyState(entry({ actionId, success: false }))).toBe('unknown');
     }

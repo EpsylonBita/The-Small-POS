@@ -1477,24 +1477,18 @@ test('FloatingActionButton opens on taps even when drag pointer capture retarget
   );
 });
 
-test('FloatingActionButton always renders a visible default Plus icon so the orb is identifiable', () => {
+test('FloatingActionButton always provides a translucent, curved plus with a high-contrast fallback', () => {
   const source = floatingActionButtonSource();
-
-  assert.match(
-    source,
-    /import \{ Plus \} from 'lucide-react';/,
-    'the FAB should import the Plus icon used as the default affordance',
-  );
-  assert.match(
-    source,
-    /<span aria-hidden="true" className="pos-fab__overlay">\s*\{icon \?\? <Plus aria-hidden="true" \/>\}\s*<\/span>/,
-    'the overlay must render unconditionally and fall back to a Plus icon when no icon prop is supplied',
-  );
-  assert.doesNotMatch(
-    source,
-    /\{icon \? \(\s*<span aria-hidden="true" className="pos-fab__overlay">/,
-    'the FAB must not leave the orb empty when no icon prop is provided',
-  );
+  const renderer = path.join(process.cwd(), 'src', 'renderer');
+  const css = readFileSync(path.join(renderer, 'components', 'ui', 'water-orb.css'), 'utf8');
+  const drop = readFileSync(path.join(renderer, 'components', 'ui', 'WaterDrop.tsx'), 'utf8');
+  assert.match(source, /<WaterDrop animated=\{effect === 'animated' && !disabled\} withPlus=\{icon == null\}/);
+  assert.match(source, /icon != null && <span aria-hidden="true" className="pos-fab__overlay">\{icon\}/);
+  assert.match(drop, /withPlus && \(\s*<svg className="pos-fab__plus"[\s\S]*?<path ref=\{plus\} d=\{still\} fill=\{`url\(#\$\{reflection\}\)/);
+  assert.match(css, /forced-colors: active[\s\S]*?\.pos-fab__plus path \{ fill: ButtonText;/);
+  assert.doesNotMatch(drop, /<filter\b|<feOffset\b|\b(?:stroke|filter)=/);
+  assert.match(drop, /<linearGradient id=\{reflection\}[\s\S]*?<stop [^>]*var\(--water-clear\)/);
+  assert.match(css, /--water-clear: rgb\([^)]*\/ \d+%\)/);
 });
 
 // Round 173 (touch-first): the FAB forwards all button props, so a caller's `title=` would render a
@@ -1556,6 +1550,8 @@ test('OrderDashboard +New FAB uses aria-label and opens the unified new-work pic
   assert.match(source, /aria-label=\{t\("primaryActions\.trigger"\)\}/);
   assert.match(source, /positionStorageKey="pos-orders-new-order-fab-position"/);
   assert.match(source, /disabled=\{!canOpen\}/);
+  assert.match(source, /suspended=\{pickerOpen\}/);
+  assert.match(source, /pickerOpen=\{showOrderTypeModal\}/);
   assert.match(source, /onClick=\{onOpen\}/);
   // The launcher renders no chooser of its own any more.
   assert.doesNotMatch(source, /actions\.map\(\(action\) =>/);
@@ -1946,6 +1942,7 @@ test('Round 346: OrderFlow order-type chooser matches the OrderDashboard respons
   // cashier session; waiter terminals still require their own active shift.
   assert.match(source, /const isOperationalShiftActive = useOperationalShift\(isShiftActive\);/);
   assert.match(source, /disabled=\{!isOperationalShiftActive\}/);
+  assert.match(source, /suspended=\{isOrderTypeModalOpen\}/);
   assert.doesNotMatch(source, /title=\{!is(?:Operational)?ShiftActive \? t\('orders\.startShiftFirst'/);
   assert.match(
     source,

@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   listeners: new Map<string, (payload: unknown) => void>(),
   fetch: vi.fn(),
   learnPlugins: vi.fn(async () => {}),
+  revoked: vi.fn(),
 }));
 vi.mock('../../../lib', () => ({
   getBridge: () => ({
@@ -19,6 +20,7 @@ vi.mock('../../../lib', () => ({
 vi.mock('../../services/terminal-credentials', () => ({ getCachedTerminalCredentials: () => fixture.identity }));
 vi.mock('../../services/store-acquisitions', async (original) => ({
   ...(await original<typeof import('../../services/store-acquisitions')>()), learnStorePlugins: fixture.learnPlugins,
+  revokeSessionAssignments: fixture.revoked,
 }));
 import { ModuleProvider, useModules } from '../module-context';
 import { rememberStoreModules, storeLacksModule } from '../../services/store-acquisitions';
@@ -72,7 +74,17 @@ it('looks for the plugins once the module list has come, only in a store with pl
   await move('B');
   await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledOnce());
 });
-it('only forces sticker assignment refresh on explicit Sync Now', async () => {
+it('revokes session assignments immediately without fetching on a plugin revocation', async () => {
+  fixture.fetch.mockResolvedValue(reply(['plugin_integrations']));
+  render(<ModuleProvider><State /></ModuleProvider>);
+  await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledOnce());
+  fixture.revoked.mockClear();
+  await emit('plugins:revoked');
+  expect(fixture.revoked).toHaveBeenCalledOnce();
+  expect(fixture.learnPlugins).toHaveBeenCalledOnce();
+});
+
+it('only forces session assignment refresh on explicit Sync Now', async () => {
   fixture.fetch.mockResolvedValue(reply(['plugin_integrations']));
   render(<ModuleProvider><State /></ModuleProvider>);
   await waitFor(() => expect(fixture.learnPlugins).toHaveBeenCalledOnce());

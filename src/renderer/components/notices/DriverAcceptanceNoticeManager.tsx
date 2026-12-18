@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'react-hot-toast';
-import { useTranslation } from 'react-i18next';
 import { useOrderStore } from '../../hooks/useOrderStore';
 import type { Order } from '../../types/orders';
 import { formatGridOrderNumber } from '../../utils/gridOrderNumber';
@@ -14,28 +13,9 @@ import {
 } from '../../features/delivery-dispatch/driver-acceptance-store';
 import { DriverChangeDialog, type DriverChangeTarget } from '../modals/DriverChangeDialog';
 import { useAcceptanceOrders } from '../../features/delivery-dispatch/useAcceptanceOrders';
+import { DriverAcceptanceToast } from '../../features/delivery-dispatch/DriverAcceptanceToast';
 
 const toastId = (id: string) => `driver-acceptance:${id}`;
-const buttonClass = 'min-h-touch rounded-lg border border-slate-400 px-4 py-2 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-yellow-400';
-
-function AcceptanceToast({ driver, number, onChangeDriver, onDismiss }: {
-  driver: string;
-  number: string;
-  onChangeDriver: () => void;
-  onDismiss: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div role="status" aria-live="polite"
-      className="pointer-events-auto w-[min(30rem,calc(100vw-2rem))] rounded-2xl border border-slate-300 bg-white p-4 text-sm text-slate-900 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
-      <p>{t('driverAcceptance.notice', { driver, number })}</p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" className={buttonClass} onClick={onChangeDriver}>{t('driverAcceptance.changeDriver')}</button>
-        <button type="button" className={buttonClass} onClick={onDismiss}>{t('driverAcceptance.dismiss')}</button>
-      </div>
-    </div>
-  );
-}
 
 export function DriverAcceptanceNoticeManager({ enabled }: { enabled: boolean }) {
   const rows = useAcceptanceOrders();
@@ -99,7 +79,7 @@ export function DriverAcceptanceNoticeManager({ enabled }: { enabled: boolean })
         });
       };
       toast.custom(() => (
-        <AcceptanceToast
+        <DriverAcceptanceToast
           driver={(order.driver_name || order.driverName)!}
           number={formatGridOrderNumber(order)}
           onChangeDriver={changeDriver}

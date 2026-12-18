@@ -40,9 +40,11 @@ const i18nMock = vi.hoisted(() => ({
 const mocks = vi.hoisted(() => ({
   listeners: new Map<string, Set<(payload?: unknown) => void>>(),
   shift: {
-    staff: null as null | { staffId: string; name: string; databaseStaffId: string },
-    activeShift: { id: 'shift-1', staff_id: 'staff-1' },
+    staff: null as null | { staffId: string; name: string; databaseStaffId: string; signedInAt?: string },
+    activeShift: { id: 'shift-1', staff_id: 'staff-1', notes: null as string | null, check_in_time: undefined as string | undefined },
   },
+  invoiceAvailable: vi.fn(async () => false),
+  invoiceActor: vi.fn(),
   bridge: {
     orders: { getById: vi.fn(), getByCustomerPhone: vi.fn() },
     payments: {
@@ -94,6 +96,11 @@ vi.mock('../../../contexts/i18n-context', () => ({
 }));
 
 vi.mock('../../../contexts/shift-context', () => ({ useShift: () => mocks.shift, useOptionalShift: () => mocks.shift }));
+vi.mock('../../../services/SaleInvoiceService', () => ({ saleInvoiceAvailableHere: mocks.invoiceAvailable }));
+vi.mock('../SaleInvoiceModal', () => ({ SaleInvoiceModal: ({ staffId }: { staffId: string | null }) => {
+  mocks.invoiceActor(staffId);
+  return null;
+} }));
 
 vi.mock('../../../services/MenuService', () => ({
   menuService: {
@@ -292,6 +299,9 @@ beforeEach(() => {
   gates.clear();
   mocks.listeners.clear();
   mocks.shift.staff = { ...STAFF };
+  mocks.shift.activeShift = { id: 'shift-1', staff_id: STAFF.staffId, notes: null, check_in_time: undefined };
+  mocks.invoiceAvailable.mockResolvedValue(false);
+  mocks.invoiceActor.mockClear();
   const { bridge } = mocks;
   bridge.orders.getById.mockImplementation(route('getById', () => orderRow()));
   bridge.orders.getByCustomerPhone.mockImplementation(
@@ -401,6 +411,22 @@ const lastByClass = (className: string) => {
 };
 
 describe('OrderDetailsModal with RefundVoidModal: original-card gift returns', () => {
+  it.each([
+    ['marked-only shift opens the invoice without an issuer', true, false],
+    ['marked shift adds the issuer after Staff PIN sign-in', true, true],
+    ['unmarked shift supplies its original invoice issuer despite another operator', false, true],
+  ] as const)('%s', async (_case, marked, signedIn) => {
+    const staffId = '9c8b5321-71a2-4c41-b2a7-099781e253df';
+    mocks.invoiceAvailable.mockResolvedValue(true);
+    mocks.shift.activeShift = { id: 'shift-1', staff_id: staffId, notes: marked ? '[OPENED_BY_SUPPORT]' : null,
+      check_in_time: '2026-01-02T10:00:00.000Z' };
+    const operatorId = marked ? staffId : '30000000-0000-4000-8000-000000000002';
+    mocks.shift.staff = signedIn ? { staffId: operatorId, databaseStaffId: operatorId, name: 'Ana',
+      signedInAt: '2026-01-02T10:00:01.000Z' } : null;
+    renderDetails(orderRow());
+    fireEvent.click(await screen.findByTestId('order-details-sale-invoice'));
+    expect(mocks.invoiceActor).toHaveBeenLastCalledWith(marked && !signedIn ? null : staffId);
+  });
   it('shows a completed fully refunded table check as refunded and preserves history without offering recollection', async () => {
     const closed = { ...orderRow('pending'), payment_method: 'pending', order_type: 'dine-in', table_session_id: 'closed-table-check', currency: 'EUR' };
     mocks.bridge.orders.getById.mockResolvedValue(closed);

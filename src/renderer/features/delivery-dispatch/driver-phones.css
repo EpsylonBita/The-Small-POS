@@ -18,6 +18,15 @@
   gap: 12px 20px;
 }
 
+/* Its own line, wide enough that no language breaks a mode name inside the word. */
+.driver-phones__mode {
+  flex: 1 1 100%;
+}
+
+.driver-phones__mode .pos-seg {
+  max-width: 480px;
+}
+
 .driver-phones__header {
   justify-content: space-between;
   padding-bottom: 16px;
@@ -106,6 +115,9 @@ html.dark .driver-phones .driver-phones__revoke { color: #fb7185; }
   box-shadow: var(--pos-glass-gold-depth);
 }
 
+.driver-phones__download { display: grid; justify-items: start; gap: 12px; padding-top: 16px; }
+.driver-phones__download .pos-solid-btn { white-space: normal; min-height: 48px; gap: 8px; }
+.driver-phones__download p { flex: 1 1 220px; max-width: 44ch; margin: 0; }
 .driver-phones__qr { display: block; border-radius: 14px; box-shadow: var(--pos-s-depth-card); }
 .driver-phones__code {
   margin: 0;

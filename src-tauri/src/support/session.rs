@@ -25,7 +25,23 @@ pub struct CodePending {
 pub struct NativeSession {
     pub info: SessionInfo,
     pub admission: Admission,
+    pub(super) admin_origin: Option<String>,
     confirmed_observation: Option<(Instant, i64)>,
+}
+impl NativeSession {
+    pub(super) fn observe_admin_origin(&mut self, origin: Option<String>) -> Result<(), String> {
+        if let Some(origin) = origin {
+            if self
+                .admin_origin
+                .as_ref()
+                .is_some_and(|current| current != &origin)
+            {
+                return Err("TERMINAL_AUTH_REFUSED".into());
+            }
+            self.admin_origin = Some(origin);
+        }
+        Ok(())
+    }
 }
 pub struct Core {
     pub verifier: super::approval_verify::Verifier,
@@ -71,12 +87,17 @@ impl Core {
         let mut executor = Executor::new(db);
         let now = chrono::Utc::now().timestamp_millis();
         let pending:Option<(String,String)>=executor.db.conn.query_row("SELECT s.session_id,s.resume_token FROM support_session_state s JOIN support_accepted_commands c ON c.command_id=s.resume_token WHERE s.status='active' AND c.state IN ('restore_swapped','restore_rolled_back','restore_unknown') LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|"INTERNAL_ERROR")?;
-        super::breakglass::recover(
-            &executor.db.conn,
-            &executor.db.path.with_file_name("pos.db"),
-            pending.as_ref().map(|(_, token)| token.as_str()),
-        )?;
-        if pending.is_none() {
+        let restart = super::app_commands::pending_restart(&executor.db.conn)?;
+        if restart.is_none() {
+            super::breakglass::recover(
+                &executor.db.conn,
+                &executor.db.path.with_file_name("pos.db"),
+                pending.as_ref().map(|(_, token)| token.as_str()),
+            )?;
+        }
+        if let Some(command) = restart.as_ref() {
+            executor.recover_preserving_restart(now, Some(command))?;
+        } else if pending.is_none() {
             executor.recover(now)?;
             executor
                 .db
@@ -105,7 +126,9 @@ impl Core {
             }
         }
         for (id, status) in old {
-            if pending.as_ref().is_some_and(|(session, _)| session == &id) {
+            if restart.as_ref().is_some_and(|c| c.session_id == id)
+                || pending.as_ref().is_some_and(|(session, _)| session == &id)
+            {
                 continue;
             }
             if pending.is_some() {
@@ -144,7 +167,9 @@ impl Core {
         let Some((id, command, max, absolute)) = pending else {
             return Ok(false);
         };
-        let local:bool=self.executor.db.conn.query_row("SELECT EXISTS(SELECT 1 FROM support_accepted_commands WHERE command_id=?1 AND session_id=?2 AND started_at IS NOT NULL AND finished_at IS NULL AND state IN ('restore_swapped','restore_rolled_back','restore_unknown') AND ((kind='breakglass_propose_restore' AND json_extract(envelope_json,'$.payload.step')='execute' AND json_extract(envelope_json,'$.payload.target.kind')='snapshot') OR (kind='till_confirmed_command' AND json_extract(envelope_json,'$.payload.mode')='founder_conversation' AND json_extract(envelope_json,'$.payload.action.action_id')='recovery.undo_snapshot.v1' AND json_extract(envelope_json,'$.payload.founder_confirmed')=1)))",params![command,id],|r|r.get(0)).map_err(|_|"INTERNAL_ERROR")?;
+        let restart = super::app_commands::pending_restart(&self.executor.db.conn)?
+            .filter(|c| c.session_id == id && c.command_id == command);
+        let local:bool=restart.is_some() || self.executor.db.conn.query_row("SELECT EXISTS(SELECT 1 FROM support_accepted_commands WHERE command_id=?1 AND session_id=?2 AND started_at IS NOT NULL AND finished_at IS NULL AND state IN ('restore_swapped','restore_rolled_back','restore_unknown') AND ((kind='breakglass_propose_restore' AND json_extract(envelope_json,'$.payload.step')='execute' AND json_extract(envelope_json,'$.payload.target.kind')='snapshot') OR (kind='till_confirmed_command' AND json_extract(envelope_json,'$.payload.mode')='founder_conversation' AND json_extract(envelope_json,'$.payload.action.action_id')='recovery.undo_snapshot.v1' AND json_extract(envelope_json,'$.payload.founder_confirmed')=1)))",params![command,id],|r|r.get(0)).map_err(|_|"INTERNAL_ERROR")?;
         let proof = response.and_then(|r| {
             let info = r.session?;
             let now = clock::parse(&r.server_time).ok()?;
@@ -185,6 +210,14 @@ impl Core {
                 .admission
                 .tiers_enabled
                 .clear();
+            if let Some(c) = restart {
+                self.session
+                    .as_mut()
+                    .ok_or("SESSION_ENDED")?
+                    .admission
+                    .app_commands = true;
+                return self.finish_resumed_restart(&c, None).map(|()| true);
+            }
             super::restore::report_startup(
                 &self.executor.db.conn,
                 self.executor.db.path.parent().ok_or("INTERNAL_ERROR")?,
@@ -197,6 +230,17 @@ impl Core {
             )?;
             self.executor.db.conn.execute("UPDATE support_session_state SET resume_token=NULL WHERE session_id=?1 AND resume_token=?2",params![id,command]).map_err(|_|"INTERNAL_ERROR")?;
             return Ok(true);
+        }
+        if let Some(c) = restart {
+            let now = self.now();
+            let notice = end_body(&id, "app_restart", now, None);
+            self.finish_resumed_restart(&c, Some(notice))?;
+            self.session = None;
+            self.ended_until = Some(
+                Instant::now() + Duration::from_millis(contracts::cap("transport", "endedLabelMs")),
+            );
+            self.end_reason = Some("app_restart".into());
+            return Ok(false);
         }
         super::restore::report_startup(
             &self.executor.db.conn,
@@ -213,6 +257,22 @@ impl Core {
         self.end_reason = Some("restore_resume_refused".into());
         Ok(false)
     }
+    fn finish_resumed_restart(
+        &mut self,
+        c: &contracts::Command,
+        end_notice: Option<Value>,
+    ) -> Result<(), String> {
+        let now = self.now();
+        let data = super::app_commands::recover(
+            &self.executor.db.conn,
+            &self.executor.db.path.with_file_name("pos.db"),
+            c,
+        )
+        .ok_or("OUTCOME_UNKNOWN")?;
+        self.executor
+            .finish_resumed_restart(c, data, now, end_notice)
+    }
+
     pub fn approval_context(&self) -> Result<super::approval_verify::Context, String> {
         let session = self.session.as_ref().ok_or("SESSION_ENDED")?;
         Ok(super::approval_verify::Context {
@@ -369,6 +429,7 @@ impl Core {
         self.session = Some(NativeSession {
             info,
             admission: a,
+            admin_origin: None,
             confirmed_observation: None,
         });
         self.ended_until = None;
@@ -675,7 +736,16 @@ pub(super) mod harness {
     }
 }
 pub fn queue_notice(db: &SupportDb, kind: &str, body: Value, now: i64) -> Result<(), String> {
-    db.conn.execute("INSERT INTO support_pending_notices(id,kind,body_json,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO NOTHING",params![uuid::Uuid::new_v4().to_string(),kind,body.to_string(),clock::iso(now)]).map_err(|_|"INTERNAL_ERROR")?;
+    queue_notice_on(&db.conn, kind, body, now)
+}
+
+pub(super) fn queue_notice_on(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    body: Value,
+    now: i64,
+) -> Result<(), String> {
+    conn.execute("INSERT INTO support_pending_notices(id,kind,body_json,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO NOTHING",params![uuid::Uuid::new_v4().to_string(),kind,body.to_string(),clock::iso(now)]).map_err(|_|"INTERNAL_ERROR")?;
     Ok(())
 }
 // Used by task 8.9 (Phase 1 transport startup wiring).
@@ -825,26 +895,41 @@ pub(crate) fn actors_on_shift(
 ) -> Result<ActorRoster, String> {
     let mut statement = conn
         .prepare(
-            "SELECT staff_id, COALESCE(MAX(staff_name), ''), MAX(check_in_time) AS latest
+            "SELECT staff_id, COALESCE(MAX(staff_name), ''), MAX(check_in_time) AS latest,
+                    MIN(instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0)
              FROM staff_shifts WHERE status = 'active' AND terminal_id = ?1
              GROUP BY staff_id ORDER BY latest DESC",
         )
         .map_err(|_| "INTERNAL_ERROR")?;
     let rows = statement
         .query_map([terminal_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
         })
         .map_err(|_| "INTERNAL_ERROR")?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| "INTERNAL_ERROR")?;
     let (mut on_shift, mut actors, mut renewable) = (false, Vec::new(), Vec::new());
-    for (staff_id, name) in rows {
+    for (staff_id, name, opened_at, marked) in rows {
         let Ok(parsed) = uuid::Uuid::parse_str(staff_id.trim()) else {
             continue;
         };
         on_shift = true;
-        let hosted = crate::hosted_staff_sessions::usable(&staff_id, now)
-            .filter(|hosted| hosted.terminal_id == terminal_id);
+        let hosted = crate::hosted_staff_sessions::usable(&staff_id, now).filter(|hosted| {
+            hosted.terminal_id == terminal_id
+                && crate::auth::shift_can_lend_authority(
+                    &staff_id,
+                    terminal_id,
+                    marked,
+                    &opened_at,
+                    now,
+                    || Some(hosted),
+                )
+        });
         let Some(hosted) = hosted else {
             renewable.push(RenewableStaff {
                 staff_id: parsed.to_string(),
@@ -1256,9 +1341,12 @@ pub async fn support_end_open(app: tauri::AppHandle) -> Result<Value, String> {
 pub async fn support_banner_state(
     arg0: Option<Value>,
     app: tauri::AppHandle,
+    webview: crate::main_thread::InvokingWebview,
 ) -> Result<Value, String> {
     let rt = runtime(&app)?;
-    acknowledge_banner(&rt.banner_ready, arg0.as_ref());
+    super::app_commands::with_current_banner_page(arg0.as_ref(), || {
+        acknowledge_banner(&rt.banner_ready, arg0.as_ref());
+    });
     if let Some(id) = arg0
         .as_ref()
         .filter(|v| v["visible"] == true)
@@ -1266,8 +1354,9 @@ pub async fn support_banner_state(
     {
         super::evidence::presented(id);
     }
-    resume_after_restore(&app, &rt).await?;
+    resume_after_startup(&app, &rt).await?;
     let visible = super::dispatch::window_visible();
+    super::app_commands::observe_banner_page(webview.label() == "main" && visible, arg0.as_ref());
     crate::database_lock::run_blocking_command("support_banner_state", move || {
         if !rt.banner_ready.load(Ordering::Acquire) {
             critical_op::global().cancel_support();
@@ -1321,7 +1410,7 @@ pub async fn support_banner_state(
     })
     .await
 }
-async fn resume_after_restore(app: &tauri::AppHandle, rt: &Arc<Runtime>) -> Result<(), String> {
+async fn resume_after_startup(app: &tauri::AppHandle, rt: &Arc<Runtime>) -> Result<(), String> {
     static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
     if IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return Ok(());
@@ -1336,6 +1425,9 @@ async fn resume_after_restore(app: &tauri::AppHandle, rt: &Arc<Runtime>) -> Resu
     let owned = rt.clone();
     let pending=crate::database_lock::run_blocking_command("support_restore_resume",move||{
         let core=owned.core.lock().map_err(|_|"INTERNAL_ERROR")?;
+        if super::app_commands::pending_restart(&core.executor.db.conn)?.is_some() {
+            return Ok(true);
+        }
         core.executor.db.conn.query_row("SELECT EXISTS(SELECT 1 FROM support_session_state s JOIN support_accepted_commands c ON c.command_id=s.resume_token WHERE s.status='active' AND c.state IN ('restore_swapped','restore_rolled_back','restore_unknown'))",[],|r|r.get::<_,bool>(0)).map_err(|_|"INTERNAL_ERROR".to_string())
     }).await?;
     if !pending {

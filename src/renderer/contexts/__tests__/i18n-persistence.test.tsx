@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   getLanguage: vi.fn(),
+  prepareLanguage: vi.fn(),
   setLanguage: vi.fn(),
   i18n: { language: 'en', changeLanguage: vi.fn() },
 }));
@@ -11,7 +12,7 @@ vi.mock('../../../lib', () => {
   const bridge = { settings: { getLanguage: mocks.getLanguage, setLanguage: mocks.setLanguage } };
   return { getBridge: () => bridge };
 });
-vi.mock('../../../lib/i18n', () => ({ default: mocks.i18n }));
+vi.mock('../../../lib/i18n', () => ({ default: mocks.i18n, prepareLanguage: mocks.prepareLanguage }));
 vi.mock('react-i18next', () => ({
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
   useTranslation: () => ({ t: (key: string) => key, i18n: mocks.i18n }),
@@ -32,6 +33,7 @@ async function mountProvider() {
 beforeEach(() => {
   localStorage.clear();
   mocks.getLanguage.mockReset().mockResolvedValue('en');
+  mocks.prepareLanguage.mockReset().mockResolvedValue(undefined);
   mocks.setLanguage.mockReset().mockResolvedValue({ success: true });
   mocks.i18n.language = 'en';
   mocks.i18n.changeLanguage.mockReset().mockImplementation(async (language: string) => { mocks.i18n.language = language; });
@@ -41,6 +43,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('language persistence', () => {
+  it('keeps the active translation and restores native settings if the local bundle fails', async () => {
+    await mountProvider();
+    mocks.prepareLanguage.mockRejectedValueOnce(new Error('bundle failed'));
+    await act(async () => { await expect(api.setLanguage('sq')).rejects.toThrow('bundle failed'); });
+    expect(mocks.i18n.changeLanguage).not.toHaveBeenCalled();
+    expect(mocks.setLanguage.mock.calls.map(([language]) => language)).toEqual(['sq', 'en']);
+    expect(localStorage.getItem('language')).toBe('en');
+    expect(screen.getByTestId('language')).toHaveTextContent('en');
+  });
+
   it.each(['rejection', 'false-envelope'])('keeps the visible locale/cache unchanged after native %s', async (failure) => {
     await mountProvider();
     if (failure === 'rejection') mocks.setLanguage.mockRejectedValue(new Error('native save failed'));

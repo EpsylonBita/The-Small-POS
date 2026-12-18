@@ -1,3 +1,4 @@
+import { PinSetupWizard } from './PinSetupWizard';
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
@@ -7,7 +8,7 @@ import AnimatedBackground from "../components/AnimatedBackground";
 import ThemeToggle from "../components/ThemeToggle";
 import logoBlack from "../assets/logo-black.png";
 import logoWhite from "../assets/logo-white.png";
-import { AlertTriangle, ArrowRight, Delete as DeleteIcon, Lock, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Delete as DeleteIcon, X } from "lucide-react";
 import { getBridge, offEvent, onEvent } from "../../lib";
 import { pageMotionContainer, pageMotionItem } from "../components/ui/page-motion";
 import { extractPrivilegedActionError } from '../utils/privileged-actions';
@@ -89,12 +90,11 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
     const [pin, setPin] = useState("");
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState("");
+    const [checkFailed, setCheckFailed] = useState(false);
+    const [checkAttempt, setCheckAttempt] = useState(0);
     const [noPinSet, setNoPinSet] = useState(false);
     const [showPinSetup, setShowPinSetup] = useState(false);
     const [pinResetRequired, setPinResetRequired] = useState(false);
-    const [newPin, setNewPin] = useState("");
-    const [confirmPin, setConfirmPin] = useState("");
-    const [setupError, setSetupError] = useState("");
     const [appVersion, setAppVersion] = useState<string>("");
     const autoSubmitRef = useRef(false);
     // Founder 31/10: no sign-in button. The screen signs in by itself once the PIN has the length the till
@@ -147,15 +147,44 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
         return () => window.clearTimeout(arrived);
     }, [exitPhase]);
 
+    const savePin = async (newPin: string) => {
+        const result = await bridge.auth.setupPin({
+            adminPin: newPin,
+            staffPin: newPin // Use same PIN for both initially
+        });
+
+        if (result?.success) {
+            console.log('[LoginPage] PIN setup successful');
+            // Explicitly clear the flag locally to prevent re-sync from re-asserting it
+            bridge.settings.updateLocal({
+                settingType: 'terminal',
+                settings: { pin_reset_required: false },
+            }).catch(() => {});
+            setShowPinSetup(false);
+            setNoPinSet(false);
+            setPinResetRequired(false);
+            // Both PINs are the new one: keep its digit count so the
+            // screen signs in by itself at it.
+            void rememberLoginPinLength(bridge, ['admin', 'staff'], newPin.length);
+            setPinSlots({
+                adminConfigured: true,
+                staffConfigured: true,
+                adminLength: newPin.length,
+                staffLength: newPin.length,
+            });
+            // Auto-login with new PIN
+            setPin(newPin);
+        } else {
+            throw new Error('PIN setup failed');
+        }
+    };
+
     // Escape-key closes the Setup PIN modal, unless a PIN reset is mandatory.
     useEffect(() => {
         if (!showPinSetup || pinResetRequired) return;
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 setShowPinSetup(false);
-                setNewPin("");
-                setConfirmPin("");
-                setSetupError("");
             }
         };
         document.addEventListener('keydown', onKey);
@@ -184,6 +213,7 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
             try {
                 console.log('[LoginPage] Checking if PIN is configured...');
                 const snapshot = await bridge.settings.getLocal();
+                setCheckFailed(false);
                 // Native status fields keep PIN verifiers out of the renderer.
                 const adminPinConfigured = (snapshot?.['staff.admin_pin_configured'] ?? snapshot?.staff?.admin_pin_configured) === true;
                 const staffPinConfigured = (snapshot?.['staff.staff_pin_configured'] ?? snapshot?.staff?.staff_pin_configured) === true;
@@ -294,7 +324,10 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
                 }
             } catch (err) {
                 console.error('[LoginPage] Failed to check PIN:', err);
-                setNoPinSet(true);
+                // A failed read cannot establish that a new administrator PIN is needed.
+                setNoPinSet(false);
+                setShowPinSetup(false);
+                setCheckFailed(true);
             }
         };
 
@@ -318,7 +351,7 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
             window.removeEventListener('focus', handleFocus);
             offEvent('settings:update', handleSettingsUpdate);
         };
-    }, []);
+    }, [checkAttempt]);
 
     const handleNumberClick = (number: string) => {
         if (pin.length < autoSubmitLength) {
@@ -547,338 +580,197 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
                 </>
             )}
 
-            <motion.div
-                variants={pageMotionItem}
-                data-testid="login-card"
-                // Founder 01/11 («γιατί τα νούμερα έγιναν λευκά και δεν είναι γυαλί;»): the sign-in card keeps its own
-                // glass keypad and field; the app-wide raise (glassmorphism.css) stays out of it.
-                data-depth="off"
-                // Founder 31/10: the card fades and settles back a little while the logo leaves it.
-                animate={
-                    exitPhase === 'returning'
-                        ? {
-                            // Back after signing out: the card fades in as the logo comes home.
-                            opacity: [0, 0, 1],
-                            transition: {
-                                duration: LOGIN_RETURN_TOTAL_S,
-                                times: [0, (LOGIN_RETURN_TOTAL_S - LOGIN_CARD_FADE_S) / LOGIN_RETURN_TOTAL_S, 1],
-                                ease: 'easeInOut',
-                            },
-                        }
-                        : isLeaving
-                        ? { opacity: 0, scale: 0.96, transition: { duration: LOGIN_CARD_FADE_S, ease: 'easeInOut' } }
-                        : undefined
-                }
-                className={`relative z-20 pos-login-card p-4 sm:p-6 md:p-8 pt-20 sm:pt-24 w-full max-w-[95vw] sm:max-w-md mx-auto ${isDark ? 'text-white' : 'text-slate-900'} ${isLeaving ? 'pointer-events-none' : ''}`}
-            >
-                <div className="pos-login-glow" />
+            <div className="pos-login-layout absolute inset-0 flex overflow-y-auto overscroll-contain">
+                <motion.div
+                    variants={pageMotionItem}
+                    data-testid="login-card"
+                    // Founder 01/11 («γιατί τα νούμερα έγιναν λευκά και δεν είναι γυαλί;»): the sign-in card keeps its own
+                    // glass keypad and field; the app-wide raise (glassmorphism.css) stays out of it.
+                    data-depth="off"
+                    // Founder 31/10: the card fades and settles back a little while the logo leaves it.
+                    animate={
+                        exitPhase === 'returning'
+                            ? {
+                                // Back after signing out: the card fades in as the logo comes home.
+                                opacity: [0, 0, 1],
+                                transition: {
+                                    duration: LOGIN_RETURN_TOTAL_S,
+                                    times: [0, (LOGIN_RETURN_TOTAL_S - LOGIN_CARD_FADE_S) / LOGIN_RETURN_TOTAL_S, 1],
+                                    ease: 'easeInOut',
+                                },
+                            }
+                            : isLeaving
+                            ? { opacity: 0, scale: 0.96, transition: { duration: LOGIN_CARD_FADE_S, ease: 'easeInOut' } }
+                            : undefined
+                    }
+                    className={`relative z-20 pos-login-frame w-full max-w-[26rem] shrink-0 m-auto ${isLeaving ? 'pointer-events-none' : ''}`}
+                >
+                    <motion.div variants={pageMotionItem} className="pos-login-logo-frame absolute inset-x-0 z-20 flex justify-center pointer-events-none">
+                        <img
+                            ref={logoRef}
+                            data-login-logo
+                            src={loginLogoSource}
+                            alt=""
+                            className="object-contain drop-shadow-2xl"
+                            style={{ opacity: logoFlight ? 0 : 1 }}
+                        />
+                    </motion.div>
+                    <div className="pos-login-card">
+                        <motion.div variants={pageMotionItem} className="text-center">
+                            <h1 className="text-2xl font-bold tracking-tight sm:text-[1.75rem]">{t('login.title')}</h1>
+                            <p className={isDark ? 'text-sm text-zinc-300' : 'text-sm text-zinc-600'}>{t('login.subtitle')}</p>
+                        </motion.div>
 
-                <motion.div variants={pageMotionItem} className="absolute inset-x-0 -top-10 sm:-top-14 z-20 flex justify-center">
-                    <img
-                        ref={logoRef}
-                        data-login-logo
-                        src={loginLogoSource}
-                        alt="The Small"
-                        className="w-20 h-20 sm:w-28 sm:h-28 object-contain drop-shadow-2xl"
-                        style={{ opacity: logoFlight ? 0 : 1 }}
-                    />
-                </motion.div>
-
-                <motion.div variants={pageMotionItem} className="text-center mt-2 sm:mt-4 mb-4 sm:mb-8 relative z-10">
-                    <h1 className="text-xl sm:text-2xl md:text-3xl font-bold mb-1 sm:mb-2">{t('login.title')}</h1>
-                    <p className={`text-sm sm:text-base ${isDark ? 'text-white/80' : 'text-slate-600'}`}>{t('login.subtitle')}</p>
-                </motion.div>
-
-                <motion.div variants={pageMotionItem} className="mb-4 sm:mb-6 relative z-10">
-                    {/* Founder 31/10: one dot per digit the till expects, filling as the PIN is typed; they
-                        pulse while the PIN is checked. A wrong PIN shakes the field. */}
-                    <div data-support-secret
-                        key={`pin-field-${shakeCount}`}
-                        data-testid="login-pin-field"
-                        className={`relative bg-white/10 border border-white/20 rounded-xl p-3 sm:p-4 ${shakeCount > 0 ? 'pos-login-shake' : ''}`}
-                    >
-                        <div
-                            data-testid="login-pin-dots"
-                            className={`flex items-center justify-center gap-3 sm:gap-4 py-1.5 ${isLoading ? 'animate-pulse motion-reduce:animate-none' : ''} ${isDark ? 'text-white' : 'text-slate-900'}`}
-                            aria-hidden="true"
-                        >
-                            {Array.from({ length: autoSubmitLength }, (_, index) => (
-                                <span
-                                    key={index}
-                                    className={`h-3.5 w-3.5 rounded-full border-2 border-current transition-colors duration-150 ${index < pin.length ? 'bg-current' : 'bg-transparent opacity-40'}`}
-                                />
-                            ))}
-                        </div>
-                        {showEnterKey && (
-                            <button
-                                type="button"
-                                data-testid="login-enter-key"
-                                onClick={handleLoginClick}
-                                aria-label={t('login.loginButton')}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-full bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) touch-manipulation select-none active:scale-95 transition-transform duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--pos-s-fg)"
+                        <motion.div variants={pageMotionItem} className="relative z-10">
+                            {/* Founder 31/10: one dot per digit the till expects, filling as the PIN is typed; they
+                                pulse while the PIN is checked. A wrong PIN shakes the field. */}
+                            <div data-support-secret
+                                key={`pin-field-${shakeCount}`}
+                                data-testid="login-pin-field"
+                                className={`pos-pin-feedback relative ${shakeCount > 0 ? 'pos-login-shake' : ''}`}
                             >
-                                <ArrowRight className="h-5 w-5" aria-hidden="true" />
-                            </button>
-                        )}
-                    </div>
-                    <p className="sr-only" aria-live="polite">{isLoading ? t('login.loggingIn') : ''}</p>
-                    {shownError && (
-                        <p className={`text-xs sm:text-sm mt-2 text-center ${isDark ? 'text-red-300' : 'text-red-600'}`} role="alert">
-                            {shownError}
-                            {timedOut && !isLoading && (
-                                <button
-                                    type="button"
-                                    data-testid="login-retry"
-                                    onClick={handleLoginClick}
-                                    className="ml-2 font-semibold underline underline-offset-2 touch-manipulation"
+                                <div
+                                    data-testid="login-pin-dots"
+                                    className={`flex items-center justify-center gap-4 ${isLoading ? 'animate-pulse motion-reduce:animate-none' : ''}`}
+                                    aria-hidden="true"
                                 >
-                                    {t('common.retry')}
-                                </button>
-                            )}
-                        </p>
-                    )}
-                </motion.div>
-
-                <motion.div variants={pageMotionContainer} className="grid grid-cols-3 gap-2 sm:gap-3 mb-4 sm:mb-6 relative z-10">
-                    {keypadKeys.map((item) => (
-                        <motion.button
-                            key={item}
-                            variants={pageMotionItem}
-                            onClick={() => {
-                                if (item === clearKey) {
-                                    handleClear();
-                                } else if (item === backspaceKey) {
-                                    handleBackspace();
-                                } else {
-                                    handleNumberClick(item);
-                                }
-                            }}
-                            disabled={isLoading || isLockedOut || isLeaving}
-                            aria-label={
-                                item === clearKey
-                                    ? t('login.clear')
-                                    : item === backspaceKey
-                                        ? t('login.backspace', 'Backspace')
-                                        : item
-                            }
-                            className={`
-                                h-12 sm:h-14 md:h-16 rounded-xl border transition-transform duration-150 font-semibold text-base sm:text-lg
-                                flex items-center justify-center
-                                touch-manipulation select-none
-                                bg-white/10 active:bg-(--pos-s-surface-2) ${isDark ? 'border-white/20' : 'border-white/40'}
-                                ${item === clearKey
-                                    ? 'text-zinc-600 dark:text-zinc-300'
-                                    : item === backspaceKey
-                                        ? 'text-yellow-700 dark:text-yellow-400'
-                                        : isDark ? 'text-white' : 'text-slate-900'}
-                                disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 transform
-                            `}
-                        >
-                            {/* Founder 31/10: clear and backspace are icons in the same frame as the digits
-                                (the word «Καθαρισμός» barely fitted the key). */}
-                            {item === clearKey ? (
-                                <>
-                                    <X size={22} aria-hidden="true" />
-                                    <span className="sr-only">{t('login.clear')}</span>
-                                </>
-                            ) : item === backspaceKey ? (
-                                <>
-                                    <DeleteIcon size={20} aria-hidden="true" />
-                                    <span className="sr-only">{t('login.backspace', 'Backspace')}</span>
-                                </>
-                            ) : (
-                                item
-                            )}
-                        </motion.button>
-                    ))}
-                </motion.div>
-
-                {noPinSet && (
-                    <motion.button
-                        variants={pageMotionItem}
-                        onClick={() => setShowPinSetup(true)}
-                        disabled={isLoading}
-                        className={`w-full mt-2 sm:mt-3 bg-zinc-950 active:bg-black disabled:bg-white/10 text-white dark:bg-white dark:text-black dark:active:bg-zinc-200 px-4 sm:px-6 py-3 sm:py-4 rounded-xl border border-zinc-700 dark:border-white transition-transform duration-150 disabled:cursor-not-allowed font-semibold text-base sm:text-lg touch-manipulation select-none active:scale-[0.98]`}
-                    >
-                        {t('login.createPin', 'Create PIN')}
-                    </motion.button>
-                )}
-
-                {/* PIN Setup Modal — portalled to document.body so it escapes
-                    the login-card's flow and renders as a proper centered overlay.
-                    Backdrop-click and Escape dismiss (unless pinResetRequired, in
-                    which case the user MUST set a PIN before proceeding). */}
-                {showPinSetup && createPortal(
-                    <div
-                        className="fixed inset-0 z-1050 flex items-center justify-center p-4 sm:p-6"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="setup-pin-title"
-                        onMouseDown={(e) => {
-                            if (!pinResetRequired && e.target === e.currentTarget) {
-                                setShowPinSetup(false);
-                                setNewPin("");
-                                setConfirmPin("");
-                                setSetupError("");
-                            }
-                        }}
-                    >
-                        <div className="liquid-glass-modal-backdrop" />
-                        <div
-                            className="relative liquid-glass-modal-shell w-full px-10 py-8 sm:px-12"
-                            style={{ maxWidth: '34rem' }}
-                            onMouseDown={(e) => e.stopPropagation()}
-                        >
-                            <div className="flex flex-col items-center mb-6">
-                                <Lock className="mb-3 h-8 w-8 text-yellow-600 dark:text-yellow-300" aria-hidden="true" />
-                                <h2
-                                    id="setup-pin-title"
-                                    className="text-2xl font-bold liquid-glass-modal-text text-center"
-                                >
-                                    {t('login.setupPin', 'Setup PIN')}
-                                </h2>
-                                <p className="liquid-glass-modal-text-muted text-sm mt-1.5 text-center">
-                                    {t('login.setupPinDesc', 'Create a 6-digit PIN for admin access')}
-                                </p>
-                            </div>
-
-                            <div className="space-y-5 mx-auto" style={{ maxWidth: '22rem' }}>
-                                <div>
-                                    <label htmlFor="setup-new-pin" className="liquid-glass-modal-text-muted text-sm font-medium block mb-2">
-                                        {t('login.newPin', 'New PIN (6 digits)')}
-                                    </label>
-                                    <input data-support-secret
-                                        id="setup-new-pin"
-                                        type="password"
-                                        inputMode="numeric"
-                                        autoComplete="new-password"
-                                        value={newPin}
-                                        maxLength={6}
-                                        onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                                        placeholder={pinPlaceholder}
-                                        className="w-full liquid-glass-modal-input text-center text-xl tracking-[0.4em] py-3"
-                                        autoFocus
-                                    />
+                                    {Array.from({ length: autoSubmitLength }, (_, index) => (
+                                        <span
+                                            key={index}
+                                            className={`pos-pin-dot ${index < pin.length ? 'bg-current' : ''}`}
+                                            data-filled={index < pin.length}
+                                        />
+                                    ))}
                                 </div>
-                                <div>
-                                    <label htmlFor="setup-confirm-pin" className="liquid-glass-modal-text-muted text-sm font-medium block mb-2">
-                                        {t('login.confirmPin', 'Confirm PIN')}
-                                    </label>
-                                    <input data-support-secret
-                                        id="setup-confirm-pin"
-                                        type="password"
-                                        inputMode="numeric"
-                                        autoComplete="new-password"
-                                        value={confirmPin}
-                                        maxLength={6}
-                                        onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                                        placeholder={pinPlaceholder}
-                                        className="w-full liquid-glass-modal-input text-center text-xl tracking-[0.4em] py-3"
-                                    />
-                                </div>
-
-                                {setupError && (
-                                    <p className="text-red-700 dark:text-red-400 text-sm text-center" role="alert">{setupError}</p>
+                                {showEnterKey && (
+                                    <button
+                                        type="button"
+                                        data-testid="login-enter-key"
+                                        onClick={handleLoginClick}
+                                        aria-label={t('login.loginButton')}
+                                        className="absolute right-2 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-full bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) touch-manipulation select-none active:scale-95 transition-transform duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--pos-s-fg)"
+                                    >
+                                        <ArrowRight className="h-5 w-5" aria-hidden="true" />
+                                    </button>
                                 )}
-
-                                <div className={`grid gap-3 pt-2 ${pinResetRequired ? 'grid-cols-1' : 'grid-cols-2'}`}>
-                                    {!pinResetRequired && (
+                            </div>
+                            <p className="sr-only" aria-live="polite">{isLoading ? t('login.loggingIn') : ''}</p>
+                            {shownError && (
+                                <p className={`text-xs sm:text-sm mb-2 text-center ${isDark ? 'text-red-300' : 'text-red-600'}`} role="alert">
+                                    {shownError}
+                                    {timedOut && !isLoading && (
                                         <button
-                                            onClick={() => {
-                                                setShowPinSetup(false);
-                                                setNewPin("");
-                                                setConfirmPin("");
-                                                setSetupError("");
-                                            }}
-                                            className="min-w-0 whitespace-nowrap liquid-glass-modal-button text-sm sm:text-base"
+                                            type="button"
+                                            data-testid="login-retry"
+                                            onClick={handleLoginClick}
+                                            className="ml-2 font-semibold underline underline-offset-2 touch-manipulation"
                                         >
-                                            {t('common.cancel', 'Cancel')}
+                                            {t('common.retry')}
                                         </button>
                                     )}
-                                    <button
-                                        onClick={async () => {
-                                            setSetupError("");
+                                </p>
+                            )}
+                        </motion.div>
 
-                                            if (newPin.length !== 6) {
-                                                setSetupError(t('login.pinTooShort', 'PIN must contain exactly 6 digits'));
-                                                return;
-                                            }
-                                            if (newPin !== confirmPin) {
-                                                setSetupError(t('login.pinMismatch', 'PINs do not match'));
-                                                return;
-                                            }
+                        <motion.div variants={pageMotionContainer} className="pos-login-keypad grid grid-cols-3 relative z-10">
+                            {keypadKeys.map((item) => (
+                                <motion.button
+                                    key={item}
+                                    variants={pageMotionItem}
+                                    onClick={() => {
+                                        if (item === clearKey) {
+                                            handleClear();
+                                        } else if (item === backspaceKey) {
+                                            handleBackspace();
+                                        } else {
+                                            handleNumberClick(item);
+                                        }
+                                    }}
+                                    disabled={isLoading || isLockedOut || isLeaving}
+                                    aria-label={
+                                        item === clearKey
+                                            ? t('login.clear')
+                                            : item === backspaceKey
+                                                ? t('login.backspace', 'Backspace')
+                                                : item
+                                    }
+                                    className="flex items-center justify-center touch-manipulation select-none disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    {/* Founder 31/10: clear and backspace are icons in the same frame as the digits
+                                        (the word «Καθαρισμός» barely fitted the key). */}
+                                    {item === clearKey ? (
+                                        <>
+                                            <X size={22} aria-hidden="true" />
+                                            <span className="sr-only">{t('login.clear')}</span>
+                                        </>
+                                    ) : item === backspaceKey ? (
+                                        <>
+                                            <DeleteIcon size={20} aria-hidden="true" />
+                                            <span className="sr-only">{t('login.backspace', 'Backspace')}</span>
+                                        </>
+                                    ) : (
+                                        item
+                                    )}
+                                </motion.button>
+                            ))}
+                        </motion.div>
 
-                                            try {
-                                                setIsLoading(true);
-                                                // Call the auth service to setup PIN
-                                                const result = await bridge.auth.setupPin({
-                                                    adminPin: newPin,
-                                                    staffPin: newPin // Use same PIN for both initially
-                                                });
-
-                                                if (result?.success) {
-                                                    console.log('[LoginPage] PIN setup successful');
-                                                    // Explicitly clear the flag locally to prevent re-sync from re-asserting it
-                                                    bridge.settings.updateLocal({
-                                                        settingType: 'terminal',
-                                                        settings: { pin_reset_required: false },
-                                                    }).catch(() => {});
-                                                    setShowPinSetup(false);
-                                                    setNewPin("");
-                                                    setConfirmPin("");
-                                                    setNoPinSet(false);
-                                                    setPinResetRequired(false);
-                                                    // Both PINs are the new one: keep its digit count so the
-                                                    // screen signs in by itself at it.
-                                                    void rememberLoginPinLength(bridge, ['admin', 'staff'], newPin.length);
-                                                    setPinSlots({
-                                                        adminConfigured: true,
-                                                        staffConfigured: true,
-                                                        adminLength: newPin.length,
-                                                        staffLength: newPin.length,
-                                                    });
-                                                    // Auto-login with new PIN
-                                                    setPin(newPin);
-                                                } else {
-                                                    setSetupError(result?.error || t('login.setupFailed', 'Failed to setup PIN'));
-                                                }
-                                            } catch (err) {
-                                                console.error('[LoginPage] PIN setup error:', err);
-                                                setSetupError(t('login.setupFailed', 'Failed to setup PIN'));
-                                            } finally {
-                                                setIsLoading(false);
-                                            }
-                                        }}
-                                        disabled={isLoading || newPin.length !== 6}
-                                        className="min-w-0 whitespace-nowrap liquid-glass-modal-button pos-modal-primary text-sm sm:text-base"
-                                    >
-                                        {isLoading ? '...' : t('login.savePin', 'Save PIN')}
-                                    </button>
-                                </div>
+                        {checkFailed && (
+                            <div role="alert" className="text-center">
+                                <p>{t('login.pinCheckFailed')}</p>
+                                <button type="button" className="pos-modal-primary liquid-glass-modal-button" onClick={() => setCheckAttempt(value => value + 1)}>
+                                    {t('common.retry')}
+                                </button>
                             </div>
-                        </div>
-                    </div>,
-                    document.body
-                )}
+                        )}
+                        {noPinSet && (
+                            <motion.button
+                                variants={pageMotionItem}
+                                onClick={() => setShowPinSetup(true)}
+                                disabled={isLoading}
+                                className={`w-full mt-2 sm:mt-3 bg-zinc-950 active:bg-black disabled:bg-white/10 text-white dark:bg-white dark:text-black dark:active:bg-zinc-200 px-4 sm:px-6 py-3 sm:py-4 rounded-xl border border-zinc-700 dark:border-white transition-transform duration-150 disabled:cursor-not-allowed font-semibold text-base sm:text-lg touch-manipulation select-none active:scale-[0.98]`}
+                            >
+                                {t('login.createPin', 'Create PIN')}
+                            </motion.button>
+                        )}
 
-                <motion.div variants={pageMotionItem} className="mt-4 sm:mt-6 text-center relative z-10">
-                    {pinResetRequired ? (
-                        <p className={`text-xs sm:text-sm mb-2 flex items-center justify-center gap-2 ${isDark ? 'text-red-300' : 'text-red-700'}`}>
-                            <AlertTriangle size={14} aria-hidden="true" />
-                            <span>{t('login.pinResetRequired', 'PIN reset required. Please set a new PIN to continue.')}</span>
-                        </p>
-                    ) : noPinSet && (
-                        <p className={`text-xs sm:text-sm mb-2 flex items-center justify-center gap-2 ${isDark ? 'text-yellow-300' : 'text-yellow-700'}`}>
-                            <AlertTriangle size={14} aria-hidden="true" />
-                            <span>{t('login.noPinWarning', 'No PIN configured. Please create one to continue.')}</span>
-                        </p>
-                    )}
-                    <p className={`text-xs sm:text-sm ${isDark ? 'text-white/70' : 'text-slate-600'}`}>
-                        {t('login.footer')}
-                        {appVersion && <span className={`ml-2 ${isDark ? 'text-white/50' : 'text-slate-600'}`}>v{appVersion}</span>}
-                    </p>
+                        {/* PIN Setup Modal — portalled to document.body so it escapes
+                            the login-card's flow and renders as a proper centered overlay.
+                            Backdrop-click and Escape dismiss (unless pinResetRequired, in
+                            which case the user MUST set a PIN before proceeding). */}
+                        {showPinSetup && createPortal(
+                            <div className="fixed inset-0 z-1050 flex items-center justify-center p-4 sm:p-6"
+                                role="dialog" aria-modal="true" aria-labelledby="pin-title"
+                                onMouseDown={event => {
+                                    if (!pinResetRequired && event.target === event.currentTarget) setShowPinSetup(false);
+                                }}>
+                                <div className="liquid-glass-modal-backdrop pointer-events-none" />
+                                <div className="relative pin-scene w-full max-w-xl max-h-full">
+                                    <main><PinSetupWizard onSave={savePin} onCancel={pinResetRequired ? undefined : () => setShowPinSetup(false)} /></main>
+                                </div>
+                            </div>, document.body,
+                        )}
+
+                        <motion.div variants={pageMotionItem} className="pos-login-foot text-center relative z-10">
+                            {pinResetRequired ? (
+                                <p className={`text-xs sm:text-sm mb-2 flex items-center justify-center gap-2 ${isDark ? 'text-red-300' : 'text-red-700'}`}>
+                                    <AlertTriangle size={14} aria-hidden="true" />
+                                    <span>{t('login.pinResetRequired', 'PIN reset required. Please set a new PIN to continue.')}</span>
+                                </p>
+                            ) : noPinSet && (
+                                <p className={`text-xs sm:text-sm mb-2 flex items-center justify-center gap-2 ${isDark ? 'text-yellow-300' : 'text-yellow-700'}`}>
+                                    <AlertTriangle size={14} aria-hidden="true" />
+                                    <span>{t('login.noPinWarning', 'No PIN configured. Please create one to continue.')}</span>
+                                </p>
+                            )}
+                            <p className={`text-xs sm:text-sm ${isDark ? 'text-white/70' : 'text-slate-600'}`}>
+                                {t('login.footer')}
+                                {appVersion && <span className={`ml-2 ${isDark ? 'text-white/50' : 'text-slate-600'}`}>v{appVersion}</span>}
+                            </p>
+                        </motion.div>
+                    </div>
                 </motion.div>
-            </motion.div>
+            </div>
         </motion.div>
     );
 }

@@ -145,6 +145,7 @@ function playAlertOnce(): void {
     // playSelectedPlatformSound keeps the one stop handle through its whole
     // fallback chain (selected clip -> default clip -> tones).
     stopSound = playSelectedPlatformSound({
+      incomingOrder: true,
       volume: 0.9,
       onFallbackToTones: () => playAppAudioTones([{ frequency: 880, start: 0, duration: 0.45 }], 0.18),
     });

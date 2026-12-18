@@ -42,6 +42,10 @@ fn read(conn: &Connection, scope: &Scope) -> Result<Value, String> {
     schema(conn)?;
     conn.execute("INSERT OR IGNORE INTO checkout_drafts_v1(organization_id,branch_id,terminal_id,generation,draft_json,updated_at) VALUES(?1,?2,?3,0,NULL,?4)",
         params![scope.organization,scope.branch,scope.terminal,chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
+    read_existing(conn, scope)
+}
+
+fn read_existing(conn: &Connection, scope: &Scope) -> Result<Value, String> {
     let row: Option<(i64, Option<String>, String)> = conn
         .query_row(
             "SELECT generation,draft_json,updated_at FROM checkout_drafts_v1
@@ -103,7 +107,8 @@ pub(crate) fn support_slot(
                 "SELECT EXISTS(SELECT 1 FROM edit_settlement_attempts_v1
                   WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND order_id=?4
                   AND state IN ('prepared','refused') AND (client_event_id=?5 OR
-                    CASE WHEN json_valid(request_json) THEN json_extract(request_json,'$.action.type') IN ('collect','refund') ELSE 1 END))",
+                    CASE WHEN json_valid(request_json) THEN json_extract(request_json,'$.action.type') IN ('collect','refund')
+                        OR json_type(request_json,'$.support')='object' ELSE 1 END))",
                 params![scope.organization_id,scope.branch_id,scope.terminal_id,order,event], |row| row.get(0),
             ).map_err(|_| "CHECKOUT_DRAFT_STORAGE_UNAVAILABLE")?;
             slot["held_edit"] = json!(held);
@@ -180,7 +185,7 @@ fn archive_schema(conn: &Connection) -> Result<(), String> {
 
 /// Who set a frozen checkout aside, what the till knew of it then, and the
 /// money it named (Health lists these; the exact draft is in the archive).
-fn park_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn park_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS checkout_draft_parks_v1 (
         organization_id TEXT NOT NULL, branch_id TEXT NOT NULL, terminal_id TEXT NOT NULL,
@@ -1044,11 +1049,25 @@ pub(crate) fn inspect(conn: &Connection, input: &Value) -> Result<Value, String>
         return support_status(conn);
     }
     let scope = scope(conn, input)?;
+    inspect_attempt(conn, &scope, input, false)
+}
+
+fn inspect_attempt(
+    conn: &Connection,
+    scope: &Scope,
+    input: &Value,
+    read_only: bool,
+) -> Result<Value, String> {
     if let (Some(order), Some(event)) = (
         input.get("editOrderId").and_then(Value::as_str),
         input.get("clientEventId").and_then(Value::as_str),
     ) {
-        if let Some(receipt) = crate::edit_settlement_recovery::inspect(conn, event, order)? {
+        let receipt = if read_only {
+            crate::edit_settlement_recovery::inspect_existing(conn, scope, event, order)?
+        } else {
+            crate::edit_settlement_recovery::inspect(conn, event, order)?
+        };
+        if let Some(receipt) = receipt {
             let outcome = match receipt["state"].as_str() {
                 Some("applied") => "saved",
                 _ => "uncertain",
@@ -1057,7 +1076,11 @@ pub(crate) fn inspect(conn: &Connection, input: &Value) -> Result<Value, String>
                 json!({"success":true,"outcome":outcome,"orderId":order,"recovery":receipt,"canCollect":false}),
             );
         }
-        let proof = crate::table_attempt_recovery::inspect_edit(conn, event, order)?;
+        let proof = if read_only {
+            crate::table_attempt_recovery::inspect_existing_edit(conn, scope, event, order)?
+        } else {
+            crate::table_attempt_recovery::inspect_edit(conn, event, order)?
+        };
         let outcome = match proof
             .as_ref()
             .and_then(|p| p.get("recoveryState"))
@@ -1117,22 +1140,23 @@ pub(crate) fn inspect(conn: &Connection, input: &Value) -> Result<Value, String>
         "held"
     } else if !ecr.is_empty() {
         // Versioned native pre-publication evidence may prove every attempt unsent.
-        refusal_outcome(conn, &scope, request)?.unwrap_or("uncertain")
+        refusal_outcome(conn, scope, request)?.unwrap_or("uncertain")
     } else if order.is_some() {
         "saved"
     } else if orphaned_approval(conn, request)? {
         // The register approved this attempt but its audit row was lost: the
         // money may have moved, so it is never "nothing found".
         "uncertain"
-    } else if let Some(refusal) = refusal_outcome(conn, &scope, request)? {
+    } else if let Some(refusal) = refusal_outcome(conn, scope, request)? {
         refusal
     } else {
         "not_found"
     };
     // Nothing on this till could have charged a card for it: only the cashier
     // can say what the bank POS shows. A failed lookup offers no such answer.
-    let cashier_can_confirm_card =
-        outcome == "not_found" && card_charge_outside_till_only(conn, request).unwrap_or(false);
+    let cashier_can_confirm_card = !read_only
+        && outcome == "not_found"
+        && card_charge_outside_till_only(conn, request).unwrap_or(false);
     Ok(
         json!({"success":true,"outcome":outcome,"orderId":order,"payments":payments,"ecr":ecr,"canCollect":false,
             "cashierCanConfirmCard":cashier_can_confirm_card}),
@@ -1271,12 +1295,21 @@ pub async fn checkout_draft_inspect(arg0: Value, app: tauri::AppHandle) -> Resul
     .await
 }
 
-struct ParkCandidate {
+pub(crate) struct ParkCandidate {
     scope: Scope,
-    generation: i64,
+    pub(crate) generation: i64,
     draft: Value,
-    request: String,
+    pub(crate) request: String,
     outcome: String,
+    updated: Value,
+    observation: Value,
+}
+
+impl ParkCandidate {
+    // Only a hash of this local evidence goes into the support result or intent.
+    pub(crate) fn evidence(&self) -> Value {
+        json!([self.scope.owner, self.updated, self.draft, self.observation])
+    }
 }
 
 /// The exact frozen attempt a manager may set aside, re-proved from the
@@ -1300,6 +1333,17 @@ fn park_candidate(conn: &Connection, input: &Value) -> Result<ParkCandidate, Str
         .and_then(Value::as_str)
         .ok_or("CHECKOUT_DRAFT_REQUIRED")?;
     let previous = read(conn, &scope)?;
+    prove_park(conn, scope, generation, request, draft_id, previous)
+}
+
+fn prove_park(
+    conn: &Connection,
+    scope: Scope,
+    generation: i64,
+    request: String,
+    draft_id: &str,
+    previous: Value,
+) -> Result<ParkCandidate, String> {
     if previous["generation"].as_i64() != Some(generation) {
         return Err("CHECKOUT_DRAFT_VERSION_CHANGED".into());
     }
@@ -1310,15 +1354,15 @@ fn park_candidate(conn: &Connection, input: &Value) -> Result<ParkCandidate, Str
     {
         return Err("CHECKOUT_DRAFT_CHANGED".into());
     }
-    let mut probe = json!({"organizationId":input["organizationId"],"branchId":input["branchId"],
-        "terminalId":input["terminalId"],"clientRequestId":request});
+    let mut probe = json!({"clientRequestId":request});
     if draft["context"]["editMode"].as_bool() == Some(true) {
         probe["editOrderId"] = draft["context"]["editOrderId"].clone();
         probe["clientEventId"] = json!(draft["submission"]["client_event_id"]
             .as_str()
             .unwrap_or(request.as_str()));
     }
-    let outcome = inspect(conn, &probe)?["outcome"]
+    let observation = inspect_attempt(conn, &scope, &probe, true)?;
+    let outcome = observation["outcome"]
         .as_str()
         .unwrap_or("uncertain")
         .to_string();
@@ -1331,7 +1375,52 @@ fn park_candidate(conn: &Connection, input: &Value) -> Result<ParkCandidate, Str
         draft,
         request,
         outcome,
+        updated: previous["updatedAt"].clone(),
+        observation,
     })
+}
+
+pub(crate) fn support_park_candidate(
+    conn: &Connection,
+    binding: &crate::support::guards::Scope,
+    generation: i64,
+    checkout_in_progress: impl FnOnce(&str) -> bool,
+) -> Result<ParkCandidate, String> {
+    const MISMATCH: &str = "APP_COMMAND_EFFECT_MISMATCH";
+    if crate::support::identity::local(conn).map_err(|_| MISMATCH)? != *binding {
+        return Err(MISMATCH.into());
+    }
+    let owner = [
+        "owner_terminal_db_id",
+        "owner_terminal_id",
+        "parent_terminal_id",
+    ]
+    .iter()
+    .find_map(|key| db::get_setting(conn, "terminal", key).filter(|id| !id.trim().is_empty()))
+    .unwrap_or_else(|| binding.terminal_id.clone());
+    let scope = Scope {
+        organization: binding.organization_id.clone(),
+        branch: binding.branch_id.clone(),
+        terminal: binding.terminal_id.clone(),
+        owner,
+    };
+    let previous = read_existing(conn, &scope).map_err(|_| MISMATCH)?;
+    if previous["generation"].as_i64() != Some(generation) || generation == i64::MAX {
+        return Err(MISMATCH.into());
+    }
+    let request = previous["draft"]["checkoutRequestId"]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 255)
+        .ok_or(MISMATCH)?
+        .to_owned();
+    let draft_id = previous["draft"]["draftId"]
+        .as_str()
+        .ok_or(MISMATCH)?
+        .to_owned();
+    if checkout_in_progress(&request) {
+        return Err("APP_COMMAND_STAFF_BUSY".into());
+    }
+    prove_park(conn, scope, generation, request, &draft_id, previous).map_err(|_| MISMATCH.into())
 }
 
 /// A lost acknowledgement retried: this exact attempt was already parked.
@@ -1377,14 +1466,25 @@ fn park_write(conn: &Connection, input: &Value, approval: &Value) -> Result<Valu
         return Ok(replayed);
     }
     let candidate = park_candidate(&tx, input)?;
+    let reply = park_in_transaction(&tx, &candidate, approval)?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(reply)
+}
+
+pub(crate) fn park_in_transaction(
+    conn: &Connection,
+    candidate: &ParkCandidate,
+    approval: &Value,
+) -> Result<Value, String> {
     let scope = &candidate.scope;
-    archive_schema(&tx)?;
+    park_schema(conn)?;
+    archive_schema(conn)?;
     let next = candidate
         .generation
         .checked_add(1)
         .ok_or("CHECKOUT_DRAFT_VERSION_EXHAUSTED")?;
     let now = chrono::Utc::now().to_rfc3339();
-    tx.execute(
+    conn.execute(
         "INSERT INTO checkout_draft_archive_v1 VALUES(?1,?2,?3,?4,?5,'manager_parked',?6)",
         params![
             scope.organization,
@@ -1406,10 +1506,10 @@ fn park_write(conn: &Connection, input: &Value, approval: &Value) -> Result<Valu
     let currency = payment["currency"]
         .as_str()
         .map(ToString::to_string)
-        .or_else(|| db::get_setting(&tx, "restaurant", "currency"));
+        .or_else(|| db::get_setting(conn, "restaurant", "currency"));
     let audit =
         json!({"decision":"parked","outcome":candidate.outcome,"approval":approval,"at":now});
-    tx.execute(
+    conn.execute(
         "INSERT INTO checkout_draft_parks_v1 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             scope.organization,
@@ -1426,7 +1526,7 @@ fn park_write(conn: &Connection, input: &Value, approval: &Value) -> Result<Valu
         ],
     )
     .map_err(|error| error.to_string())?;
-    let changed = tx
+    let changed = conn
         .execute(
             "UPDATE checkout_drafts_v1 SET generation=?1,draft_json=NULL,updated_at=?2
             WHERE organization_id=?3 AND branch_id=?4 AND terminal_id=?5 AND generation=?6",
@@ -1443,9 +1543,8 @@ fn park_write(conn: &Connection, input: &Value, approval: &Value) -> Result<Valu
     if changed != 1 {
         return Err("CHECKOUT_DRAFT_VERSION_CHANGED".into());
     }
-    let mut reply = read(&tx, scope)?;
+    let mut reply = read_existing(conn, scope)?;
     reply["parked"] = json!({"outcome":candidate.outcome,"generation":candidate.generation});
-    tx.commit().map_err(|error| error.to_string())?;
     Ok(reply)
 }
 

@@ -34,6 +34,36 @@
       "other": "Altro motivo"
     }
   },
+  "driverDispatch": {
+    "markFailed": "Impossibile salvare lo stato di preparazione per la consegna.",
+    "unready": "Non pronta",
+    "readySince": "Pronta dalle {{time}}",
+    "noDriver": "nessun fattorino in negozio",
+    "driversBusy": "i fattorini hanno già ordini",
+    "declined": "nessun fattorino l’ha presa",
+    "unknownDriver": "Fattorino",
+    "offers": "Proposte di consegna",
+    "driverWaiting_one": "aspetta da {{count}} minuto",
+    "driverWaiting_other": "aspetta da {{count}} minuti",
+    "atStore": "in negozio",
+    "readyTime": "pronta alle {{time}}",
+    "late_one": "pronta da {{count}} minuto",
+    "late_other": "pronta da {{count}} minuti",
+    "nearby": "vicina alla prima tappa",
+    "give": "Assegna",
+    "giveBoth": "Assegna entrambe",
+    "offerWaiting": "In attesa di accettazione · {{elapsed}}",
+    "accepted": "Accettata alle {{time}}",
+    "overdue": "Nessuna accettazione · {{elapsed}}",
+    "pickupRefused": "{{driver}} ha ritirato l’ordine {{number}}, ma la cassa non ha potuto assegnarglielo: {{reason}}.",
+    "refusal": {
+      "ORDER_NOT_FOUND": "l’ordine non è presente su questa cassa",
+      "ALREADY_ASSIGNED": "l’ordine è già in carico a un altro fattorino",
+      "SHIFT_CLOSED": "il turno del fattorino è terminato",
+      "PLATFORM_FLEET": "la consegna spetta al corriere della piattaforma",
+      "other": "assegna l’ordine al fattorino con «Fattorino»"
+    }
+  },
   "deliveryDispatch": {
     "title": "Telefoni dei corrieri",
     "settingsEntryDescription": "Attivare o disattivare la funzione e collegare i telefoni dei corrieri",
@@ -48,11 +78,18 @@
     "manual": "Manuale",
     "suggest": "Suggerimenti",
     "auto": "Automatica",
-    "modeHelp": "«Suggerimenti» e «Automatica» non sono ancora disponibili.",
+    "modeHelp": {
+      "manual": "La cassa assegna ogni ordine manualmente, come oggi.",
+      "suggest": "La cassa suggerisce un fattorino per ogni ordine pronto e il cassiere tocca «Assegna».",
+      "auto": "Ogni ordine pronto viene inviato automaticamente al telefono del fattorino.",
+      "eligibleDrivers": "Si considerano solo i fattorini in negozio con il telefono collegato."
+    },
     "lastRefresh": "Ultimo aggiornamento alle {{time}}",
     "drivers": "Corrieri in turno",
     "since": "dalle {{time}}",
     "lastSignal": "ultimo segnale {{n}} min fa",
+    "lastSignalHours": "ultimo segnale {{n}} ore fa",
+    "lastSignalDays": "ultimo segnale {{n}} giorni fa",
     "noSignal": "nessun segnale per ora",
     "correct": "Correggi stato",
     "pair": "Associa telefono",
@@ -71,6 +108,10 @@
     "expires": "Scade tra {{time}}",
     "newCode": "Nuovo codice",
     "expired": "Il codice è scaduto.",
+    "download": "Scarica The Small Driver per Android",
+    "hideDownload": "Nascondi il QR di download",
+    "downloadLabel": "Codice QR per scaricare The Small Driver per Android",
+    "downloadHelp": "Scansiona con la fotocamera del telefono per scaricare The Small Driver. Dopo l’installazione, seleziona «Associa telefono» alla cassa.",
     "qrLabel": "Codice QR per l’associazione",
     "offline": "Connessione assente. I dati risalgono alle {{time}}.",
     "offlineNoTime": "Connessione assente.",
@@ -1769,6 +1810,9 @@
       "printLabel": "Stampa etichetta"
     },
     "messages": {
+      "diagnosticCount": "Ordini di consegna trovati: {{count}}",
+      "diagnosticFixed": "Ordini aggiornati: {{fixed}}. Compensi dei fattorini registrati: {{earnings}}.",
+      "diagnosticDriverMissing": "Fattorino non trovato o senza turni.",
       "noDeliveries": "Nessuna consegna attiva",
       "driverAssigned": "Fattorino assegnato",
       "driverUnassigned": "Fattorino rimosso",
@@ -2388,6 +2432,16 @@
       "approved": "Approvate",
       "rejected": "Rifiutate"
     }
+  },
+  "seasonalThemes": {
+    "title": "Temi stagionali",
+    "christmas": {
+      "title": "Natale",
+      "help": "Tocca la pallina rossa sopra la barra di destra per attivare le decorazioni e il suono natalizio per i nuovi ordini.",
+      "activate": "Attiva la modalità Natale",
+      "deactivate": "Disattiva la modalità Natale"
+    },
+    "storageError": "Impossibile salvare la scelta. Vale solo per questa sessione."
   },
   "settings": {
     "status": {
@@ -5037,6 +5091,7 @@
       "title": "Imposta prezzi"
     },
     "staffShift": {
+      "findStaff": "Cerca per nome o ruolo",
       "phoneShifts": {
         "closeWithoutHandover": {
           "action": "Chiudi il turno del telefono senza consegna di contanti",
@@ -5073,6 +5128,7 @@
       "shiftSummary": "Riepilogo turno",
       "duration": "Durata: {{duration}}",
       "expenses": "Spese",
+      "expensesReadOnly": "Le spese si registrano alla chiusura turno del cassiere. Quelle già inserite nel turno sono mostrate qui solo per informazione.",
       "closingCash": "Cassa finale",
       "variance": "Variazione: {{variance}}",
       "staffPayment": "Pagamento personale",
@@ -5083,6 +5139,7 @@
       "next": "Avanti",
       "cancel": "Annulla",
       "continue": "Continua",
+      "continueShiftWithPin": "Continua il turno con il mio PIN",
       "selectRoleForShift": "Seleziona il ruolo per questo turno",
       "yourAssignedRole": "Il tuo ruolo assegnato",
       "primaryRole": "Ruolo principale",
@@ -5469,6 +5526,19 @@
       "ofWhichTips": "di cui mance"
     },
     "zReport": {
+      "activity": {
+        "title": "Flusso degli ordini",
+        "interval": "Ordini ogni {{minutes}} min",
+        "peak": "Picco",
+        "partial": "Dati parziali · Ordini con orario: {{shown}}",
+        "unavailable": "Orari degli ordini non disponibili",
+        "empty": "Nessun ordine registrato",
+        "opening": "Apertura",
+        "end": "Fino alle",
+        "orders": "Ordini",
+        "minute": "Ordini al minuto",
+        "beforeStart": "Prima dell’apertura: {{earlier}}"
+      },
       "resolveBlockers": "Risolvi blocchi",
       "sendFinancialData": "Invia di nuovo",
       "nextStep": {
@@ -6848,6 +6918,10 @@
     "noAddressForDelivery": "Questo cliente non ha un indirizzo salvato. Aggiungi un indirizzo per continuare con un ordine in consegna."
   },
   "orderDashboard": {
+    "receiptPreviewFailed": "Impossibile visualizzare l’anteprima dello scontrino.",
+    "convertedToPickup": "Ordine modificato per il ritiro in negozio.",
+    "convertToPickupFailed": "Impossibile modificare l’ordine per il ritiro in negozio.",
+    "savedOffline": "Ordine salvato su questa cassa. Verrà sincronizzato al ripristino della connessione.",
     "unpaidOrderLeftPending": "L'ordine {{orderNumber}} resta non pagato negli Ordini, in attesa di pagamento.",
     "delivery": "Consegna",
     "pickup": "Asporto",
@@ -8014,6 +8088,10 @@
     "connect": "Connetti e sincronizza"
   },
   "productCatalog": {
+    "notFound": "Prodotto non trovato",
+    "searchFailed": "Ricerca del prodotto non riuscita",
+    "quantityUpdated": "Quantità aggiornata",
+    "quantityUpdateFailed": "Impossibile aggiornare la quantità",
     "discountUpTo": "Sconto (fino al {{max}}%)",
     "allProducts": "Tutti i prodotti",
     "customer": "Cliente",

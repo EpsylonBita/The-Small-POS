@@ -17,9 +17,11 @@ test('auto updater checks after startup and periodically for long-running termin
 
   assert.match(source, /const AUTO_UPDATE_STARTUP_DELAY_MS = 5_000;/);
   assert.match(source, /const AUTO_UPDATE_INTERVAL_MS = 4 \* 60 \* 60 \* 1000;/);
-  assert.match(source, /if \(!hydrated\) return;/);
+  assert.match(source, /if \(!hydrated \|\| isBrowser\(\)\) return;/);
   assert.match(source, /const runAutomaticCheck = \(\) => \{/);
-  assert.match(source, /void bridge\.updates\.check\(\);/);
+  assert.match(source, /void bridge\.updates\.check\(\)\.catch\(/);
+  const app = readFileSync(path.join(projectRoot, 'src', 'renderer', 'App.tsx'), 'utf8');
+  assert.doesNotMatch(app, /autoUpdater\.checkForUpdates\(\)/);
   assert.match(
     source,
     /window\.setTimeout\(\s*runAutomaticCheck,\s*AUTO_UPDATE_STARTUP_DELAY_MS,\s*\)/,

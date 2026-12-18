@@ -336,13 +336,49 @@ pub async fn drive(rt: &Arc<Runtime>) {
                 let path=core.executor.db.path.clone();drop(core);
                 tokio::spawn(async move {
                     let fiscal = super::app_commands::preflight_fiscal(&app, &rt, &c).await;
+                    if c.payload.pointer("/action/inputs/operation").and_then(Value::as_str) == Some("order.correct")
+                        && super::app_commands::handles(&c)
+                    {
+                        let result = match fiscal {
+                            Ok(fiscal) => super::app_commands::correction::run(&app, &rt, &path, &c, fiscal).await,
+                            Err(code) => Err(code),
+                        };
+                        if let Ok(mut core) = rt.core.lock() {
+                            let now = core.now();
+                            let result = result.or_else(|code|
+                                super::app_commands::result_for_error(&c, &code, now).ok_or(code));
+                            settle_confirmed(&mut core.executor, &c, result, now);
+                        }
+                        return;
+                    }
+                    let table = match &fiscal {
+                        Ok(Some((scope, _, _))) => super::app_commands::table_cancel::select(&app, &c, scope),
+                        _ => Ok(false),
+                    };
+                    if table != Ok(false) {
+                        let result = match (table, fiscal) {
+                            (Ok(true), Ok(Some(fiscal))) => super::app_commands::table_cancel::run(&app, &rt, &path, &c, fiscal).await,
+                            (Err(code), _) | (_, Err(code)) => Err(code),
+                            _ => Err("INTERNAL_ERROR".into()),
+                        };
+                        if let Ok(mut core) = rt.core.lock() {
+                            let now = core.now();
+                            let result = result.or_else(|code|
+                                super::app_commands::result_for_error(&c, &code, now).ok_or(code));
+                            settle_confirmed(&mut core.executor, &c, result, now);
+                        }
+                        return;
+                    }
+                    let shift_readiness =
+                        super::app_commands::shift_close::preflight(&app, &rt, &c).await;
                     tokio::task::spawn_blocking(move || {
                         let result = (|| {
                             let fiscal = fiscal?;
+                            let shift_readiness = shift_readiness?;
                             let store = rusqlite::Connection::open(path).map_err(|_| "INTERNAL_ERROR")?;
                             store.busy_timeout(std::time::Duration::from_millis(100))
                                 .map_err(|_| "INTERNAL_ERROR")?;
-                            super::confirmed::run(&app, &rt, &store, &c, fiscal)
+                            super::confirmed::run(&app, &rt, &store, &c, fiscal, shift_readiness)
                         })();
                         if let Ok(mut core) = rt.core.lock() {
                             let now = core.now();

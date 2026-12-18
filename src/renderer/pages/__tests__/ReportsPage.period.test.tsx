@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   exportCSV: vi.fn(),
 }));
 vi.mock('../../../lib', () => ({ getBridge: () => mocks }));
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: translate }),
 }));
 function translate(key: string) {

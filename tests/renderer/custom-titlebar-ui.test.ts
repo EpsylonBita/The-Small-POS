@@ -334,7 +334,9 @@ test('Tauri window menu commands call native webview APIs instead of no-op stubs
   assert.match(tauriLibSource, /commands::system_ui::window_set_position/);
   assert.match(source, /fn current_webview\(window: &tauri::Window\) -> Result<tauri::Webview, String>/);
   assert.match(source, /\.get_webview\(window\.label\(\)\)/);
-  assert.match(source, /current_webview\(&window\)\?\s*\.reload\(\)/);
+  // The button and the support command reload through one native call.
+  assert.match(source, /pub async fn window_reload\([^}]*reload_webview\(&current_webview\(&window\)\?\)/);
+  assert.match(source, /fn reload_webview\(webview: &tauri::Webview\)[^}]*webview\.reload\(\)/);
   assert.match(source, /current_webview\(&window\)\?\s*\.eval\("window\.location\.reload\(\);"\)/);
   assert.match(source, /webview\.open_devtools\(\)/);
   assert.match(source, /webview\.close_devtools\(\)/);

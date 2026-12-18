@@ -620,7 +620,7 @@ pub(super) fn run(
         .as_u64()
         .filter(|n| (1..=50).contains(n))
         .ok_or("INVALID_INPUT")?;
-    let conn = owner::observer_connection(live, true)?;
+    let mut conn = owner::observer_connection(live, true)?;
     let schema_revision: i64 = conn
         .pragma_query_value(None, "schema_version", |row| row.get(0))
         .map_err(guards::error)?;
@@ -628,7 +628,7 @@ pub(super) fn run(
     if contracts::payload_hash(&json!(schema)) != snap.schema_sha256 {
         return Err("PAYLOAD_DRIFT".into());
     }
-    let measurable = existing::Effects::install(&conn);
+    let measurable = existing::Effects::install(&mut conn)?;
     check()?;
     let unedited = prepared
         .as_ref()

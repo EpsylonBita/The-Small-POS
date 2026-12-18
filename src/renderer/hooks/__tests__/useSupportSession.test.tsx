@@ -430,11 +430,16 @@ describe('who acts for support on this till', () => {
   });
   it('passes the person chosen when connecting to a later extend', async () => {
     native({ support_actors: () => onShift(nikos, maria) });
-    const hook = await mounted();
+    // The native banner polls once a second, exactly the default waitFor timeout.
+    vi.useFakeTimers();
+    const hook = renderHook(useSupportSession, { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(hook.result.current?.snapshot).not.toBeNull();
     await act(async () => { await hook.result.current?.start(); });
     await act(async () => { await hook.result.current?.choose(maria.staff_id); });
     native({ support_banner_state: () => ({ ...snapshot, state: 'connected', extend_allowed: true }), support_actors: () => onShift(nikos, maria) });
-    await waitFor(() => expect(hook.result.current?.snapshot?.state).toBe('connected'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(hook.result.current?.snapshot?.state).toBe('connected');
     await act(async () => { await hook.result.current?.extend(); });
     expect(calls('support_extend')).toEqual([['support_extend', { staff_id: maria.staff_id }]]);
   });

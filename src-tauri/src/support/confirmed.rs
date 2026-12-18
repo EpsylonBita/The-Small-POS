@@ -336,6 +336,9 @@ pub fn history(store: &Connection, scope: &guards::Scope) -> Result<Value, Strin
                             | "order.correct"
                             | "order.refund"
                             | "payment.change_method"
+                            | "shift.close"
+                            | "shift.open"
+                            | "order.create"
                     )
                 ) {
                     match data["status"].as_str() {
@@ -360,10 +363,11 @@ pub fn run(
     rt: &Runtime,
     store: &Connection,
     c: &Command,
-    fiscal: Option<(guards::Scope, critical_op::ProcessCancelGuard)>,
+    fiscal: Option<super::app_commands::Preflight>,
+    shift_readiness: Option<super::app_commands::shift_close::Readiness>,
 ) -> Result<Value, String> {
     if super::app_commands::handles(c) {
-        return super::app_commands::run(app, rt, store, c, fiscal);
+        return super::app_commands::run(app, rt, store, c, fiscal, shift_readiness);
     }
     current(app, rt, c)?;
     if critical_op::global().active() {

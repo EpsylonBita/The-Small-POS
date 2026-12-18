@@ -701,14 +701,15 @@ fn withdraw_repair_actor(staff_session_id: &str) -> Result<(), RepairHookError> 
 /// The person whose saved right rests on their check-in session on this till.
 /// The till's own sign-in is a PIN that names nobody, so neither its end nor the
 /// next one says anything about that person (founder, 08/12/2026).
-pub(crate) fn checked_in_repair_right_holder() -> Option<String> {
+pub(crate) fn checked_in_repair_right_holder(
+) -> Option<crate::hosted_staff_sessions::HostedStaffSession> {
     let saved = load_repair_actor_attestation().ok()?;
     let staff_id = canonical_uuid(&saved.staff_id)?;
     let checked_in = crate::hosted_staff_sessions::usable(&staff_id, chrono::Utc::now())?;
     (checked_in.staff_id == staff_id
         && checked_in.session_id == saved.staff_session_id
         && checked_in.terminal_id == saved.terminal_public_id)
-        .then_some(staff_id)
+        .then_some(checked_in)
 }
 
 /// Delete this person's saved right, unless it is of `current_session`.

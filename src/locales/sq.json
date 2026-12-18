@@ -34,6 +34,36 @@
       "other": "Arsye tjetër"
     }
   },
+  "driverDispatch": {
+    "markFailed": "Nuk u ruajt gjendja e gatishmërisë për dërgesë.",
+    "unready": "Jo gati",
+    "readySince": "Gati që nga ora {{time}}",
+    "noDriver": "asnjë shpërndarës në dyqan",
+    "driversBusy": "shpërndarësit kanë tashmë porosi",
+    "declined": "nuk e mori asnjë shpërndarës",
+    "unknownDriver": "Shpërndarës",
+    "offers": "Sugjerime për dërgesat",
+    "driverWaiting_one": "pret prej {{count}} minute",
+    "driverWaiting_other": "pret prej {{count}} minutash",
+    "atStore": "në dyqan",
+    "readyTime": "gati në orën {{time}}",
+    "late_one": "gati prej {{count}} minute",
+    "late_other": "gati prej {{count}} minutash",
+    "nearby": "afër ndalesës së parë",
+    "give": "Cakto",
+    "giveBoth": "Cakto të dyja",
+    "offerWaiting": "Në pritje të pranimit · {{elapsed}}",
+    "accepted": "Pranuar në orën {{time}}",
+    "overdue": "Ende pa pranim · {{elapsed}}",
+    "pickupRefused": "{{driver}} e mori porosinë {{number}}, por kasa nuk ia caktoi: {{reason}}.",
+    "refusal": {
+      "ORDER_NOT_FOUND": "porosia mungon në këtë kasë",
+      "ALREADY_ASSIGNED": "e ka marrë një shpërndarës tjetër",
+      "SHIFT_CLOSED": "turni i shpërndarësit ka mbaruar",
+      "PLATFORM_FLEET": "porosinë e dërgon korrieri i platformës",
+      "other": "caktojani porosinë me butonin «Korrieri»"
+    }
+  },
   "deliveryDispatch": {
     "title": "Telefonat e korrierëve",
     "settingsEntryDescription": "Aktivizoni ose çaktivizoni funksionin dhe lidhni telefonat e korrierëve",
@@ -48,11 +78,18 @@
     "manual": "Me dorë",
     "suggest": "Sugjerime",
     "auto": "Automatikisht",
-    "modeHelp": "«Sugjerime» dhe «Automatikisht» nuk janë ende në dispozicion.",
+    "modeHelp": {
+      "manual": "Arkëtari cakton çdo porosi, si deri tani.",
+      "suggest": "Kasa sugjeron shpërndarësin për çdo porosi gati dhe arkëtari shtyp «Cakto».",
+      "auto": "Çdo porosi gati shkon automatikisht në telefonin e shpërndarësit.",
+      "eligibleDrivers": "Merren parasysh vetëm shpërndarësit që janë në dyqan me telefon të lidhur."
+    },
     "lastRefresh": "Përditësimi i fundit në {{time}}",
     "drivers": "Korrierët në turn",
     "since": "që nga ora {{time}}",
     "lastSignal": "sinjali i fundit para {{n}} minutash",
+    "lastSignalHours": "sinjali i fundit para {{n}} orësh",
+    "lastSignalDays": "sinjali i fundit para {{n}} ditësh",
     "noSignal": "ende pa sinjal",
     "correct": "Ndrysho gjendjen",
     "pair": "Lidh telefonin",
@@ -71,6 +108,10 @@
     "expires": "Skadon pas {{time}}",
     "newCode": "Kod i ri",
     "expired": "Kodi ka skaduar.",
+    "download": "Shkarkoni The Small Driver për Android",
+    "hideDownload": "Fshihni QR-në e shkarkimit",
+    "downloadLabel": "Kodi QR për të shkarkuar The Small Driver për Android",
+    "downloadHelp": "Skanoni me kamerën e telefonit për të shkarkuar The Small Driver. Pas instalimit, zgjidhni «Lidh telefonin» në arkë.",
     "qrLabel": "Kod QR për lidhjen",
     "offline": "Pa lidhje. Të dhënat janë nga ora {{time}}.",
     "offlineNoTime": "Pa lidhje.",
@@ -1769,6 +1810,9 @@
       "printLabel": "Printo etiketën"
     },
     "messages": {
+      "diagnosticCount": "Porosi për dërgesë të gjetura: {{count}}",
+      "diagnosticFixed": "Porosi të përditësuara: {{fixed}}. Pagesa të regjistruara për shpërndarësit: {{earnings}}.",
+      "diagnosticDriverMissing": "Shpërndarësi nuk u gjet ose nuk ka turne.",
       "noDeliveries": "S'ka dërgesa aktive",
       "driverAssigned": "Korrieri u caktua",
       "driverUnassigned": "Korrieri u hoq",
@@ -2388,6 +2432,16 @@
       "approved": "Miratuar",
       "rejected": "Refuzuar"
     }
+  },
+  "seasonalThemes": {
+    "title": "Tema sezonale",
+    "christmas": {
+      "title": "Krishtlindje",
+      "help": "Prekni sferën e kuqe mbi shiritin në të djathtë për të aktivizuar zbukurimet dhe tingullin festiv për porositë e reja.",
+      "activate": "Aktivizo temën e Krishtlindjeve",
+      "deactivate": "Çaktivizo temën e Krishtlindjeve"
+    },
+    "storageError": "Zgjedhja nuk u ruajt. Ajo vlen vetëm për këtë seancë."
   },
   "settings": {
     "status": {
@@ -5037,6 +5091,7 @@
       "title": "Vendos çmimet"
     },
     "staffShift": {
+      "findStaff": "Kërko sipas emrit ose rolit",
       "phoneShifts": {
         "closeWithoutHandover": {
           "action": "Mbyllni turnin e telefonit pa dorëzim keshi",
@@ -5077,6 +5132,7 @@
       "shiftSummary": "Përmbledhja e turnit",
       "duration": "Kohëzgjatja: {{duration}}",
       "expenses": "Shpenzime",
+      "expensesReadOnly": "Shpenzimet regjistrohen te mbyllja e turnit të arkëtarit. Ato që ka tashmë turni shfaqen këtu vetëm për informacion.",
       "closingCash": "Kesh në mbyllje",
       "variance": "Diferenca: {{variance}}",
       "staffPayment": "Pagesë stafi",
@@ -5087,6 +5143,7 @@
       "next": "Tjetër",
       "cancel": "Anulo",
       "continue": "Vazhdo",
+      "continueShiftWithPin": "Vazhdo turnin me PIN-in tim",
       "selectRoleForShift": "Zgjidh rolin tënd për këtë turn",
       "yourAssignedRole": "Roli yt i caktuar",
       "primaryRole": "Roli kryesor",
@@ -5469,6 +5526,19 @@
       "ofWhichTips": "nga të cilat bakshishe"
     },
     "zReport": {
+      "activity": {
+        "title": "Fluksi i porosive",
+        "interval": "Porosi çdo {{minutes}} minuta",
+        "peak": "Kulmi",
+        "partial": "Të dhëna të pjesshme · Porosi me orar: {{shown}}",
+        "unavailable": "Oraret e porosive nuk janë të disponueshme",
+        "empty": "Nuk ka porosi të regjistruara",
+        "opening": "Hapja",
+        "end": "Deri në",
+        "orders": "Porosi",
+        "minute": "Porosi në minutë",
+        "beforeStart": "Para hapjes: {{earlier}}"
+      },
       "resolveBlockers": "Zgjidh pengesat",
       "sendFinancialData": "Dërgo përsëri",
       "nextStep": {
@@ -6848,6 +6918,10 @@
     "noAddressForDelivery": "Ky klient nuk ka adresë të ruajtur. Shto një adresë për të vazhduar me porosi për dërgesë."
   },
   "orderDashboard": {
+    "receiptPreviewFailed": "Pamja paraprake e kuponit nuk u shfaq.",
+    "convertedToPickup": "Porosia u ndryshua për tërheqje në dyqan.",
+    "convertToPickupFailed": "Nuk u bë ndryshimi i porosisë për tërheqje në dyqan.",
+    "savedOffline": "Porosia u ruajt në këtë arkë. Do të sinkronizohet kur të rikthehet lidhja.",
     "unpaidOrderLeftPending": "Porosia {{orderNumber}} mbetet e papaguar te Porositë, në pritje të pagesës.",
     "delivery": "Dërgesa",
     "pickup": "Marrje në lokal",
@@ -8014,6 +8088,10 @@
     "connect": "Lidh dhe sinkronizo"
   },
   "productCatalog": {
+    "notFound": "Produkti nuk u gjet",
+    "searchFailed": "Kërkimi i produktit dështoi",
+    "quantityUpdated": "Sasia u përditësua",
+    "quantityUpdateFailed": "Sasia nuk u përditësua",
     "discountUpTo": "Zbritje (deri në {{max}}%)",
     "allProducts": "Të gjitha produktet",
     "customer": "Klienti",

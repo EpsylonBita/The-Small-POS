@@ -220,7 +220,7 @@ fn quarantine_restore_refuses_the_whole_group_for_taken_keys_or_schema_drift() {
         let root =
             std::env::temp_dir().join(format!("support-group-refusal-{}", uuid::Uuid::new_v4()));
         let store = SupportDb::open(&root).unwrap();
-        let c = super::write_guard_tests::fixture();
+        let mut c = super::write_guard_tests::fixture();
         c.execute("INSERT INTO parity_sync_queue SELECT 'your_second',table_name,record_id,module_type,attempts,data,updated_at FROM parity_sync_queue", []).unwrap();
         let scope = super::write_guard_tests::scope();
         let members = dry_run_groups::expand(&c, &serde_json::json!({"kind":"queue_items","database":"main","table":"parity_sync_queue","ids":["q"]}), &scope).unwrap();
@@ -251,7 +251,7 @@ fn quarantine_restore_refuses_the_whole_group_for_taken_keys_or_schema_drift() {
             )
             .unwrap();
         }
-        let policy = guards::install(&c, &scope).unwrap();
+        let policy = guards::install(&mut c, &scope).unwrap();
         let _native = authorizer::native_scope(&policy);
         c.execute_batch("BEGIN IMMEDIATE").unwrap();
         assert!(quarantine::restore_verified(&c, &policy, &scope, &copies).is_err());

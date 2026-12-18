@@ -9,6 +9,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import toast from 'react-hot-toast';
+import i18n from '../../lib/i18n';
 import { offEvent, onEvent } from '../../lib';
 import {
   driveThruService,
@@ -178,9 +179,8 @@ export function useDriveThru({
       }
       
       return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to update order';
-      toast.error(message);
+    } catch {
+      toast.error(i18n.t('orders.messages.statusUpdateFailed'));
       return false;
     }
   }, []);
@@ -195,7 +195,7 @@ export function useDriveThru({
       
       if (updated.status === 'served') {
         setOrders((prev) => prev.filter((o) => o.id !== orderId));
-        toast.success('Order completed');
+        toast.success(i18n.t('orders.messages.orderCompleted'));
       } else {
         setOrders((prev) =>
           prev.map((o) => (o.id === orderId ? updated : o))
@@ -203,9 +203,8 @@ export function useDriveThru({
       }
       
       return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to move order';
-      toast.error(message);
+    } catch {
+      toast.error(i18n.t('orders.messages.statusUpdateFailed'));
       return false;
     }
   }, []);
@@ -223,9 +222,8 @@ export function useDriveThru({
       );
       
       return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to move order';
-      toast.error(message);
+    } catch {
+      toast.error(i18n.t('orders.messages.statusUpdateFailed'));
       return false;
     }
   }, []);

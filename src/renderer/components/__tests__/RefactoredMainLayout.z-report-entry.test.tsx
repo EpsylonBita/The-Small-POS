@@ -14,6 +14,7 @@ const model = vi.hoisted(() => ({
   blocked: true,
   pendingZ: false,
   zAction: vi.fn(),
+  openShift: vi.fn(),
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -30,9 +31,10 @@ vi.mock('../../contexts/navigation-context', () => ({
   NavigationProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 vi.mock('../NavigationSidebar', () => ({
-  default: ({ onOpenZReport }: { onOpenZReport?: () => void }) => (
+  default: ({ onOpenZReport, onStartShift }: { onOpenZReport?: () => void; onStartShift?: () => void }) => <>
     <button type="button" onClick={onOpenZReport}>navigation.zReport</button>
-  ),
+    <button type="button" onClick={onStartShift}>sidebar clock</button>
+  </>,
 }));
 vi.mock('../ThemeSwitcher', () => ({ ThemeSwitcher: () => null }));
 vi.mock('../ui/ContentContainer', () => ({
@@ -69,8 +71,8 @@ vi.mock('../ShiftManager', async () => {
   return {
     ShiftManager: React.forwardRef((_props, ref) => {
       const [open, setOpen] = React.useState(false);
-      React.useImperativeHandle(ref, () => ({ openCheckin: () => setOpen(true), openCheckout: () => {} }));
-      return <LiquidGlassModal isOpen={open} onClose={() => setOpen(false)} title="cashier check-in"><input aria-label="cashier PIN" /></LiquidGlassModal>;
+      React.useImperativeHandle(ref, () => ({ openCheckin: (origin: string) => { model.openShift(origin); setOpen(true); }, openCheckout: () => {} }));
+      return <LiquidGlassModal recoveryAccess isOpen={open} onClose={() => setOpen(false)} title="cashier check-in"><input aria-label="cashier PIN" /></LiquidGlassModal>;
     }),
   };
 });
@@ -131,8 +133,18 @@ beforeEach(() => {
   model.blocked = true;
   model.pendingZ = false;
   model.zAction.mockClear();
+  model.openShift.mockClear();
 });
 afterEach(() => cleanup());
+
+it.each([['sidebar clock', 'clock'], ['navigation.checkIn', 'shift-card']])(
+  'opens the directory once on %s without waiting on the animation', async (label, origin) => {
+    renderRegister();
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(model.openShift).toHaveBeenCalledExactlyOnceWith(origin);
+    await screen.findByRole('dialog', { name: 'cashier check-in' });
+  },
+);
 
 describe('sidebar Z entry (founder rule R6)', () => {
   it.each([false, true])('opens a usable Z modal while the cashier day is locked, never the check-in (pending Z=%s)', async (pendingZ) => {

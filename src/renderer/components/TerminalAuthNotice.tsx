@@ -76,7 +76,7 @@ export function TerminalAuthNotice({ id, visible, message }: Pick<Toast, 'id' | 
       toast.success(t('system.remoteAuthPausedRefreshSuccess'));
     } catch (error) {
       if (inFlight.current !== request) return;
-      if (!navigator.onLine || /offline|network|timed?\s*out|failed to fetch/i.test(String(error))) {
+      if (!navigator.onLine || /offline|network|cannot reach admin dashboard|timed?\s*out|failed to fetch/i.test(String(error))) {
         setOffline(true);
       } else {
         openSettings();
@@ -91,7 +91,9 @@ export function TerminalAuthNotice({ id, visible, message }: Pick<Toast, 'id' | 
   };
 
   return (
-    <section className="terminal-auth-notice" data-visible={visible} aria-hidden={!visible}>
+    // This notice is portaled outside CashierRecovery. Its controls must work before check-in.
+    <section className="terminal-auth-notice" data-cashier-recovery="true"
+      data-visible={visible} aria-hidden={!visible}>
       <div className="terminal-auth-notice__header">
         <span className="terminal-auth-notice__icon"><CloudOff aria-hidden="true" /></span>
         <h2>{t('system.remoteAuthPausedTitle')}</h2>

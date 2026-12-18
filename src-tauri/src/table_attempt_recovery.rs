@@ -60,6 +60,17 @@ impl From<crate::api::AdminFetchError> for Failure {
 }
 
 pub(crate) fn schema(conn: &Connection) -> Result<(), String> {
+    let ready: bool = conn
+        .query_row(
+            "SELECT count(*)=2 FROM sqlite_master WHERE type='table' AND name IN
+         ('table_attempt_recovery_v1','table_attempt_recovery_audit_v1')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if ready {
+        return Ok(());
+    }
     conn.execute_batch("CREATE TABLE IF NOT EXISTS table_attempt_recovery_v1 (
         organization_id TEXT NOT NULL,branch_id TEXT NOT NULL,terminal_id TEXT NOT NULL,owner_terminal_id TEXT NOT NULL,
         kind TEXT NOT NULL,client_event_id TEXT NOT NULL,local_order_id TEXT NOT NULL,
@@ -153,7 +164,14 @@ pub(crate) fn remember_cancel_scoped(
         "whole_order_cancel",
         order,
         Some(session),
-        &crate::table_manual_cancellation::original_scoped(conn,&scope.organization,&scope.branch,public_terminal,event)?.unwrap_or_else(||json!({"client_event_id":event,"cancellation_reason":reason,"approved_staff_id":actor,"action":"whole_order_cancel"})),
+        &crate::table_manual_cancellation::original_scoped(conn,&scope.organization,&scope.branch,public_terminal,event)?.unwrap_or_else(|| {
+            if crate::table_manual_cancellation::is_support_actor(actor) {
+                crate::table_manual_cancellation::CancellationAuthority::Support { actor, command: event }
+                    .request(event, reason)
+            } else {
+                json!({"client_event_id":event,"cancellation_reason":reason,"approved_staff_id":actor,"action":"whole_order_cancel"})
+            }
+        }),
     )
 }
 #[cfg(test)]
@@ -277,11 +295,13 @@ fn claim(conn: &Connection) -> Result<Option<(Scope, Attempt)>, String> {
         tx.execute("INSERT OR IGNORE INTO table_attempt_recovery_v1(organization_id,branch_id,terminal_id,kind,client_event_id,local_order_id,session_id,request_json,updated_at,owner_terminal_id)
             SELECT c.organization_id,c.branch_id,c.terminal_id,'whole_order_cancel',c.client_event_id,COALESCE((SELECT o.id FROM orders o WHERE o.table_session_id=c.session_id AND o.organization_id=c.organization_id AND o.branch_id=c.branch_id LIMIT 1),''),c.session_id,
             json_object('client_event_id',c.client_event_id,'action','whole_order_cancel','cancellation_reason',c.cancellation_reason,'approved_staff_id',c.approved_staff_id),?4,?5
-            FROM table_cancel_attempts_v1 c WHERE c.organization_id=?1 AND c.branch_id=?2 AND c.terminal_id=?3",params![scope.organization,scope.branch,scope.terminal,Utc::now().to_rfc3339(),scope.owner]).map_err(|e|e.to_string())?;
+            FROM table_cancel_attempts_v1 c WHERE c.organization_id=?1 AND c.branch_id=?2 AND c.terminal_id=?3
+                AND COALESCE(c.approved_staff_id,'') NOT LIKE 'support:%'",params![scope.organization,scope.branch,scope.terminal,Utc::now().to_rfc3339(),scope.owner]).map_err(|e|e.to_string())?;
     }
     retire_cancelled_edits_scoped(&tx, &scope)?;
     let row:Option<(String,String,String,Option<String>,String,i64,i64)>=tx.query_row("SELECT kind,client_event_id,local_order_id,session_id,request_json,generation,attempts FROM table_attempt_recovery_v1
         WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND owner_terminal_id=?4 AND
+        NOT (kind='whole_order_cancel' AND json_extract(request_json,'$.support_command_id') IS NOT NULL) AND
         (((status IN ('pending','approval_required') OR (kind='whole_order_cancel' AND status='auth_required')) AND (next_retry_at IS NULL OR julianday(next_retry_at)<=julianday('now')))
           OR (status='processing' AND julianday(lease_until)<=julianday('now')))
         ORDER BY updated_at ASC LIMIT 1",params![scope.organization,scope.branch,scope.terminal,scope.owner],
@@ -494,9 +514,14 @@ async fn dispatch(transport: &dyn Transport, attempt: &Attempt) -> Result<Option
         .session
         .as_deref()
         .ok_or_else(|| Failure::guarded("RECOVERY_REQUEST_INVALID"))?;
+    let key = if attempt.request.get("support_command_id").is_some() {
+        "support_command_id"
+    } else {
+        "approved_staff_id"
+    };
     let actor = attempt
         .request
-        .get("approved_staff_id")
+        .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| Failure::guarded("ORIGINAL_CANCEL_APPROVER_REQUIRED"))?;
     uuid::Uuid::parse_str(session)
@@ -506,7 +531,7 @@ async fn dispatch(transport: &dyn Transport, attempt: &Attempt) -> Result<Option
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query
             .append_pair("expected_action", "whole_order_cancel")
-            .append_pair("approved_staff_id", actor)
+            .append_pair(key, actor)
             .finish()
     };
     let event: String = url::form_urlencoded::byte_serialize(attempt.event.as_bytes()).collect();
@@ -528,10 +553,7 @@ async fn dispatch(transport: &dyn Transport, attempt: &Attempt) -> Result<Option
             != Some(attempt.event.as_str())
         || reply.pointer("/event/action").and_then(Value::as_str) != Some("whole_order_cancel")
         || reply.pointer("/event/session_id").and_then(Value::as_str) != Some(session)
-        || reply
-            .pointer("/event/approved_staff_id")
-            .and_then(Value::as_str)
-            != Some(actor)
+        || reply["event"][key].as_str() != Some(actor)
     {
         return Err(Failure::guarded("CANONICAL_RECEIPT_IDENTITY_CHANGED"));
     }
@@ -757,6 +779,18 @@ pub(crate) fn inspect_edit(
 ) -> Result<Option<Value>, String> {
     schema(conn)?;
     let scope = table_session_cache::current_scope(conn)?;
+    inspect_existing_edit(conn, &scope, event, order)
+}
+
+pub(crate) fn inspect_existing_edit(
+    conn: &Connection,
+    scope: &Scope,
+    event: &str,
+    order: &str,
+) -> Result<Option<Value>, String> {
+    if !crate::payment_review::table_exists(conn, "table_attempt_recovery_v1")? {
+        return Ok(None);
+    }
     conn.query_row("SELECT status,last_error_code FROM table_attempt_recovery_v1 WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3
         AND kind='item_edit' AND status<>'retired' AND client_event_id=?4 AND owner_terminal_id=?6 AND (local_order_id=?5 OR local_order_id IN (SELECT id FROM orders WHERE supabase_id=?5 AND organization_id=?1 AND branch_id=?2))",params![scope.organization,scope.branch,scope.terminal,event,order,scope.owner],
         |r|Ok(json!({"recoveryState":r.get::<_,String>(0)?,"errorCode":r.get::<_,Option<String>>(1)?}))).optional().map_err(|e|e.to_string())
@@ -773,9 +807,13 @@ pub(crate) fn status(conn: &Connection) -> Result<Value, String> {
     retire_cancelled_edits_scoped(&tx, &scope)?;
     let mut stmt=tx.prepare("SELECT kind,client_event_id,local_order_id,session_id,status,last_error_code,next_retry_at FROM table_attempt_recovery_v1
         WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND owner_terminal_id=?4 AND status NOT IN ('applied','retired') ORDER BY updated_at LIMIT 100").map_err(|e|e.to_string())?;
-    let attempts=stmt.query_map(params![scope.organization,scope.branch,scope.terminal,scope.owner],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"clientEventId":r.get::<_,String>(1)?,"orderId":r.get::<_,String>(2)?,"sessionId":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"errorCode":r.get::<_,Option<String>>(5)?,"nextRetryAt":r.get::<_,Option<String>>(6)?})))
+    let mut attempts=stmt.query_map(params![scope.organization,scope.branch,scope.terminal,scope.owner],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"clientEventId":r.get::<_,String>(1)?,"orderId":r.get::<_,String>(2)?,"sessionId":r.get::<_,Option<String>>(3)?,"state":r.get::<_,String>(4)?,"errorCode":r.get::<_,Option<String>>(5)?,"nextRetryAt":r.get::<_,Option<String>>(6)?})))
         .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     drop(stmt);
+    let limit = 100_usize.saturating_sub(attempts.len());
+    attempts.extend(crate::support::app_commands::correction::held_status(
+        &tx, &scope, limit,
+    )?);
     tx.commit().map_err(|e| e.to_string())?;
     Ok(json!({"success":true,"attempts":attempts}))
 }
@@ -1137,7 +1175,13 @@ pub async fn table_attempt_recovery_confirm_original(
     db: tauri::State<'_, DbState>,
     app: tauri::AppHandle,
     client_event_id: String,
+    support_order_correction: Option<bool>,
 ) -> Result<Value, String> {
+    if support_order_correction == Some(true) {
+        return crate::support::app_commands::correction::check_held(&app, &client_event_id)
+            .await
+            .ok_or_else(|| "RECOVERY_ORIGINAL_OPERATION_NOT_FOUND".into());
+    }
     let _lease = crate::repairs::acquire_terminal_binding_lease()?;
     let event =
         confirm_original_with_transport(&db, &client_event_id, &NativeTransport(&db)).await?;

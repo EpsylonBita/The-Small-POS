@@ -431,14 +431,14 @@ pub(super) fn run(
         .as_u64()
         .filter(|n| (1..=50).contains(n))
         .ok_or("INVALID_INPUT")?;
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         live,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(guards::error)?;
     conn.execute_batch("PRAGMA foreign_keys=ON")
         .map_err(guards::error)?;
-    let effects = super::confirmed_actions::Effects::install(&conn);
+    let effects = super::confirmed_actions::Effects::install(&mut conn)?;
     let start = Instant::now();
     let tx = permit.begin_write(&conn)?;
     let schema = guards::schema(&conn)?;
@@ -505,7 +505,7 @@ pub(super) fn run(
     super::confirmed_actions::finish_tx(
         &conn, tx, c, now, permit, start, &recheck, &effects, cap, &post, &schema,
     )?;
-    conn.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&conn);
     // A separate read after COMMIT proves the final local result.
     if evidence["kind"] == "shift_void" {
         let absent: bool = conn

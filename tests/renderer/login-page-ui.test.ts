@@ -89,31 +89,18 @@ test('LoginPage uses the requested theme-specific app logos', () => {
   assert.doesNotMatch(login, /dark:hidden|hidden dark:block/);
 });
 
-// Round 186 follow-up: the login-screen ThemeToggle exposed a native title tooltip + hover text
-// classes. Touchscreen-first -> aria-label only, active/tap feedback (no hover), cycle + A/Sun/Moon
-// states preserved.
-test('ThemeToggle has aria-label, no native title, and no hover utilities (touch-first)', () => {
+test('one accessible glass control cycles through automatic, dark and light without a tooltip', () => {
   const source = themeToggleSource();
-
-  // Accessible name via aria-label (keyed by theme), no native title tooltip.
-  assert.match(source, /aria-label=\{t\('app\.themeToggle\.title', \{ theme \}\)\}/);
-  assert.doesNotMatch(source, /\btitle=/);
-
-  // No hover utilities; active/tap feedback instead.
-  assert.doesNotMatch(source, /hover:/);
-  assert.doesNotMatch(source, /dark:hover:/);
-  assert.doesNotMatch(source, /group-hover:/);
-  assert.match(source, /active:scale-95/);
-  assert.match(source, /active:text-white/);
-  assert.match(source, /active:text-black/);
-
-  // Cycle behaviour + visible A / Sun / Moon states are unchanged.
-  assert.match(source, /onClick=\{cycle\}/);
-  // Keep the same cycle while surfacing a failed durable theme save.
-  assert.match(source, /const cycle = \(\) => \{\s*try \{\s*setTheme\(theme === 'auto' \? 'dark' : theme === 'dark' \? 'light' : 'auto'\);\s*\} catch \{\s*toast\.error\(t\('errors\.saveFailed'\)\);\s*\}\s*\};/);
-  assert.match(source, /<span className="text-xs font-semibold">A<\/span>/);
-  assert.match(source, /<Moon className="h-5 w-5" \/>/);
-  assert.match(source, /<Sun className="h-5 w-5" \/>/);
+  assert.equal(source.match(/<button\b/g)?.length, 1);
+  assert.match(source, /aria-label=.*app\.themeToggle\.title/);
+  assert.doesNotMatch(source, /\btitle=|hover:|>A<\//);
+  assert.match(source, /SunMoon/);
+  assert.match(source, /setTheme\(theme === 'auto' \? 'dark' : theme === 'dark' \? 'light' : 'auto', event.currentTarget\)/);
+  assert.match(source, /toast\.error\(t\('errors\.saveFailed'\)\)/);
+  const styles = read('components/ThemeToggle.css');
+  assert.match(styles, /backdrop-filter: blur/);
+  assert.match(styles, /prefers-reduced-motion: no-preference/);
+  assert.match(styles, /theme-icon-in/);
 });
 
 // Round 348 (live QA regression hardening): the fresh debug app shows the animated yellow orb background.

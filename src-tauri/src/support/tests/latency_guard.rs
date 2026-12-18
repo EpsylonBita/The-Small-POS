@@ -344,13 +344,13 @@ fn checkout_step_scaling_with_local_orders() {
         );
     }
     PROFILED.lock().unwrap().clear();
-    db.conn.lock().unwrap().profile(Some(record_profile));
+    crate::tests::profile_statements(&mut db.conn.lock().unwrap(), Some(record_profile));
     let id = "your_profiled";
     insert(id);
     pay(id);
     print(id);
     crate::diagnostics::get_system_health(db).unwrap();
-    db.conn.lock().unwrap().profile(None);
+    crate::tests::profile_statements(&mut db.conn.lock().unwrap(), None);
     let mut all = PROFILED.lock().unwrap().clone();
     all.sort_by(|a, b| b.1.cmp(&a.1));
     let conn = db.conn.lock().unwrap();

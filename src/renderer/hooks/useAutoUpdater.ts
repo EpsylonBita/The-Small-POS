@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { showUpdateToast } from '../components/updates/UpdateToast';
 import type { UpdateInfo, ProgressInfo } from '../../lib/update-contracts';
-import { getBridge, offEvent, onEvent } from '../../lib';
+import { getBridge, isBrowser, offEvent, onEvent } from '../../lib';
 import type { UpdateState as BridgeUpdateState } from '../../lib';
 
 const AUTO_UPDATE_STARTUP_DELAY_MS = 5_000;
@@ -288,8 +288,18 @@ export function useAutoUpdater() {
       });
   }, [bridge.system]);
 
+  const checkForUpdates = useCallback(() => {
+    if (isBrowser() || latestStateRef.current.checking) return;
+    void bridge.updates.check().catch((error: unknown) => {
+      // The native error event may already have delivered a more precise result.
+      setState(s => s.available || s.ready || s.downloading || s.installPending || s.installingVersion || s.error
+        ? s
+        : { ...s, checking: false, error: error instanceof Error ? error.message : 'Update check failed' });
+    });
+  }, [bridge.updates]);
+
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || isBrowser()) return;
 
     const runAutomaticCheck = () => {
       const latestState = latestStateRef.current;
@@ -304,7 +314,7 @@ export function useAutoUpdater() {
         return;
       }
 
-      void bridge.updates.check();
+      checkForUpdates();
     };
 
     const startupTimer = window.setTimeout(
@@ -320,13 +330,13 @@ export function useAutoUpdater() {
       window.clearTimeout(startupTimer);
       window.clearInterval(periodicTimer);
     };
-  }, [bridge.updates, hydrated]);
+  }, [checkForUpdates, hydrated]);
 
   useEffect(() => {
     const handleMenuCheckForUpdates = () => {
       setUpdateDialogOpen(true);
       if (!state.ready && !state.installPending && !state.installingVersion && !state.downloading) {
-        void bridge.updates.check();
+        checkForUpdates();
       }
     };
 
@@ -335,7 +345,7 @@ export function useAutoUpdater() {
     return () => {
       offEvent('menu:check-for-updates', handleMenuCheckForUpdates);
     };
-  }, [bridge.updates, state.downloading, state.installPending, state.installingVersion, state.ready]);
+  }, [checkForUpdates, state.downloading, state.installPending, state.installingVersion, state.ready]);
 
   useEffect(() => {
     if (
@@ -360,10 +370,6 @@ export function useAutoUpdater() {
     dismissedVersion,
     updateDialogOpen,
   ]);
-
-  const checkForUpdates = useCallback(() => {
-    void bridge.updates.check();
-  }, [bridge.updates]);
 
   const downloadUpdate = useCallback(() => {
     void bridge.updates.download();
@@ -412,10 +418,10 @@ export function useAutoUpdater() {
   const openUpdateDialog = useCallback(() => {
     setUpdateDialogOpen(true);
     if (!state.ready && !state.installPending && !state.installingVersion && !state.downloading) {
-      void bridge.updates.check();
+      checkForUpdates();
     }
   }, [
-    bridge.updates,
+    checkForUpdates,
     state.downloading,
     state.installPending,
     state.installingVersion,

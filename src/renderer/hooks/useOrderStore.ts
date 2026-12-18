@@ -24,6 +24,7 @@ import {
   syncQueueFullErrorCode,
   type SyncQueueFullErrorCode,
 } from '../../lib/sync-queue-full';
+import { reconcileRefresh } from '../utils/reconcileRefresh';
 import { sortOrdersOldestFirst } from '../utils/order-sorting';
 import { debugLog } from '../utils/debugLog';
 import { getVisibleOrderNumber } from '../utils/orderNumberUtils';
@@ -1418,7 +1419,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         }));
 
         get()._invalidateCache();
-        toast.success(`Conflict resolved using ${strategy} strategy`);
+        toast.success(i18n.t('orderDashboard.conflictResolved'));
       };
 
       // Listen for retry scheduling
@@ -1524,7 +1525,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         // Show user-friendly error message
         const userMessage = errorHandler.getUserMessage(posError);
         console.error('Failed to load orders:', userMessage);
-        toast.error(userMessage || ERROR_MESSAGES.GENERIC_ERROR);
+        toast.error(i18n.t('kitchen.loadError'));
       }
     },
 
@@ -1852,7 +1853,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         get()._setLoading(operation, false);
 
         if ((newOrder as any).savedForRetry) {
-          toast('Order saved offline and queued for sync when connectivity returns');
+          toast(i18n.t('orderDashboard.savedOffline'));
         }
 
         if (newOrder.id && !isGhostOrder(orderData) && !(newOrder as any).savedForRetry) {
@@ -1978,7 +1979,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
 
     // Silent refresh - updates orders in background without loading states or toast errors
     // Ideal for fast polling (1-2 sec) without UI flicker
-        silentRefresh: async () => {
+    silentRefresh: async () => {
       try {
         const orderService = OrderService.getInstance();
         const fetchedOrders = await orderService.fetchOrders();
@@ -1987,68 +1988,9 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         if (fetchedOrders && Array.isArray(fetchedOrders)) {
           set((state) => {
             const combinedCurrent = [...state.orders, ...state.pendingExternalOrders];
-            const effectiveFetchedOrders = fetchedOrders.map((fetchedOrder) => {
-              const fetchedOrderNumber = fetchedOrder.orderNumber || fetchedOrder.order_number;
-              const fetchedSupabaseId = fetchedOrder.supabase_id;
-              const localMatch = combinedCurrent.find((order) => {
-                const orderNumber = order.orderNumber || order.order_number;
-                const supabaseId = order.supabase_id;
-                return order.id === fetchedOrder.id
-                  || (fetchedOrderNumber && orderNumber === fetchedOrderNumber)
-                  || (fetchedSupabaseId && supabaseId === fetchedSupabaseId);
-              });
-
-              if (!localMatch) return fetchedOrder;
-
-              const localStatus = String(localMatch.status || '').toLowerCase();
-              const fetchedStatus = String(fetchedOrder.status || '').toLowerCase();
-              const keepLocalCancelled = (localStatus === 'cancelled' || localStatus === 'canceled')
-                && fetchedStatus !== 'cancelled'
-                && fetchedStatus !== 'canceled';
-
-              return keepLocalCancelled
-                ? { ...fetchedOrder, status: localMatch.status, updatedAt: localMatch.updatedAt || localMatch.updated_at }
-                : fetchedOrder;
-            });
-
-            // Create lookup maps using multiple identifiers for proper deduplication
-            // Orders can have different IDs locally vs in Supabase, but order_number is consistent
-            const fetchedOrdersById = new Map(effectiveFetchedOrders.map(o => [o.id, o]));
-            const fetchedOrdersByOrderNumber = new Map(
-              effectiveFetchedOrders.filter(o => o.orderNumber || o.order_number)
-                .map(o => [o.orderNumber || o.order_number, o])
+            const { effectiveFetchedOrders, preservedOrders } = reconcileRefresh(
+              combinedCurrent, fetchedOrders, Date.now(),
             );
-            const fetchedOrdersBySupabaseId = new Map(
-              effectiveFetchedOrders.filter(o => o.supabase_id)
-                .map(o => [o.supabase_id, o])
-            );
-
-            // Helper to check if an order exists in fetched results using any identifier
-            const existsInFetched = (order: Order) => {
-              const orderNum = order.orderNumber || order.order_number;
-              const supabaseId = order.supabase_id;
-              return fetchedOrdersById.has(order.id) ||
-                     (orderNum && fetchedOrdersByOrderNumber.has(orderNum)) ||
-                     (supabaseId && fetchedOrdersBySupabaseId.has(supabaseId));
-            };
-
-            // Preserve any orders in current state that aren't in the fetched list
-            // This prevents race conditions where a newly created order hasn't been
-            // committed to the database yet when silentRefresh runs
-            const preservedOrders = combinedCurrent.filter(order => {
-              // Keep orders that are not in the fetched list AND were created recently (within last 30 seconds)
-              // This handles the race condition where order is created but not yet in DB query results
-              if (!existsInFetched(order)) {
-                const createdAt = new Date(order.createdAt || order.created_at || 0).getTime();
-                const now = Date.now();
-                const isRecent = (now - createdAt) < 30000; // 30 seconds
-                if (isRecent) {
-                  console.log(`[silentRefresh] Preserving recent order not in DB: ${order.id}, orderNumber: ${order.orderNumber || order.order_number}`);
-                  return true;
-                }
-              }
-              return false;
-            });
 
             // Merge: fetched orders + preserved recent orders
             const mergedOrders = [...effectiveFetchedOrders, ...preservedOrders];
@@ -2419,7 +2361,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
 
 
           get()._invalidateCache();
-          toast.success('Converted to Pickup');
+          toast.success(i18n.t('orderDashboard.convertedToPickup'));
           return true;
         }
         const rawError = resp?.error;
@@ -2433,10 +2375,9 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         }
         throw new Error(errMsg);
       } catch (error: any) {
-        const message = error?.message || 'Failed to convert to Pickup';
         const posError = ErrorFactory.businessLogic('Failed to convert to pickup', { error });
         get()._setError(posError);
-        toast.error(message);
+        toast.error(i18n.t('orderDashboard.convertToPickupFailed'));
         return false;
       } finally {
         get()._setLoading(operation, false);

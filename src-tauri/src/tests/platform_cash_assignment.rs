@@ -22,6 +22,14 @@ const RULE: &str = "platform_cash_at_assignment";
 fn till() -> db::DbState {
     let conn = Connection::open_in_memory().unwrap();
     db::run_migrations_for_test(&conn);
+    seed_till(&conn);
+    db::DbState {
+        conn: std::sync::Mutex::new(conn),
+        db_path: ":memory:".into(),
+    }
+}
+
+fn seed_till(conn: &Connection) {
     for (category, key, value) in [
         ("terminal", "branch_id", BRANCH),
         ("terminal", "organization_id", ORG),
@@ -32,7 +40,7 @@ fn till() -> db::DbState {
         ("restaurant", "store_currency_source", "branch_country"),
         ("restaurant", "currency", "EUR"),
     ] {
-        db::set_setting(&conn, category, key, value).unwrap();
+        db::set_setting(conn, category, key, value).unwrap();
     }
     for (id, staff, role, float) in [
         ("cash-shift", "cashier", "cashier", 100),
@@ -65,11 +73,7 @@ fn till() -> db::DbState {
         params![BRANCH, TERMINAL, OPENED],
     )
     .unwrap();
-    cash_register(&conn, false);
-    db::DbState {
-        conn: std::sync::Mutex::new(conn),
-        db_path: ":memory:".into(),
-    }
+    cash_register(conn, false);
 }
 
 fn enable_platform_cash(conn: &Connection) {
@@ -302,7 +306,11 @@ fn box_cash_driver_receipt_and_close_count_the_tip_once_like_phone_cash() {
 
 fn compare_phone(tip: i64) {
     let _keyring = crate::tests::fake_keyring::install_empty();
-    let phone = till();
+    let _gate = crate::support::critical_op::install_test_gate();
+    // The recovery worker opens a separate connection to the same WAL.
+    let phone_db = crate::tests::harness::TestDb::open();
+    let phone = &phone_db.state;
+    seed_till(&phone.conn.lock().unwrap());
     let auto = till();
     let mut manual = json!({
         "orderId":"phone","amount":12.0,"method":"cash","currency":"EUR",
@@ -317,8 +325,20 @@ fn compare_phone(tip: i64) {
         order(&phone_conn, "phone", None, None, tip);
         assign(&phone_conn, "phone", DriverAssignmentCash::Disabled).unwrap();
     }
-    let manual_result = payments::record_payment(&phone, &manual).unwrap();
+    let manual_result = payments::record_payment(phone, &manual).unwrap();
     let phone_payment = manual_result["paymentId"].as_str().unwrap();
+    // The sale is durable before sync. Compare the saved earning after the
+    // worker has run, and verify a second pass cannot count it twice.
+    assert_eq!(counts(&phone.conn.lock().unwrap(), "phone").0, 1);
+    assert_eq!(
+        crate::shifts::get_shift_summary(phone, SHIFT).unwrap()["amountToReturn"],
+        json!(32.0 - tip as f64 / 100.0)
+    );
+    crate::shifts::repair_active_driver_earning_tenders(phone).unwrap();
+    assert_eq!(
+        crate::shifts::repair_active_driver_earning_tenders(phone).unwrap(),
+        0
+    );
     let phone_conn = phone.conn.lock().unwrap();
     let auto_conn = auto.conn.lock().unwrap();
     enable_platform_cash(&auto_conn);
@@ -402,15 +422,13 @@ fn compare_phone(tip: i64) {
     }
     assert_eq!(auto_queue, phone_queue);
 
-    let mut phone_earning = earning(&phone_conn, "phone");
-    let mut auto_earning = earning(&auto_conn, "auto");
+    // The cash recorded after the assignment counts on the driver's record too.
+    // It stayed 0 there until the driver's checkout (Tomikro, 16/12/2026).
+    let phone_earning = earning(&phone_conn, "phone");
     for key in ["cash", "return"] {
-        assert_eq!(phone_earning[key], 0);
-        assert_eq!(auto_earning[key], 1200);
+        assert_eq!(phone_earning[key], 1200);
     }
-    remove_keys(&mut phone_earning, &["cash", "return"]);
-    remove_keys(&mut auto_earning, &["cash", "return"]);
-    assert_eq!(auto_earning, phone_earning);
+    assert_eq!(earning(&auto_conn, "auto"), phone_earning);
     assert!(checkout_blockers(&auto_conn, None).is_empty());
     assert!(checkout_blockers(&phone_conn, None).is_empty());
 
@@ -481,7 +499,7 @@ fn compare_phone(tip: i64) {
     drop(auto_conn);
     let expected = json!(32.0 - tip as f64 / 100.0);
     assert_eq!(
-        crate::shifts::get_shift_summary(&phone, SHIFT).unwrap()["amountToReturn"],
+        crate::shifts::get_shift_summary(phone, SHIFT).unwrap()["amountToReturn"],
         expected
     );
     assert_eq!(
@@ -851,7 +869,7 @@ fn failed_optional_rollback_aborts_assignment() {
 
     let _keyring = crate::tests::fake_keyring::install_empty();
     let db = till();
-    let conn = db.conn.lock().unwrap();
+    let mut conn = db.conn.lock().unwrap();
     enable_platform_cash(&conn);
     order(&conn, "order", Some("efood"), Some(&declaration()), 0);
     pin_fiscal(false);
@@ -868,7 +886,8 @@ fn failed_optional_rollback_aborts_assignment() {
             savepoint_name: "platform_cash_at_assignment",
         } => Authorization::Deny,
         _ => Authorization::Allow,
-    }));
+    }))
+    .unwrap();
 
     let error = assign(&conn, "order", DriverAssignmentCash::Direct { actor: None }).unwrap_err();
     assert!(

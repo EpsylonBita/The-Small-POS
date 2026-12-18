@@ -1,10 +1,55 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CustomerMessagingService } from '../service'
+
+const grant = vi.hoisted(() => ({ current: 1 as number | null }))
+vi.mock('../../../services/store-acquisitions', () => ({
+  currentCustomerMessagingAssignment: () => grant.current,
+}))
+beforeEach(() => { grant.current = 1 })
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111'
 const CUSTOMER_ID = '22222222-2222-4222-8222-222222222222'
 
 describe('CustomerMessagingService', () => {
+  it('does not read staff or contact the plugin without an assignment', async () => {
+    grant.current = null
+    const getSession = vi.fn()
+    const request = vi.fn()
+    const service = new CustomerMessagingService({
+      staffAuth: { getSession },
+      customerMessaging: { history: request, send: request, link: request, retry: request, preference: request },
+    })
+    for (const operation of [
+      () => service.history(CUSTOMER_ID),
+      () => service.send({ customerId: CUSTOMER_ID, repairId: SESSION_ID, repairVersion: 1, idempotencyKey: 'key' }),
+      () => service.link({ customerId: CUSTOMER_ID, connectionId: SESSION_ID }),
+      () => service.retry({ messageId: SESSION_ID, idempotencyKey: 'key' }),
+      () => service.preference({ customerId: CUSTOMER_ID, decision: 'deny', channel: null, connectionId: null }),
+    ]) await expect(operation()).rejects.toThrow('CUSTOMER_MESSAGING_NOT_ASSIGNED')
+    expect(getSession).not.toHaveBeenCalled()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('blocks a send on a replaced assignment and drops a link returned after revocation', async () => {
+    const send = vi.fn()
+    const service = new CustomerMessagingService({
+      staffAuth: { getSession: vi.fn().mockResolvedValue({ sessionId: SESSION_ID }) },
+      customerMessaging: {
+        history: vi.fn(), send, retry: vi.fn(), preference: vi.fn(),
+        link: vi.fn().mockImplementation(async () => {
+          grant.current = null
+          return { sessionId: CUSTOMER_ID, deepLink: 'https://t.me/example', expiresAt: '2026-08-19T08:30:00.000Z' }
+        }),
+      },
+    })
+    const pending = service.send({ customerId: CUSTOMER_ID, repairId: SESSION_ID, repairVersion: 1, idempotencyKey: 'key' })
+    grant.current = 2
+    await expect(pending).rejects.toThrow('CUSTOMER_MESSAGING_NOT_ASSIGNED')
+    expect(send).not.toHaveBeenCalled()
+    await expect(service.link({ customerId: CUSTOMER_ID, connectionId: SESSION_ID }))
+      .rejects.toThrow('CUSTOMER_MESSAGING_NOT_ASSIGNED')
+  })
+
   it('injects only the validated live staff-session UUID into the typed bridge', async () => {
     const history = vi.fn().mockResolvedValue({
       customerId: CUSTOMER_ID, operationalLocked: true, lockReason: 'CUSTOMER_MESSAGING_ENTITLEMENT_EXPIRED',

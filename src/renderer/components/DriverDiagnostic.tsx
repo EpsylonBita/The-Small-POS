@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check } from 'lucide-react';
 import { LiquidGlassModal } from './ui/pos-glass-components';
 import toast from 'react-hot-toast';
+import i18n from '../../lib/i18n';
 import { getBridge } from '../../lib';
 
 interface DiagnosticResult {
@@ -40,13 +41,14 @@ export const DriverDiagnostic: React.FC<{ isOpen: boolean; onClose: () => void }
       const response = await bridge.diagnostics.checkDeliveredOrders();
       if (response?.success) {
         setResult(response.data);
-        toast.success(`Found ${response.data.total} delivery orders`);
+        toast.success(i18n.t('delivery.messages.diagnosticCount', { count: response.data.total }));
       } else {
-        toast.error(response?.error || 'Failed to check orders');
+        console.error('Check failed:', response?.error);
+        toast.error(i18n.t('kitchen.loadError'));
       }
     } catch (error) {
       console.error('Check failed:', error);
-      toast.error('Failed to check orders');
+      toast.error(i18n.t('kitchen.loadError'));
     } finally {
       setIsChecking(false);
     }
@@ -54,7 +56,7 @@ export const DriverDiagnostic: React.FC<{ isOpen: boolean; onClose: () => void }
 
   const handleFix = async () => {
     if (!selectedDriverId) {
-      toast.error('Please select a driver first');
+      toast.error(i18n.t('delivery.messages.selectDriver'));
       return;
     }
 
@@ -62,15 +64,21 @@ export const DriverDiagnostic: React.FC<{ isOpen: boolean; onClose: () => void }
     try {
       const response = await bridge.diagnostics.fixMissingDriverIds(selectedDriverId);
       if (response?.success) {
-        toast.success(response.message || 'Orders fixed successfully');
+        toast.success(i18n.t('delivery.messages.diagnosticFixed', {
+          fixed: response.fixed,
+          earnings: response.earningsCreated,
+        }));
         // Re-check to update the display
         await handleCheck();
       } else {
-        toast.error(response?.error || 'Failed to fix orders');
+        console.error('Fix failed:', response?.error);
+        toast.error(response?.error === 'Driver not found or has no shifts'
+          ? i18n.t('delivery.messages.diagnosticDriverMissing')
+          : i18n.t('errors.updateFailed'));
       }
     } catch (error) {
       console.error('Fix failed:', error);
-      toast.error('Failed to fix orders');
+      toast.error(i18n.t('errors.updateFailed'));
     } finally {
       setIsFixing(false);
     }

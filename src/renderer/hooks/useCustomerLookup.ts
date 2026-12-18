@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import toast from 'react-hot-toast';
+import i18n from '../../lib/i18n';
 import { Customer, CustomerSearchHistory } from '../types/customer';
 import { customerService } from '../services';
 
@@ -52,7 +53,7 @@ export const useCustomerLookup = () => {
     const searchPhone = phone || state.phoneNumber;
 
     if (!searchPhone.trim()) {
-      toast.error("Please enter a phone number");
+      toast.error(i18n.t('orderDashboard.enterPhone'));
       return null;
     }
 
@@ -83,11 +84,11 @@ export const useCustomerLookup = () => {
 
       if (customer && customer.name) {
         addToRecentSearches(searchPhone);
-        toast.success(`Found customer: ${customer.name}`);
+        toast.success(i18n.t('customer.messages.customerFound', { name: customer.name }));
         return customer;
       } else {
         addToRecentSearches(searchPhone);
-        toast.success("Customer not found - creating new");
+        toast.success(i18n.t('orderDashboard.newCustomer'));
         return null;
       }
     } catch (error) {
@@ -98,7 +99,7 @@ export const useCustomerLookup = () => {
         foundCustomer: null
       }));
 
-      toast.error("Customer lookup failed");
+      toast.error(i18n.t('orderDashboard.lookupFailed'));
       return null;
     }
   }, [state.phoneNumber, addToRecentSearches]);

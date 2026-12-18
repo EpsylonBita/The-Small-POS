@@ -1,0 +1,39 @@
+/* The root, PIN panel and each control have independent paint fronts.
+   Their own color transitions must not leak into the new snapshot. */
+:root[data-pos-paint]::view-transition { pointer-events: none; }
+:root[data-pos-paint]::view-transition-old(*),
+:root[data-pos-paint]::view-transition-new(*),
+:root[data-pos-paint]::view-transition-group(*) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+/* WebView2 moves the backdrop filter to the transition group, without
+   copying the radius. Round the filter and leave the outer shadows visible. */
+:root[data-pos-paint]::view-transition-group(pos-paint-panel) { border-radius: 36px; }
+:root[data-pos-paint]::view-transition-group(pos-theme-switch) { border-radius: 50%; }
+:root[data-pos-paint]::view-transition-old(pos-theme-switch) { display: none; }
+:root[data-pos-paint] :is(.pin-wizard, .pos-login-card) button { transition: none; }
+/* The logo straddles the rim. Its lower half must stay in front of both
+   panel snapshots, outside the wave clips and the backdrop filter. */
+:root[data-pos-paint] .pos-login-logo-frame [data-login-logo] { view-transition-name: pos-login-logo; }
+:root[data-pos-paint]::view-transition-group(pos-login-logo) { z-index: 1; }
+:root[data-pos-paint]::view-transition-old(pos-login-logo) { display: none; }
+
+/* Keep text and icons readable while the background has already changed.
+   The named bar snapshots carry their own tint. Turning off the live filter
+   during capture avoids a square blur outside the round ends in WebView2. */
+:root[data-pos-paint="workspace"] :is(.pos-nav-glass, .pos-utility-glass) {
+  backdrop-filter: none;
+}
+:root[data-pos-paint="workspace"] :is(.pos-nav-rail, .pos-utility-rail)[data-theme="dark"] :is(.pos-nav-glass, .pos-utility-glass) {
+  background-color: rgb(32 31 33 / 94%);
+}
+:root[data-pos-paint="workspace"] :is(.pos-nav-rail, .pos-utility-rail)[data-theme="light"] :is(.pos-nav-glass, .pos-utility-glass),
+:root[data-pos-paint="workspace"]:not(.dark) .pos-orders-tab-host .order-tab-strip,
+:root[data-pos-paint="workspace"] .order-card-glass[data-theme="light"] {
+  background-color: rgb(255 255 255 / 94%);
+}
+:root[data-pos-paint="workspace"].dark .pos-orders-tab-host .order-tab-strip,
+:root[data-pos-paint="workspace"] .order-card-glass[data-theme="dark"] {
+  background-color: rgb(8 8 8 / 94%);
+}

@@ -34,6 +34,12 @@ const { bridge, queueBridge, runParitySyncCycle, toast } = vi.hoisted(() => ({
 
 vi.mock('react-hot-toast', () => ({ default: toast }))
 
+const supportMock = vi.hoisted(() => vi.fn())
+vi.mock('../../hooks/useSupportSession', async importOriginal => ({
+  ...await importOriginal<typeof import('../../hooks/useSupportSession')>(),
+  useSupportSession: supportMock,
+}))
+
 vi.mock('../../../lib', () => ({
   getBridge: () => bridge,
   onEvent: vi.fn(),
@@ -186,6 +192,7 @@ const settleFakeTimerWork = async () => {
 describe('SyncStatusIndicator Health Status modal contract', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    supportMock.mockReturnValue(null)
     bridge.sync.getStatus.mockResolvedValue(HEALTHY_SYNC_STATUS)
     bridge.sync.getFinancialStats.mockResolvedValue({})
     bridge.sync.getFailedFinancialItems.mockResolvedValue([])
@@ -206,6 +213,123 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     await i18n.changeLanguage('en')
+  })
+
+  it('keeps an ordinary new payment out of the Greek support cards while its order uploads', async () => {
+    await act(async () => { await i18n.changeLanguage('el') })
+    const createdAt = new Date(Date.now() - 5000).toISOString()
+    bridge.sync.validateFinancialIntegrity.mockResolvedValue({ valid: false, issues: [{
+      entityType: 'payment', entityId: 'pay-42', paymentId: 'pay-42', orderId: 'order-42',
+      reasonCode: 'order_payment_waiting_parent', syncState: 'waiting_parent', parentSyncState: 'pending',
+      parentHasRemoteIdentity: false, createdAt, updatedAt: createdAt, queueStatus: null,
+    }] })
+    const fresh = { createdAt, status: 'pending', operation: 'INSERT', attempts: 0, lastAttempt: null, errorMessage: null }
+    queueBridge.listItems.mockResolvedValue([
+      queueItem(fresh),
+      queueItem({ ...fresh, id: 'queue-payment', tableName: 'payments', moduleType: 'payment', recordId: 'pay-42' }),
+    ])
+    bridge.diagnostics.getSystemHealth.mockResolvedValue({
+      ...HEALTHY_SYSTEM_HEALTH, pendingOrders: 1, parityQueueStatus: { pending: 2, total: 2, failed: 0, conflicts: 0 },
+    })
+    renderHealthModal()
+    await screen.findByText(i18n.t('tillHealth.states.ok.title'))
+    expect(screen.queryByTestId('till-health-card')).not.toBeInTheDocument()
+  })
+
+  it('shows a manual check in progress and confirms a same-minute result with seconds, even if nothing changed', async () => {
+    await act(async () => { await i18n.changeLanguage('el') })
+    renderHealthModal()
+    await screen.findByText(i18n.t('tillHealth.states.ok.title'))
+    const button = screen.getByRole('button', { name: i18n.t('tillHealth.action.recheck') })
+    let finish!: (value: unknown) => void
+    bridge.diagnostics.getSystemHealth.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    fireEvent.click(button)
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByText(i18n.t('tillHealth.states.loading.title'))).toBeVisible()
+    fireEvent.click(button)
+    expect(bridge.diagnostics.getSystemHealth).toHaveBeenCalledTimes(2)
+    await act(async () => { finish(HEALTHY_SYSTEM_HEALTH) })
+    expect(await screen.findByText(/Ο έλεγχος ολοκληρώθηκε στις \d\d:\d\d:\d\d/)).toBeVisible()
+    expect(button).toBeEnabled()
+    expect(runParitySyncCycle).not.toHaveBeenCalled()
+    expect(bridge.diagnostics.sendRemoteIncident).not.toHaveBeenCalled()
+  })
+
+  it('clears stale failed counters on a fresh zero and keeps the old check time on a failed reread', async () => {
+    bridge.sync.getStatus.mockResolvedValueOnce({ ...HEALTHY_SYNC_STATUS, failedPaymentItems: 1 })
+    renderHealthModal()
+    await screen.findByText(i18n.t('tillHealth.states.support.title'))
+    const button = screen.getByRole('button', { name: i18n.t('tillHealth.action.recheck') })
+    expect(document.querySelector('[data-heart-tone="error"] .till-health-glow')).toBeInTheDocument()
+    bridge.diagnostics.getSystemHealth.mockResolvedValueOnce({
+      ...HEALTHY_SYSTEM_HEALTH, syncStatusSummary: { failedPaymentItems: 0, pendingItems: 0 },
+    })
+    fireEvent.click(button)
+    expect(await screen.findByText(i18n.t('tillHealth.states.ok.title'))).toBeVisible()
+    expect(await screen.findByText(/Check completed at/)).toBeVisible()
+    bridge.sync.validateFinancialIntegrity.mockRejectedValueOnce(new Error('test read failed'))
+    fireEvent.click(button)
+    expect(await screen.findByText(i18n.t('tillHealth.recheckFailed'))).toBeVisible()
+    expect(screen.queryByText(/Check completed at/)).not.toBeInTheDocument()
+    expect(screen.getByText(/information below is from/i)).toBeVisible()
+    expect(button).toBeEnabled()
+  })
+
+  it('keeps the Greek support offer steady during heartbeat gaps without authorizing a stale request', async () => {
+    await act(async () => { await i18n.changeLanguage('el') })
+    vi.useFakeTimers()
+    const availability = { available: true, min_protocol_version: 1 }
+    const start = vi.fn()
+    const setSupport = (value: typeof availability | null, canConnect = true, busy = false) =>
+      supportMock.mockReturnValue({ snapshot: { availability: value, can_connect: canConnect }, view: 'closed', busy, start })
+    setSupport(availability)
+    const view = () => <I18nextProvider i18n={i18n}><SyncStatusIndicator showDetails /></I18nextProvider>
+    const { rerender } = render(view())
+    await settleFakeTimerWork()
+    const request = screen.getByRole('button', { name: i18n.t('tillHealth.action.askSupport') })
+    const description = screen.getByText(i18n.t('tillHealth.help.available'))
+    const originalText = description.textContent
+    expect(request).toBeEnabled()
+
+    setSupport(null, false)
+    rerender(view())
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(description).toBeVisible()
+    expect(description.textContent).toBe(originalText)
+    expect(request).toHaveAccessibleName(i18n.t('tillHealth.action.askSupport'))
+    expect(request).toBeDisabled()
+    fireEvent.click(request)
+    expect(start).not.toHaveBeenCalled()
+    setSupport(availability, true, true)
+    rerender(view())
+    expect(description).toBeVisible()
+    expect(description.textContent).toBe(originalText)
+    expect(request).toHaveAccessibleName(i18n.t('tillHealth.action.askSupport'))
+    expect(request).toBeDisabled()
+    setSupport(availability)
+    rerender(view())
+    expect(request).toBeEnabled()
+    expect(description).toBeVisible()
+    expect(description.textContent).toBe(originalText)
+    expect(request).toHaveAccessibleName(i18n.t('tillHealth.action.askSupport'))
+
+    setSupport(availability, false)
+    rerender(view())
+    expect(screen.getByText(i18n.t('tillHealth.help.permission'))).toBeVisible()
+    expect(screen.getByRole('button', { name: i18n.t('tillHealth.action.supportDetails') })).toBeEnabled()
+    setSupport({ ...availability, available: false })
+    rerender(view())
+    expect(screen.getByText(i18n.t('tillHealth.help.details'))).toBeVisible()
+    expect(screen.queryByText(i18n.t('tillHealth.help.permission'))).not.toBeInTheDocument()
+    setSupport(availability)
+    rerender(view())
+    setSupport(null)
+    rerender(view())
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('tillHealth.action.supportDetails') }))
+    expect(screen.getByText(i18n.t('tillHealth.help.details'))).toBeVisible()
+    expect(start).not.toHaveBeenCalled()
   })
 
   it('exposes Health Status as a named modal dialog', async () => {
@@ -379,6 +503,7 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
     expect(screen.queryByText(i18n.t('tillHealth.states.stale.title'))).not.toBeInTheDocument()
     expect(screen.getByText(i18n.t('tillHealth.states.loading.detail'))).toBeInTheDocument()
     expect(heart()).toHaveAttribute('data-heart-tone', 'checking')
+    expect(heart()?.querySelector('.till-health-glow')).toBeNull()
     expect(heart()).toHaveAttribute('data-health-tone', 'neutral')
     expect(heart()).toHaveAttribute('aria-label', `${i18n.t('tillHealth.title')} · ${checking}`)
     // What the settings row shows comes from here.
@@ -389,6 +514,7 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
       await screen.findByRole('heading', { name: i18n.t('tillHealth.states.ok.title') }),
     ).toHaveAttribute('data-health-tone', 'ok')
     expect(heart()).toHaveAttribute('data-heart-tone', 'healthy')
+    expect(heart()?.querySelector('.till-health-glow')).toBeNull()
     // The state is reported from an effect, which can run after the heading is already on screen.
     await waitFor(() => expect(onHealthState).toHaveBeenLastCalledWith('ok'))
   })
@@ -410,6 +536,7 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
     expect(screen.getByText(i18n.t('tillHealth.states.unavailable.detail'))).toBeInTheDocument()
     expect(screen.queryByText(i18n.t('tillHealth.states.loading.title'))).not.toBeInTheDocument()
     expect(document.querySelector('[data-heart-tone]')).toHaveAttribute('data-heart-tone', 'attention')
+    expect(document.querySelector('[data-heart-tone="attention"] .till-health-glow')).toBeInTheDocument()
     // Reported from an effect: on a loaded runner the heading was found before this call (seen once, 11/12).
     await waitFor(() => expect(onHealthState).toHaveBeenLastCalledWith('stale'))
   })
@@ -641,6 +768,37 @@ describe('SyncStatusIndicator Health Status modal contract', () => {
       screen.queryByText(i18n.t('tillHealth.states.ok.title')),
     ).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: i18n.t('tillHealth.action.recheck') }).length).toBeGreaterThan(0)
+  })
+
+  it('keeps the heart healthy with no printer, failed receipts, stale probes and old queued jobs', async () => {
+    bridge.diagnostics.getSystemHealth.mockResolvedValue({
+      ...HEALTHY_SYSTEM_HEALTH,
+      printerStatus: {
+        configured: false, profileCount: 0, defaultProfile: null,
+        recentJobs: Array.from({ length: 3 }, () => ({ status: 'failed' })),
+        pendingJobs: { count: 2, oldestCreatedAt: '2025-01-01T00:00:00Z' },
+        brandRecovery: [{ code: 'printer.brand_probe_unanswered', observedAt: new Date().toISOString() }],
+      },
+    })
+    renderHealthModal()
+    await screen.findByText(i18n.t('tillHealth.states.ok.title'))
+    expect(screen.getByTestId('health-service-printer')).toHaveTextContent(i18n.t('tillHealth.status.not_configured'))
+    expect(screen.queryByTestId('till-health-card')).not.toBeInTheDocument()
+    expect(document.querySelector('[data-heart-tone]')).toHaveAttribute('data-heart-tone', 'healthy')
+  })
+
+  it('keeps setup history quiet but shows a new hardware fault once a printer is configured', async () => {
+    const printer = { ...HEALTHY_SYSTEM_HEALTH.printerStatus, recentJobs: [{ status: 'failed', noPrinterProfile: true }] }
+    bridge.diagnostics.getSystemHealth.mockResolvedValueOnce({ ...HEALTHY_SYSTEM_HEALTH, printerStatus: printer })
+    renderHealthModal()
+    await screen.findByText(i18n.t('tillHealth.states.ok.title'))
+    expect(screen.queryByTestId('till-health-card')).not.toBeInTheDocument()
+    bridge.diagnostics.getSystemHealth.mockResolvedValueOnce({
+      ...HEALTHY_SYSTEM_HEALTH, printerStatus: { ...printer, recentJobs: [...printer.recentJobs, { status: 'failed' }] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('tillHealth.action.recheck') }))
+    expect(await screen.findByText(i18n.t('tillHealth.families.printer.title'))).toBeVisible()
+    expect(screen.getByRole('button', { name: i18n.t('tillHealth.action.printer') })).toBeEnabled()
   })
 
   it('keeps a printer setup note on its own row without changing the overall state', async () => {

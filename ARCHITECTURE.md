@@ -47,7 +47,7 @@ Rust Event Emitters
 
 ### Contract verification
 
-- `npm run parity:contract` validates invoke/event channel parity.
+- `npm run parity:contract` checks command and event parity, including typed invocations and sync queue calls in the renderer.
 - `npm run test:native-runtime` blocks reintroduction of legacy non-Tauri desktop surfaces.
 
 ## Rust Backend Architecture
@@ -64,7 +64,9 @@ Rust Event Emitters
 
 ### Service modules
 
-`src-tauri/src/services/` contains business orchestration:
+Rust service modules live directly under `src-tauri/src/`. Tests for the sync engine, queue and order transitions live in `src-tauri/src/tests/` and are included only in their owning modules under `cfg(test)`.
+
+These modules cover the following responsibilities.
 
 - auth/session + lockout
 - order lifecycle + sync queue enqueue
@@ -75,11 +77,20 @@ Rust Event Emitters
 
 ### Data layer
 
-- SQLite (`rusqlite`) with migration-managed schema.
+- Bundled SQLite 3.55.0 via `rusqlite` 0.44.0 and `libsqlite3-sys` 0.41.0. The engine version is independent of the application and schema versions. Keep `fallible_uint` enabled for checked queue counters and revision numbers.
+- The Android bridge compiles the [same SQLite amalgamation](../POSSystemMobile/vendor/sqlite/README.md). Verify the native binaries separately from the Node test database.
 - WAL mode and foreign key enforcement.
 - `parity_sync_queue` is the canonical queue for current deferred remote operations.
 - Legacy `sync_queue` remains as compatibility/drain state for older financial/order guard paths.
 - Offline store schema, queue ownership, and installed-terminal migration risks are documented in `docs/offline-store-schema-and-migrations.md`.
+
+### SQLite transactions and cancellation
+
+Follow [write transaction admission](docs/transaction-admission-immediate.md). Reserve the writer before a read-modify-write operation. Persist the local change and its queue entry in the same transaction. Remote dispatch occurs outside the reservation.
+
+Use the checked rusqlite hook APIs on mutable connections. When a deadline must be cleared while a transaction still borrows the connection, use `sqlite_progress`. The handler observes only clocks and cancellation flags. Clear it before rollback and before reusing a connection. A failed hook installation must abort the operation that required it.
+
+The regression tests in `src-tauri/src/tests/sqlite_upgrade.rs` exercise a real file with the shipped migrations, a second connection, writer contention, rollback, restart and duplicate or late sync acknowledgements. For an engine upgrade, also reopen disposable WAL databases across the old and new engines. Never test on a live terminal database.
 
 ## Offline-First Sync Semantics
 
@@ -115,7 +126,7 @@ Rust Event Emitters
 ## Build and Release Architecture
 
 - Frontend build: Vite + TypeScript.
-- Backend build: Cargo + Tauri bundler.
+- Backend builds use Cargo with the checked-in lockfile and the app-local Tauri CLI.
 - Release target: Windows x64 NSIS installer.
 - Updater artifacts: installer, signature, and `latest.json` manifest.
 - Version sync is required across `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.

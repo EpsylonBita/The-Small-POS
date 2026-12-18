@@ -1,6 +1,6 @@
 import React from 'react'
 import { CashierGateContext } from '../../contexts/cashier-gate-context'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   integrationMounts: 0,
   integrationUnmounts: 0,
   loadedPages: [] as string[],
+  branch: '',
+  getNetworkStatus: vi.fn(),
+  getBundleStatus: vi.fn(),
+  network: undefined as ((status: { isOnline: boolean }) => void) | undefined,
 }))
 
 vi.mock('framer-motion', () => ({
@@ -54,7 +58,7 @@ vi.mock('../../contexts/i18n-context', () => ({
 }))
 
 vi.mock('../../contexts/shift-context', () => ({
-  useShift: () => ({ staff: null, isShiftActive: true }),
+  useShift: () => ({ staff: mocks.branch ? { branchId: mocks.branch } : null, isShiftActive: true }),
 }))
 
 vi.mock('../../contexts/module-context', () => ({
@@ -129,18 +133,21 @@ vi.mock('../../pages/IntegrationsPage', () => {
   }
 })
 
-vi.mock('../../../lib', () => ({
-  onEvent: vi.fn(),
-  offEvent: vi.fn(),
-  getBridge: () => ({
-    sync: {
-      getNetworkStatus: vi.fn().mockResolvedValue({ isOnline: true }),
-    },
-    branchData: {
-      getBundleStatus: vi.fn().mockResolvedValue({ success: false }),
-    },
-  }),
-}))
+vi.mock('../../../lib', () => {
+  const bridge = {
+    sync: { getNetworkStatus: mocks.getNetworkStatus },
+    branchData: { getBundleStatus: mocks.getBundleStatus },
+  }
+  return {
+    onEvent: vi.fn((event, listener) => {
+      if (event === 'network:status') mocks.network = listener
+    }),
+    offEvent: vi.fn((event, listener) => {
+      if (event === 'network:status' && mocks.network === listener) mocks.network = undefined
+    }),
+    getBridge: () => bridge,
+  }
+})
 
 vi.mock('../../lib/secure-session-cache', () => ({
   clearSecureSession: vi.fn(),
@@ -160,9 +167,35 @@ import { RefactoredMainLayout } from '../RefactoredMainLayout'
 describe('Integrations view stability', () => {
   afterEach(cleanup)
   beforeEach(() => {
+    mocks.branch = ''
+    mocks.getNetworkStatus.mockReset().mockResolvedValue({ isOnline: true })
+    mocks.getBundleStatus.mockReset().mockResolvedValue({ success: false })
     mocks.checkIn.mockClear()
     mocks.integrationMounts = 0
     mocks.integrationUnmounts = 0
+  })
+
+  it('loads offline status only when needed and ignores stale native replies and old branches', async () => {
+    mocks.branch = 'A'
+    let finish!: (status: { isOnline: boolean }) => void
+    mocks.getNetworkStatus.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    mocks.getBundleStatus.mockResolvedValueOnce({
+      success: true, data: { hasRequiredCoreData: false, missingRequiredDatasets: ['staff_cache'] },
+    })
+    const view = render(<RefactoredMainLayout />)
+    expect(mocks.getBundleStatus).not.toHaveBeenCalled()
+    await act(async () => { mocks.network?.({ isOnline: false }) })
+    expect(mocks.getBundleStatus).toHaveBeenCalledWith({ branch_id: 'A' })
+    expect(screen.getByText(/staff_cache/)).toBeInTheDocument()
+    await act(async () => { finish({ isOnline: true }) })
+    expect(screen.getByText(/staff_cache/)).toBeInTheDocument()
+    mocks.branch = 'B'
+    view.rerender(<RefactoredMainLayout className="new-branch" />)
+    expect(screen.queryByText(/staff_cache/)).toBeNull()
+    await act(async () => { mocks.network?.({ isOnline: true }) })
+    expect(mocks.getBundleStatus).toHaveBeenCalledTimes(2)
+    view.unmount()
+    expect(mocks.network).toBeUndefined()
   })
 
   it('loads optional pages only on navigation and keeps customer loading inside the layout', async () => {

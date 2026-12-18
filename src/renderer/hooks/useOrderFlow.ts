@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import i18n from '../../lib/i18n';
 import { Customer, CustomerInfo } from '../types/customer';
 import { customerService } from '../services';
 
@@ -95,7 +96,7 @@ export const useOrderFlow = () => {
   // Handle phone number lookup
   const lookupCustomer = useCallback(async () => {
     if (!state.phoneNumber.trim()) {
-      toast.error("Please enter a phone number");
+      toast.error(i18n.t('orderDashboard.enterPhone'));
       return;
     }
 
@@ -128,7 +129,7 @@ export const useOrderFlow = () => {
            currentStep: "customer"
          }));
 
-        toast.success(`Found existing customer: ${customer.name}`);
+        toast.success(i18n.t('customer.messages.customerFound', { name: customer.name }));
       } else {
         // Customer not found, create new
         setState(prev => ({
@@ -142,7 +143,7 @@ export const useOrderFlow = () => {
           currentStep: "customer"
         }));
 
-        toast.success("New customer - please fill in details");
+        toast.success(i18n.t('orderDashboard.newCustomer'));
       }
     } catch (error) {
       console.error('Customer lookup failed:', error);
@@ -157,7 +158,7 @@ export const useOrderFlow = () => {
         currentStep: "customer"
       }));
 
-      toast.error("Customer lookup failed, creating new customer");
+      toast.error(i18n.t('orderDashboard.lookupFailed'));
     }
   }, [state.phoneNumber]);
 
@@ -205,9 +206,9 @@ export const useOrderFlow = () => {
       }));
       
       if (isValid) {
-        toast.success("Address validated");
+        toast.success(i18n.t('orderDashboard.addressValidated'));
       } else {
-        toast.error("Please enter a complete address");
+        toast.error(i18n.t('orderDashboard.addressRequired'));
       }
     } catch (error) {
       setState(prev => ({
@@ -215,24 +216,24 @@ export const useOrderFlow = () => {
         isValidatingAddress: false,
         addressValid: false
       }));
-      toast.error("Address validation failed");
+      toast.error(i18n.t('orderDashboard.addressValidationFailed'));
     }
   }, []);
 
   // Complete customer info and proceed to menu
   const completeCustomerInfo = useCallback(() => {
     if (!state.customerInfo.name.trim()) {
-      toast.error("Please enter customer name");
+      toast.error(i18n.t('orderDashboard.nameRequired'));
       return;
     }
 
     if (!state.customerInfo.phone.trim()) {
-      toast.error("Please enter phone number");
+      toast.error(i18n.t('orderDashboard.phoneRequired'));
       return;
     }
 
     if (state.orderType === "delivery" && !state.customerInfo.address?.street?.trim()) {
-      toast.error("Please enter delivery address");
+      toast.error(i18n.t('orderDashboard.addressRequired'));
       return;
     }
 
@@ -250,7 +251,7 @@ export const useOrderFlow = () => {
 
     navigate(`/menu?${params.toString()}`);
     resetFlow();
-    toast.success("Proceeding to menu");
+    toast.success(i18n.t('customer.lookup.continueToMenu'));
   }, [state, navigate, resetFlow]);
 
   // Close current step

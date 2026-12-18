@@ -75,32 +75,13 @@ test('OrderCard delivery and pickup row icons are the founder scooter and bag, n
   );
 });
 
-// Round 173 (touch-first): the delivery "Get Directions" affordance is a clickable div that used a
-// native title= tooltip; on a touchscreen it must expose its label/disabled-reason via aria-label
-// and announce itself as a (possibly disabled) button. OrderCard renders no modal title props, so
-// no native title= should remain anywhere in the file.
-test('OrderCard delivery directions affordance uses aria-label/role, not a native title tooltip', () => {
-  assert.doesNotMatch(cardSource, /\btitle=/);
-  assert.match(cardSource, /role="button"/);
-  assert.match(
-    cardSource,
-    /aria-label=\{isEnabled \? \(t\('orderCard\.getDirections'\) \|\| 'Get Directions'\) : disabledReason\}/,
-  );
-  assert.match(cardSource, /aria-disabled=\{!isEnabled\}/);
-});
-
-test('OrderCard directions target the resolved address and keep destination-only maps available', () => {
-  assert.match(
-    cardSource,
-    /delivery_address:\s*deliveryAddressNormalized \|\| resolvedAddress,\s*deliveryAddress:\s*deliveryAddressNormalized \|\| resolvedAddress/,
-    'both address aliases must target the address rendered on the selected order row',
-  );
-  assert.doesNotMatch(
-    cardSource,
-    /if\s*\(!storeMapOrigin\)[\s\S]*?storeLocationNotConfigured/,
-    'a missing origin must use the destination-only URL instead of disabling the map action',
-  );
-  assert.match(cardSource, /buildGoogleMapsDirectionsUrl\(storeMapOrigin, routeStop\)/);
+test('the order details modal owns Google Maps and the grid has no navigation target', () => {
+  const modal = read('src/renderer/components/modals/OrderDetailsModal.tsx');
+  assert.doesNotMatch(cardSource, /openInMaps|openExternalUrl|buildGoogleMapsDirectionsUrl|storeMapOrigin/);
+  assert.match(modal, /buildGoogleMapsDirectionsUrl\(storeMapOrigin, stop\)/);
+  assert.match(modal, /openExternalUrl\(mapsUrl\)/);
+  assert.match(modal, /t\('orderCard\.openInMaps'\)/);
+  assert.doesNotMatch(modal, /if\s*\(!storeMapOrigin\)/);
 });
 
 // Round 343 (live QA, delivered/history tab): a completed pickup row showed a huge red elapsed timer

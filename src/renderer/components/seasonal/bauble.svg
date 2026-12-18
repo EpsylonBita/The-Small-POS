@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 100">
+ <defs>
+  <radialGradient id="lacquer" cx=".34" cy=".23" r=".8">
+   <stop stop-color="#ffe9c1"/><stop offset=".12" stop-color="#ff7464"/>
+   <stop offset=".38" stop-color="#e8152a"/><stop offset=".63" stop-color="#b4001f"/>
+   <stop offset=".86" stop-color="#700416"/><stop offset=".95" stop-color="#d7192e"/><stop offset="1" stop-color="#7e091a"/>
+  </radialGradient>
+  <linearGradient id="gold"><stop stop-color="#8d4809"/><stop offset=".22" stop-color="#f9c465"/><stop offset=".4" stop-color="#fff6bc"/><stop offset=".6" stop-color="#e39724"/><stop offset=".84" stop-color="#fff2a2"/><stop offset="1" stop-color="#a9550d"/></linearGradient>
+  <radialGradient id="reflected" cx=".42" cy=".98" r=".46"><stop stop-color="#ffc987" stop-opacity=".68"/><stop offset=".46" stop-color="#ee351b" stop-opacity=".7"/><stop offset="1" stop-color="#e1060c" stop-opacity="0"/></radialGradient>
+  <path id="flake" d="M0 0V-16m-5 4 5 4 5-4m-8-3 3 3 3-3"/>
+  <path id="glint" d="M0 -6Q.5 -.7 4 0 Q.5 .7 0 6 Q-.5 .7 -4 0 Q-.5 -.7 0 -6" fill="#ffefb2"/>
+ </defs>
+ <g stroke="url(#gold)" fill="none" stroke-width="2"><circle cx="40" cy="14" r="6"/><path d="M40 0Q39 8 42 13"/></g>
+ <circle cx="40" cy="61" r="34.5" fill="url(#lacquer)" stroke="#ffa08a" stroke-width=".6"/>
+ <circle cx="40" cy="61" r="34.4" fill="url(#reflected)"/>
+ <path d="M9 57C14 34 34 27 57 34Q26 26 9 57" fill="#fffbd8" opacity=".88"/>
+ <path d="M57 37Q72 46 71 65Q67 49 57 37" fill="#ffdce0" opacity=".72"/>
+ <path d="M7 67Q10 92 40 94Q16 93 7 67" fill="#ffdb9e"/>
+ <path d="M28 28L30 19Q40 16 50 19L52 28L49 31L46 29L43 32L40 30L37 32L34 29L31 31Z" fill="url(#gold)" stroke="#8b461e" stroke-width=".7"/>
+ <path d="M31 21H49M32 24H48M32 27H48" stroke="#a7460e" stroke-width="1" opacity=".6"/>
+ <g transform="translate(40 63)" fill="none" stroke="#ffecb4" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7">
+   <use href="#flake"/><use href="#flake" transform="rotate(60)"/><use href="#flake" transform="rotate(120)"/><use href="#flake" transform="rotate(180)"/><use href="#flake" transform="rotate(240)"/><use href="#flake" transform="rotate(300)"/><circle r="3" fill="#fff0c0"/>
+ </g>
+ <use href="#glint" x="18" y="59"/><use href="#glint" x="62" y="59"/>
+ <path d="M11 68Q38 93 69 68" fill="none" stroke="#ffdd7b" stroke-linecap="round" stroke-width="2.2" stroke-dasharray=".1 5"/>
+ <ellipse cx="24" cy="42" rx="8" ry="3.5" transform="rotate(-34 24 42)" fill="#fff9e5" opacity=".74"/>
+</svg>

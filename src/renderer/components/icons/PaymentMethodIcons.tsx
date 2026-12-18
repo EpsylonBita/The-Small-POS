@@ -3,6 +3,7 @@ import React from 'react';
 interface PaymentGlyphProps {
   className?: string;
   style?: React.CSSProperties;
+  label?: string;
   'aria-hidden'?: boolean | 'true' | 'false';
 }
 
@@ -30,7 +31,7 @@ const CASH_CUFF = 'M7.2 34.6 H17.6 A2.6 2.6 0 0 1 20.2 37.2 V55.4 A2.6 2.6 0 0 1
 const CASH_LINE_PX = 1.75;
 const CASH_DOT_PX = 2.3;
 
-export const CashHandIcon: React.FC<PaymentGlyphProps> = ({ className, style }) => {
+export const CashHandIcon: React.FC<PaymentGlyphProps> = ({ className, style, label }) => {
   const id = React.useId().replace(/[^A-Za-z0-9_-]/g, '');
   const mask = (name: string, cutouts: string[]) => (
     <mask id={`${id}-${name}`} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="62">
@@ -39,7 +40,7 @@ export const CashHandIcon: React.FC<PaymentGlyphProps> = ({ className, style }) 
     </mask>
   );
   return (
-    <svg viewBox="0 0 64 62" fill="none" stroke="currentColor" strokeWidth={CASH_LINE_PX} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className} style={style} data-cash-icon="hand">
+    <svg viewBox="0 0 64 62" fill="none" stroke="currentColor" strokeWidth={CASH_LINE_PX} strokeLinecap="round" strokeLinejoin="round" role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true} className={className} style={style} data-cash-icon="hand">
       <defs>
         {mask('back', [CASH_FRONT_NOTE, CASH_HAND, CASH_CUFF])}
         {mask('front', [CASH_HAND, CASH_CUFF])}

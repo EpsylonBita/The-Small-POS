@@ -36,6 +36,7 @@ import { toast } from 'react-hot-toast';
 import { useTheme } from '../../contexts/theme-context';
 import { useModules } from '../../contexts/module-context';
 import { useShift } from '../../contexts/shift-context';
+import { actingStaffId } from '../../contexts/shift-actor';
 import { onEvent, offEvent } from '../../../lib';
 import { formatCurrency, formatDate } from '../../utils/format';
 import { posApiPost, isModuleRequiredApiError } from '../../utils/api-helpers';
@@ -113,15 +114,17 @@ const STAFF_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
  * records the receipt for the staff member whose shift is open on it; with neither, staff sign in with a PIN.
  */
 export function resolveReceiptStaffId(
-  staff: { databaseStaffId?: string | null; staffId?: string | null } | null | undefined,
-  activeShift: { staff_id?: string | null; status?: string | null } | null | undefined,
+  staff: { databaseStaffId?: string | null; staffId?: string | null; signedInAt?: string } | null | undefined,
+  activeShift: { staff_id?: string | null; status?: string | null; notes?: string | null; check_in_time?: string | null } | null | undefined,
 ): string | null {
   const candidates = [
     staff?.databaseStaffId,
     staff?.staffId,
     activeShift?.status === 'active' ? activeShift.staff_id : null,
   ];
-  return candidates.find((value): value is string => typeof value === 'string' && STAFF_UUID.test(value)) ?? null;
+  const unmarkedStaffId = candidates.find((value): value is string => typeof value === 'string' && STAFF_UUID.test(value)) ?? null;
+  const actor = actingStaffId(staff, activeShift?.status === 'active' ? activeShift : null, unmarkedStaffId);
+  return actor && STAFF_UUID.test(actor) ? actor : null;
 }
 
 function toQuantity(value: string): number {

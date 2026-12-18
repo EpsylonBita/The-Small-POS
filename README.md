@@ -27,7 +27,7 @@ Open the latest release, choose the signed Windows x64 `.exe` installer under **
 
 - Frontend: React 19 + TypeScript + Vite (`src/renderer/`)
 - Desktop bridge: `src/lib/ipc-adapter.ts`, `src/lib/event-bridge.ts`
-- Backend: Rust command/service modules (`src-tauri/src/commands/`, `src-tauri/src/services/`)
+- Backend: Rust commands and service modules (`src-tauri/src/commands/`, `src-tauri/src/`)
 - Data: SQLite (`pos.db`) + sync queue + keyring-backed credentials
 - Packaging: Windows x64 NSIS bundle + signed updater manifest (`latest.json`)
 
@@ -40,17 +40,23 @@ Open the latest release, choose the signed Windows x64 `.exe` installer under **
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22.12+
 - npm
-- Rust stable toolchain
+- Rust 1.94+ (CI uses 1.94.1)
 - Windows target: `x86_64-pc-windows-msvc`
 - Visual Studio Build Tools (for Windows native Rust dependencies)
 
 ## Quick Start
 
-Install:
+Use the private monorepo with the sibling shared package. Run these commands in pos-tauri.
+The first command checks the Git root, HEAD, origin/master and the latest public Windows release
+before installing anything. Preserve local work before updating a stale checkout. Local build
+checks use the cached Git reference and never contact the network. The public source mirror
+contains only the desktop subtree.
 
 ```bash
+node scripts/check-version-baseline.mjs --remote
+npm ci --prefix ../shared
 npm ci
 ```
 
@@ -59,6 +65,15 @@ Run desktop app in dev:
 ```bash
 npm run pos:tauri:dev
 ```
+
+The desktop uses Tauri 2.13.1, its CLI 2.13.1 and the JavaScript API 2.13.0.
+The native updater verifies the app version in the signed manifest. Run npm run
+test:renderer and cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml
+before packaging.
+
+For an isolated setup preview on Windows, close other dev sessions on port 1420 and
+use Start-POS-Preview.cmd in this directory. It checks the live baseline first and
+uses the onboarding-preview feature and a separate application identifier.
 
 ### Agent door (dev only)
 

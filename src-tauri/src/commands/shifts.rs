@@ -26,7 +26,7 @@ async fn emit_sync_status_snapshot(sync_state: &std::sync::Arc<crate::sync::Sync
     }
 }
 
-fn schedule_immediate_sync(entity_type: &'static str, entity_id: String) {
+pub(crate) fn schedule_immediate_sync(entity_type: &'static str, entity_id: String) {
     tauri::async_runtime::spawn(async move {
         let sync_state = {
             let state = crate::main_thread::state::<std::sync::Arc<crate::sync::SyncState>>();
@@ -791,19 +791,35 @@ fn schedule_financial_opening_sync(result: &serde_json::Value) {
     }
 }
 
+fn begin_staff_shift_open() -> Option<crate::support::critical_op::CriticalToken> {
+    // Give check-in priority over support without waiting on support admission.
+    crate::support::critical_op::global()
+        .try_begin_critical(crate::support::critical_op::CriticalKind::Checkout)
+        .ok()
+}
+
+fn open_staff_shift(
+    db: &db::DbState,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    // Native admission records whether this person's PIN was checked on this till.
+    let staff_id = value_str(payload, &["staffId", "staff_id"]).unwrap_or_default();
+    let admission = crate::offline_check_in::admission_for(&staff_id, chrono::Utc::now());
+    let result = shift_service::open_shift_with_admission(db, payload, &admission)?;
+    if admission != crate::offline_check_in::CheckInAdmission::Ordinary {
+        crate::offline_check_in::complete(&staff_id);
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn shift_open(arg0: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let support_critical = begin_staff_shift_open();
     run_blocking_command("shift_open", move || {
+        let _support_critical = support_critical;
         let db = crate::main_thread::state::<db::DbState>();
         let payload = arg0.ok_or("Missing shift payload")?;
-        // Whether this person's PIN was checked on this till (the server could
-        // not be reached) is native state, never the renderer's claim.
-        let staff_id = value_str(&payload, &["staffId", "staff_id"]).unwrap_or_default();
-        let admission = crate::offline_check_in::admission_for(&staff_id, chrono::Utc::now());
-        let result = shift_service::open_shift_with_admission(&db, &payload, &admission)?;
-        if admission != crate::offline_check_in::CheckInAdmission::Ordinary {
-            crate::offline_check_in::complete(&staff_id);
-        }
+        let result = open_staff_shift(&db, &payload)?;
         if let Some(shift_id) = result.get("shiftId").and_then(serde_json::Value::as_str) {
             schedule_immediate_sync("shift", shift_id.to_string());
         }
@@ -837,66 +853,42 @@ pub async fn shift_close(arg0: Option<serde_json::Value>) -> Result<serde_json::
         if !success {
             return Ok(result);
         }
-        // A checked-out person no longer acts for remote support (1.4.143).
-        if let Some(shift_id) = requested_shift_id.as_deref() {
-            let mut checked_out_staff: Option<String> = None;
-            if let Ok(conn) = db.conn.lock() {
-                if let Ok(staff_id) = conn.query_row(
-                    "SELECT staff_id FROM staff_shifts WHERE id = ?1",
-                    [shift_id],
-                    |row| row.get::<_, String>(0),
-                ) {
-                    crate::hosted_staff_sessions::forget(&staff_id);
-                    checked_out_staff = Some(staff_id);
-                }
-            }
-            // ...nor as the desktop repair actor (#141); outside the database lock.
-            if let Some(staff_id) = checked_out_staff {
-                if let Err(error) = crate::storage::repair_shift_session_clear(Some(&staff_id)) {
-                    tracing::warn!(error_code = %error, "Repair shift actor not withdrawn at check-out");
-                }
-            }
-        }
-        // A gift-bound close is only captured locally, pending financial
-        // confirmation: no generic auto-print and no ordinary sync handling.
-        if is_gift_financial_close(&result) {
-            let _ = crate::main_thread::emit(
-                "shift_updated",
-                serde_json::json!({
-                    "action": "close",
-                    "shift": result.clone()
-                }),
-            );
-            return Ok(result);
-        }
+        finish_shift_close(&db, requested_shift_id, &mut result);
+        Ok(result)
+    })
+    .await
+}
 
-        let shift_id = value_str(&result, &["id", "shiftId", "shift_id"])
-            .or_else(|| {
-                result
-                    .get("shift")
-                    .and_then(|shift| value_str(shift, &["id", "shiftId", "shift_id"]))
-            })
-            .or(requested_shift_id);
-        if let Some(shift_id) = shift_id {
-            if crate::print::is_print_action_enabled(&db, "shift_close") {
-                match print::enqueue_print_job(&db, "shift_checkout", &shift_id, None, crate::main_thread::shared()) {
-                    Ok(job) => {
-                        if let Some(obj) = result.as_object_mut() {
-                            obj.insert("autoPrintJob".to_string(), job);
-                        }
-                    }
-                    Err(error) => {
-                        warn!(
-                            shift_id = %shift_id,
-                            error = %error,
-                            "Failed to enqueue automatic shift checkout print job"
-                        );
-                    }
-                }
+/// Shared after-commit work. The renderer's staff checkout can also request
+/// its own slip; support uses the native checkout queue once through here.
+pub(crate) fn finish_shift_close(
+    db: &db::DbState,
+    requested_shift_id: Option<String>,
+    result: &mut serde_json::Value,
+) {
+    // A checked-out person no longer acts for remote support (1.4.143).
+    if let Some(shift_id) = requested_shift_id.as_deref() {
+        let mut checked_out_staff: Option<String> = None;
+        if let Ok(conn) = db.conn.lock() {
+            if let Ok(staff_id) = conn.query_row(
+                "SELECT staff_id FROM staff_shifts WHERE id = ?1",
+                [shift_id],
+                |row| row.get::<_, String>(0),
+            ) {
+                crate::hosted_staff_sessions::forget(&staff_id);
+                checked_out_staff = Some(staff_id);
             }
-            schedule_immediate_sync("shift", shift_id);
         }
-
+        // ...nor as the desktop repair actor (#141); outside the database lock.
+        if let Some(staff_id) = checked_out_staff {
+            if let Err(error) = crate::storage::repair_shift_session_clear(Some(&staff_id)) {
+                tracing::warn!(error_code = %error, "Repair shift actor not withdrawn at check-out");
+            }
+        }
+    }
+    // A gift-bound close is only captured locally, pending financial
+    // confirmation: no generic auto-print and no ordinary sync handling.
+    if is_gift_financial_close(result) {
         let _ = crate::main_thread::emit(
             "shift_updated",
             serde_json::json!({
@@ -904,9 +896,49 @@ pub async fn shift_close(arg0: Option<serde_json::Value>) -> Result<serde_json::
                 "shift": result.clone()
             }),
         );
-        Ok(result)
-    })
-    .await
+        return;
+    }
+
+    let shift_id = value_str(result, &["id", "shiftId", "shift_id"])
+        .or_else(|| {
+            result
+                .get("shift")
+                .and_then(|shift| value_str(shift, &["id", "shiftId", "shift_id"]))
+        })
+        .or(requested_shift_id);
+    if let Some(shift_id) = shift_id {
+        if crate::print::is_print_action_enabled(db, "shift_close") {
+            match print::enqueue_print_job(
+                db,
+                "shift_checkout",
+                &shift_id,
+                None,
+                crate::main_thread::shared(),
+            ) {
+                Ok(job) => {
+                    if let Some(obj) = result.as_object_mut() {
+                        obj.insert("autoPrintJob".to_string(), job);
+                    }
+                }
+                Err(error) => {
+                    warn!(
+                        shift_id = %shift_id,
+                        error = %error,
+                        "Failed to enqueue automatic shift checkout print job"
+                    );
+                }
+            }
+        }
+        schedule_immediate_sync("shift", shift_id);
+    }
+
+    let _ = crate::main_thread::emit(
+        "shift_updated",
+        serde_json::json!({
+            "action": "close",
+            "shift": result.clone()
+        }),
+    );
 }
 
 /// A native gift-bound close result, pending financial confirmation.
@@ -955,6 +987,38 @@ pub async fn shift_get_by_id(arg0: Option<serde_json::Value>) -> Result<serde_js
         let db = crate::main_thread::state::<db::DbState>();
         let payload = parse_cashier_shift_payload(arg0)?;
         shift_service::get_shift_by_id(&db, &payload.cashier_shift_id)
+    })
+    .await
+}
+
+/// Read-only Staff screen routing for a shift on the configured till.
+#[tauri::command]
+pub async fn shift_can_lend_authority(arg0: Option<serde_json::Value>) -> Result<bool, String> {
+    run_blocking_command("shift_can_lend_authority", move || {
+        use rusqlite::OptionalExtension;
+        let db = crate::main_thread::state::<db::DbState>();
+        let payload = parse_cashier_shift_payload(arg0)?;
+        let conn = db.conn.lock().map_err(|error| error.to_string())?;
+        let Some((terminal, branch)) = crate::auth::terminal_identity_value(&conn, "terminal_id")
+            .zip(crate::auth::terminal_identity_value(&conn, "branch_id"))
+        else {
+            return Ok(false);
+        };
+        let row = conn
+            .query_row(
+                "SELECT staff_id, instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time
+                 FROM staff_shifts WHERE id=?1 AND terminal_id=?2 AND branch_id=?3 AND status='active'",
+                rusqlite::params![payload.cashier_shift_id, terminal, branch],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, String>(2)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let now = chrono::Utc::now();
+        Ok(row.is_some_and(|(staff_id, marked, opened_at)| {
+            crate::auth::shift_can_lend_authority(&staff_id, &terminal, marked, &opened_at, now, || {
+                crate::hosted_staff_sessions::usable(&staff_id, now)
+            })
+        }))
     })
     .await
 }
@@ -1818,6 +1882,46 @@ mod tests {
             conn: std::sync::Mutex::new(conn),
             db_path: std::path::PathBuf::new(),
         }
+    }
+
+    #[test]
+    fn staff_shift_open_cancels_running_support_and_still_opens() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let _gate = crate::support::critical_op::install_test_gate();
+        let db = financial_opening_db();
+        {
+            let conn = db.conn.lock().unwrap();
+            for (key, value) in [
+                ("currency", "EUR"),
+                ("store_currency_branch_id", FINANCIAL_BRANCH),
+                ("store_currency_available", "true"),
+                ("store_currency_source", "branch_country"),
+            ] {
+                crate::db::set_setting(&conn, "restaurant", key, value).unwrap();
+            }
+        }
+        let support = crate::support::critical_op::global()
+            .try_begin_support(true, None)
+            .unwrap();
+        let _staff = super::begin_staff_shift_open();
+        let result = super::open_staff_shift(
+            &db,
+            &serde_json::json!({
+                "staffId": FINANCIAL_STAFF, "branchId": FINANCIAL_BRANCH,
+                "terminalId": FINANCIAL_TERMINAL, "roleType": "cashier",
+            }),
+        )
+        .unwrap();
+        assert!(support.is_cancelled());
+        let conn = db.conn.lock().unwrap();
+        let notes: Option<String> = conn
+            .query_row(
+                "SELECT notes FROM staff_shifts WHERE id=?1 AND status='active'",
+                [result["shiftId"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(notes, None);
     }
 
     #[test]

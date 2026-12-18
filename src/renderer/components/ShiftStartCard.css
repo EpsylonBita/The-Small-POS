@@ -1,0 +1,206 @@
+/* A single frosted surface. The illustration and button have no live blur. */
+.shift-prompt {
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+}
+.shift-panel {
+  --shift-ink: #19191d;
+  --shift-muted: #505159;
+  --shift-rim: rgb(255 255 255 / 91%);
+  --shift-pane: rgb(255 255 255 / 62%);
+  --shift-shadow: rgb(25 28 37 / 15%);
+  --shift-light: rgb(255 222 84 / 36%);
+  --shift-veil: #fff;
+  position: relative;
+  margin: auto;
+  flex: none;
+  width: min(100%, 468px);
+  overflow: hidden;
+  color: var(--shift-ink);
+  text-align: center;
+  border-radius: 36px;
+  border: 1px solid var(--shift-rim);
+  background:
+    radial-gradient(ellipse 70% 43% at 50% 14%, var(--shift-light), transparent),
+    linear-gradient(140deg, var(--shift-rim), transparent 32%),
+    var(--shift-pane);
+  backdrop-filter: blur(18px) saturate(130%);
+  box-shadow:
+    inset 0 1px 0 var(--shift-rim), inset 0 -8px 14px -12px var(--shift-rim),
+    0 1px 3px rgb(36 40 50 / 8%), 0 22px 52px -16px var(--shift-shadow);
+}
+.dark .shift-panel {
+  --shift-ink: #fafafa;
+  --shift-muted: #c7c7d0;
+  --shift-rim: rgb(255 255 255 / 17%);
+  --shift-pane: rgb(30 31 36 / 74%);
+  --shift-shadow: rgb(0 0 0 / 55%);
+  --shift-light: rgb(255 220 38 / 16%);
+  --shift-veil: #1b1c20;
+}
+.shift-panel[role="status"] { width: auto; max-width: 100%; border-radius: 28px; }
+.shift-panel__checking { display: flex; align-items: center; gap: 12px; padding: 22px 28px; }
+.shift-panel__horizon {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 480 / 132;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+  mask-image: linear-gradient(#000 48%, transparent 98%);
+}
+.shift-panel__horizon img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shift-panel__body { padding: 0 clamp(22px, 4vw, 38px) 34px; }
+.shift-panel__body h1 {
+  margin: 0;
+  font-size: clamp(24px, 2.4vw, 30px);
+  line-height: 1.18;
+  font-weight: 700;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+.shift-panel__body p {
+  margin: 12px auto 26px;
+  max-width: 39ch;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--shift-muted);
+  text-wrap: balance;
+}
+.shift-panel__body button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 20px;
+  border-radius: 999px;
+  font-size: 17px;
+  line-height: 1.25;
+  font-weight: 650;
+  touch-action: manipulation;
+  transition: transform 200ms cubic-bezier(.2,.88,.24,1.25);
+}
+.shift-panel__start {
+  color: #18181b;
+  background: linear-gradient(175deg, #ffe267, #ffcf22 60%, #facc15);
+  box-shadow: inset 0 1px 1px #fff6ae, inset 0 -1px 1px #18181b17, 0 6px 16px -7px #edbf06a6;
+}
+.shift-panel__start svg { transition: transform 180ms ease-out; }
+.shift-panel__z {
+  margin-top: 12px;
+  color: var(--shift-ink);
+  background: var(--shift-pane);
+  box-shadow: inset 0 0 0 1px var(--shift-shadow), inset 0 1px 0 var(--shift-rim);
+}
+.shift-panel__body button:focus-visible { outline: 2px solid var(--shift-ink); outline-offset: 4px; }
+.shift-panel__start:active svg { transform: translateX(4px); }
+.shift-panel__body button:active { transform: scale(.974); transition-duration: 70ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .shift-panel[role="alert"] { animation: shift-arrive 320ms cubic-bezier(.2,.8,.22,1); }
+  .shift-panel__horizon { animation: shift-dawn 580ms cubic-bezier(.2,.8,.22,1); }
+}
+@keyframes shift-arrive {
+  from { opacity: .3; transform: translateY(9px) scale(.985); }
+}
+@keyframes shift-dawn {
+  from { opacity: .25; transform: translateY(14px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shift-panel__body button, .shift-panel__start svg { transition: none; }
+  .shift-panel__body button:active, .shift-panel__start:active svg { transform: none; }
+}
+@media (max-height: 560px) {
+  .shift-panel__horizon { height: 82px; }
+  .shift-panel__body { padding-bottom: 22px; }
+  .shift-panel__body p { margin-block: 8px 16px; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .shift-panel { background: var(--shift-veil); backdrop-filter: none; border-color: currentColor; }
+  .shift-panel__body button { border: 1px solid currentColor; }
+}
+
+/* The check-in dialog is mounted immediately. Its native backdrop blocks a
+   second tap while the two pieces of the horizon move into the new sheet. */
+@media (prefers-reduced-motion: no-preference) {
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--sunrise) .shift-panel[role="alert"] {
+    animation: shift-arrive 320ms cubic-bezier(.2,.8,.22,1), shift-release 430ms cubic-bezier(.2,.72,.24,1);
+  }
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--sunrise) .shift-panel__sky {
+    animation: shift-sunrise 400ms cubic-bezier(.23,.7,.24,1);
+  }
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--sunrise) .shift-panel__waves {
+    animation: shift-tide 420ms cubic-bezier(.22,.75,.25,1);
+  }
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--sunrise) .shift-panel__start {
+    animation: shift-press 320ms cubic-bezier(.2,.72,.3,1);
+  }
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--sunrise) .shift-panel__start svg {
+    animation: shift-arrow 300ms cubic-bezier(.24,.7,.22,1);
+  }
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--dial) .shift-dial {
+    animation: shift-dial-press 320ms cubic-bezier(.21,.76,.25,1);
+  }
+  body:has(> .liquid-glass-modal-viewport > .staff-clock--dial) .shift-dial :is(path, polyline) {
+    transform-box: view-box;
+    transform-origin: center;
+    animation: shift-dial-turn 315ms cubic-bezier(.36,.06,.16,1);
+  }
+  .liquid-glass-modal-viewport:has(> :is(.staff-clock--sunrise, .staff-clock--dial)) > .liquid-glass-modal-backdrop:not(.leaving, .liquid-glass-modal-backdrop--continued) {
+    animation: backdropEnter 230ms ease-out 140ms backwards;
+  }
+  .liquid-glass-modal-shell:is(.staff-clock--sunrise, .staff-clock--dial):not(.leaving) {
+    animation: shift-directory-open 380ms cubic-bezier(.19,.84,.22,1) 205ms backwards;
+  }
+  .liquid-glass-modal-shell.staff-clock--dial:not(.leaving) {
+    --directory-start: scale(.7);
+    animation-delay: 165ms;
+  }
+}
+@keyframes shift-dial-press {
+  0%, 100% { transform: scale(1); }
+  18% { transform: scale(.86); }
+  58% { transform: scale(1.22); }
+}
+@keyframes shift-dial-turn {
+  from { transform: rotate(0); }
+  to { transform: rotate(1turn); }
+}
+@keyframes shift-release {
+  0% { transform: scale(1); }
+  30% { transform: scale(.982); }
+  100% { transform: translateY(-6px) scale(1.015); }
+}
+@keyframes shift-sunrise {
+  from { transform: translateY(0); }
+  to { transform: translateY(-16%) scale(1.09); }
+}
+@keyframes shift-tide {
+  from { transform: scale(1); }
+  to { transform: translate(4%, -4%) scale(1.18, 1.04); }
+}
+@keyframes shift-press {
+  0%, 100% { transform: scale(1); }
+  26% { transform: scale(.965); }
+  72% { transform: scale(1.015); }
+}
+@keyframes shift-arrow {
+  0% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  100% { transform: translateX(16px); }
+}
+@keyframes shift-directory-open {
+  0% { opacity: 0; transform: var(--directory-start, translateY(22px) scale(.83)); pointer-events: none; }
+  32% { opacity: 1; pointer-events: none; }
+  33% { pointer-events: auto; }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}

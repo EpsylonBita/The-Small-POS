@@ -240,10 +240,10 @@ describe('persistent Windows Customer Display owner (strictly local)', () => {
     expect(state.getAll).toHaveBeenCalledTimes(reads);
   });
 
-  it('the receiver window only reads the local snapshot command', async () => {
+  it.each(['/?externalDisplay=customer_display', '/#/display?externalDisplay=customer'])('the receiver window only reads the local snapshot command (%s)', async (url) => {
     state.snapshot = { displayOrders: [{ order_id: 'o1', order_number: '42', status: 'ready', created_at: AT, updated_at: AT }], isLoading: false, isDark: true, locale: 'en' };
     const reads = state.getLocal.mock.calls.length;
-    window.history.replaceState({}, '', '/?externalDisplay=customer_display');
+    window.history.replaceState({}, '', url);
     render(<CustomerDisplayPage />); await flush(); await tick(1500);
     expect(screen.getByText('Ready for pickup')).toBeInTheDocument();
     const commands = state.invoke.mock.calls.map(([command]) => command);

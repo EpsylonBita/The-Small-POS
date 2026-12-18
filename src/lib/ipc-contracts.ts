@@ -1447,6 +1447,7 @@ export interface DiagnosticsAboutInfo {
 }
 
 export interface DiagnosticsRecentPrintJob {
+  noPrinterProfile?: boolean;
   id: string;
   entityType: string;
   status: string;

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { playAppAudioFile } from './appAudio';
+import { useSeasonalTheme } from './seasonalTheme';
 import {
   createIndexedDbPlatformSoundStore,
   type PlatformSoundPresetId,
@@ -54,6 +55,7 @@ export const PLATFORM_SOUND_PRESETS: readonly PlatformSoundPreset[] = [
 ];
 
 const DEFAULT_PRESET = PLATFORM_SOUND_PRESETS[0];
+const CHRISTMAS_ALERT = new URL('../assets/sounds/christmas-incoming-order.mp3', import.meta.url).href;
 
 function getPresetById(id: PlatformSoundPresetId): PlatformSoundPreset {
   return PLATFORM_SOUND_PRESETS.find((preset) => preset.id === id) ?? DEFAULT_PRESET;
@@ -387,6 +389,8 @@ export function stopPlatformSoundPreview(): void {
 }
 
 export interface PlaySelectedPlatformSoundOptions {
+  /** Only the inbound approval loop opts in. Cancellations keep the regular selection. */
+  incomingOrder?: boolean;
   volume?: number;
   /** Called when both the selected clip and the built-in default fail; returns the fallback's own stop handle so it stays under this call's ownership. */
   onFallbackToTones?: () => StopAudio;
@@ -406,9 +410,15 @@ export function playSelectedPlatformSound(options: PlaySelectedPlatformSoundOpti
   let stopped = false;
   let currentStop: StopAudio = () => {};
   const myToken = ++orderOwnerToken;
+  let unsubscribeTheme: (() => void) | undefined;
+  const releaseTheme = () => {
+    unsubscribeTheme?.();
+    unsubscribeTheme = undefined;
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    releaseTheme();
     currentStop();
     if (orderOwnerToken === myToken) orderActive = false;
   };
@@ -437,10 +447,29 @@ export function playSelectedPlatformSound(options: PlaySelectedPlatformSoundOpti
     }
   };
 
-  void ensureInitialized().then(() => {
-    if (stopped) return;
-    start();
-  });
+  const playSavedSelection = () => {
+    releaseTheme();
+    if (!stopped) void ensureInitialized().then(start);
+  };
+
+  if (options.incomingOrder && useSeasonalTheme.getState().christmasActive) {
+    // A temporary override never writes the saved preset or imported blob.
+    // Stopping the scene cuts this clip only. The next ring uses the normal
+    // selection, with the same queue, ownership and repeat schedule.
+    currentStop = playAppAudioFile(CHRISTMAS_ALERT, {
+      volume: options.volume,
+      onError: playSavedSelection,
+      onEnded: releaseTheme,
+    });
+    unsubscribeTheme = useSeasonalTheme.subscribe(({ christmasActive }) => {
+      if (!christmasActive) {
+        releaseTheme();
+        currentStop();
+      }
+    });
+  } else {
+    playSavedSelection();
+  }
 
   return stop;
 }

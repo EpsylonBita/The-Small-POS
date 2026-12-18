@@ -39,6 +39,7 @@ pub(crate) struct Observation {
     auth_revision: u64,
     token: uuid::Uuid,
     signal: Signal,
+    assigned: bool,
 }
 
 impl Observation {
@@ -56,11 +57,17 @@ impl Observation {
                     && value.signal.active == signal.active
             })
             .map_or_else(uuid::Uuid::new_v4, |value| value.token);
+        // Heartbeats carry revisions and revocations, never a grant.
+        let assigned = signal.active
+            && previous
+                .as_ref()
+                .is_some_and(|value| value.assigned && value.token == token);
         *previous = Some(Self {
             scope,
             auth_revision,
             token,
             signal,
+            assigned,
         });
     }
 }
@@ -70,6 +77,7 @@ impl Observation {
 /// activation fetches again.
 pub(crate) fn observe(
     conn: &rusqlite::Connection,
+    sync: &SyncState,
     previous: &mut Option<Observation>,
     scope: Scope,
     auth_revision: u64,
@@ -78,7 +86,15 @@ pub(crate) fn observe(
     let already_off = previous
         .as_ref()
         .is_some_and(|value| value.scope == scope && !value.signal.active);
-    if !signal.active && !already_off {
+    let changed_pairing = previous
+        .as_ref()
+        .is_some_and(|value| value.scope != scope || value.auth_revision != auth_revision);
+    if !signal.active {
+        if let Ok(mut pending) = sync.ai_receptionist_pending.lock() {
+            *pending = None;
+        }
+    }
+    if changed_pairing || (!signal.active && !already_off) {
         let _ = forget_saved_copies(conn, None);
     }
     Observation::publish(previous, scope, auth_revision, signal);
@@ -142,7 +158,7 @@ pub(crate) fn test_retained_mark(sync: &SyncState) -> Option<(String, bool, u64)
 fn with_current<T>(
     db: &db::DbState,
     sync: &SyncState,
-    run: impl FnOnce(&rusqlite::Connection, &Scope, Option<&Observation>) -> Result<T, String>,
+    run: impl FnOnce(&rusqlite::Connection, &Scope, &mut Option<Observation>) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
     let conn = db.conn.lock().map_err(|_| UNAVAILABLE)?;
     let Ok(scope) = crate::support::identity::local(&conn) else {
@@ -158,8 +174,110 @@ fn with_current<T>(
         .is_some_and(|value| value.scope != scope || Some(value.auth_revision) != auth_revision)
     {
         *retained = None;
+        forget_saved_copies(&conn, None)?;
     }
-    run(&conn, &scope, retained.as_ref()).map(Some)
+    run(&conn, &scope, &mut retained).map(Some)
+}
+
+/// An IPC nonce binds the native read to the same session as the renderer.
+/// Only a live, terminal-authenticated integration response reaches accept().
+pub(crate) struct AssignmentRead {
+    token: uuid::Uuid,
+    auth_revision: u64,
+}
+
+fn assigned_revision(response: &Value, scope: &Scope) -> Option<u64> {
+    let rows = response["integrations"].as_array()?;
+    if response["success"] != true || rows.iter().any(|row| row["branch_id"] != scope.branch_id) {
+        return None;
+    }
+    let mut matches = rows.iter().filter(|row| {
+        row["plugin_id"] == "ai_receptionist" || row["provider"] == "ai_receptionist"
+    });
+    let row = matches.next()?;
+    if matches.next().is_some()
+        || row["plugin_id"] != "ai_receptionist"
+        || row["provider"] != "ai_receptionist"
+        || row["organization_id"] != scope.organization_id
+        || row["assigned_terminal_id"] != scope.terminal_id
+        || row["settings"]["target_terminal_id"] != scope.terminal_id
+        || row["is_purchased"] != true
+        || row["is_enabled"] != true
+        || row["is_active"] != true
+        || row["ai_receptionist_assigned"] != true
+    {
+        return None;
+    }
+    row["ai_receptionist_inbox_revision"]
+        .as_u64()
+        .filter(|n| *n <= 9_007_199_254_740_991)
+}
+
+impl AssignmentRead {
+    pub(crate) fn begin(sync: &SyncState, token: &str) -> Option<Self> {
+        let token = uuid::Uuid::parse_str(token).ok()?;
+        let auth_revision = sync.receptionist_auth_revision().ok()??;
+        *sync.ai_receptionist_pending.lock().ok()? = Some(token);
+        Some(Self {
+            token,
+            auth_revision,
+        })
+    }
+
+    pub(crate) fn accept(self, db: &db::DbState, sync: &SyncState, response: &Value) {
+        let _ = with_current(db, sync, |conn, scope, retained| {
+            let mut pending = sync
+                .ai_receptionist_pending
+                .lock()
+                .map_err(|_| UNAVAILABLE)?;
+            if *pending != Some(self.token) {
+                return Ok(());
+            }
+            *pending = None;
+            if sync.receptionist_auth_revision()? != Some(self.auth_revision) {
+                return Ok(());
+            }
+            if let Some(inbox_revision) = assigned_revision(response, scope) {
+                let latest = retained
+                    .as_ref()
+                    .map_or(0, |value| value.signal.inbox_revision);
+                *retained = Some(Observation {
+                    scope: scope.clone(),
+                    auth_revision: self.auth_revision,
+                    token: self.token,
+                    signal: Signal {
+                        active: true,
+                        inbox_revision: latest.max(inbox_revision),
+                    },
+                    assigned: true,
+                });
+            } else {
+                *retained = None;
+                forget_saved_copies(conn, None)?;
+            }
+            Ok(())
+        });
+    }
+}
+
+fn forget_session(
+    conn: &rusqlite::Connection,
+    sync: &SyncState,
+    retained: &mut Option<Observation>,
+    token: uuid::Uuid,
+) -> Result<(), String> {
+    let mut pending = sync
+        .ai_receptionist_pending
+        .lock()
+        .map_err(|_| UNAVAILABLE)?;
+    if *pending == Some(token) {
+        *pending = None;
+    }
+    if retained.as_ref().is_some_and(|value| value.token == token) {
+        *retained = None;
+        forget_saved_copies(conn, None)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn active_scope(
@@ -172,7 +290,9 @@ pub(crate) fn active_scope(
     }
     let token = token.and_then(|value| uuid::Uuid::parse_str(value).ok());
     with_current(db, sync, |_, scope, retained| {
-        if retained.is_some_and(|value| value.signal.active && Some(value.token) == token) {
+        if retained.as_ref().is_some_and(|value| {
+            value.assigned && value.signal.active && Some(value.token) == token
+        }) {
             Ok(scope.clone())
         } else {
             Err(UNAVAILABLE.into())
@@ -193,6 +313,8 @@ fn snapshot_key(scope: &Scope) -> String {
 pub(crate) struct SnapshotRequest {
     token: String,
     snapshot: Option<Value>,
+    #[serde(default)]
+    forget: bool,
 }
 
 #[tauri::command]
@@ -209,9 +331,14 @@ pub(crate) async fn ai_receptionist_state(arg0: Option<SnapshotRequest>) -> Resu
             // organization, branch or terminal goes before anything is read.
             let _ = forget_saved_copies(conn, Some(&snapshot_key(scope)));
             if let Some(request) = arg0 {
-                let token = uuid::Uuid::parse_str(&request.token).ok();
-                if !retained.is_some_and(|value| value.signal.active && Some(value.token) == token)
-                {
+                let token = uuid::Uuid::parse_str(&request.token).map_err(|_| UNAVAILABLE)?;
+                if request.forget {
+                    forget_session(conn, &sync, retained, token)?;
+                    return Ok(Value::Null);
+                }
+                if !retained.as_ref().is_some_and(|value| {
+                    value.assigned && value.signal.active && value.token == token
+                }) {
                     return Ok(Value::Null);
                 }
                 let key = snapshot_key(scope);
@@ -226,6 +353,7 @@ pub(crate) async fn ai_receptionist_state(arg0: Option<SnapshotRequest>) -> Resu
                     chrono::Utc::now().timestamp_millis(),
                 ));
             }
+            let retained = retained.as_ref();
             let time_zone = retained
                 .and_then(|_| crate::store_time::resolve_store_time_zone(conn))
                 .map(|zone| zone.name());
@@ -248,7 +376,7 @@ pub(crate) async fn ai_receptionist_state(arg0: Option<SnapshotRequest>) -> Resu
                 "timeZone": time_zone,
                 "language": language,
                 "mark": retained.map(|value| json!({
-                    "active": value.signal.active,
+                    "active": value.assigned && value.signal.active,
                     "inboxRevision": value.signal.inbox_revision,
                     "token": value.token
                 }))
@@ -316,19 +444,88 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fresh_matching_list_unlocks_a_session_without_a_heartbeat() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let here = scope("branch-a");
+        let key = snapshot_key(&here);
+        {
+            let conn = db.state.conn.lock().unwrap();
+            for (name, value) in [
+                ("__ignore_keyring", "1"),
+                ("organization_id", "org-a"),
+                ("branch_id", "branch-a"),
+                ("terminal_id", "till-a"),
+            ] {
+                db::set_setting(&conn, "terminal", name, value).unwrap();
+            }
+            db::set_setting(&conn, "local", &key, &copy(1)).unwrap();
+        }
+        let sync = SyncState::new();
+        let row = json!({"provider":"ai_receptionist","plugin_id":"ai_receptionist",
+            "organization_id":"org-a","branch_id":"branch-a","assigned_terminal_id":"till-a",
+            "settings":{"target_terminal_id":"till-a"},"is_enabled":true,"is_active":true,
+            "is_purchased":true,"ai_receptionist_assigned":true,"ai_receptionist_inbox_revision":7});
+        let response = json!({"success":true,"integrations":[row]});
+        assert_eq!(assigned_revision(&response, &here), Some(7));
+        for (field, invalid) in [
+            ("/organization_id", json!("other")),
+            ("/branch_id", json!("other")),
+            ("/assigned_terminal_id", json!("other")),
+            ("/settings/target_terminal_id", json!("other")),
+            ("/is_purchased", json!(false)),
+            ("/is_active", json!(false)),
+            ("/is_enabled", json!(false)),
+            ("/ai_receptionist_assigned", json!(false)),
+            ("/ai_receptionist_inbox_revision", json!(-1)),
+        ] {
+            let mut wrong = row.clone();
+            *wrong.pointer_mut(field).unwrap() = invalid;
+            assert_eq!(
+                assigned_revision(&json!({"success":true,"integrations":[wrong]}), &here),
+                None
+            );
+        }
+        assert_eq!(
+            assigned_revision(&json!({"success":true,"integrations":[row,row]}), &here),
+            None
+        );
+        let old = uuid::Uuid::new_v4().to_string();
+        let token = uuid::Uuid::new_v4().to_string();
+        let stale = AssignmentRead::begin(&sync, &old).unwrap();
+        let read = AssignmentRead::begin(&sync, &token).unwrap();
+        read.accept(&db.state, &sync, &response);
+        stale.accept(&db.state, &sync, &response);
+        assert!(active_scope(&db.state, &sync, Some(&old)).is_err());
+        assert_eq!(active_scope(&db.state, &sync, Some(&token)), Ok(here));
+        let clear = |value: &str| {
+            with_current(&db.state, &sync, |conn, _, retained| {
+                forget_session(conn, &sync, retained, value.parse().unwrap())
+            })
+            .unwrap()
+        };
+        clear(&old);
+        assert!(active_scope(&db.state, &sync, Some(&token)).is_ok());
+        clear(&token);
+        assert!(active_scope(&db.state, &sync, Some(&token)).is_err());
+        assert!(kept_keys(&db.state.conn.lock().unwrap()).is_empty());
+    }
+
+    #[test]
     fn an_inactive_signal_deletes_the_saved_copy() {
         let db = crate::tests::harness::TestDb::open();
         let conn = db.state.conn.lock().unwrap();
         let key = snapshot_key(&scope("branch-a"));
         db::set_setting(&conn, "local", &key, &copy(1)).unwrap();
         let mut retained = None;
+        let sync = SyncState::new();
 
         // An active signal keeps the copy.
         let on = Signal {
             active: true,
             inbox_revision: 3,
         };
-        observe(&conn, &mut retained, scope("branch-a"), 7, on);
+        observe(&conn, &sync, &mut retained, scope("branch-a"), 7, on);
         assert_eq!(kept_keys(&conn), vec![key.clone()]);
 
         // The plugin is turned off: the entry hides and the callers' details go.
@@ -336,7 +533,7 @@ mod tests {
             active: false,
             inbox_revision: 3,
         };
-        observe(&conn, &mut retained, scope("branch-a"), 7, off);
+        observe(&conn, &sync, &mut retained, scope("branch-a"), 7, off);
         assert!(kept_keys(&conn).is_empty());
         assert!(retained.as_ref().is_some_and(|value| !value.signal.active));
     }

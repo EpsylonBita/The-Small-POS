@@ -7,6 +7,7 @@ import type { Appointment } from '../../../services/AppointmentsService';
 import { appointmentWallTimes, branchWallClock } from './salon-sale';
 import { appointmentUnavailableMessage } from './appointment-form-options';
 import { useOptionalShift } from '../../../contexts/shift-context';
+import { actingStaffId } from '../../../contexts/shift-actor';
 import { scheduleConfirmerId, scheduleWarningText, scheduleWarningsOfBody, type ScheduleWarningView } from '../../../utils/scheduleWarningText';
 
 /**
@@ -60,7 +61,7 @@ export function AppointmentRescheduleModal({ appointment, timeZone, isDark, onCl
   const [warnings, setWarnings] = useState<ScheduleWarningView[] | null>(null);
   const shift = useOptionalShift();
   // The server records who confirmed; with nobody on shift at this till there is no «Yes» (salon #84).
-  const scheduleConfirmer = scheduleConfirmerId(shift?.staff?.staffId ?? shift?.activeShift?.staff_id);
+  const scheduleConfirmer = scheduleConfirmerId(actingStaffId(shift?.staff, shift?.activeShift));
   const days = useMemo(() => Array.from({ length: 14 }, (_, i) => addDays(today, i)), [today]);
   const current = timeZone ? branchWallClock(appointment.startTime, timeZone) : '';
   const pendingSync = !isServerBooking(appointment.id);

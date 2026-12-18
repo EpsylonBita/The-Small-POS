@@ -515,7 +515,7 @@ pub fn row_allowed(c: &Connection, t: &Target, p: &Value, scope: &Scope) -> Resu
 }
 
 fn connect(path: &Path) -> Result<(Connection, std::sync::Arc<authorizer::Policy>), String> {
-    let c = Connection::open_with_flags(
+    let mut c = Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -550,7 +550,7 @@ fn connect(path: &Path) -> Result<(Connection, std::sync::Arc<authorizer::Policy
     .into_iter()
     .filter_map(|r| r["name"].as_str().map(str::to_string))
     .collect();
-    let policy = authorizer::install_confirmed(&c, tables, accessors);
+    let policy = authorizer::install_confirmed(&mut c, tables, accessors)?;
     Ok((c, policy))
 }
 fn no_implicit_effects(
@@ -661,7 +661,7 @@ pub fn dry(
     let (db, policy) = connect(&scratch.0)?;
     let _native = authorizer::native_scope(&policy);
     let start = clock::monotonic_now();
-    permit.guard_connection(&db, start + Duration::from_millis(100));
+    permit.guard_connection(&db, start + Duration::from_millis(100))?;
     let tx = crate::db::immediate_transaction(&db).map_err(guards::error)?;
     let schema = guards::schema(&db)?;
     let (targets, facts) = perform(&db, &policy, p, scope, &schema)?;
@@ -676,7 +676,7 @@ pub fn dry(
     )?;
     record.result["payload_sha256"] = json!(super::confirmed_hash::hash(p));
     counts_match(&record, p)?;
-    db.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&db);
     drop(tx);
     if permit.is_cancelled() {
         return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
@@ -776,7 +776,7 @@ pub fn execute(
     let (db, policy) = connect(live)?;
     let _native = authorizer::native_scope(&policy);
     let start = clock::monotonic_now();
-    permit.guard_connection(&db, start + Duration::from_millis(250));
+    permit.guard_connection(&db, start + Duration::from_millis(250))?;
     let tx = permit.begin_write(&db)?;
     // The write transaction pins the schema and the proposal authorizer rejects DDL.
     let schema = guards::schema(&db)?;
@@ -821,7 +821,7 @@ pub fn execute(
     }
     super::breakglass::commit(&db, &policy, permit, &c.command_id, &clock::iso(now), start)?;
     tx.commit().map_err(|_| "OUTCOME_UNKNOWN")?;
-    db.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&db);
     // A fresh post-commit observation is necessary; failures here are unknown.
     let verification = (|| {
         for t in &targets {

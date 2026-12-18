@@ -58,7 +58,7 @@ try {
 
     # Step 2: clippy
     Write-Host "--- Step 2/3: cargo clippy ---" -ForegroundColor Cyan
-    cargo clippy -- -D warnings
+    cargo clippy --locked -- -D warnings
     if ($LASTEXITCODE -ne 0) {
         Write-Fail "cargo clippy found warnings (treated as errors)"
     }
@@ -67,7 +67,7 @@ try {
 
     # Step 3: tests
     Write-Host "--- Step 3/3: cargo test ---" -ForegroundColor Cyan
-    cargo test
+    cargo test --locked
     if ($LASTEXITCODE -ne 0) {
         Write-Fail "cargo test failed"
     }

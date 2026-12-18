@@ -15,6 +15,9 @@ import type { DriverCashForNotice } from '../../../../lib/ipc-contracts';
 import { formatCurrency } from '../../../utils/format';
 import OrderDetailsModal from '../OrderDetailsModal';
 
+const openExternalUrl = vi.hoisted(() => vi.fn());
+vi.mock('../../../utils/external-url', () => ({ openExternalUrl }));
+
 const i18nMock = vi.hoisted(() => ({
   translator(dictionary: Record<string, unknown>) {
     const lookup = (key: string): unknown =>
@@ -453,5 +456,35 @@ describe('OrderDetailsModal — a pending BOX order whose decision the server cl
     row = orderRow({ status: 'cancelled', cancellation_reason: 'box_decision_expired', ghost_metadata: { _the_small_box_decision: closedDecision('unknown') } });
     await renderDetails();
     expect(screen.queryByTestId('order-details-box-decision-closed')).toBeNull();
+  });
+});
+
+
+describe('Delivery directions from View Order', () => {
+  it('uses the full address and the store origin only on explicit request', async () => {
+    row = orderRow({
+      delivery_address: 'Μυτιλήνης, 4', delivery_city: 'Περιστέρι',
+      delivery_postal_code: '12132', delivery_floor: '3', delivery_notes: 'Code 789',
+    });
+    openExternalUrl.mockClear();
+    render(<OrderDetailsModal isOpen orderId={ORDER_ID} onClose={vi.fn()}
+      storeMapOrigin={{ label: 'Store', address: 'Store Street 10', coordinates: null }} />);
+    const button = await screen.findByRole('button', { name: tr('orderCard.openInMaps') });
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(openExternalUrl).toHaveBeenCalledTimes(1);
+    const link = new URL(openExternalUrl.mock.calls[0][0]);
+    expect(link.hostname).toBe('www.google.com');
+    expect(link.searchParams.get('origin')).toBe('Store Street 10');
+    expect(link.searchParams.get('destination')).toBe('Μυτιλήνης, 4, Περιστέρι, 12132');
+  });
+
+  it.each([
+    { order_type: 'pickup', delivery_address: 'Old Address 8' },
+    { delivery_city: 'Athens', delivery_notes: 'No street saved' },
+  ])('omits Maps for a pickup or missing destination %j', async details => {
+    row = orderRow(details);
+    await renderDetails();
+    expect(screen.queryByRole('button', { name: tr('orderCard.openInMaps') })).toBeNull();
   });
 });

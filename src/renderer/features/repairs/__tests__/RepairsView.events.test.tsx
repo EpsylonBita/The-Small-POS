@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => {
     state,
     shellProps: null as Record<string, any> | null,
     openRepairs: vi.fn(async () => {}),
+    actorError: null as string | null,
     catalogSearch: vi.fn(),
     catalogBarcodeLookup: vi.fn(),
     printProjection: vi.fn(),
@@ -46,6 +47,10 @@ vi.mock('../store', () => ({
 }))
 
 vi.mock('../right', () => ({ openRepairs: mocks.openRepairs }))
+vi.mock('../shift-actor', async (original) => ({
+  ...(await original<typeof import('../shift-actor')>()),
+  getRepairShiftActorError: () => mocks.actorError,
+}))
 
 vi.mock('../service', () => ({
   repairService: {
@@ -83,6 +88,7 @@ afterEach(() => {
 })
 
 beforeEach(() => {
+  mocks.actorError = null
   mocks.state.repairs = []
   mocks.state.workspace = null
   mocks.state.selectedRepairId = 'repair-1'
@@ -102,6 +108,22 @@ beforeEach(() => {
 })
 
 describe('RepairsView native cache event integration', () => {
+  it('offers the existing own-PIN renewal on a marked shift with no published actor', () => {
+    mocks.actorError = 'REPAIR_SHIFT_SESSION_UNAVAILABLE'
+    const view = render(<RepairsView connectivity="online" hasActiveShift actorKey={null} shiftOpenedBySupport
+      shiftStaffId="cashier" shiftStaffName="Maria" branchId="branch-scope" />)
+    expect(view.getByTestId('repair-shift-actor-renewal')).toBeTruthy()
+    expect(view.queryByText('repair shell')).toBeNull()
+    expect(mocks.openRepairs).not.toHaveBeenCalled()
+  })
+
+  it('opens Repairs after the marked cashier publishes their own-PIN hosted actor', async () => {
+    const view = render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in" shiftOpenedBySupport
+      shiftStaffId="cashier" shiftStaffName="Maria" branchId="branch-scope" />)
+    expect(view.queryByTestId('repair-shift-actor-renewal')).toBeNull()
+    expect(view.getByText('repair shell')).toBeTruthy()
+    await waitFor(() => expect(mocks.openRepairs).toHaveBeenCalled())
+  })
   it('reads the queue on open and manual refresh, without polling for new assignments', async () => {
     vi.useFakeTimers()
     try {

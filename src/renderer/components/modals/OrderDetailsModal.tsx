@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from 'react-i18next';
+import { deliveryAddressLine, readDeliveryText } from '../../../../../shared/utils/delivery-address-display';
+import { useDeliveryAddressFallback } from '../../hooks/useDeliveryAddressFallback';
+import { buildGoogleMapsDirectionsUrl, buildSingleDeliveryRouteStop, type StoreMapOrigin } from '../../utils/delivery-routing';
+import { openExternalUrl } from '../../utils/external-url';
 import { useTheme } from '../../contexts/theme-context';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { ReceiptText, Package, MapPin, User, Clock, CreditCard, ChevronRight, X, Printer, Phone, FileText, History, Smartphone, RotateCcw, Split, Copy, Edit3, Mail, Loader2 } from 'lucide-react';
@@ -48,11 +52,14 @@ import { listenSupportEvent } from '../../services/support/SupportRemedyRunner';
 import { SaleInvoiceModal } from './SaleInvoiceModal';
 import { saleInvoiceAvailableHere } from '../../services/SaleInvoiceService';
 import { useOptionalShift } from '../../contexts/shift-context';
+import { actingStaffId } from '../../contexts/shift-actor';
+import { normalizeUuid } from '../../utils/staffAttribution';
 
 interface OrderDetailsModalProps {
   isOpen: boolean;
   orderId: string;
   order?: any;
+  storeMapOrigin?: StoreMapOrigin | null;
   onClose: () => void;
   onPrintReceipt?: () => void;
   onShowCustomerHistory?: (customerPhone: string) => void;
@@ -324,6 +331,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   isOpen,
   orderId,
   order,
+  storeMapOrigin,
   onClose,
   onPrintReceipt,
   onRequestCancellation,
@@ -822,17 +830,20 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     ? t('orderFlow.tableCustomer', { table: tableCustomerNumber })
     : normalizeText(rawCustomerName) ||
       t('modals.orderDetails.guestCustomer', { defaultValue: 'Guest' });
-  const rawAddress = displayOrder.delivery_address || displayOrder.deliveryAddress;
-  const rawAddressText = normalizeText(
-    typeof rawAddress === 'string'
-      ? rawAddress
-      : (rawAddress?.address || rawAddress?.street_address || rawAddress?.street || '')
+  const isDeliveryOrder = orderType === 'delivery';
+  const rawAddress = [
+    displayOrder.delivery_address, displayOrder.deliveryAddress, displayOrder.address,
+    order?.delivery_address, order?.deliveryAddress, order?.address,
+  ].find(value => deliveryAddressLine(value));
+  const fallback = useDeliveryAddressFallback(
+    orderId, String(customerPhone), isOpen && isDeliveryOrder && !rawAddress,
   );
   const deliveryAddress = {
-    address: rawAddressText,
-    city: normalizeText(displayOrder.delivery_city || displayOrder.deliveryCity || rawAddress?.city || ''),
-    postal_code: normalizeText(
-      displayOrder.delivery_postal_code || displayOrder.deliveryPostalCode || rawAddress?.postal_code || '',
+    address: deliveryAddressLine(rawAddress, fallback?.address),
+    city: readDeliveryText(displayOrder.delivery_city, displayOrder.deliveryCity, rawAddress?.city, fallback?.city),
+    postal_code: readDeliveryText(
+      displayOrder.delivery_postal_code, displayOrder.deliveryPostalCode,
+      rawAddress?.postal_code, rawAddress?.postalCode, fallback?.postalCode,
     ),
     floor: normalizeText(
       displayOrder.delivery_floor ||
@@ -846,7 +857,20 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       displayOrder.name_on_ringer || displayOrder.nameOnRinger || rawAddress?.name_on_ringer || '',
     ),
   };
-  const hasDeliveryAddress = Object.values(deliveryAddress).some((value) => Boolean(value));
+  // The grid truncates the street for display only. Route from the complete
+  // order, retaining coordinate-only destinations and the store origin.
+  const stop = isDeliveryOrder ? buildSingleDeliveryRouteStop({
+    ...order,
+    ...displayOrder,
+    delivery_address: deliveryAddress.address,
+    deliveryAddress: displayOrder.delivery_address ?? displayOrder.deliveryAddress ?? rawAddress,
+    delivery_city: deliveryAddress.city,
+    delivery_postal_code: deliveryAddress.postal_code,
+  }) : null;
+  const mapsUrl = stop && (stop.coordinates || deliveryAddress.address)
+    ? buildGoogleMapsDirectionsUrl(storeMapOrigin, stop)
+    : null;
+  const hasDeliveryAddress = !!mapsUrl || Object.values(deliveryAddress).some(Boolean);
 
   const currentOrderKeys = new Set(
     [
@@ -1098,7 +1122,6 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const driverName = displayOrder.driver_name || displayOrder.driverName || '';
   const hasDriverAssignment = !!(displayOrder.driver_id || displayOrder.driverId || driverName);
   const isDelivered = status?.toLowerCase() === 'completed' || status?.toLowerCase() === 'delivered';
-  const isDeliveryOrder = orderType?.toLowerCase() === 'delivery';
   const isPickupOrder = ['pickup', 'takeaway'].includes(orderType?.toLowerCase() ?? '');
   const incompleteWolt = hasIncompleteWoltOrderDetails(displayOrder, Array.isArray(displayOrder.items ?? displayOrder.order_items) ? items : undefined, orderPayments);
   const rawDisplayOrderNumber = getVisibleOrderNumber(displayOrder) || orderId;
@@ -1814,24 +1837,36 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
                   {isDeliveryOrder && hasDeliveryAddress ? (
                     <div className={`${insetPanelClass} px-4 py-3`}>
-                      <div className="mb-3 flex items-center justify-between gap-3">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-sm font-bold liquid-glass-modal-text-muted">
                           <MapPin className="h-4 w-4" />
                           {t('modals.orderDetails.deliveryAddress', { defaultValue: 'Delivery Address' })}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void copyText(
-                              formatCustomerAddressForCopy(deliveryAddress),
-                              t('modals.orderDetails.addressCopied', { defaultValue: 'Address copied' }),
-                            );
-                          }}
-                          className="pos-glass-field inline-flex min-h-11 items-center gap-2 px-3 text-xs font-semibold"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          {t('modals.orderDetails.copyAddress', { defaultValue: 'Copy' })}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {mapsUrl && (
+                            <button
+                              type="button"
+                              onClick={() => void openExternalUrl(mapsUrl)}
+                              className="pos-glass-field inline-flex min-h-11 items-center gap-2 px-3 text-xs font-semibold"
+                            >
+                              <MapPin className="h-4 w-4" aria-hidden="true" />
+                              {t('orderCard.openInMaps')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void copyText(
+                                formatCustomerAddressForCopy(deliveryAddress),
+                                t('modals.orderDetails.addressCopied', { defaultValue: 'Address copied' }),
+                              );
+                            }}
+                            className="pos-glass-field inline-flex min-h-11 items-center gap-2 px-3 text-xs font-semibold"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            {t('modals.orderDetails.copyAddress', { defaultValue: 'Copy' })}
+                          </button>
+                        </div>
                       </div>
                       <p className="whitespace-pre-line text-base font-semibold leading-7 liquid-glass-modal-text">
                         {primaryAddressLine}
@@ -2383,7 +2418,11 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
         isOpen
         onClose={() => setShowSaleInvoice(false)}
         orderRef={saleInvoiceOrderRef}
-        staffId={shiftContext?.activeShift?.staff_id || null}
+        staffId={actingStaffId(
+          { staffId: normalizeUuid(shiftContext?.staff?.staffId), signedInAt: shiftContext?.staff?.signedInAt },
+          shiftContext?.activeShift,
+          shiftContext?.activeShift?.staff_id || null,
+        )}
         initialCustomer={{
           name: normalizeText(rawCustomerName) || null,
           address: readOrderDetailsString(displayOrder.delivery_address, displayOrder.deliveryAddress) || null,

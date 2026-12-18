@@ -2,6 +2,8 @@
   "tillHealth": {
     "title": "État de la caisse",
     "lastChecked": "Dernière vérification à {{time}}",
+    "recheckCompleted": "Vérification terminée à {{time}}",
+    "recheckFailed": "Échec de la vérification. Réessayez.",
     "notChecked": "En attente de la première vérification",
     "checkedServices": "La caisse à {{time}}",
     "capacity": "Des changements s’accumulent. Ouvrez l’état de la caisse.",
@@ -156,6 +158,7 @@
       "not_applicable": "Sur la caisse principale"
     },
     "help": {
+      "details": "Vous pouvez préparer un rapport pour le support de The Small.",
       "title": "Besoin d’aide ?",
       "available": "The Small peut se connecter à cette caisse. Un code s’affichera pour le lui communiquer.",
       "unavailable": "L’assistance à distance n’a pas démarré. Demandez au responsable d’organiser une intervention. Vous pouvez toujours enregistrer un rapport.",
@@ -197,6 +200,10 @@
         "platformCash": {
           "recorded_one": "Une commande de plateforme payée en espèces a été confiée à un livreur du magasin. La caisse a enregistré les espèces dans son service.",
           "recorded_other": "{{count}} commandes de plateforme payées en espèces ont été confiées à des livreurs du magasin. La caisse a enregistré les espèces dans le service de chacun."
+        },
+        "kioskPayment": {
+          "recorded_one": "Une commande de la borne a été confiée à un livreur du magasin. La caisse a enregistré le paiement choisi par le client dans son service.",
+          "recorded_other": "{{count}} commandes de la borne ont été confiées à des livreurs du magasin. La caisse a enregistré chaque paiement choisi par le client dans le service du livreur."
         },
         "managerApproval": { "recorded": "Une approbation par code PIN a été enregistrée." },
         "paymentApproval": { "recorded": "Un remboursement ou une modification du paiement a été approuvé par code PIN." },

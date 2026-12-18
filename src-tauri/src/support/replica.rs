@@ -49,7 +49,7 @@ pub fn read_connection(
     .map_err(|_| super::evidence::error("BUSINESS_DATABASE_OPEN_FAILED"))?;
     conn.busy_timeout(Duration::from_millis(100))
         .map_err(sql_error)?;
-    permit.guard_connection(&conn, deadline);
+    permit.guard_connection(&conn, deadline)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(sql_error)?;
     conn.execute_batch("PRAGMA trusted_schema=OFF")
@@ -481,7 +481,7 @@ fn build_inner(live: &Path, permit: &SupportPermit, personal: bool) -> Result<Re
     let snapshot = read_connection(&raw.0, permit, deadline)?;
     let policy = super::evidence::Policy::load_until(&snapshot, personal, permit, deadline)?;
     let dest = Connection::open(&clean.0).map_err(sql_error)?;
-    permit.guard_connection(&dest, deadline);
+    permit.guard_connection(&dest, deadline)?;
     // Scratch is disposable and published only after commit. Bound the page
     // cache; avoid journal syncs and keep sort spill on disk.
     dest.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE").map_err(sql_error)?;
@@ -662,7 +662,7 @@ pub fn query_connection(
     permit: &SupportPermit,
     deadline: Instant,
 ) -> Result<Connection, String> {
-    let conn = read_connection(&replica.path, permit, deadline)?;
+    let mut conn = read_connection(&replica.path, permit, deadline)?;
     conn.execute_batch("PRAGMA query_only=ON")
         .map_err(sql_error)?;
     // Bound allocations inside SQLite functions before cell truncation (a
@@ -702,7 +702,8 @@ pub fn query_connection(
             Authorization::Allow
         }
         _ => Authorization::Deny,
-    }));
+    }))
+    .map_err(sql_error)?;
     Ok(conn)
 }
 

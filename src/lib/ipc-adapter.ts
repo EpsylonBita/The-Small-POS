@@ -2307,6 +2307,7 @@ export interface PlatformBridge {
     getActive(staffId: string): Promise<any>;
     getActiveForBranch(branchId: string): Promise<any[]>;
     getById(shiftId: string): Promise<any>;
+    canLendAuthority(shiftId: string): Promise<boolean>;
     getSyncState(shiftId: string): Promise<ShiftSyncState>;
     getActiveByTerminal(branchId: string, terminalId: string): Promise<any>;
     getActiveByTerminalLoose(terminalId: string): Promise<any>;
@@ -2804,6 +2805,8 @@ export interface PlatformBridge {
       path: string,
       options?: {
         method?: string;
+        /** Local proof of a fresh startup or manual integration read. */
+        receptionistSession?: string;
         body?: any;
         headers?: Record<string, string>;
       },
@@ -2883,7 +2886,8 @@ export interface PlatformBridge {
   // -- Diagnostics -----------------------------------------------------------
   diagnostics: {
     getAbout(): Promise<DiagnosticsAboutInfo>;
-    getSystemHealth(): Promise<DiagnosticsSystemHealth>;
+    /** `localOnly` reads this till without asking the server whether it is online. */
+    getSystemHealth(options?: { localOnly?: boolean }): Promise<DiagnosticsSystemHealth>;
     export(
       options?: DiagnosticsExportOptions,
     ): Promise<DiagnosticsExportResponse>;
@@ -3145,6 +3149,7 @@ export const CHANNEL_MAP: Record<string, string> = {
   "shift:get-active": "shifts.getActive",
   "shift:get-active-for-branch": "shifts.getActiveForBranch",
   "shift:get-by-id": "shifts.getById",
+  "shift:can-lend-authority": "shifts.canLendAuthority",
   "shift:get-sync-state": "shifts.getSyncState",
   "shift:get-active-by-terminal": "shifts.getActiveByTerminal",
   "shift:get-active-by-terminal-loose": "shifts.getActiveByTerminalLoose",
@@ -3490,6 +3495,9 @@ export type SupportIpcCommand =
 
 /** Native support owns policy, identity, transport and offline notices; arg0 is the IPC payload. */
 export function supportIpc(command: SupportIpcCommand, payload?: Record<string, unknown>): Promise<unknown> {
+  if (command === 'support_banner_state') {
+    return getBridge().invoke(command, { ...payload, page_started_at: Math.round(performance.timeOrigin) });
+  }
   return payload === undefined ? getBridge().invoke(command) : getBridge().invoke(command, payload);
 }
 
@@ -4206,6 +4214,7 @@ export class TauriBridge implements PlatformBridge {
     getActiveForBranch: (branchId: string) =>
       this.inv("shift:get-active-for-branch", branchId),
     getById: (shiftId: string) => this.inv("shift:get-by-id", shiftId),
+    canLendAuthority: (shiftId: string) => this.inv("shift:can-lend-authority", shiftId),
     getSyncState: (shiftId: string) =>
       this.inv("shift:get-sync-state", shiftId) as Promise<ShiftSyncState>,
     getActiveByTerminal: (b: string, t: string) =>
@@ -4736,7 +4745,8 @@ export class TauriBridge implements PlatformBridge {
 
   diagnostics = {
     getAbout: () => this.inv("diagnostics:get-about"),
-    getSystemHealth: () => this.inv("diagnostics:get-system-health"),
+    getSystemHealth: (options?: { localOnly?: boolean }) =>
+      this.inv("diagnostics:get-system-health", ...(options ? [options] : [])),
     export: (options?: DiagnosticsExportOptions) =>
       this.inv("diagnostics:export", ...buildDiagnosticsExportArgs(options)),
     openExportDir: (path: string) =>

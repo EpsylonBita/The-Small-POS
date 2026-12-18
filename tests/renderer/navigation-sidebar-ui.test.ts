@@ -119,6 +119,14 @@ test('the inset rail uses one frosted surface with neutral ink and a yellow sele
     assert.ok(rail.includes(edge + ': calc(var(--panel-gap-y, 10px) + env(safe-area-inset-' + edge + ', 0px))'));
   }
   assert.match(rail, /left: 10px;\s*width: 82px;/);
+  assert.match(rail, /display: flex;\s*flex-direction: column;\s*justify-content: center;/);
+  // The outer rail measures the available space; only its compact body receives light and taps.
+  assert.match(workspace, /\.pos-nav-body::before/);
+  for (const part of ['pos-nav-body', 'pos-nav-glass']) {
+    const classes = source.match(new RegExp('className="(' + part + ' [^"]+)"'))?.[1] ?? '';
+    assert.match(classes, /flex min-h-0 flex-col/);
+    assert.doesNotMatch(classes, /h-full|flex-1/);
+  }
   assert.match(glass, /\.pos-nav-glass\s*\{[^}]*border-radius: 36px;/);
   assert.match(glass, /\[data-theme="dark"\]\s*\{[^}]*--rail-ink:/);
   assert.match(glass, /\.pos-nav-control, \.pos-nav-preview\) > svg\s*\{\s*width: 26px;\s*height: 26px;/);

@@ -7,7 +7,7 @@ import { clearRepairShiftActor, ensureRepairShiftActor, type RepairShiftActorBri
  * Keeps the person on shift published as the repair actor. A till that knows its
  * store has no repairs publishes nobody.
  */
-export function useRepairShiftActor(bridge: RepairShiftActorBridge, shiftStaffId: string | null): void {
+export function useRepairShiftActor(bridge: RepairShiftActorBridge, shiftStaffId: string | null, operatorSignIn?: string): void {
   const noRepairs = useStoreLacks(storeLacksRepairs)
   const staffId = noRepairs ? null : shiftStaffId
   useEffect(() => {
@@ -16,5 +16,5 @@ export function useRepairShiftActor(bridge: RepairShiftActorBridge, shiftStaffId
       return
     }
     void ensureRepairShiftActor(bridge, staffId)
-  }, [bridge, staffId])
+  }, [bridge, staffId, operatorSignIn])
 }

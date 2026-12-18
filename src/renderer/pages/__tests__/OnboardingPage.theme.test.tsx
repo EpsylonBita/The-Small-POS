@@ -57,15 +57,17 @@ vi.mock('framer-motion', () => ({
 import OnboardingPage from '../OnboardingPage';
 
 describe('OnboardingPage theme scope', () => {
-  it('keeps the Local Recovery panel inside the page dark-theme scope', () => {
+  it('loads Local Recovery on demand inside the page dark-theme scope', async () => {
     render(<OnboardingPage />);
 
     expect(screen.queryByText('Local Recovery')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Restore an existing terminal/ }));
 
-    const recovery = screen.getByText('Local Recovery');
+    const recovery = await screen.findByText('Local Recovery');
     const onboardingRoot = recovery.closest('.modern-scrollbar');
 
     expect(onboardingRoot).toHaveClass('dark');
+    fireEvent.click(screen.getByRole('button', { name: /Restore an existing terminal/, expanded: true }));
+    expect(screen.queryByText('Local Recovery')).not.toBeInTheDocument();
   });
 });

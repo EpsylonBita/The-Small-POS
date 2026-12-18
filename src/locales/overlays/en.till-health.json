@@ -2,6 +2,8 @@
   "tillHealth": {
     "title": "Till health",
     "lastChecked": "Last checked at {{time}}",
+    "recheckCompleted": "Check completed at {{time}}",
+    "recheckFailed": "Check failed. Try again.",
     "notChecked": "Waiting for the first check",
     "checkedServices": "The till at {{time}}",
     "capacity": "Changes are building up. Open Till health.",
@@ -156,6 +158,7 @@
       "not_applicable": "On the main till"
     },
     "help": {
+      "details": "You can prepare a report for The Small support.",
       "title": "Need help?",
       "available": "The Small can connect to this till. You will see a code to give them.",
       "unavailable": "Remote support could not start. Ask the manager to arrange a visit from support. A report can still be saved.",
@@ -197,6 +200,10 @@
         "platformCash": {
           "recorded_one": "A cash platform order was assigned to one of the store’s drivers. The till recorded the cash under that driver’s shift.",
           "recorded_other": "{{count}} cash platform orders were assigned to the store’s drivers. The till recorded the cash under each driver’s shift."
+        },
+        "kioskPayment": {
+          "recorded_one": "A kiosk order was assigned to one of the store’s drivers. The till recorded its payment, as the customer chose it, under that driver’s shift.",
+          "recorded_other": "{{count}} kiosk orders were assigned to the store’s drivers. The till recorded each payment, as the customer chose it, under the driver’s shift."
         },
         "managerApproval": { "recorded": "A PIN approval was recorded." },
         "paymentApproval": { "recorded": "A refund or payment change was approved with a PIN." },

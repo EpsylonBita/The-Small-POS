@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, ReactNode } from 'react'
 import { I18nextProvider, useTranslation } from 'react-i18next'
-import i18n from '../../lib/i18n'
+import i18n, { prepareLanguage } from '../../lib/i18n'
 import { getBridge } from '../../lib'
 
 import { I18nContext, type I18nContextType, type SupportedLanguage } from './i18n-state'
@@ -74,12 +74,14 @@ const I18nProviderContent: React.FC<{ children: ReactNode }> = ({ children }) =>
           console.log(`[i18n-context] Sync to database result:`, result)
           // Update i18n instance to match
           if (i18nInstance.language !== localLanguage) {
+            await prepareLanguage(i18nInstance, localLanguage)
             await i18nInstance.changeLanguage(localLanguage)
             setLanguageState(localLanguage)
           }
         } else if (dbLanguage && ['en', 'el', 'de', 'fr', 'it', 'sq'].includes(dbLanguage)) {
           // Database has the authoritative value, sync to localStorage and i18n
           if (i18nInstance.language !== dbLanguage) {
+            await prepareLanguage(i18nInstance, dbLanguage)
             await i18nInstance.changeLanguage(dbLanguage)
             setLanguageState(dbLanguage)
             console.log(`[i18n-context] Synced from database to: "${dbLanguage}"`)
@@ -99,6 +101,7 @@ const I18nProviderContent: React.FC<{ children: ReactNode }> = ({ children }) =>
     assertLanguageSaved(result)
 
     try {
+      await prepareLanguage(i18nInstance, lang)
       await i18nInstance.changeLanguage(lang)
     } catch (error) {
       // Avoid keeping a new native preference when translation activation failed.

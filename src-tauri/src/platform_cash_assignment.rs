@@ -4,12 +4,20 @@ use serde_json::{json, Value};
 use crate::{business_day, db, device_admission, money::Cents, payments};
 
 const RULE: &str = "platform_cash_at_assignment";
+/// A kiosk delivery given to the store's driver.
+const KIOSK_RULE: &str = "kiosk_tender_at_assignment";
 const SAVEPOINT: &str = "SAVEPOINT platform_cash_at_assignment";
 const RELEASE: &str = "RELEASE platform_cash_at_assignment";
 const ROLLBACK: &str =
     "ROLLBACK TO platform_cash_at_assignment; RELEASE platform_cash_at_assignment";
 
+/// One receipt recorded while an order is given to the store's driver: cash a
+/// delivery platform declares, or the tender a kiosk customer chose.
 pub(crate) struct PlatformCash {
+    rule: &'static str,
+    method: &'static str,
+    idempotency_key: Option<String>,
+    payment_metadata: Option<Value>,
     order_id: String,
     remote_order_id: Option<String>,
     terminal_id: String,
@@ -182,6 +190,10 @@ impl PlatformCash {
             .filter(|id| !id.is_empty())
             .unwrap_or(admission.terminal_id);
         Some(Self {
+            rule: RULE,
+            method: "cash",
+            idempotency_key: None,
+            payment_metadata: None,
             order_id: order_id.to_owned(),
             remote_order_id,
             terminal_id,
@@ -195,19 +207,154 @@ impl PlatformCash {
         })
     }
 
+    /// A kiosk delivery leaves with the store's driver, who takes the money at
+    /// the door with the tender the customer chose on the kiosk.
+    ///
+    /// Symptom (Tomikro 16/12/2026, order K-…-0001): a kiosk order arrives
+    /// unpaid. Giving it to a driver marks it delivered without the payment
+    /// check of an ordinary completion, and the kiosk tender was recorded only
+    /// for orders collected at the counter. The 7.70 cash was recorded
+    /// nowhere, the driver was charged 0 and the Z could not close.
+    ///
+    /// The same conditions as the counter
+    /// (`payments::auto_record_kiosk_requested_payment`): an order nobody has
+    /// been paid for, card only as the plain record of a till without an
+    /// admitted card terminal, no admitted cash register. Two more come from
+    /// the platform cash above: the driver's shift is held by this till, and
+    /// no fiscal provider is known to be active (its receipt goes with the
+    /// normal collection). Only marks this till already keeps are read;
+    /// nothing waits and the assignment is never refused. Otherwise the order
+    /// stays unpaid for the normal collection and Health names it.
+    pub(crate) fn kiosk_before_move(
+        conn: &Connection,
+        order_id: &str,
+        driver_id: &str,
+        shift_id: &str,
+    ) -> Option<Self> {
+        let this_till = |key| {
+            db::get_setting(conn, "terminal", key)
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+        };
+        let (
+            metadata,
+            table_session_id,
+            remote_order_id,
+            client_request_id,
+            branch_id,
+            terminal_id,
+            currency,
+        ) = conn
+            .query_row(
+                &format!(
+                    "SELECT o.ghost_metadata, o.table_session_id,
+                            NULLIF(TRIM(o.supabase_id), ''), NULLIF(TRIM(o.client_request_id), ''),
+                            o.branch_id, COALESCE(s.terminal_id, ''), o.currency
+                     FROM orders o
+                     JOIN staff_shifts s ON s.id = ?2 AND s.staff_id = ?3
+                         AND s.role_type = 'driver' AND s.status = 'active'
+                         AND s.branch_id = o.branch_id AND s.currency = o.currency
+                         AND TRIM(s.terminal_id) IN (?4, ?5)
+                     WHERE o.id = ?1 AND o.order_type = 'delivery'
+                       AND COALESCE(o.is_ghost, 0) = 0 AND COALESCE(o.is_test, 0) = 0
+                       AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN
+                           ('cancelled', 'canceled', 'refunded', 'declined', 'rejected')
+                       AND {}
+                       AND NOT EXISTS (SELECT 1 FROM order_payments WHERE order_id = o.id)
+                       AND NOT EXISTS (SELECT 1 FROM payment_adjustments WHERE order_id = o.id)",
+                    payments::unpaid_order_header_sql("o.payment_status")
+                ),
+                params![
+                    order_id,
+                    shift_id,
+                    driver_id,
+                    this_till("terminal_id"),
+                    this_till("source_terminal_db_id")
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .ok()?;
+        let method = payments::kiosk_delivery_requested_tender(
+            metadata.as_deref(),
+            "delivery",
+            table_session_id.as_deref(),
+        )?;
+        if device_admission::is_admitted(conn, device_admission::CASH_REGISTER)
+            || crate::fiscal::active_cache::try_closeout_verdict(&branch_id)
+                == crate::fiscal::active_cache::CacheVerdict::Active
+            || (method == "card"
+                && device_admission::is_admitted(conn, device_admission::CARD_TERMINAL))
+            || !payments::order_money_is_store_collectable(conn, order_id)
+            || crate::hotel_folio::is_local(conn, order_id).ok()?
+            || has_unresolved_collection(
+                conn,
+                order_id,
+                remote_order_id.as_deref(),
+                client_request_id.as_deref(),
+            )
+            .ok()?
+            || crate::commands::ecr::direct_sale_admission(conn, order_id, None).is_err()
+        {
+            return None;
+        }
+        let balance = payments::load_order_payment_balance_snapshot(conn, order_id).ok()?;
+        let amount_cents = Cents::round_half_even(balance.outstanding_amount).as_i64();
+        if amount_cents <= 0 {
+            return None;
+        }
+        let tip_cents = payments::load_order_tip_inside_total_cents(conn, order_id).ok()?;
+        Some(Self {
+            rule: KIOSK_RULE,
+            method,
+            // The counter's key: the two paths can never record it twice.
+            idempotency_key: Some(format!("kiosk-requested-{order_id}")),
+            payment_metadata: (method == "card")
+                .then(|| payments::manual_card_metadata(conn))
+                .flatten(),
+            order_id: order_id.to_owned(),
+            remote_order_id,
+            terminal_id,
+            branch_id,
+            amount_cents,
+            tip_cents,
+            currency,
+            driver_id: driver_id.to_owned(),
+            shift_id: shift_id.to_owned(),
+            declaration: json!({ "kiosk_payment_method": method }),
+        })
+    }
+
     pub(crate) fn payment_input(&self) -> Result<payments::PaymentRecordInput, String> {
         let amount = Cents::new(self.amount_cents).to_f64_dp2();
         let mut payload = json!({
             "orderId": self.order_id,
-            "method": "cash",
+            "method": self.method,
             "amount": amount,
             "currency": self.currency,
             "paymentOrigin": "manual",
             "staffId": self.driver_id,
             "staffShiftId": self.shift_id,
-            "cashReceived": amount,
-            "changeGiven": 0.0,
         });
+        if self.method == "cash" {
+            payload["cashReceived"] = json!(amount);
+            payload["changeGiven"] = json!(0.0);
+        }
+        if let Some(key) = &self.idempotency_key {
+            payload["idempotencyKey"] = json!(key);
+        }
+        if let Some(metadata) = &self.payment_metadata {
+            payload["metadata"] = metadata.clone();
+        }
         if self.tip_cents > 0 {
             payload["tipAmount"] = json!(Cents::new(self.tip_cents).to_f64_dp2());
         }
@@ -226,7 +373,7 @@ impl PlatformCash {
                 "SELECT EXISTS (
                     SELECT 1 FROM order_payments p JOIN orders o ON o.id = p.order_id
                     WHERE p.id = ?1 AND p.order_id = ?2 AND p.staff_shift_id = ?3 AND p.staff_id = ?4
-                      AND p.status = 'completed' AND p.method = 'cash' AND p.payment_origin = 'manual'
+                      AND p.status = 'completed' AND p.method = ?7 AND p.payment_origin = 'manual'
                       AND p.amount_cents = ?5 AND p.currency = ?6 AND o.payment_status = 'paid'
                  )",
                 params![
@@ -235,7 +382,8 @@ impl PlatformCash {
                     self.shift_id,
                     self.driver_id,
                     self.amount_cents,
-                    self.currency
+                    self.currency,
+                    self.method
                 ],
                 |row| row.get(0),
             )
@@ -256,7 +404,7 @@ impl PlatformCash {
             "driverId": self.driver_id,
             "driverShiftId": self.shift_id,
             "recordedAt": now,
-            "rule": RULE,
+            "rule": self.rule,
             "ruleVersion": 1,
             "actor": actor.unwrap_or("unknown"),
             "declaration": self.declaration,
@@ -272,7 +420,7 @@ impl PlatformCash {
                  VALUES (?1, ?2, ?2, 1, 'order', ?3, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     uuid::Uuid::new_v4().to_string(),
-                    RULE,
+                    self.rule,
                     self.order_id,
                     self.shift_id,
                     audit_actor.staff_id,

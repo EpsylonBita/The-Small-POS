@@ -167,7 +167,7 @@ fn health_and_checkout_scaling_with_local_orders() {
         );
     }
     PROFILED.lock().unwrap().clear();
-    db.conn.lock().unwrap().profile(Some(record_profile));
+    crate::tests::profile_statements(&mut db.conn.lock().unwrap(), Some(record_profile));
     let id = "your_profiled";
     insert_order(db, id);
     pay(db, id);
@@ -176,11 +176,11 @@ fn health_and_checkout_scaling_with_local_orders() {
     // Health's own read-only connection reports into the same list.
     crate::diagnostics::HEALTH_READER_OPENED.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(|conn: &mut rusqlite::Connection| {
-            conn.profile(Some(record_profile));
+            crate::tests::profile_statements(conn, Some(record_profile));
         }));
     });
     crate::diagnostics::get_system_health(db).unwrap();
-    db.conn.lock().unwrap().profile(None);
+    crate::tests::profile_statements(&mut db.conn.lock().unwrap(), None);
     let mut all = PROFILED.lock().unwrap().clone();
     let total: Duration = all.iter().map(|(_, took)| *took).sum();
     eprintln!(
@@ -279,7 +279,8 @@ fn capture_paid_coverage(sql: &str) {
 }
 
 /// Health's only work on the business connection is the legacy order-update
-/// cleanup (`sync_queue` and `orders`); every read goes to its own connection.
+/// cleanup (`sync_queue` and `orders`), and only when a row is due; every read
+/// goes to its own connection.
 /// Before 02/11/2026 every read ran here, the paid coverage and the parity
 /// queue counts included.
 #[test]
@@ -287,24 +288,41 @@ fn health_reads_nothing_on_the_business_connection() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let business = regression_fixture();
     let db = &business.state;
-    BUSINESS_STATEMENTS.with(|statements| statements.borrow_mut().clear());
+    let health_statements = || {
+        BUSINESS_STATEMENTS.with(|statements| statements.borrow_mut().clear());
+        crate::tests::trace_statements(
+            &mut db.conn.lock().unwrap(),
+            Some(record_business_statement),
+        );
+        let health = crate::diagnostics::get_system_health(db).expect("Health answers");
+        crate::tests::trace_statements(&mut db.conn.lock().unwrap(), None);
+        assert_eq!(health["readFailures"], json!([]), "{health:#}");
+        assert!(
+            health["checkoutPaymentBlockers"]["count"].as_u64() >= Some(1),
+            "the fixture's paid order without a payment row: {health:#}"
+        );
+        BUSINESS_STATEMENTS.with(|statements| statements.borrow().clone())
+    };
+    let ordinary = health_statements();
+    assert!(
+        ordinary.is_empty(),
+        "nothing is due, so a sale's connection is left alone: {ordinary:#?}"
+    );
     db.conn
         .lock()
         .unwrap()
-        .trace(Some(record_business_statement));
-    let health = crate::diagnostics::get_system_health(db).expect("Health answers");
-    db.conn.lock().unwrap().trace(None);
-    assert_eq!(health["readFailures"], json!([]), "{health:#}");
-    assert!(
-        health["checkoutPaymentBlockers"]["count"].as_u64() >= Some(1),
-        "the fixture's paid order without a payment row: {health:#}"
-    );
-    let statements = BUSINESS_STATEMENTS.with(|statements| statements.borrow().clone());
+        .execute(
+            "INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status,synced_at)
+             VALUES('order','your_paid_without_payment','update','{}','legacy-row','failed','2026-11-01T12:00:00Z')",
+            [],
+        )
+        .unwrap();
+    let statements = health_statements();
     assert!(
         statements
             .iter()
             .any(|sql| sql.contains("FROM sync_queue sq")),
-        "the legacy cleanup still runs on the business connection: {statements:#?}"
+        "the legacy cleanup runs on the business connection when a row is due: {statements:#?}"
     );
     let reads: Vec<&String> = statements
         .iter()
@@ -341,7 +359,7 @@ fn a_checkout_started_during_health_does_not_wait_for_it() {
                         row.get::<_, i64>(0)
                     })
                     .unwrap();
-                    conn.trace(Some(pause_at_paid_coverage));
+                    crate::tests::trace_statements(conn, Some(pause_at_paid_coverage));
                 }));
             });
             crate::diagnostics::get_system_health(db)
@@ -416,7 +434,7 @@ fn paid_coverage_reads_completed_payments_by_key() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let business = regression_fixture();
     let mut conn = business.state.conn.lock().unwrap();
-    conn.trace(Some(capture_paid_coverage));
+    crate::tests::trace_statements(&mut conn, Some(capture_paid_coverage));
     let blockers = crate::payment_integrity::load_branch_window_payment_blockers(
         &conn,
         "your_branch",
@@ -425,7 +443,7 @@ fn paid_coverage_reads_completed_payments_by_key() {
         true,
     )
     .expect("paid coverage");
-    conn.trace(None);
+    crate::tests::trace_statements(&mut conn, None);
     assert!(
         !blockers.is_empty(),
         "the fixture's paid order without a payment row"

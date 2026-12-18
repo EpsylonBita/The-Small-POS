@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { internalOrderReference } from '../../../../../../shared/utils/internal-order-reference';
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), callbacks: new Map<string, Function>() }));
@@ -15,6 +15,25 @@ const snapshotConflict = { ...attempt, state: 'conflict', errorCode: 'CANONICAL_
 beforeEach(() => { mocks.invoke.mockReset(); mocks.callbacks.clear(); });
 afterEach(cleanup);
 describe('visible table recovery state', () => {
+  it.each(['applied', 'retired'])('checks the selected support correction and removes a %s result', async state => {
+    const correction = { kind: 'support_order_correction', clientEventId: 'support-edit',
+      orderId: 'order-support', state: 'pending' };
+    let attempts = [correction];
+    const reviewEdit = vi.fn();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'table_attempt_recovery_status') return { success: true, attempts };
+      attempts = [];
+      return { state };
+    });
+    render(<TableAttemptRecoveryNotice onReviewEdit={reviewEdit} />);
+    const row = await screen.findByRole('listitem');
+    expect(within(row).queryByRole('button', { name: 'checkoutRecovery.discardEdit' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'checkoutRecovery.refresh' }));
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    expect(mocks.invoke).toHaveBeenCalledWith('table_attempt_recovery_confirm_original', { clientEventId: 'support-edit', supportOrderCorrection: true });
+    expect(reviewEdit).not.toHaveBeenCalled();
+  });
+
   it('shows refused edit guidance and discards only the selected old edit', async () => {
     const edit = { ...snapshotConflict, kind: 'item_edit', errorCode: 'CANONICAL_EDIT_REFUSED_409' };
     mocks.invoke.mockImplementation((command: string) => command === 'table_attempt_recovery_status'

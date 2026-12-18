@@ -2,13 +2,15 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BulkActionsBar from '../BulkActionsBar';
+import type { Order } from '../../types/orders';
+import { resetDispatchPlan, setDispatchReadyState } from '../../features/delivery-dispatch/dispatch-plan-store';
 
 vi.mock('../../contexts/i18n-context', async () => {
   const { useTranslationEn } = await import('../../test/en-translate');
   return { useI18n: useTranslationEn };
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); resetDispatchPlan(); });
 
 function fixture() {
   return {
@@ -18,6 +20,45 @@ function fixture() {
 }
 
 describe('Order selection actions', () => {
+  it('keeps one platform Ready and hides dispatch Ready for mixed and ineligible selections', () => {
+    setDispatchReadyState({ mode: 'suggest', marks: [], skipped: [] });
+    const own = { id: 'own', status: 'confirmed', orderType: 'delivery' } as Order;
+    const platform = {
+      ...own, id: 'platform', plugin: 'efood', external_plugin_order_id: 'platform-id',
+      ghost_metadata: { food_delivery: { delivery_provider: 'vendor_delivery' } },
+    } as Order;
+    const props = { ...fixture(), selectionType: 'delivery' as const };
+    const { rerender } = render(<BulkActionsBar {...props} selectedOrderObjects={[platform]} platformReadySelectionEligible />);
+    expect(screen.getAllByRole('button', { name: 'Ready' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Ready' }));
+    expect(props.onBulkAction).toHaveBeenLastCalledWith('platform_ready');
+    rerender(<BulkActionsBar {...props} selectedCount={2} selectedOrderObjects={[own, platform]} />);
+    expect(screen.queryByRole('button', { name: 'Ready' })).toBeNull();
+    for (const food_delivery of [{ delivery_provider: 'platform_delivery' }, {}]) {
+      const blocked = { ...platform, status: 'ready', ghost_metadata: { food_delivery } } as Order;
+      rerender(<BulkActionsBar {...props} selectedOrderObjects={[blocked]} />);
+      expect(screen.queryByRole('button', { name: 'Ready' })).toBeNull();
+    }
+  });
+
+  it.each(['suggest', 'auto'] as const)('toggles the dispatch action for a marked delivery in %s', mode => {
+    const own = { id: 'own', status: 'ready', orderType: 'delivery' } as Order;
+    const props = { ...fixture(), selectionType: 'delivery' as const, selectedOrderObjects: [own] };
+    setDispatchReadyState({ mode, marks: [], skipped: [] });
+    const { unmount } = render(<BulkActionsBar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ready' }));
+    expect(props.onBulkAction).toHaveBeenLastCalledWith('dispatch_ready');
+    unmount();
+    setDispatchReadyState({ mode, marks: [{ order_id: 'own', ready_at: new Date().toISOString(), source: 'button' }], skipped: [] });
+    const undo = render(<BulkActionsBar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Not ready' }));
+    expect(props.onBulkAction).toHaveBeenCalledTimes(2);
+    undo.unmount();
+    setDispatchReadyState({ mode: 'manual', marks: [], skipped: [] });
+    render(<BulkActionsBar {...props} />);
+    expect(screen.queryByRole('button', { name: 'Ready' })).toBeNull();
+  });
+
   it('separates clearing a selection from cancelling a pickup', () => {
     const props = fixture();
     render(<BulkActionsBar {...props} />);

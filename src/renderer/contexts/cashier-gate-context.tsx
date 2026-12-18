@@ -7,12 +7,12 @@ export type CashierRecoveryActions = {
   resolving: boolean;
   waiter: boolean;
   pendingZ: boolean;
-  checkIn: () => void;
+  checkIn: (origin?: 'shift-card') => void;
   completeZ: () => void;
 };
 export const RecoveryActionsContext = createContext<CashierRecoveryActions | null>(null);
 /** Gate-owned lifecycle actions, or null outside the global cashier gate. */
-export function useCashierRecoveryActions(): Pick<CashierRecoveryActions, 'completeZ' | 'checkIn'> | null {
+export function useCashierRecoveryActions(): { completeZ: () => void; checkIn: () => void } | null {
   return useContext(RecoveryActionsContext);
 }
 export const useCashierOperationsLocked = () => useContext(CashierGateContext) === true;

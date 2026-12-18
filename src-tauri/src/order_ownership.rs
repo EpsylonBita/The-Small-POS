@@ -140,8 +140,8 @@ pub(crate) struct AuditActor {
     pub staff_name: Option<String>,
 }
 
-/// Prefer the authenticated person. A till PIN identifies a role, so use the
-/// cashier or manager assigned to this till when the PIN supplies no UUID.
+/// The audit fallback borrows identity from the drawer's cashier or manager.
+/// A marked row can lend that identity after the person's own Staff check-in.
 /// Missing identity or a failed lookup leaves the audit fields empty.
 pub(crate) fn resolve_audit_actor(
     conn: &Connection,
@@ -171,22 +171,46 @@ pub(crate) fn resolve_audit_actor(
     else {
         return AuditActor::default();
     };
-    let Some((shift_id, staff_id)) = resolve_active_cashier_assignment(conn, &branch, &terminal)
-        .ok()
-        .flatten()
-        .filter(|(_, id)| Uuid::parse_str(id.trim()).is_ok())
-    else {
-        return AuditActor::default();
-    };
-    let staff_name = conn.query_row(
-        "SELECT TRIM(staff_name) FROM staff_shifts WHERE id = ?1 AND TRIM(COALESCE(staff_name, '')) != ''",
-        [&shift_id],
-        |row| row.get(0),
-    ).ok();
-    AuditActor {
-        staff_id: Some(staff_id.trim().to_owned()),
-        staff_name,
+    checked_in_audit_actor(conn, &branch, &terminal).unwrap_or_default()
+}
+
+fn checked_in_audit_actor(
+    conn: &Connection,
+    branch: &str,
+    terminal: &str,
+) -> rusqlite::Result<AuditActor> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT ss.staff_id, NULLIF(TRIM(ss.staff_name), ''),
+                instr(COALESCE(ss.notes,''), '[OPENED_BY_SUPPORT]') != 0, ss.check_in_time
+         FROM staff_shifts ss
+         WHERE ss.branch_id = ?1 AND ss.terminal_id = ?2 AND {ACTIVE_CASHIER_SHIFT}
+         ORDER BY {CASHIER_DRAWER_FIRST}"
+    ))?;
+    let mut rows = stmt.query(params![branch, terminal])?;
+    let now = chrono::Utc::now();
+    while let Some(row) = rows.next()? {
+        let staff_id: String = row.get(0)?;
+        let staff_id = staff_id.trim();
+        if !crate::auth::shift_can_lend_authority(
+            staff_id,
+            terminal,
+            row.get(2)?,
+            &row.get::<_, String>(3)?,
+            now,
+            || crate::hosted_staff_sessions::usable(staff_id, now),
+        ) {
+            continue;
+        }
+        return if Uuid::parse_str(staff_id).is_ok() {
+            Ok(AuditActor {
+                staff_id: Some(staff_id.to_owned()),
+                staff_name: row.get(1)?,
+            })
+        } else {
+            Ok(AuditActor::default())
+        };
     }
+    Ok(AuditActor::default())
 }
 
 /// A verified approver who never checked in at this till still has a name in
@@ -1753,6 +1777,48 @@ fn adjust_drawer_totals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_fallback_names_marked_cashier_only_after_own_pin_check_in() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let now = chrono::Utc::now();
+        let staff = "a3ffdc09-f948-4faf-ba15-ccd519accaea";
+        let terminal = "audit-till";
+        db::set_setting(&conn, "terminal", "branch_id", "audit-branch").unwrap();
+        db::set_setting(&conn, "terminal", "terminal_id", terminal).unwrap();
+        conn.execute("INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at,notes)
+            VALUES('audit-shift',?1,'Maria','audit-branch',?2,'cashier',?3,'active',?3,?3,?4)",
+            params![staff,terminal,(now-chrono::Duration::minutes(5)).to_rfc3339(),crate::shifts::SUPPORT_OPENING_NOTE]).unwrap();
+        assert!(resolve_audit_actor(&conn, Some("admin-user"))
+            .staff_id
+            .is_none());
+        let reply = crate::hosted_staff_sessions::check_in_reply(
+            staff,
+            "ce68e331-7c43-44ee-8dd7-e12500c90cf9",
+            terminal,
+            "cashier",
+            &[],
+            now + chrono::Duration::hours(1),
+        );
+        crate::hosted_staff_sessions::record_check_in(&reply, staff, now);
+        assert_eq!(
+            resolve_audit_actor(&conn, Some("admin-user"))
+                .staff_id
+                .as_deref(),
+            Some(staff)
+        );
+        conn.execute("UPDATE staff_shifts SET notes=NULL", [])
+            .unwrap();
+        crate::hosted_staff_sessions::forget(staff);
+        assert_eq!(
+            resolve_audit_actor(&conn, Some("admin-user"))
+                .staff_name
+                .as_deref(),
+            Some("Maria")
+        );
+    }
     use crate::db;
     use rusqlite::Connection;
 

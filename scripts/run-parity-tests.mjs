@@ -63,7 +63,13 @@ const testsRoot = path.join(projectRoot, 'tests');
 // `.cache/` is gitignored.
 const outDir = path.join(projectRoot, '.cache', 'parity-tests');
 
-const entryPoints = listParityTestFiles(testsRoot).map((file) =>
+const files = listParityTestFiles(testsRoot);
+if (!files.length) throw new Error('No desktop tests discovered');
+if (process.argv.includes('--list')) {
+  for (const file of files) console.log(file);
+  process.exit(0);
+}
+const entryPoints = files.map((file) =>
   path.join(testsRoot, ...file.split('/')),
 );
 
@@ -95,7 +101,7 @@ const outFiles = entryPoints.map((entryPoint) =>
 );
 
 await new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, ['--test', ...outFiles], {
+  const child = spawn(process.execPath, ['--enable-source-maps', '--test', ...outFiles], {
     cwd: projectRoot,
     stdio: 'inherit',
   });

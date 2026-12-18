@@ -335,7 +335,7 @@ thread_local! {
 /// process can reopen: an in-memory test database, or a rollback journal,
 /// where a reader would block the writer. Health then reads through the
 /// business connection, as before.
-fn open_health_reader(db: &DbState) -> Option<DbState> {
+pub(crate) fn open_health_reader(db: &DbState) -> Option<DbState> {
     if !db.db_path.is_file() {
         return None;
     }
@@ -466,6 +466,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
     if printer_status
         .get("pendingJobs")
         .is_some_and(Value::is_null)
+        || printer_status["configured"].is_null()
         || printer_status.get("recentJobsUnavailable") == Some(&json!(true))
     {
         read_failures.push("printerStatus");
@@ -557,6 +558,20 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
             Value::Null
         });
 
+    // The same driver cash check the screen shows, as a count: remote support
+    // said healthy while the store saw red (Tomikro 16/12/2026).
+    let courier_cash = db
+        .conn
+        .lock()
+        .map(|conn| crate::courier_integrity::observe(&conn))
+        .map(|check| {
+            json!({"status": check["status"], "count": check["issues"].as_array().map_or(0, Vec::len)})
+        })
+        .unwrap_or_else(|_| {
+            read_failures.push("courierCash");
+            Value::Null
+        });
+
     let recovery_backups_paused = recovery_backups_paused
         .map_err(|error| {
             warn!(%error, "Failed to check whether scheduled recovery backups can run");
@@ -589,6 +604,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
         "lastParitySync": last_parity_sync,
         "credentialState": credential_state,
         "checkoutPaymentBlockers": checkout_payment_blockers,
+        "courierCash": courier_cash,
         "parkedCheckouts": parked_checkouts,
         "invalidOrders": {
             "count": invalid_orders_count,
@@ -943,10 +959,14 @@ fn build_diagnostics_sync_state() -> crate::sync::SyncState {
 }
 
 /// The sync status read through `db`. Its one write, the legacy order-update
-/// queue cleanup, runs first on `business`, the business connection.
+/// queue cleanup, runs first on `business`, the business connection, and only
+/// when `db` shows a row to settle: Health is read after every change, so an
+/// ordinary read must not take the connection a sale needs.
 fn get_sync_status_summary(db: &DbState, business: &DbState) -> Result<Value, String> {
     let sync_state = build_diagnostics_sync_state();
-    crate::sync::cleanup_order_update_queue_rows_for_order(business, None)?;
+    if crate::sync::order_update_queue_cleanup_is_due(db)? {
+        crate::sync::cleanup_order_update_queue_rows_for_order(business, None)?;
+    }
     let mut summary = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         crate::sync::read_sync_status(&conn, &sync_state)?
@@ -1141,18 +1161,24 @@ fn get_last_sync_times(conn: &rusqlite::Connection) -> Value {
 }
 
 fn get_printer_status(conn: &rusqlite::Connection) -> Value {
-    let profile_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM printer_profiles", [], |row| {
-            row.get(0)
-        })
-        .unwrap_or(0);
+    // Only an enabled profile can take work. Keep the inventory count for
+    // diagnostics and distinguish an unreadable list from a known empty one.
+    let profiles = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(CASE WHEN enabled = 1 THEN 1 END) > 0 FROM printer_profiles",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .ok();
 
     // Last 5 print jobs. A read that fails says so (`recentJobsUnavailable`):
     // no failed jobs listed is then unknown, not "none failed".
     let mut recent_jobs = Vec::new();
     let mut recent_jobs_unavailable = true;
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT id, entity_type, status, created_at, warning_code
+        "SELECT id, entity_type, status, created_at, warning_code,
+                COALESCE(last_error = ('No hardware printer profile resolved for entity type ' || entity_type)
+                         OR last_error = 'Resolved printer profile is disabled', 0)
          FROM print_jobs ORDER BY created_at DESC LIMIT 5",
     ) {
         if let Ok(rows) = stmt.query_map([], |row| {
@@ -1162,6 +1188,8 @@ fn get_printer_status(conn: &rusqlite::Connection) -> Value {
                 "status": row.get::<_, String>(2)?,
                 "createdAt": row.get::<_, String>(3)?,
                 "warningCode": row.get::<_, Option<String>>(4)?,
+                // Preserve the historical job without exposing its raw failure text.
+                "noPrinterProfile": row.get::<_, bool>(5)?,
             }))
         }) {
             recent_jobs_unavailable = false;
@@ -1193,8 +1221,8 @@ fn get_printer_status(conn: &rusqlite::Connection) -> Value {
     };
 
     json!({
-        "configured": profile_count > 0,
-        "profileCount": profile_count,
+        "configured": profiles.map(|(_, enabled)| enabled),
+        "profileCount": profiles.map(|(count, _)| count),
         "defaultProfile": serde_json::Value::Null,
         "recentJobs": recent_jobs,
         "recentJobsUnavailable": recent_jobs_unavailable,
@@ -2966,7 +2994,12 @@ pub fn get_log_dir() -> PathBuf {
                     .join("share")
             }
         });
-    base.join("com.thesmall.pos").join("logs")
+    let identifier = if crate::ONBOARDING_PREVIEW {
+        crate::PREVIEW_IDENTIFIER
+    } else {
+        "com.thesmall.pos"
+    };
+    base.join(identifier).join("logs")
 }
 
 /// Prune old log files, keeping only the most recent `MAX_LOG_FILES`.
@@ -3106,6 +3139,40 @@ mod tests {
             params![id, profile_id, status, created_at],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn printer_health_distinguishes_setup_history_from_hardware_failures() {
+        let dir = std::env::temp_dir().join(format!("diag_profiles_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::init(&dir).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(get_printer_status(&conn)["configured"], false);
+            conn.execute(
+                "INSERT INTO printer_profiles (id, name, printer_name, enabled, created_at, updated_at)
+                 VALUES ('p', 'Front', 'Queue', 0, datetime('now'), datetime('now'))",
+                [],
+            )
+            .unwrap();
+            assert_eq!(get_printer_status(&conn)["configured"], false);
+            insert_print_job(&conn, "old", None, "failed", "2026-12-17 12:00:00");
+            conn.execute(
+                "UPDATE print_jobs SET last_error = 'No hardware printer profile resolved for entity type order_receipt' WHERE id = 'old'",
+                [],
+            )
+            .unwrap();
+            conn.execute("UPDATE printer_profiles SET enabled = 1 WHERE id = 'p'", [])
+                .unwrap();
+            insert_print_job(&conn, "new", Some("p"), "failed", "2026-12-17 12:01:00");
+            let status = get_printer_status(&conn);
+            assert_eq!(status["configured"], true);
+            assert_eq!(status["recentJobs"][0]["noPrinterProfile"], false);
+            assert_eq!(status["recentJobs"][1]["noPrinterProfile"], true);
+            assert!(!status.to_string().contains("No hardware printer"));
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn pending_jobs(db_state: &DbState) -> Value {

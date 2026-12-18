@@ -16,7 +16,7 @@ export default defineConfig({
     },
     // Same single libphonenumber-js copy as vite.config.ts: renderer code and
     // ../shared/services/phone-* resolve it from pos-tauri/node_modules.
-    dedupe: ['libphonenumber-js'],
+    dedupe: ['libphonenumber-js', 'zod'],
   },
   test: {
     environment: 'jsdom',

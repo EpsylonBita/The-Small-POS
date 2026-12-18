@@ -52,6 +52,7 @@ export interface RepairsViewProps {
   /** #141: the staff member on shift, who acts in Repairs on a till signed in as a pseudo user. */
   shiftStaffId?: string | null
   shiftStaffName?: string | null
+  shiftOpenedBySupport?: boolean
 }
 
 // Repair simulation #144: the shared contract (`posRepairListQuerySchema`) and native accept 1..=50 per page; 100
@@ -88,6 +89,7 @@ export default function RepairsView({
   branchId = null,
   shiftStaffId = null,
   shiftStaffName = null,
+  shiftOpenedBySupport = false,
 }: RepairsViewProps) {
   const { t } = useTranslation()
   // #153: catalogue lines take the branch VAT policy this till holds, as order lines do.
@@ -658,6 +660,11 @@ export default function RepairsView({
     : []
   const visibleWorkspace = workspace?.repair.id === selectedRepairId ? workspace : null
 
+  // Roster presence selects whose PIN the existing renewal asks for. A published actor
+  // lends authority only after native verification, so the prompt must work without one.
+  const renewal = needsShiftActorPin && shiftStaffId && branchId
+    ? <RepairShiftActorRenewal staffId={shiftStaffId} staffName={shiftStaffName} branchId={branchId} />
+    : null;
   if (!activeActorKey) {
     return (
       <div className="m-4 space-y-3 text-slate-950 dark:text-white">
@@ -665,15 +672,14 @@ export default function RepairsView({
         <p role="status" className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) p-4 text-sm">
           {t('repairs.messages.activeShiftRequired')}
         </p>
+        {shiftOpenedBySupport ? renewal : null}
       </div>
     )
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {needsShiftActorPin && shiftStaffId && branchId ? (
-        <RepairShiftActorRenewal staffId={shiftStaffId} staffName={shiftStaffName} branchId={branchId} />
-      ) : null}
+      {renewal}
       {error && !needsShiftActorPin && <div role="alert" className="mx-4 mt-3 shrink-0 rounded-xl border border-(--pos-s-bad) bg-(--pos-s-bad-bg) p-3 text-sm text-red-800 dark:text-red-200">{error}</div>}
       <div className="min-h-0 flex-1">
         <RepairsShell

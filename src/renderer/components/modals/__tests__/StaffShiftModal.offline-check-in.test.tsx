@@ -17,12 +17,14 @@ const fixture = vi.hoisted(() => ({
   getStatus: vi.fn(), setStaff: vi.fn(), setActiveShiftImmediate: vi.fn(), refreshActiveShift: vi.fn(), onClose: vi.fn(),
   toast: vi.fn(),
   currentShift: null as any,
+  operator: null as { staffId: string; signedInAt?: string } | null,
   t: (key: string, fallback?: string | { defaultValue?: string }) => typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key,
   bridge: {
     terminalConfig: { getTerminalId: vi.fn(), getBranchId: vi.fn(), getOrganizationId: vi.fn(), getSetting: vi.fn() },
     settings: { get: vi.fn(), updateLocal: vi.fn() },
     staffAuth: { refreshDirectory: vi.fn(), verifyCheckInPin: vi.fn() }, staffSchedule: { list: vi.fn() },
-    shifts: { getActive: vi.fn(), getActiveForBranch: vi.fn(), getCheckInEligibility: vi.fn(), getActiveCashierByTerminal: vi.fn(), getActiveCashierByTerminalLoose: vi.fn(), open: vi.fn(), getById: vi.fn() },
+    shifts: { getActive: vi.fn(), getActiveForBranch: vi.fn(), getCheckInEligibility: vi.fn(), getActiveCashierByTerminal: vi.fn(), getActiveCashierByTerminalLoose: vi.fn(), open: vi.fn(), getById: vi.fn(), canLendAuthority: vi.fn() },
+    repairs: { publishShiftActor: vi.fn() },
     shiftFinancialOpening: { begin: vi.fn(), status: vi.fn(), authorize: vi.fn(), clearAuthorization: vi.fn() },
     modules: { getCached: vi.fn() },
     secureSession: { set: vi.fn(), clear: vi.fn() },
@@ -35,7 +37,9 @@ vi.mock('react-hot-toast', async (original) => {
 });
 vi.mock('react-i18next', async (original) => ({ ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t: fixture.t }) }));
 vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ language: 'en', setLanguage: vi.fn(), t: fixture.t }) }));
-vi.mock('../../../contexts/shift-context', () => ({ useShift: () => ({ staff: { staffId: fixture.currentShift?.staff_id || 'main-login', ...fixture.scope }, activeShift: fixture.currentShift, isShiftActive: Boolean(fixture.currentShift),
+vi.mock('../../../contexts/shift-context', () => ({ useShift: () => ({ staff: { ...fixture.scope, ...(
+  fixture.operator ?? { staffId: fixture.currentShift?.staff_id || 'admin-user' }
+) }, activeShift: fixture.currentShift, isShiftActive: Boolean(fixture.currentShift),
   setStaff: fixture.setStaff, setActiveShiftImmediate: fixture.setActiveShiftImmediate, refreshActiveShift: fixture.refreshActiveShift }) }));
 vi.mock('../../../hooks/useTerminalSettings', () => {
   const useTerminalSettings = () => ({ settings: {}, loading: false, error: null, refresh: vi.fn(),
@@ -48,10 +52,12 @@ vi.mock('../../../utils/api-helpers', () => ({ posApiGet: vi.fn(async () => ({ s
 vi.mock('../../../utils/fiscal-integration-entitlement', async (original) => ({ ...(await original<typeof import('../../../utils/fiscal-integration-entitlement')>()), loadFiscalOrderReportingEntitlement: vi.fn(async () => false) }));
 vi.mock('../../../../lib', async (original) => ({ ...(await original<typeof import('../../../../lib')>()), getBridge: () => fixture.bridge }));
 vi.mock('../../ui/pos-glass-components', async (original) => ({ ...(await original<typeof import('../../ui/pos-glass-components')>()),
-  LiquidGlassModal: ({ isOpen, children, footer, onClose }: any) => isOpen ? <div><button aria-label="Dismiss modal" onClick={onClose} />{children}{footer}</div> : null }));
+  LiquidGlassModal: ({ isOpen, children, footer, onClose, titleAccessory }: any) => isOpen ? <div><button aria-label="Dismiss modal" onClick={onClose} />{titleAccessory}{children}{footer}</div> : null }));
 
 import { StaffShiftModal } from '../StaffShiftModal';
 import { setBridge, resetBridge } from '../../../../lib/ipc-adapter';
+import { actingStaffId } from '../../../contexts/shift-actor';
+import { clearRepairShiftActor, renewRepairShiftActor } from '../../../features/repairs/shift-actor';
 
 const bridge = fixture.bridge;
 const props = { isOpen: true, onClose: fixture.onClose, mode: 'checkin' as const };
@@ -62,12 +68,17 @@ const unreadable = { ok: false, kind: 'unavailable', status: null, code: 'GIFT_C
 const giftCardsStore = { success: true, modules: { modules: [{ module_id: 'gift_cards' }, { module_id: 'tables' }] } };
 const ordinaryStore = { success: true, modules: { modules: [{ module_id: 'tables' }] } };
 const ON_TILL = { success: true, staffId: fixture.staffId, source: 'offline', offlineCheckIn: true };
+const HOSTED = { success: true, staffId: fixture.staffId, source: 'server' };
+const OPENED_AT = '2026-01-02T10:00:00.000Z';
 
-async function enterPin() {
-  fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+async function submitPin() {
+  fireEvent.click(await screen.findByRole('button', { name: 'login.pinKeyboard' }));
   const digit = await screen.findByRole('button', { name: '1', exact: true });
   for (let count = 0; count < 4; count += 1) fireEvent.click(digit);
-  fireEvent.click(screen.getByRole('button', { name: 'modals.staffShift.continue' }));
+}
+async function enterPin() {
+  fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+  await submitPin();
 }
 async function chooseRole(helper: string) {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`modals.staffShift.${helper}`) }));
@@ -82,6 +93,7 @@ describe('StaffShiftModal check-in without a connection', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     fixture.currentShift = null;
+    fixture.operator = null;
     setBridge(bridge as any);
     bridge.terminalConfig.getOrganizationId.mockResolvedValue(fixture.scope.organizationId);
     bridge.terminalConfig.getBranchId.mockResolvedValue(fixture.scope.branchId);
@@ -90,6 +102,7 @@ describe('StaffShiftModal check-in without a connection', () => {
     bridge.staffAuth.refreshDirectory.mockResolvedValue({ success: true, currentTerminalId: fixture.scope.terminalId, staff: [] });
     bridge.shifts.getActive.mockResolvedValue(null);
     bridge.shifts.getActiveForBranch.mockResolvedValue([]);
+    bridge.shifts.canLendAuthority.mockResolvedValue(false);
     bridge.shifts.getCheckInEligibility.mockResolvedValue({ requiresCashierFirst: false });
     bridge.shifts.getActiveCashierByTerminal.mockResolvedValue({ id: 'cashier-shift' });
     bridge.shiftFinancialOpening.status.mockResolvedValue({ success: true, openings: [] });
@@ -97,13 +110,187 @@ describe('StaffShiftModal check-in without a connection', () => {
     fixture.getStatus.mockResolvedValue(unreadable);
     bridge.staffAuth.verifyCheckInPin.mockResolvedValue(ON_TILL);
   });
-  afterEach(() => { cleanup(); resetBridge(); localStorage.clear(); });
+  afterEach(() => { cleanup(); resetBridge(); localStorage.clear(); clearRepairShiftActor(); });
 
   const staff = (roles: string[]) => {
     const members = [member(roles)];
     bridge.settings.get.mockResolvedValue(JSON.stringify({ branch_id: fixture.scope.branchId, staff: members }));
     bridge.staffSchedule.list.mockResolvedValue({ success: true, data: { staff: members } });
   };
+
+  const openMarkedShift = (role = 'cashier') => {
+    staff([role]);
+    const held = { id: 'already-open', staff_id: fixture.staffId, status: 'active', role_type: role,
+      branch_id: fixture.scope.branchId, terminal_id: fixture.scope.terminalId, check_in_time: OPENED_AT,
+      organization_id: fixture.scope.organizationId, notes: '[OPENED_BY_SUPPORT]' };
+    bridge.shifts.getActiveForBranch.mockResolvedValue([held]);
+    bridge.shifts.getActive.mockResolvedValue({ success: true, data: held });
+    return held;
+  };
+
+  it.each([
+    { name: 'marked shift stays unsigned when its own PIN is refused', marked: true, accepted: false },
+    { name: 'marked shift names its cashier after the existing own-PIN check-in', marked: true, accepted: true },
+    { name: 'unmarked shift opens its usual checkout without a check-in PIN', marked: false, accepted: false },
+  ])('$name', async ({ marked, accepted }) => {
+    staff(['cashier']);
+    const held = { id: 'already-open', staff_id: fixture.staffId, status: 'active', role_type: 'cashier',
+      branch_id: fixture.scope.branchId, terminal_id: fixture.scope.terminalId,
+      organization_id: fixture.scope.organizationId, notes: marked ? '[OPENED_BY_SUPPORT]' : null, check_in_time: OPENED_AT };
+    fixture.currentShift = held;
+    bridge.shifts.getActiveForBranch.mockResolvedValue([held]);
+    bridge.shifts.getActive.mockResolvedValue({ success: true, data: held });
+    bridge.staffAuth.verifyCheckInPin.mockResolvedValue(accepted ? ON_TILL : { success: false, reasonCode: 'invalid_pin' });
+    render(<StaffShiftModal {...props} />);
+    if (!marked) {
+      await screen.findByTestId('checkin-active-shifts');
+      fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+      await screen.findByTestId('staff-checkout-shell');
+      expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+      return;
+    }
+    await enterPin();
+    await waitFor(() => expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledWith({
+      staffId: fixture.staffId, branchId: fixture.scope.branchId, pin: '1111',
+    }));
+    if (accepted) {
+      await waitFor(() => expect(fixture.onClose).toHaveBeenCalled());
+      const operator = fixture.setStaff.mock.lastCall?.[0];
+      expect(operator).toMatchObject({ staffId: fixture.staffId, signedInAt: expect.any(String) });
+      expect(actingStaffId(operator, held)).toBe(fixture.staffId);
+      expect(await bridge.shifts.canLendAuthority(held.id)).toBe(false);
+      expect(fixture.setActiveShiftImmediate).toHaveBeenCalledWith(held);
+    } else {
+      expect(await screen.findByText('modals.staffShift.invalidPIN')).toBeTruthy();
+      expect(fixture.setStaff).not.toHaveBeenCalled();
+    }
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('still opens checkout without a PIN from the marked staff PIN step', async () => {
+    staff(['cashier']);
+    const held = { id: 'already-open', staff_id: fixture.staffId, status: 'active', role_type: 'cashier',
+      branch_id: fixture.scope.branchId, terminal_id: fixture.scope.terminalId, notes: '[OPENED_BY_SUPPORT]' };
+    fixture.currentShift = held;
+    bridge.shifts.getActiveForBranch.mockResolvedValue([held]);
+    const view = render(<StaffShiftModal {...props} />);
+    const active = await view.findByTestId('checkin-active-shifts');
+    fireEvent.click(await within(active).findByRole('button', { name: /Alice/ }));
+    fireEvent.click(await view.findByRole('button', { name: 'modals.staffShift.checkOut' }));
+    expect(await view.findByTestId('staff-checkout-shell')).toBeTruthy();
+    expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+  });
+
+  it('continues B using B’s row when the screen still holds A’s checked-out shift', async () => {
+    const held = openMarkedShift();
+    fixture.currentShift = { ...held, id: 'old-shift', staff_id: 'person-a', notes: null };
+    bridge.staffAuth.verifyCheckInPin.mockResolvedValue(HOSTED);
+    render(<StaffShiftModal {...props} />);
+    await enterPin();
+    await waitFor(() => expect(fixture.setActiveShiftImmediate).toHaveBeenCalledWith(held));
+    expect(bridge.shifts.canLendAuthority).toHaveBeenCalledWith(held.id);
+    expect(fixture.setStaff).toHaveBeenCalledWith(expect.objectContaining({ staffId: fixture.staffId, signedInAt: expect.any(String) }));
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('offers continue after Repairs checks in the person and then sends the named operator to checkout', async () => {
+    const held = openMarkedShift();
+    fixture.operator = { staffId: 'admin-user' };
+    bridge.staffAuth.verifyCheckInPin.mockImplementation(async () => {
+      bridge.shifts.canLendAuthority.mockResolvedValue(true);
+      return HOSTED;
+    });
+    bridge.repairs.publishShiftActor.mockResolvedValue({ published: true, session: {
+      sessionId: '30000000-0000-4000-8000-000000000002', staffId: fixture.staffId, ...fixture.scope,
+    } });
+    expect(await renewRepairShiftActor(bridge, {
+      staffId: fixture.staffId, branchId: fixture.scope.branchId, pin: '1111',
+    })).toBe('renewed');
+    expect(actingStaffId(fixture.operator, held)).toBeNull();
+    expect(fixture.setStaff).not.toHaveBeenCalled();
+    const view = render(<StaffShiftModal {...props} />);
+    await enterPin();
+    await waitFor(() => expect(fixture.onClose).toHaveBeenCalledOnce());
+    fixture.operator = fixture.setStaff.mock.lastCall?.[0];
+    expect(actingStaffId(fixture.operator, held)).toBe(fixture.staffId);
+    view.unmount();
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+    expect(await screen.findByTestId('staff-checkout-shell')).toBeTruthy();
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('checks in a marked driver without replacing the cashier operator (cashier marked: %s)', async marked => {
+    const held = openMarkedShift('driver');
+    const cashier = { ...held, id: 'current-cashier', staff_id: 'cashier-1', role_type: 'cashier',
+      notes: marked ? '[OPENED_BY_SUPPORT]' : null };
+    fixture.currentShift = cashier;
+    bridge.shifts.getActiveCashierByTerminal.mockResolvedValue(cashier);
+    bridge.staffAuth.verifyCheckInPin.mockImplementation(async () => {
+      bridge.shifts.canLendAuthority.mockResolvedValue(true);
+      return HOSTED;
+    });
+    const view = render(<StaffShiftModal {...props} />);
+    await enterPin();
+    await waitFor(() => expect(fixture.onClose).toHaveBeenCalledOnce());
+    expect(bridge.staffAuth.verifyCheckInPin).toHaveBeenCalledOnce();
+    expect(fixture.setStaff).not.toHaveBeenCalled();
+    expect(fixture.setActiveShiftImmediate).not.toHaveBeenCalled();
+    view.unmount();
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+    expect(await screen.findByTestId('staff-checkout-shell')).toBeTruthy();
+  });
+
+  it('keeps a cashier operator that only the terminal lookup finds when a marked driver continues', async () => {
+    const held = openMarkedShift('driver');
+    const cashier = { ...held, id: 'current-cashier', staff_id: 'cashier-1', role_type: 'cashier', notes: null };
+    fixture.currentShift = cashier;
+    bridge.shifts.getActiveCashierByTerminal.mockResolvedValue(null);
+    bridge.shifts.getActiveCashierByTerminalLoose.mockResolvedValue(cashier);
+    bridge.staffAuth.verifyCheckInPin.mockImplementation(async () => {
+      bridge.shifts.canLendAuthority.mockResolvedValue(true);
+      return HOSTED;
+    });
+    const view = render(<StaffShiftModal {...props} />);
+    await enterPin();
+    await waitFor(() => expect(fixture.onClose).toHaveBeenCalledOnce());
+    expect(bridge.shifts.getActiveCashierByTerminalLoose).toHaveBeenCalled();
+    expect(fixture.setStaff).not.toHaveBeenCalled();
+    expect(fixture.setActiveShiftImmediate).not.toHaveBeenCalled();
+    view.unmount();
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+    expect(await screen.findByTestId('staff-checkout-shell')).toBeTruthy();
+  });
+
+  it('requires a fresh operator PIN even with hosted evidence when the saved operator predates the opening', async () => {
+    const held = openMarkedShift();
+    fixture.operator = { staffId: fixture.staffId, signedInAt: '2026-01-02T09:59:59.999Z' };
+    bridge.shifts.canLendAuthority.mockResolvedValue(true);
+    bridge.staffAuth.verifyCheckInPin.mockResolvedValue(HOSTED);
+    expect(actingStaffId(fixture.operator, held)).toBeNull();
+    render(<StaffShiftModal {...props} />);
+    await enterPin();
+    await waitFor(() => expect(fixture.onClose).toHaveBeenCalledOnce());
+    expect(actingStaffId(fixture.setStaff.mock.lastCall?.[0], held)).toBe(fixture.staffId);
+  });
+
+  it('keeps Back available and shows the existing error if an accepted PIN finds a changed shift', async () => {
+    openMarkedShift();
+    bridge.shifts.getActive.mockResolvedValue({ success: true, data: { id: 'other-shift' } });
+    bridge.staffAuth.verifyCheckInPin.mockResolvedValue(HOSTED);
+    render(<StaffShiftModal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alice/ }));
+    expect(await screen.findByRole('button', { name: 'modals.staffShift.checkOut' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'common.actions.back' }));
+    expect(await screen.findByTestId('checkin-active-shifts')).toBeTruthy();
+    expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+    await enterPin();
+    expect(await screen.findByText('modals.staffShift.verifyPinFailed')).toBeTruthy();
+    expect(fixture.setStaff).not.toHaveBeenCalled();
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
 
   it.each(['strict', 'loose'] as const)('a driver check-in keeps the active cashier through the %s lookup', async lookup => {
     staff(['driver']);
@@ -137,7 +324,7 @@ describe('StaffShiftModal check-in without a connection', () => {
     await waitFor(() => expect(screen.queryByText('modals.staffShift.financialOpeningChecking')).toBeNull());
     await cash();
     await waitFor(() => expect(fixture.setActiveShiftImmediate).toHaveBeenCalledWith(expect.objectContaining({ id: 'cashier-new', role_type: 'cashier' })));
-    expect(fixture.setStaff).toHaveBeenCalledWith(expect.objectContaining({ staffId: fixture.staffId, role: 'cashier' }));
+    expect(fixture.setStaff).toHaveBeenCalledWith(expect.objectContaining({ staffId: fixture.staffId, role: 'cashier', signedInAt: expect.any(String) }));
     expect(fixture.refreshActiveShift).toHaveBeenCalledWith(fixture.staffId);
   });
 

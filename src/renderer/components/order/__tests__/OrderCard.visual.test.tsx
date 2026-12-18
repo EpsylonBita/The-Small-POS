@@ -1,22 +1,3 @@
-/**
- * OrderCard de-glass treatment (founder-approved visual/perf change).
- *
- * Every order card used to be its own `backdrop-filter` compositor surface
- * (`backdrop-blur-sm` over a translucent bg), and overdue (>40 min) delivery
- * cards ran an infinite `animate-pulse` over four stacked inset box-shadows.
- * With 38 visible cards that meant 38 live blur layers continuously
- * repainting. These tests pin the replacement:
- *
- * - no `backdrop-blur` on the card surface, in either theme;
- * - the surface is the sampled solid/near-opaque equivalent (dark
- *   `bg-[#232323]/95`, light `bg-[#fefcee]`), not the old translucent glass;
- * - the overdue delivery treatment keeps its attention signal via a FINITE
- *   pulse (`order-card-overdue-pulse`, 4 cycles then steady) and a solid red
- *   border + red left edge — never `animate-pulse`; since Wave ΣΤ2 (founder
- *   31/10/2026) no red inset wash either;
- * - terminal (completed/cancelled) and fresh orders get no overdue treatment.
- */
-
 import React from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -52,11 +33,6 @@ vi.mock('../../../../lib', () => ({
   getBridge: () => ({
     customers: { lookupByPhone: vi.fn(async () => null) },
   }),
-}));
-
-vi.mock('../../../utils/plugin-icons', () => ({
-  PluginIcon: () => null,
-  isExternalPlatform: () => false,
 }));
 
 vi.mock('../OrderStatusControls', () => ({
@@ -184,24 +160,81 @@ afterEach(() => {
   mocks.resolvedTheme = 'dark';
 });
 
-describe('OrderCard surface (de-glassed)', () => {
-  it('carries no backdrop-blur in dark theme and uses the sampled near-opaque surface', () => {
-    const classes = renderCardClasses(makeOrder());
-    expect(classes).not.toMatch(/backdrop-blur/);
-    expect(classes).toContain('bg-[#232323]/95');
-    expect(classes).not.toContain('bg-white/10');
+describe('OrderCard glass layout', () => {
+  it.each(['dark', 'light'] as const)('uses a static glass surface in %s mode', theme => {
+    mocks.resolvedTheme = theme;
+    const { container } = render(<OrderCard order={makeOrder()} isSelected={false} onSelect={() => {}} />);
+    const card = container.firstElementChild!;
+    expect(card).toHaveClass('order-card-glass');
+    expect(card).toHaveAttribute('data-theme', theme);
+    expect(card.className).not.toMatch(/backdrop-blur/);
   });
 
-  it('carries no backdrop-blur in light theme and uses the sampled solid surface', () => {
-    mocks.resolvedTheme = 'light';
-    const classes = renderCardClasses(makeOrder());
-    expect(classes).not.toMatch(/backdrop-blur/);
-    expect(classes).toContain('bg-[#fefcee]');
-    expect(classes).not.toContain('bg-[#fffdf1]/90');
+  it.each([
+    ['Μυτιλήνης, 4, Περιστέρι, 12132', 'Μυτιλήνης 4'],
+    ['Ermou 40, Athens 10563, Floor: Ground · Fl: Ground', 'Ermou 40'],
+    ['Av. de la Gare 5, 1003 Lausanne', 'Av. de la Gare 5'],
+    ['Αθηνάς 23Α Όροφος: 2', 'Αθηνάς 23Α'],
+    ['Ερμού, 10563, Αθήνα', 'Ερμού'],
+    [{ street: 'Rue du Lac', street_number: 7, city: 'Lausanne' }, 'Rue du Lac 7'],
+  ] as const)('shows only the delivery street for %j', (address, expected) => {
+    const order = makeOrder({ delivery_address: address, customer_phone: '123456789' });
+    const view = render(<OrderCard order={order} isSelected={false} onSelect={() => {}} />);
+    expect(view.getByTestId('order-card-address').textContent).toBe(expected);
+    expect(view.container.textContent).not.toMatch(/Maria|123456789/);
+    expect(view.queryByRole('button', { name: /maps/i })).toBeNull();
+  });
+
+  it.each([['wolt', 'Wolt'], ['efood', 'efood'], ['e_food', 'efood'], ['box', 'BOX']])(
+    'places the transparent %s mark directly in the order identity', (plugin, label) => {
+      const view = render(<OrderCard order={makeOrder({ plugin })} isSelected={false} onSelect={() => {}} />);
+      const logo = view.getByRole('img', { name: label });
+      expect(logo).toHaveClass('order-card-brand');
+      expect(logo.parentElement).toHaveClass('order-card-identity');
+      expect(logo.style.backgroundColor).toBe('');
+      expect(view.getByTestId('order-card-address').textContent).toBe('Iliados 10');
+    },
+  );
+
+  it('fills only the BOX carton, without a background tile or an image wrapper', () => {
+    const view = render(<OrderCard order={makeOrder({ plugin: 'box' })} isSelected={false} onSelect={() => {}} />);
+    const mark = view.getByRole('img', { name: 'BOX' });
+    expect(mark.tagName).toBe('svg');
+    expect(mark.parentElement).toHaveClass('order-card-identity');
+    expect(mark.querySelector('rect, image')).toBeNull();
+    expect(mark.querySelector('path')?.getAttribute('fill')).toMatch(/^url\(#/);
+    expect(mark.querySelector('path[stroke]')).toHaveAttribute('fill', 'none');
+  });
+
+  it('recognizes web kiosk metadata and kiosk numbers without labelling ordinary web orders', () => {
+    const card = (fields = {}) => (
+      <OrderCard order={makeOrder({ order_type: 'pickup', platform: 'web', ...fields })} isSelected={false} onSelect={() => {}} />
+    );
+    const view = render(card({ ghost_metadata: { kiosk: { entryMode: 'pickup' } } }));
+    expect(view.getByRole('img', { name: 'Kiosk' })).toHaveClass('order-card-brand');
+    view.rerender(card({ order_number: 'K-0012' }));
+    expect(view.getByRole('img', { name: 'Kiosk' })).toBeTruthy();
+    view.rerender(card({ order_number: 'WEB-0002' }));
+    expect(view.queryByRole('img', { name: 'Kiosk' })).toBeNull();
+  });
+
+  it.each(['card', 'cash'])('keeps pickup empty and shows the %s icon inline', method => {
+    const order = makeOrder({
+      order_type: 'pickup', customer_phone: '123456789',
+      items: [{ name: 'Cappuccino' }], payment_method: method, payment_status: 'paid',
+    });
+    const view = render(<OrderCard order={order} isSelected={false} onSelect={() => {}} />);
+    expect(view.queryByTestId('order-card-address')).toBeNull();
+    expect(view.container.textContent).not.toMatch(/Maria|Iliados|123456789|Cappuccino/);
+    const icon = view.getByRole('img', { name: method === 'card' ? 'Card' : 'Cash' });
+    expect(icon.tagName).toBe('svg');
+    expect(icon.parentElement).toHaveClass('order-card-method');
+    expect(icon).toHaveClass(method === 'card' ? 'order-card-credit' : 'order-card-cash');
+    expect(icon.parentElement?.textContent?.toLowerCase()).toBe(method);
   });
 });
 
-describe('OrderCard overdue delivery treatment', () => {
+describe('OrderCard delivery urgency', () => {
   it('pulses finitely with a solid red edge and no red wash when a delivery is >40 minutes old', () => {
     const classes = renderCardClasses(
       makeOrder({ created_at: minutesAgo(45) }),

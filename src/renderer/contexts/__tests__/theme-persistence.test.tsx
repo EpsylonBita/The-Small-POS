@@ -47,6 +47,59 @@ it('hydrates the saved theme without overwriting it and persists later choices b
   expect(document.body).toHaveClass('dark');
 });
 
+it('cycles one button through all three preferences and only animates palette changes', () => {
+  const callbacks: Array<() => void> = [];
+  const start = vi.fn((apply: () => void) => {
+    callbacks.push(apply);
+    return { ready: new Promise(() => {}) };
+  });
+  Object.defineProperty(document, 'startViewTransition', { configurable: true, value: start });
+  try {
+    render(<ThemeProvider><Consumer /><ThemeToggle /></ThemeProvider>);
+    const button = screen.getByRole('button', { name: 'app.themeToggle.title' });
+    fireEvent.click(button);
+    expect(start).toHaveBeenCalledOnce();
+    act(() => callbacks.shift()?.());
+    expect(button).toHaveAttribute('data-mode', 'dark');
+    expect(document.body).toHaveClass('dark');
+    fireEvent.click(button);
+    act(() => callbacks.shift()?.());
+    expect(button).toHaveAttribute('data-mode', 'light');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('data-mode', 'auto');
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem('pos-theme')).toBe('auto');
+  } finally {
+    Reflect.deleteProperty(document, 'startViewTransition');
+  }
+});
+
+it('animates a curved path and respects reduced motion', async () => {
+  const animate = vi.fn();
+  const start = vi.fn((apply: () => void) => ({ ready: Promise.resolve().then(apply) }));
+  Object.defineProperty(document, 'startViewTransition', { configurable: true, value: start });
+  Object.defineProperty(document.documentElement, 'animate', { configurable: true, value: animate });
+  try {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    render(<ThemeProvider><Consumer /><ThemeToggle /></ThemeProvider>);
+    const button = screen.getByRole('button');
+    await act(async () => { fireEvent.click(button); });
+    const [frames, options] = animate.mock.calls[0];
+    expect(frames[12].clipPath).toContain('path(');
+    expect(frames[12].clipPath).toContain('C');
+    expect(options.pseudoElement).toBe('::view-transition-new(root)');
+    expect(options.duration).toBeGreaterThan(1000);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    fireEvent.click(button);
+    expect(start).toHaveBeenCalledOnce();
+    expect(button).toHaveAttribute('data-mode', 'light');
+  } finally {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(document, 'startViewTransition');
+    Reflect.deleteProperty(document.documentElement, 'animate');
+  }
+});
+
 it('survives blocked startup storage and reports failed saves without changing state or CSS', () => {
   localStorage.setItem('pos-theme', 'light');
   const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('read blocked'); });

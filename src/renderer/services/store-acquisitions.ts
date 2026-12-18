@@ -10,7 +10,7 @@
  * the module list comes; a plugin at the next start, or when the plugins page
  * opens. Whoever builds the plugin change notification must feed rememberStorePlugins.
  */
-import { assignedTwintSticker } from '../../../../shared/pos/terminal-plugin-assignment';
+import { assignedAiReceptionist, assignedCustomerMessaging, assignedTwintSticker } from '../../../../shared/pos/terminal-plugin-assignment';
 import { useSyncExternalStore } from 'react';
 import { getBridge } from '../../lib';
 import { getCachedTerminalCredentials } from './terminal-credentials';
@@ -27,11 +27,68 @@ const RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000];
 let known: Acquisitions & { scope: string } = { scope: '', ...UNKNOWN };
 let checkedFor = '';
 let failures = 0;
-// The sticker is an in-memory assignment. A restored shopping list never enables it.
+// Operational assignments last for this session. A restored shopping list never enables them.
 let stickerScope = '';
 let stickerRevision = 0;
-let stickerCheckedFor = '';
-let freshStickerModuleScope = '';
+let assignmentsCheckedFor = '';
+let freshModuleScope = '';
+
+let messagingRevision = 0;
+let messagingGrant: { scope: string; route: string | null; revision: number } | null = null;
+
+export function revokeCustomerMessaging(): void {
+  messagingRevision++;
+  if (!messagingGrant) return;
+  messagingGrant = null;
+  publish();
+}
+
+export function currentCustomerMessagingAssignment(): number | null {
+  if (messagingGrant && (messagingGrant.scope !== storeScope() || messagingGrant.route !== stored('admin_dashboard_url'))) {
+    messagingGrant = null;
+    messagingRevision++;
+  }
+  return messagingGrant?.revision ?? null;
+}
+
+export const useCustomerMessagingAssignment = () => useSyncExternalStore(subscribe, currentCustomerMessagingAssignment);
+
+// A live integrations read owns the inbox token. Neither a remembered row
+// nor a heartbeat can issue one. Invalidate in-flight work on every revoke.
+let receptionistGrant: { scope: string; route: string | null; token: string } | null = null;
+let receptionistPending: string | null = null;
+
+function forgetReceptionist(token: string): void {
+  try {
+    void getBridge().invoke('ai_receptionist_state', { token, forget: true }).catch(() => undefined);
+  } catch { /* The renderer has already dropped the session. */ }
+}
+
+export function revokeAiReceptionist(): void {
+  const token = receptionistGrant?.token ?? receptionistPending;
+  const published = receptionistGrant !== null;
+  receptionistGrant = null;
+  receptionistPending = null;
+  if (token) forgetReceptionist(token);
+  if (published) publish();
+}
+
+export function currentAiReceptionistAssignment(): string | null {
+  if (receptionistGrant && (receptionistGrant.scope !== storeScope() || receptionistGrant.route !== stored('admin_dashboard_url'))) {
+    const { token } = receptionistGrant;
+    receptionistGrant = null;
+    forgetReceptionist(token);
+  }
+  return receptionistGrant?.token ?? null;
+}
+
+export const useAiReceptionistAssignment = () => useSyncExternalStore(subscribe, currentAiReceptionistAssignment);
+
+export function revokeSessionAssignments(): void {
+  revokeAiReceptionist();
+  revokeCustomerMessaging();
+  revokeTwintSticker();
+}
 
 export function revokeTwintSticker(): void {
   stickerRevision++;
@@ -101,22 +158,27 @@ function remember(change: Partial<Acquisitions>): void {
 
 /** The server says this till is another store's. */
 export const forgetStore = (): void => {
-  revokeTwintSticker();
-  freshStickerModuleScope = '';
+  revokeSessionAssignments();
+  freshModuleScope = '';
   remember(UNKNOWN);
 };
 
 /** The module list fresh from the server, never a saved copy. An empty one says nothing: every store has core modules. */
 export const rememberStoreModules = (list: ReadonlyArray<{ module_id: string }>): void => {
-  freshStickerModuleScope = list.some(item => item.module_id === 'plugin_integrations') ? storeScope() : '';
-  if (!freshStickerModuleScope) revokeTwintSticker();
+  freshModuleScope = list.some(item => item.module_id === 'plugin_integrations') ? storeScope() : '';
+  if (!freshModuleScope) revokeSessionAssignments();
   remember({ modules: list.length ? list.map((module) => module.module_id) : null });
 };
 
 /** The whole plugin list of this branch, bought or not, fresh from the server. An empty one, or another branch's, says nothing. */
 export function rememberStorePlugins(list: unknown): void {
   // A newly observed list may revoke an assignment, never create one.
-  if (!Array.isArray(list) || !assignedTwintSticker(list, getCachedTerminalCredentials())) revokeTwintSticker();
+  const identity = getCachedTerminalCredentials();
+  if (!Array.isArray(list) || !assignedTwintSticker(list, identity)) revokeTwintSticker();
+  if (!Array.isArray(list) || !list.every(row => row?.branch_id === identity.branchId)
+    || !assignedCustomerMessaging(list, identity)) revokeCustomerMessaging();
+  if (!Array.isArray(list) || !list.every(row => row?.branch_id === identity.branchId)
+    || !assignedAiReceptionist(list, identity)) revokeAiReceptionist();
   rememberPurchasedRows(list);
 }
 
@@ -137,45 +199,78 @@ export async function learnStorePlugins(manual = false): Promise<void> {
   const scope = storeScope();
   if (!scope || (!manual && checkedFor === scope)) return;
   const route = stored('admin_dashboard_url');
-  const seedSticker = manual || stickerCheckedFor !== scope;
-  if (seedSticker) {
-    stickerCheckedFor = scope;
-    revokeTwintSticker();
+  const seedAssignments = manual || assignmentsCheckedFor !== scope;
+  if (seedAssignments) {
+    assignmentsCheckedFor = scope;
+    revokeSessionAssignments();
   }
   const revision = stickerRevision;
+  const messagingRequest = messagingRevision;
+  const checkMessaging = seedAssignments || currentCustomerMessagingAssignment() !== null;
   // A retry can only revoke the grant it started with. A manual refresh
   // clears that grant before it awaits the server.
-  const checkSticker = seedSticker || stickerScope === scope;
-  const freshModule = freshStickerModuleScope === scope;
-  // Sync Now refreshes only the sticker. Leave other plugins' startup retry
+  const checkSticker = seedAssignments || stickerScope === scope;
+  const freshModule = freshModuleScope === scope;
+  // Sync Now refreshes only session assignments. Leave other plugins' startup retry
   // policy and stored purchases untouched.
   if (!manual) {
     checkedFor = scope;
     clearTimeout(retry);
   }
   let answered = false;
+  const currentInbox = currentAiReceptionistAssignment();
+  const session = seedAssignments && freshModule ? globalThis.crypto?.randomUUID?.() ?? null : null;
+  if (session) receptionistPending = session;
   try {
-    const answer = await getBridge().adminApi.fetchFromAdmin('/api/pos/integrations', { method: 'GET' }) as
+    const answer = await getBridge().adminApi.fetchFromAdmin('/api/pos/integrations', {
+      method: 'GET', ...(session ? { receptionistSession: session } : {}),
+    }) as
       { success?: boolean; status?: number; data?: { success?: boolean; integrations?: unknown }; meta?: { source?: string; offlineFallback?: boolean } } | null;
+    // Discard the corresponding native token as well if this route or
+    // pairing changed while a successful assignment was in flight.
+    if (session && answer?.success && answer.meta?.source === 'remote' &&
+      (storeScope() !== scope || stored('admin_dashboard_url') !== route || receptionistPending !== session)) {
+      forgetReceptionist(session);
+    }
     answered = answer?.success === false && refused(answer.status);
+    if (answered && currentInbox && currentInbox === currentAiReceptionistAssignment()) revokeAiReceptionist();
     if (answer?.success && answer.meta?.source === 'remote' && storeScope() === scope) {
       const rows = answer.data?.integrations;
       const identity = getCachedTerminalCredentials();
+      const verified = stored('admin_dashboard_url') === route && answer.data?.success === true &&
+        !answer.meta.offlineFallback && Array.isArray(rows) &&
+        rows.every(row => row?.branch_id === identity.branchId) &&
+        freshModule && acquisitions().modules?.includes('plugin_integrations') ? rows : null;
       if (checkSticker && stickerRevision === revision) {
-        const eligible = stored('admin_dashboard_url') === route && answer.data?.success === true &&
-          !answer.meta.offlineFallback && Array.isArray(rows) &&
-          rows.every(row => row?.branch_id === identity.branchId) &&
-          freshModule && acquisitions().modules?.includes('plugin_integrations') && assignedTwintSticker(rows, identity);
-        if (!eligible) revokeTwintSticker();
-        else if (seedSticker) {
+        if (!verified || !assignedTwintSticker(verified, identity)) revokeTwintSticker();
+        else if (seedAssignments) {
           stickerScope = scope;
           if (manual) publish();
         }
+      }
+      if (checkMessaging && messagingRequest === messagingRevision) {
+        if (!verified || !assignedCustomerMessaging(verified, identity)) revokeCustomerMessaging();
+        else if (seedAssignments) {
+          messagingGrant = { scope, route, revision: messagingRequest };
+          if (manual) publish();
+        }
+      }
+      if (session && receptionistPending === session && verified && assignedAiReceptionist(verified, identity)) {
+        receptionistGrant = { scope, route, token: session };
+        receptionistPending = null;
+        if (manual) publish();
+      } else if (currentInbox && currentInbox === currentAiReceptionistAssignment() &&
+        (!verified || !assignedAiReceptionist(verified, identity))) {
+        revokeAiReceptionist();
       }
       if (!manual) rememberPurchasedRows(rows);
       answered = Array.isArray(answer.data?.integrations);
     }
   } catch { /* The till keeps what it knew. */ }
+  finally {
+    // A store with no assignment issues no receptionist-specific command.
+    if (session && receptionistPending === session) receptionistPending = null;
+  }
   if (manual || checkedFor !== scope) return;
   if (answered) {
     failures = 0;

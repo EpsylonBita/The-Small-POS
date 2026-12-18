@@ -1,21 +1,21 @@
 import twintLogo from '../../../../shared/payments/assets/twint-logo.png';
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { motion } from 'framer-motion';
 import {
   TrendingUp,
   ShoppingCart,
   CheckCircle,
   Download,
   FileText,
-  Clock,
+  RefreshCw,
   CreditCard,
-  Package
+  Package,
+  type LucideIcon
 } from 'lucide-react';
 import { useTheme } from '../contexts/theme-context';
 import { useShift } from '../contexts/shift-context';
 import { useEndOfDayStatus } from '../hooks/useEndOfDayStatus';
-import ZReportModal from '../components/modals/ZReportModal';
+import { DeferredModal } from '../components/ui/DeferredModal';
 import { toast } from 'react-hot-toast';
 import { formatCurrency } from '../utils/format';
 import type {
@@ -26,81 +26,140 @@ import type {
   OrderTypeBreakdown
 } from '../types/reports';
 import { exportArrayToCSV } from '../utils/reportExport';
-import {
-  TopItemsChart,
-  HourlySalesChart,
-  PaymentMethodChart,
-  OrderTypeChart
-} from '../components/reports/ReportCharts';
 import { getBridge } from '../../lib';
+import { motion } from 'framer-motion';
 import { CashHandIcon } from '../components/icons/PaymentMethodIcons';
 
+const ZReportModal = lazy(() => import('../components/modals/ZReportModal'));
+const loadCharts = () => import('../components/reports/ReportCharts');
+const TopItemsChart = lazy(() => loadCharts().then(m => ({ default: m.TopItemsChart })));
+const HourlySalesChart = lazy(() => loadCharts().then(m => ({ default: m.HourlySalesChart })));
+const PaymentMethodChart = lazy(() => loadCharts().then(m => ({ default: m.PaymentMethodChart })));
+const OrderTypeChart = lazy(() => loadCharts().then(m => ({ default: m.OrderTypeChart })));
+
+function reportData<T>(result: unknown): T {
+  if (!result || typeof result !== 'object' || ('success' in result && result.success === false)) {
+    throw new Error('Report unavailable');
+  }
+  return ('data' in result ? result.data : result) as T;
+}
+
+type DailySummary = Pick<TodayStatistics, 'totalOrders' | 'totalSales' | 'avgOrderValue' | 'completionRate'>;
+
+// Older bridge versions use avgOrderValue instead of averageOrderValue.
+function dailyStatistics(reply: unknown): DailySummary {
+  const stats = reportData<DailySummary & { averageOrderValue?: number; completedOrders?: number }>(reply);
+  if (!Number.isFinite(stats.totalOrders) || !Number.isFinite(stats.totalSales)) {
+    throw new Error('Invalid daily statistics');
+  }
+  return {
+    ...stats,
+    avgOrderValue: stats.avgOrderValue ?? stats.averageOrderValue,
+    completionRate: stats.completionRate ?? (stats.completedOrders == null ? undefined
+      : stats.totalOrders > 0 ? Math.round(100 * stats.completedOrders / stats.totalOrders) : 0),
+  };
+}
 
 const ReportsPage: React.FC = () => {
-  const bridge = getBridge();
-  const { t } = useTranslation();
-  const { resolvedTheme } = useTheme();
   const { staff } = useShift();
-  const [todayStats, setTodayStats] = useState<TodayStatistics | null>(null);
-  const [topItems, setTopItems] = useState<TopItemData[]>([]);
-  const [hourlySales, setHourlySales] = useState<HourlySalesData[]>([]);
-  const [paymentBreakdown, setPaymentBreakdown] = useState<PaymentMethodBreakdown | null>(null);
-  const [orderTypeBreakdown, setOrderTypeBreakdown] = useState<OrderTypeBreakdown | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [showZReport, setShowZReport] = useState<boolean>(false);
-  const { endOfDayStatus, isPendingLocalSubmit } = useEndOfDayStatus(staff?.branchId || null);
+  const scope = JSON.stringify([staff?.organizationId, staff?.branchId, staff?.terminalId]);
+  return <BranchReports key={scope} branchId={staff?.branchId?.trim() || ''} />;
+};
+
+function BranchReports({ branchId }: { branchId: string }) {
+  const [showZReport, setShowZReport] = useState(false);
+  const { endOfDayStatus, isPendingLocalSubmit } = useEndOfDayStatus(branchId || null);
   const pendingReportDate = isPendingLocalSubmit
     ? endOfDayStatus.pendingReportDate || undefined
     : undefined;
   const defaultZReportDate = pendingReportDate || endOfDayStatus.activeReportDate || undefined;
 
-  // Locale-aware currency formatter
+  // The existing end-of-day clock re-renders this wrapper at midnight and
+  // on resume. Retire yesterday's reads without remounting an active Z form.
+  return (
+    <>
+      <DailyReports
+        key={new Date().toDateString()}
+        branchId={branchId}
+        setShowZReport={setShowZReport}
+      />
+      {showZReport && (
+        <DeferredModal isOpen={showZReport} onClose={() => setShowZReport(false)}>
+          <ZReportModal
+            isOpen={showZReport}
+            onClose={() => setShowZReport(false)}
+            branchId={branchId}
+            date={defaultZReportDate}
+            lockDate={!!pendingReportDate}
+          />
+        </DeferredModal>
+      )}
+    </>
+  );
+}
+
+const DailyReports = React.memo(function DailyReports({ branchId, setShowZReport }: {
+  branchId: string;
+  setShowZReport: (open: boolean) => void;
+}) {
+  const { reports } = getBridge();
+  const { t } = useTranslation();
+  const { resolvedTheme } = useTheme();
+  const [revision, setRevision] = useState(0);
+  const [todayStats, setTodayStats] = useState<DailySummary | null>(null);
+  const [topItems, setTopItems] = useState<TopItemData[]>([]);
+  const [hourlySales, setHourlySales] = useState<HourlySalesData[]>([]);
+  const [paymentBreakdown, setPaymentBreakdown] = useState<PaymentMethodBreakdown | null>(null);
+  const [orderTypeBreakdown, setOrderTypeBreakdown] = useState<OrderTypeBreakdown | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingDetails, setLoadingDetails] = useState(true);
   const formatMoney = (amount: number) => formatCurrency(amount);
-  const currency = { format: (value: number) => formatCurrency(value) } as Intl.NumberFormat;
+  const currency = useMemo(() => ({ format: (value: number) => formatCurrency(value) }) as Intl.NumberFormat, [t]);
   const isDark = resolvedTheme === 'dark';
 
+  // Native commands share one SQLite connection. Show the summary as soon
+  // as it arrives and keep detail reads serial. The till only reports the open day.
   useEffect(() => {
-    if (!staff?.branchId) return;
-    const fetchReportData = async () => {
-      setLoading(true);
+    if (!branchId) return;
+    let disposed = false;
+    const readDetails = async () => {
       try {
-        // IPC handlers wrap response in { success: true, data: ... }
-        const statsResult = await bridge.reports.getTodayStatistics({ branchId: staff.branchId });
-        setTodayStats(statsResult?.data || statsResult || null);
-
-        const itemsResult = await bridge.reports.getTopItems({ branchId: staff.branchId, limit: 5 });
-        setTopItems(itemsResult?.data || itemsResult || []);
-
-        // Optional analytics commands may not be available in all runtime builds.
-        try {
-          const hourlyResult = await bridge.reports.getHourlySales({ branchId: staff.branchId });
-          setHourlySales(hourlyResult?.data || hourlyResult || []);
-        } catch {
-          setHourlySales([]);
-        }
-
-        try {
-          const paymentResult = await bridge.reports.getPaymentMethodBreakdown({ branchId: staff.branchId });
-          setPaymentBreakdown(paymentResult?.data || paymentResult || null);
-        } catch {
-          setPaymentBreakdown(null);
-        }
-
-        try {
-          const orderTypeResult = await bridge.reports.getOrderTypeBreakdown({ branchId: staff.branchId });
-          setOrderTypeBreakdown(orderTypeResult?.data || orderTypeResult || null);
-        } catch {
-          setOrderTypeBreakdown(null);
-        }
-      } catch (error) {
-        console.error('Failed to fetch report data:', error);
+        const summary = dailyStatistics(await reports.getTodayStatistics({ branchId }));
+        if (disposed) return;
+        setTodayStats(summary);
+      } catch {
+        if (disposed) return;
+        setTodayStats(null);
         toast.error(t('reports.errors.loadFailed'));
-      } finally {
-        setLoading(false);
       }
+      setLoading(false);
+
+      // Older runtimes can lack an individual breakdown. A missing optional
+      // result must neither suppress other charts nor be displayed as zero.
+      const optional = async <T,>(read: () => Promise<unknown>, fallback: T): Promise<T> => {
+        try {
+          return reportData<T>(await read()) ?? fallback;
+        } catch {
+          return fallback;
+        }
+      };
+      const items = await optional<TopItemData[]>(() => reports.getTopItems({ branchId, limit: 5 }), []);
+      if (disposed) return;
+      setTopItems(items);
+      const hourly = await optional<HourlySalesData[]>(() => reports.getHourlySales({ branchId }), []);
+      if (disposed) return;
+      setHourlySales(hourly);
+      const payments = await optional<PaymentMethodBreakdown | null>(() => reports.getPaymentMethodBreakdown({ branchId }), null);
+      if (disposed) return;
+      setPaymentBreakdown(payments?.cash && payments.card ? payments : null);
+      const types = await optional<OrderTypeBreakdown | null>(() => reports.getOrderTypeBreakdown({ branchId }), null);
+      if (disposed) return;
+      setOrderTypeBreakdown(types?.delivery && types.instore ? types : null);
+      setLoadingDetails(false);
     };
-    fetchReportData();
-  }, [staff?.branchId, t, bridge]);
+    void readDetails();
+    return () => { disposed = true; };
+  }, [branchId, reports, revision, t]);
 
   // Metric card component
   const MetricCard = ({
@@ -111,7 +170,7 @@ const ReportsPage: React.FC = () => {
     color,
     delay
   }: {
-    icon: any;
+    icon: LucideIcon | typeof CashHandIcon;
     title: string;
     value: string | number;
     subtitle: string;
@@ -143,6 +202,8 @@ const ReportsPage: React.FC = () => {
       </p>
     </motion.div>
   );
+
+  if (!branchId) return <p role="alert" className="p-6">{t('reports.errors.loadFailed')}</p>;
 
   if (loading) {
     return (
@@ -197,8 +258,21 @@ const ReportsPage: React.FC = () => {
             {t('reports.period.sinceLastZ')}
           </p>
 
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <button
+              type="button" data-depth="off" data-page-part="control"
+              aria-label={t('reports.actions.refresh')}
+              disabled={loadingDetails}
+              onClick={() => {
+                setLoadingDetails(true);
+                setRevision(value => value + 1);
+              }}
+              className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-current/20 disabled:opacity-50"
+            >
+              <RefreshCw aria-hidden="true" className={`h-5 w-5 ${loadingDetails ? 'motion-safe:animate-spin' : ''}`} />
+            </button>
+            <button
+              disabled={!todayStats}
               onClick={() => {
                 const data = [{
                   [t('reports.table.date')]: t('reports.period.sinceLastZ'),
@@ -236,7 +310,7 @@ const ReportsPage: React.FC = () => {
           <MetricCard
             icon={ShoppingCart}
             title={t('reports.metrics.totalOrders')}
-            value={todayStats?.totalOrders ?? 0}
+            value={todayStats?.totalOrders ?? '—'}
             subtitle={t('reports.trends.ordersChange')}
             color={isDark ? 'bg-yellow-400' : 'bg-black'}
             delay={0.1}
@@ -244,7 +318,7 @@ const ReportsPage: React.FC = () => {
           <MetricCard
             icon={CashHandIcon}
             title={t('reports.sales.totalSales')}
-            value={formatMoney(todayStats?.totalSales ?? 0)}
+            value={todayStats?.totalSales == null ? '—' : formatMoney(todayStats.totalSales)}
             subtitle={t('reports.trends.revenueChange')}
             color="bg-linear-to-br from-green-500 to-green-600"
             delay={0.15}
@@ -252,7 +326,7 @@ const ReportsPage: React.FC = () => {
           <MetricCard
             icon={TrendingUp}
             title={t('reports.orders.avgOrderValue')}
-            value={formatMoney(todayStats?.avgOrderValue ?? 0)}
+            value={todayStats?.avgOrderValue == null ? '—' : formatMoney(todayStats.avgOrderValue)}
             subtitle={t('reports.trends.avgOrderChange')}
             color={isDark ? 'bg-zinc-700' : 'bg-zinc-800'}
             delay={0.2}
@@ -260,7 +334,7 @@ const ReportsPage: React.FC = () => {
           <MetricCard
             icon={CheckCircle}
             title={`${t('common.status.completed')} Rate`}
-            value={`${todayStats?.completionRate ?? 0}%`}
+            value={todayStats?.completionRate == null ? '—' : `${todayStats.completionRate}%`}
             subtitle={t('reports.trends.completionRateChange')}
             color="bg-amber-400"
             delay={0.25}
@@ -269,6 +343,7 @@ const ReportsPage: React.FC = () => {
 
         {/* Charts Section */}
         <div className="space-y-8">
+          <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
           {/* Two Column Charts */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
             {/* Top Items Chart */}
@@ -307,6 +382,7 @@ const ReportsPage: React.FC = () => {
             )}
           </div>
 
+          </Suspense>
           {Boolean(paymentBreakdown?.twint?.count || paymentBreakdown?.twint?.total) && (
             <div data-payment-method="twint" data-page-part="panel" className={`p-6 rounded-xl border ${isDark ? 'bg-gray-800/50 border-gray-700/50 text-white' : 'bg-white/80 border-gray-200/50 text-gray-900'}`}>
               <img src={twintLogo} alt="TWINT" className="h-8 mb-4 rounded-sm" />
@@ -335,10 +411,10 @@ const ReportsPage: React.FC = () => {
                 </h3>
               </div>
               <p className={`text-3xl font-bold mb-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                {formatMoney(paymentBreakdown?.cash.total ?? 0)}
+                {paymentBreakdown ? formatMoney(paymentBreakdown.cash.total) : '—'}
               </p>
               <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                {paymentBreakdown?.cash.count ?? 0} {t('reports.payments.transactions')}
+                {paymentBreakdown?.cash.count ?? '—'} {t('reports.payments.transactions')}
               </p>
             </motion.div>
 
@@ -360,10 +436,10 @@ const ReportsPage: React.FC = () => {
                 </h3>
               </div>
               <p className={`text-3xl font-bold mb-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                {formatMoney(paymentBreakdown?.card.total ?? 0)}
+                {paymentBreakdown ? formatMoney(paymentBreakdown.card.total) : '—'}
               </p>
               <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                {paymentBreakdown?.card.count ?? 0} {t('reports.payments.transactions')}
+                {paymentBreakdown?.card.count ?? '—'} {t('reports.payments.transactions')}
               </p>
             </motion.div>
 
@@ -385,29 +461,18 @@ const ReportsPage: React.FC = () => {
                 </h3>
               </div>
               <p className={`text-3xl font-bold mb-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                {formatMoney(orderTypeBreakdown?.delivery.total ?? 0)}
+                {orderTypeBreakdown ? formatMoney(orderTypeBreakdown.delivery.total) : '—'}
               </p>
               <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                {orderTypeBreakdown?.delivery.count ?? 0} {t('reports.payments.orders')}
+                {orderTypeBreakdown?.delivery.count ?? '—'} {t('reports.payments.orders')}
               </p>
             </motion.div>
           </div>
         </div>
 
-        {/* Z Report Modal */}
-        {showZReport && (
-          <ZReportModal
-            isOpen={showZReport}
-            onClose={() => setShowZReport(false)}
-            branchId={staff?.branchId || ''}
-            date={defaultZReportDate}
-            lockDate={!!pendingReportDate}
-          />
-        )}
-
       </div>
     </div>
   );
-};
+});
 
 export default ReportsPage;

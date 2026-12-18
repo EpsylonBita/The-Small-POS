@@ -53,8 +53,9 @@ pub(crate) fn observer_connection(
     } else {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let conn = Connection::open_with_flags(path, flags | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|_| "ORDER_NOTICE_DATABASE_UNAVAILABLE")?;
+    let mut conn =
+        Connection::open_with_flags(path, flags | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(|_| "ORDER_NOTICE_DATABASE_UNAVAILABLE")?;
     conn.busy_timeout(std::time::Duration::ZERO)
         .map_err(|_| "ORDER_NOTICE_DATABASE_UNAVAILABLE")?;
     let mode: String = conn
@@ -73,7 +74,10 @@ pub(crate) fn observer_connection(
     .map_err(|_| "ORDER_NOTICE_DATABASE_UNAVAILABLE")?;
     if !write {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        conn.progress_handler(100, Some(move || std::time::Instant::now() >= deadline));
+        crate::sqlite_progress::install(&conn, 100, move || std::time::Instant::now() >= deadline)
+            .map_err(|_| "ORDER_NOTICE_DATABASE_UNAVAILABLE")?;
+    } else {
+        crate::health_changes::watch(&mut conn);
     }
     Ok(conn)
 }
@@ -1969,7 +1973,7 @@ mod tests {
             assert!(permit.begin_write(&conn).is_err());
             drop(permit);
             drop(critical);
-            conn.progress_handler(0, None::<fn() -> bool>);
+            crate::sqlite_progress::clear(&conn);
             assert_eq!(capture(&conn, &row).unwrap(), before);
         }
         assert!(verify(&before, &answer).is_ok());

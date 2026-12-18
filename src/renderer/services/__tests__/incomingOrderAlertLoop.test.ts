@@ -128,9 +128,11 @@ describe('incoming-order alert loop', () => {
     setPending([efoodOrder('ef-1')])
     expect(getIncomingOrderAlertQueue().map((order) => order.id)).toEqual(['ef-1'])
     expect(h.playSelectedPlatformSound).toHaveBeenCalledTimes(1)
+    expect(h.playSelectedPlatformSound).toHaveBeenLastCalledWith(expect.objectContaining({ incomingOrder: true, volume: .9 }))
 
     vi.advanceTimersByTime(INCOMING_ORDER_ALERT_REPEAT_MS)
     expect(h.playSelectedPlatformSound).toHaveBeenCalledTimes(2)
+    expect(h.playSelectedPlatformSound).toHaveBeenLastCalledWith(expect.objectContaining({ incomingOrder: true, volume: .9 }))
 
     setPending([])
     expect(h.stopSound).toHaveBeenCalled()

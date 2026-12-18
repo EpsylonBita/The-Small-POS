@@ -217,8 +217,39 @@
 .dark .till-health-window [data-health-tone='money'] { color: #fda4af; }
 .till-health-launcher[data-health-tone='ok'] { color: var(--pos-s-ok); }
 .till-health-launcher[data-health-tone='warn'] { color: var(--pos-s-warn-ink); }
-.till-health-launcher[data-health-tone='warn'] svg { color: var(--pos-s-warn); }
 .till-health-launcher[data-health-tone='bad'] { color: var(--pos-s-bad); }
+/* Only the heart glows. Settings uses the same launcher class on text. */
+button.till-health-launcher[data-heart-tone='healthy'] { color: #12b76a; }
+button.till-health-launcher[data-heart-tone='attention'] { color: #f68a1e; }
+button.till-health-launcher[data-heart-tone='error'] { color: #ef4444; }
+.dark button.till-health-launcher[data-heart-tone='healthy'] { color: #4ade98; }
+.dark button.till-health-launcher[data-heart-tone='attention'] { color: #ffac54; }
+.dark button.till-health-launcher[data-heart-tone='error'] { color: #ff7378; }
+
+/* A softened copy of the same path sits under the solid, stationary heart. */
+button.till-health-launcher[data-heart-tone] > svg {
+  color: inherit;
+  overflow: visible;
+}
+.till-health-glow {
+  pointer-events: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  filter: blur(2px);
+  opacity: 0.40;
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .till-health-glow { animation: till-health-glow 2.4s ease-in-out infinite; }
+}
+@media (forced-colors: active) {
+  .till-health-glow { display: none; }
+}
+@keyframes till-health-glow {
+  0%, 100% { opacity: 0.20; }
+  50% { opacity: 0.65; }
+}
+
 /* The first check has nothing to report yet: the heart waits in the quiet text colour. */
 .till-health-launcher[data-health-tone='neutral'] { color: var(--pos-s-muted); }
 .till-health-launcher:focus-visible { outline: 2px solid var(--pos-s-yellow); }

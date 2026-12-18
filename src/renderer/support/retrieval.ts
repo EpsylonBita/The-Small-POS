@@ -1,4 +1,9 @@
-import { localeBundles } from '../../locales/bundles';
+import en from '../../locales/support/en.json';
+import el from '../../locales/support/el.json';
+import de from '../../locales/support/de.json';
+import fr from '../../locales/support/fr.json';
+import it from '../../locales/support/it.json';
+import sq from '../../locales/support/sq.json';
 import { evaluateHealthSupportRules, evaluatePrinterSupportRules } from './rules';
 import type {
   HealthSupportContext,
@@ -11,7 +16,12 @@ import type {
   SupportSurface,
 } from './types';
 
-const LOCALE_BUNDLES = localeBundles;
+// Diagnostic lookups may request another language synchronously. They only
+// need support copy, not all six full POS dictionaries.
+const LOCALE_BUNDLES = {
+  en: { support: en }, el: { support: el }, de: { support: de },
+  fr: { support: fr }, it: { support: it }, sq: { support: sq },
+};
 
 type SupportedLocale = keyof typeof LOCALE_BUNDLES;
 
@@ -30,7 +40,7 @@ function resolveLocale(language: string): {
   usedEnglishLocaleFallback: boolean;
 } {
   const lower = language.trim().toLowerCase();
-  if (lower in LOCALE_BUNDLES) {
+  if (Object.prototype.hasOwnProperty.call(LOCALE_BUNDLES, lower)) {
     return {
       locale: lower as SupportedLocale,
       usedEnglishLocaleFallback: false,
@@ -38,7 +48,7 @@ function resolveLocale(language: string): {
   }
 
   const base = lower.split('-')[0];
-  if (base in LOCALE_BUNDLES) {
+  if (Object.prototype.hasOwnProperty.call(LOCALE_BUNDLES, base)) {
     return {
       locale: base as SupportedLocale,
       usedEnglishLocaleFallback: false,

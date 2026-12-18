@@ -14,8 +14,14 @@ vi.mock('framer-motion', async (importOriginal) => {
 });
 
 const messagingMocks = vi.hoisted(() => ({
+  assignment: 1 as number | null,
   history: vi.fn(),
   preference: vi.fn(),
+}))
+
+vi.mock('../../../services/store-acquisitions', () => ({
+  currentCustomerMessagingAssignment: () => messagingMocks.assignment,
+  useCustomerMessagingAssignment: () => messagingMocks.assignment,
 }))
 
 vi.mock('../../customer-messaging/service', () => ({
@@ -155,6 +161,7 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof RepairIntak
 
 beforeEach(() => {
   vi.clearAllMocks()
+  messagingMocks.assignment = 1
   messagingMocks.history.mockResolvedValue(messagingWorkspace)
   messagingMocks.preference.mockResolvedValue({})
 })
@@ -228,6 +235,28 @@ describe('RepairIntakeDialog', () => {
     }))
     expect(messagingMocks.history).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'No automated updates' })).not.toBeInTheDocument()
+  })
+
+  it('keeps intake usable without assignment and drops a preference refresh after revocation', async () => {
+    messagingMocks.assignment = null
+    const { props, rerender } = renderDialog()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    expect(await screen.findByRole('button', { name: /Work phone/ })).toBeVisible()
+    expect(messagingMocks.history).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'No automated updates' })).not.toBeInTheDocument()
+
+    messagingMocks.assignment = 2
+    rerender(props)
+    let finish!: () => void
+    messagingMocks.preference.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    fireEvent.click(await screen.findByRole('button', { name: 'No automated updates' }))
+    messagingMocks.assignment = null
+    rerender(props)
+    await act(async () => { finish() })
+    expect(screen.queryByRole('button', { name: 'No automated updates' })).not.toBeInTheDocument()
+    expect(messagingMocks.history).toHaveBeenCalledTimes(1)
   })
 
   it('asks for an explicit transactional preference after canonical customer selection', async () => {

@@ -7,8 +7,9 @@ type Attempt = { kind: string; clientEventId: string; orderId?: string; sessionI
   errorCode?: string;
   state: 'pending' | 'processing' | 'approval_required' | 'auth_required' | 'conflict' | 'applied' | 'retired' };
 const states = new Set(['pending', 'processing', 'approval_required', 'auth_required', 'conflict', 'applied', 'retired']);
-const canConfirmOriginal = (entry: Attempt) => entry.kind === 'whole_order_cancel' &&
-  entry.state === 'conflict' && entry.errorCode === 'CANONICAL_SNAPSHOT_REVIEW_REQUIRED';
+const canConfirmOriginal = (entry: Attempt) => entry.kind === 'support_order_correction' ||
+  (entry.kind === 'whole_order_cancel' && entry.state === 'conflict' &&
+    entry.errorCode === 'CANONICAL_SNAPSHOT_REVIEW_REQUIRED');
 const canDiscardEdit = (entry: Attempt) => entry.kind === 'item_edit' && entry.state === 'conflict' &&
   ['CANONICAL_EDIT_REFUSED_409', 'CANONICAL_EDIT_REFUSED_422', 'CANONICAL_CONFLICT_REVIEW_REQUIRED'].includes(entry.errorCode ?? '');
 
@@ -59,11 +60,17 @@ export function TableAttemptRecoveryNotice({ onReviewEdit }: { onReviewEdit?: (c
     try {
       // The UI supplies only the original event identity. Native selects and
       // verifies the retained request and reads its receipt without a mutation.
-      const response = await getBridge().tableAttemptRecovery.confirmOriginal({
-        clientEventId: entry.clientEventId,
-      });
+      const original = { clientEventId: entry.clientEventId };
+      const response = entry.kind === 'support_order_correction'
+        ? await getBridge().invoke('table_attempt_recovery_confirm_original', {
+            ...original, supportOrderCorrection: true,
+          })
+        : await getBridge().tableAttemptRecovery.confirmOriginal(original);
       if (bindingRevision.current !== binding) return;
-      if (response?.state !== 'applied') setUnconfirmed(entry.clientEventId);
+      if (response?.state !== 'applied' &&
+          !(entry.kind === 'support_order_correction' && response?.state === 'retired')) {
+        setUnconfirmed(entry.clientEventId);
+      }
       await refresh();
     } catch {
       if (bindingRevision.current === binding) setUnconfirmed(entry.clientEventId);
@@ -139,13 +146,15 @@ export function TableAttemptRecoveryNotice({ onReviewEdit }: { onReviewEdit?: (c
     };
   }, [refresh]);
   if (!attempts.length && !unavailable) return null;
+  const unconfirmedAttempt = attempts.find(entry => entry.clientEventId === unconfirmed);
   return <section role="status" className="shrink-0 rounded-xl border border-(--pos-s-warn) bg-(--pos-s-warn-bg) p-3 text-sm text-(--pos-s-fg)">
     <h3 className="font-semibold">{t('checkoutRecovery.title')}</h3>
     <p>{t('checkoutRecovery.guidance')}</p>
     {unavailable && <p>{t('checkoutRecovery.unavailable')}</p>}
-    {unconfirmed && attempts.some(entry => entry.clientEventId === unconfirmed) && <p>{t(
-      attempts.find(entry => entry.clientEventId === unconfirmed)?.kind === 'item_edit'
-        ? 'checkoutRecovery.editReviewUnavailable' : 'checkoutRecovery.originalResultUnconfirmed')}</p>}
+    {unconfirmedAttempt && <p>{t(
+      unconfirmedAttempt.kind === 'item_edit' ? 'checkoutRecovery.editReviewUnavailable'
+        : unconfirmedAttempt.kind === 'support_order_correction' ? 'checkoutRecovery.unavailable'
+          : 'checkoutRecovery.originalResultUnconfirmed')}</p>}
     <ul className="my-2 space-y-1">
       {attempts.map(entry => <li key={`${entry.kind}:${entry.clientEventId}`}>
         {t(entry.kind === 'item_edit' && entry.state === 'conflict'
@@ -162,7 +171,8 @@ export function TableAttemptRecoveryNotice({ onReviewEdit }: { onReviewEdit?: (c
         </button>}
         {canConfirmOriginal(entry) && <button type="button" disabled={confirming !== null}
           onClick={() => void confirmOriginal(entry)} className="ml-2 rounded-lg border px-3 py-2 disabled:opacity-50">
-          {t('checkoutRecovery.confirmOriginalResult')}
+          {t(entry.kind === 'support_order_correction'
+            ? 'checkoutRecovery.refresh' : 'checkoutRecovery.confirmOriginalResult')}
         </button>}
       </li>)}
     </ul>

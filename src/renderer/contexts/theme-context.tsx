@@ -1,6 +1,9 @@
 'use client'
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react'
+import React, { createContext, useContext, useState, useEffect, useLayoutEffect, ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { cancelThemePaint, paintTheme } from './theme-paint'
+import './theme-transition.css'
 
 // Theme System Integration:
 // - Applies .dark class to document.documentElement when resolvedTheme === 'dark'
@@ -28,7 +31,7 @@ export const applyThemeToDocument = (
 interface ThemeContextType {
   theme: Theme
   resolvedTheme: ResolvedTheme
-  setTheme: (theme: Theme) => void
+  setTheme: (theme: Theme, origin?: HTMLElement) => void
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined)
@@ -62,10 +65,27 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
 
   // A caller may show success only after the preference has been persisted.
   // Let storage errors reach the action handler; keep the visible theme intact.
-  const setTheme = React.useCallback((nextTheme: Theme): void => {
+  const selection = React.useRef(theme)
+  const setTheme = React.useCallback((nextTheme: Theme, origin?: HTMLElement): void => {
     localStorage.setItem('pos-theme', nextTheme)
-    setThemeState(nextTheme)
+    selection.current = nextTheme
+    cancelThemePaint()
+    const next = nextTheme === 'auto' ? getTimeBasedTheme() : nextTheme
+    const apply = () => {
+      setThemeState(nextTheme)
+      setResolvedTheme(next)
+    }
+    if (typeof document.startViewTransition !== 'function' ||
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+        document.hidden || document.documentElement.classList.contains('dark') === (next === 'dark')) {
+      apply()
+      return
+    }
+    paintTheme(origin, () => {
+      if (selection.current === nextTheme) flushSync(apply)
+    })
   }, [])
+  useEffect(() => cancelThemePaint, [])
 
   // In auto mode, theme only changes at 06:00 and 18:00 local time.
   // Schedule a one-shot timer for the next boundary instead of polling.
@@ -118,7 +138,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   }, [theme])
 
   // Apply resolved theme to document root for CSS (.dark selectors)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document !== 'undefined') {
       applyThemeToDocument(document, resolvedTheme, theme)
     }

@@ -151,7 +151,7 @@ pub fn quarantine(
     let (c, policy) = guards::open(&scratch.0, scope)?;
     let _native = super::authorizer::native_scope(&policy);
     let start = Instant::now();
-    permit.guard_connection(&c, start + std::time::Duration::from_millis(100));
+    permit.guard_connection(&c, start + std::time::Duration::from_millis(100))?;
     let targets = expand(&c, &payload["target"], scope)?;
     let mut record = dry_run::result(
         payload,

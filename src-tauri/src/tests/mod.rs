@@ -21,6 +21,7 @@
 pub mod fake_http;
 pub mod fake_keyring;
 pub mod harness;
+mod sqlite_upgrade;
 
 // Raw-body admin transport (`admin_fetch_raw`) — invoice capture, D11/R17.4.
 mod capture_transport;
@@ -114,6 +115,10 @@ mod platform_ready;
 // tender the customer chose (Android: shared kiosk-requested-tender).
 mod kiosk_requested_tender;
 
+// Tomikro 16/12/2026: a kiosk delivery is paid when its driver takes it, and
+// Health counts a driver as the checkout does.
+mod kiosk_delivery_driver_payment;
+
 // Round 3 of the 01/10/2026 fix review: a platform settlement row never
 // refuses a cancel, and a folio charge is its own record (shared R1, R6).
 mod round3_settlement_and_folio;
@@ -141,3 +146,43 @@ mod round3_review_fixes;
 mod health_checkout_scaling;
 
 mod no_waiter_baseline;
+
+/// Keep race-test barriers on the same expanded statements as SQLite's legacy trace.
+pub(crate) fn trace_statements(conn: &mut rusqlite::Connection, observer: Option<fn(&str)>) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    if let Some(observer) = observer {
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(statement, sql) = event {
+                    observer(statement.expanded_sql().as_deref().unwrap_or(sql));
+                }
+            }),
+        )
+        .expect("register SQL test observer");
+    } else {
+        conn.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .expect("remove SQL test observer");
+    }
+}
+
+pub(crate) fn profile_statements(
+    conn: &mut rusqlite::Connection,
+    observer: Option<fn(&str, std::time::Duration)>,
+) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    if let Some(observer) = observer {
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Profile(statement, duration) = event {
+                    observer(&statement.sql(), duration);
+                }
+            }),
+        )
+        .expect("register SQL test profiler");
+    } else {
+        conn.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .expect("remove SQL test profiler");
+    }
+}

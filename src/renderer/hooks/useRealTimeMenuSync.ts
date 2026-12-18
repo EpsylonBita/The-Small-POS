@@ -3,6 +3,7 @@ import { getSupabaseClient } from '../../shared/supabase-config'
 import { RealtimeChannel } from '@supabase/supabase-js'
 import { subscriptionManager } from '../services/SubscriptionManager'
 import { emitCompatEvent, getBridge } from '../../lib'
+import i18n from '../../lib/i18n'
 
 interface MenuSyncState {
   isConnected: boolean
@@ -473,8 +474,8 @@ export function useMenuDataSync() {
     // Show notification in native runtimes (no-op in browser stub).
     void getBridge().notifications
       .show({
-        title: 'Menu Updated',
-        body: `${table} ${eventType.toLowerCase()}d from admin dashboard`,
+        title: i18n.t('menu.title'),
+        body: i18n.t('menu.sync.syncSuccess'),
         icon: 'info'
       })
       .catch((error: unknown) => {

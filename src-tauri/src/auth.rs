@@ -9,6 +9,7 @@
 //! table is used only for audit/persistence across restarts.
 
 use chrono::{DateTime, Duration, Utc};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -961,6 +962,60 @@ fn parse_staff_auth_cache(raw: &str) -> Result<StaffAuthDirectoryCache, String> 
     Ok(StaffAuthDirectoryCache { branch_id, staff })
 }
 
+/// Read the identity fields used by shift opening from this store's directory.
+pub(crate) fn support_shift_staff_name(
+    conn: &rusqlite::Connection,
+    branch_id: &str,
+    staff_id: &str,
+) -> Option<String> {
+    let key = staff_auth_cache_key(branch_id);
+    let scoped_key = crate::group_scope::setting_key(conn, STAFF_AUTH_CACHE_CATEGORY, &key);
+    let read = |key: &str| {
+        conn.query_row(
+            "SELECT setting_value FROM local_settings WHERE setting_category=?1 AND setting_key=?2",
+            rusqlite::params![STAFF_AUTH_CACHE_CATEGORY, key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+    };
+    let raw = match read(&scoped_key)? {
+        Some(raw) => raw,
+        None if scoped_key != key => read(&key)??,
+        None => return None,
+    };
+    let directory: Value = serde_json::from_str(&raw).ok()?;
+    if staff_auth_cache_row_branch(&directory, &key) != branch_id {
+        return None;
+    }
+    let mut matches = directory
+        .get("staff")?
+        .as_array()?
+        .iter()
+        .filter(|entry| value_string_alias(entry, &["id"]).as_deref() == Some(staff_id));
+    let entry = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let staff = parse_staff_auth_entry(entry)?;
+    if staff.is_active != Some(true)
+        || staff.can_login_pos != Some(true)
+        || !staff_assigned_to_branch(&staff, branch_id)
+    {
+        return None;
+    }
+    Some(value_string_alias(entry, &["name"]).unwrap_or_else(|| {
+        let first = value_string_alias(entry, &["firstName", "first_name"]).unwrap_or_default();
+        let last = value_string_alias(entry, &["lastName", "last_name"]).unwrap_or_default();
+        let name = format!("{first} {last}").trim().to_owned();
+        if name.is_empty() {
+            "Staff".into()
+        } else {
+            name
+        }
+    }))
+}
+
 fn canonicalize_staff_auth_entry(entry_obj: &mut Map<String, Value>) {
     let entry_value = Value::Object(entry_obj.clone());
 
@@ -1517,23 +1572,28 @@ fn resolve_current_branch_id(db: &db::DbState) -> Result<String, String> {
 }
 
 fn current_terminal_has_cash_drawer_role(db: &db::DbState) -> Result<bool, String> {
+    with_current_drawer_roster(db, terminal_has_cash_drawer_role_in_connection)
+}
+
+fn current_terminal_has_checked_in_drawer_role(db: &db::DbState) -> Result<bool, String> {
+    with_current_drawer_roster(db, terminal_has_checked_in_drawer_role_in_connection)
+}
+
+fn with_current_drawer_roster<T>(
+    db: &db::DbState,
+    read: impl FnOnce(&rusqlite::Connection, &str, &str) -> Result<T, String>,
+) -> Result<T, String>
+where
+    T: Default,
+{
     let terminal_id = resolve_current_terminal_id(db)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     // A till with no branch has no shift of this branch: nobody is on shift
     // (not an error), as before the branch scope.
     let Some(branch_id) = terminal_identity_value(&conn, "branch_id") else {
-        return Ok(false);
+        return Ok(T::default());
     };
-    terminal_has_cash_drawer_role_in_connection(&conn, &terminal_id, &branch_id)
-}
-
-fn terminal_has_cash_drawer_role(
-    db: &db::DbState,
-    terminal_id: &str,
-    branch_id: &str,
-) -> Result<bool, String> {
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    terminal_has_cash_drawer_role_in_connection(&conn, terminal_id, branch_id)
+    read(&conn, &terminal_id, &branch_id)
 }
 
 /// The caller names the till's terminal AND branch, from the source it is
@@ -1553,6 +1613,7 @@ fn terminal_has_cash_drawer_role_in_connection(
     }
     conn.query_row(
         &format!(
+            // Presence: the drawer belongs to this till even when support opened the shift.
             "SELECT EXISTS(SELECT 1 FROM staff_shifts ss
                   WHERE ss.terminal_id = ?1 AND ss.branch_id = ?2 AND {ACTIVE_CASHIER_SHIFT})"
         ),
@@ -1560,6 +1621,82 @@ fn terminal_has_cash_drawer_role_in_connection(
         |row| row.get(0),
     )
     .map_err(|error| format!("read active cashier shifts: {error}"))
+}
+
+/// Authority: an own-PIN Staff check-in on this till can lend a marked shift's rights.
+pub(crate) fn shift_can_lend_authority<
+    S: std::borrow::Borrow<crate::hosted_staff_sessions::HostedStaffSession>,
+>(
+    staff_id: &str,
+    terminal_id: &str,
+    marked: bool,
+    opened_at: &str,
+    now: DateTime<Utc>,
+    hosted_check_in: impl FnOnce() -> Option<S>,
+) -> bool {
+    !marked
+        || hosted_check_in().is_some_and(|session| {
+            let session = session.borrow();
+            session.staff_id == staff_id.trim()
+                && session.terminal_id == terminal_id
+                && session.expires_at > now
+                && session.checked_in_at <= now
+                && DateTime::parse_from_rfc3339(opened_at)
+                    .is_ok_and(|opened_at| session.checked_in_at >= opened_at)
+        })
+}
+
+#[derive(Default)]
+struct DrawerRoster {
+    present: bool,
+    checked_in: bool,
+}
+
+fn drawer_roster_in_connection(
+    conn: &rusqlite::Connection,
+    terminal_id: &str,
+    branch_id: &str,
+) -> Result<DrawerRoster, String> {
+    use crate::order_ownership::ACTIVE_CASHIER_SHIFT;
+    let read_error = |error| format!("read active cashier shifts: {error}");
+    let branch_id = branch_id.trim();
+    let mut roster = DrawerRoster::default();
+    if branch_id.is_empty() {
+        return Ok(roster);
+    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT ss.staff_id, instr(COALESCE(ss.notes,''), '[OPENED_BY_SUPPORT]') != 0, ss.check_in_time
+         FROM staff_shifts ss
+         WHERE ss.terminal_id = ?1 AND ss.branch_id = ?2 AND {ACTIVE_CASHIER_SHIFT}
+         ORDER BY 2"
+    )).map_err(read_error)?;
+    let mut rows = stmt.query([terminal_id, branch_id]).map_err(read_error)?;
+    let now = Utc::now();
+    while let Some(row) = rows.next().map_err(read_error)? {
+        roster.present = true;
+        let staff_id: String = row.get(0).map_err(read_error)?;
+        let marked: bool = row.get(1).map_err(read_error)?;
+        if shift_can_lend_authority(
+            &staff_id,
+            terminal_id,
+            marked,
+            &row.get::<_, String>(2).map_err(read_error)?,
+            now,
+            || crate::hosted_staff_sessions::usable(&staff_id, now),
+        ) {
+            roster.checked_in = true;
+            break;
+        }
+    }
+    Ok(roster)
+}
+
+fn terminal_has_checked_in_drawer_role_in_connection(
+    conn: &rusqlite::Connection,
+    terminal_id: &str,
+    branch_id: &str,
+) -> Result<bool, String> {
+    drawer_roster_in_connection(conn, terminal_id, branch_id).map(|roster| roster.checked_in)
 }
 
 pub(crate) fn terminal_identity_value(conn: &rusqlite::Connection, key: &str) -> Option<String> {
@@ -1990,7 +2127,7 @@ fn create_session(auth: &AuthState, role: &str, staff_id: &str) -> Value {
 /// Get the current active session (if it exists and is not expired).
 fn get_current_session(auth: &AuthState, db: &db::DbState) -> Option<StaffSession> {
     current_session_for_pin(auth)?.effective_at(Utc::now(), || {
-        current_terminal_has_cash_drawer_role(db).unwrap_or(false)
+        current_terminal_has_checked_in_drawer_role(db).unwrap_or(false)
     })
 }
 
@@ -2002,7 +2139,7 @@ fn get_current_session_in_connection(
         terminal_identity_value(conn, "terminal_id")
             .zip(terminal_identity_value(conn, "branch_id"))
             .is_some_and(|(terminal_id, branch_id)| {
-                terminal_has_cash_drawer_role_in_connection(conn, &terminal_id, &branch_id)
+                terminal_has_checked_in_drawer_role_in_connection(conn, &terminal_id, &branch_id)
                     .unwrap_or(false)
             })
     })
@@ -2590,7 +2727,7 @@ pub(crate) fn has_support_permission(auth: &AuthState, db: &db::DbState, permiss
                     return db::get_setting(&conn, "terminal", "terminal_id")
                         .zip(db::get_setting(&conn, "terminal", "branch_id"))
                         .is_some_and(|(terminal_id, branch_id)| {
-                            terminal_has_cash_drawer_role_in_connection(
+                            terminal_has_checked_in_drawer_role_in_connection(
                                 &conn,
                                 &terminal_id,
                                 &branch_id,
@@ -2714,9 +2851,13 @@ fn authorize_privileged_action_at(
     auth: &AuthState,
     now: DateTime<Utc>,
 ) -> Result<StaffSession, PrivilegedActionError> {
-    authorize_privileged_action_with_role_at(scope, auth, now, || {
-        current_terminal_has_cash_drawer_role(db)
-    })
+    authorize_privileged_action_with_role_at(
+        scope,
+        auth,
+        now,
+        || current_terminal_has_cash_drawer_role(db),
+        || current_terminal_has_checked_in_drawer_role(db),
+    )
 }
 
 /// Preserve the staff-facing distinction between a first confirmation and an
@@ -2750,7 +2891,7 @@ pub(crate) fn authorize_health_drawer_action(
 }
 
 /// Support has already bound this non-secret identity to its live session.
-/// Reuse the manual role/shift and fresh-grant policy without resolving credentials.
+/// Reuse the manual role/shift and fresh-grant policy with that terminal identity.
 pub(crate) fn authorize_support_cash_drawer(
     db: &db::DbState,
     auth: &AuthState,
@@ -2761,7 +2902,14 @@ pub(crate) fn authorize_support_cash_drawer(
         PrivilegedActionScope::CashDrawerControl,
         auth,
         Utc::now(),
-        || terminal_has_cash_drawer_role(db, terminal_id, branch_id),
+        || {
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            terminal_has_cash_drawer_role_in_connection(&conn, terminal_id, branch_id)
+        },
+        || {
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            terminal_has_checked_in_drawer_role_in_connection(&conn, terminal_id, branch_id)
+        },
     )
     .map(|_| ())
 }
@@ -2770,7 +2918,8 @@ fn authorize_privileged_action_with_role_at(
     scope: PrivilegedActionScope,
     auth: &AuthState,
     now: DateTime<Utc>,
-    cash_drawer_role: impl Fn() -> Result<bool, String>,
+    drawer_present: impl FnOnce() -> Result<bool, String>,
+    checked_in_drawer_role: impl FnOnce() -> Result<bool, String>,
 ) -> Result<StaffSession, PrivilegedActionError> {
     let Some(session) = current_session_for_pin(auth) else {
         return Err(PrivilegedActionError::session_required(scope));
@@ -2783,9 +2932,10 @@ fn authorize_privileged_action_with_role_at(
         ));
     }
 
-    let cashier_on_shift = if scope == PrivilegedActionScope::CashDrawerControl {
-        match cash_drawer_role() {
-            Ok(true) => true,
+    // Drawer control needs somebody on shift and the fresh till PIN below.
+    if scope == PrivilegedActionScope::CashDrawerControl {
+        match drawer_present() {
+            Ok(true) => {}
             Ok(false) => {
                 return Err(PrivilegedActionError::shift_required(scope));
             }
@@ -2793,13 +2943,10 @@ fn authorize_privileged_action_with_role_at(
                 return Err(PrivilegedActionError::unauthorized(Some(scope), error));
             }
         }
-    } else {
-        false
-    };
+    }
 
-    if session.is_expired_at(now, || {
-        cashier_on_shift || cash_drawer_role().unwrap_or(false)
-    }) {
+    // Keeping a sign-in alive lends authority and requires a checked-in shift.
+    if session.is_expired_at(now, || checked_in_drawer_role().unwrap_or(false)) {
         return Err(PrivilegedActionError::session_expired(scope));
     }
     if !has_fresh_privileged_grant_at(auth, &session.session_id, scope, now) {
@@ -2858,16 +3005,17 @@ fn authorize_money_action_at(
     }
     let session =
         current_session_for_pin(auth).ok_or_else(|| MoneyActionError::session_required(scope))?;
-    let cashier_on_shift = current_terminal_has_cash_drawer_role(db);
+    let cashier_on_shift = with_current_drawer_roster(db, drawer_roster_in_connection);
     if session.is_expired_at(now, || {
-        cashier_on_shift.as_ref().is_ok_and(|active| *active)
+        cashier_on_shift
+            .as_ref()
+            .is_ok_and(|roster| roster.checked_in)
     }) {
         return Err(money_session_expired(scope, cashier_on_shift.is_err()));
     }
     match cashier_on_shift {
-        // A cashier or manager is on shift here: the session and a fresh PIN,
-        // as before.
-        Ok(true) => {
+        // The shift lends authority to use the session and a fresh till PIN.
+        Ok(roster) if roster.checked_in => {
             if !has_fresh_privileged_grant_at(auth, &session.session_id, scope, now) {
                 return Err(MoneyActionError::fresh_pin_required(scope));
             }
@@ -2876,9 +3024,8 @@ fn authorize_money_action_at(
                 via: "shift_session",
             })
         }
-        // Nobody is on shift here (the Z needs everyone checked out): a
-        // manager's own PIN, used once.
-        Ok(false) => match take_manager_grant_at(auth, &session.session_id, approval, now) {
+        // An own-PIN approval can be used once when no shift can lend its authority.
+        Ok(roster) => match take_manager_grant_at(auth, &session.session_id, approval, now) {
             Some(grant) => Ok(MoneyApprover {
                 manager_staff_id: Some(grant.approver_staff_id),
                 via: "manager_pin",
@@ -2889,7 +3036,11 @@ fn authorize_money_action_at(
                 operation,
                 approval,
                 PrivilegedActionError::manager_approval_required(scope, approval),
-                MoneyActionReason::NoEligibleShift,
+                if roster.present {
+                    MoneyActionReason::ApproverRequired
+                } else {
+                    MoneyActionReason::NoEligibleShift
+                },
             )),
         },
         Err(error) => Err(MoneyActionError::new(
@@ -2966,19 +3117,30 @@ fn on_shift_staff_holding_in_connection(
     use crate::order_ownership::{ACTIVE_CASHIER_SHIFT, CASHIER_DRAWER_FIRST};
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT ss.staff_id FROM staff_shifts ss
+            // A shift supplies presence immediately, and authority through the hosted check-in.
+            "SELECT ss.staff_id, instr(COALESCE(ss.notes,''), '[OPENED_BY_SUPPORT]') != 0, ss.check_in_time
+         FROM staff_shifts ss
          WHERE ss.terminal_id = ?1 AND ss.branch_id = ?2 AND {ACTIVE_CASHIER_SHIFT}
          ORDER BY {CASHIER_DRAWER_FIRST}",
         ))
         .map_err(|error| error.to_string())?;
     let staff = stmt
-        .query_map([terminal_id, branch_id], |row| row.get::<_, String>(0))
+        .query_map([terminal_id, branch_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, bool>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
         .map_err(|error| error.to_string())?;
     let mut has_eligible_shift = false;
-    for staff_id in staff {
-        let staff_id = staff_id.map_err(|error| error.to_string())?;
+    let now = Utc::now();
+    for staff_shift in staff {
+        let (staff_id, marked, opened_at) = staff_shift.map_err(|error| error.to_string())?;
         has_eligible_shift = true;
-        if cache.as_ref().is_some_and(|cache| {
+        if shift_can_lend_authority(&staff_id, terminal_id, marked, &opened_at, now, || {
+            crate::hosted_staff_sessions::usable(&staff_id, now)
+        }) && cache.as_ref().is_some_and(|cache| {
             cache.staff.iter().any(|entry| {
                 entry.id.trim() == staff_id.trim()
                     && entry.is_active == Some(true)
@@ -3016,7 +3178,7 @@ fn authorize_permitted_money_action_at(
         now,
         operation,
         true,
-        || current_terminal_has_cash_drawer_role(db),
+        || current_terminal_has_checked_in_drawer_role(db),
         || on_shift_staff_holding(db, approval, distinguish_empty_roster),
     )
 }
@@ -3034,7 +3196,7 @@ fn authorize_money_action_without_till_pin_at(
         now,
         Some(operation),
         false,
-        || current_terminal_has_cash_drawer_role(db),
+        || current_terminal_has_checked_in_drawer_role(db),
         || on_shift_staff_holding(db, approval, true),
     )
 }
@@ -3078,7 +3240,9 @@ pub(crate) fn on_shift_cancel_approver(
     auth: &AuthState,
 ) -> Option<MoneyApprover> {
     let session = current_session_for_pin(auth)?;
-    if session.past_limits_at(Utc::now()) && current_terminal_has_cash_drawer_role(db) != Ok(true) {
+    if session.past_limits_at(Utc::now())
+        && current_terminal_has_checked_in_drawer_role(db) != Ok(true)
+    {
         return None;
     }
     match on_shift_staff_holding(db, MoneyApproval::VoidOrders, true) {
@@ -3113,7 +3277,7 @@ pub(crate) fn authorize_edit_refund_in_connection(
             let terminal = terminal()?;
             match branch() {
                 Some(branch) => {
-                    terminal_has_cash_drawer_role_in_connection(conn, &terminal, &branch)
+                    terminal_has_checked_in_drawer_role_in_connection(conn, &terminal, &branch)
                 }
                 None => Ok(false),
             }
@@ -3273,19 +3437,29 @@ pub(crate) fn authorize_shift_currency_drawer(
     db: &db::DbState,
     auth: &AuthState,
 ) -> Result<(), PrivilegedActionError> {
-    authorize_privileged_action(PrivilegedActionScope::CashDrawerControl, db, auth).map_err(
-        |error| {
-            let reason = match error.code {
-                "REAUTH_REQUIRED" => MoneyActionReason::TillPinStale,
-                "AUTH_SESSION_REQUIRED" | "AUTH_SESSION_EXPIRED" => {
-                    MoneyActionReason::SessionNotSignedIn
-                }
-                "AUTH_SHIFT_REQUIRED" => MoneyActionReason::NoEligibleShift,
-                _ => MoneyActionReason::ShiftUnavailable,
-            };
-            error.with_money_reason(MoneyOperation::ConfirmShiftCurrency, reason)
-        },
+    // The legacy currency form lends authority here and has its own manager-PIN field.
+    authorize_privileged_action_with_role_at(
+        PrivilegedActionScope::CashDrawerControl,
+        auth,
+        Utc::now(),
+        || current_terminal_has_checked_in_drawer_role(db),
+        || current_terminal_has_checked_in_drawer_role(db),
     )
+    .map(|_| ())
+    .map_err(|error| {
+        let reason = match error.code {
+            "REAUTH_REQUIRED" => MoneyActionReason::TillPinStale,
+            "AUTH_SESSION_REQUIRED" | "AUTH_SESSION_EXPIRED" => {
+                MoneyActionReason::SessionNotSignedIn
+            }
+            "AUTH_SHIFT_REQUIRED" if current_terminal_has_cash_drawer_role(db) == Ok(true) => {
+                MoneyActionReason::ApproverRequired
+            }
+            "AUTH_SHIFT_REQUIRED" => MoneyActionReason::NoEligibleShift,
+            _ => MoneyActionReason::ShiftUnavailable,
+        };
+        error.with_money_reason(MoneyOperation::ConfirmShiftCurrency, reason)
+    })
 }
 
 /// Some cancellations ask for a named approver before entering the shift
@@ -3399,15 +3573,15 @@ fn confirm_privileged_action_with_money_at(
             let Some(session) = current_session_for_pin(auth) else {
                 return Err(PrivilegedActionError::session_required(scope));
             };
-            let cashier_on_shift = current_terminal_has_cash_drawer_role(db);
             if approval.is_some()
                 && session.is_expired_at(now, || {
-                    cashier_on_shift.as_ref().is_ok_and(|active| *active)
+                    current_terminal_has_checked_in_drawer_role(db).unwrap_or(false)
                 })
             {
                 return Err(PrivilegedActionError::session_required(scope));
             }
-            match (cashier_on_shift, approval) {
+            // The till-PIN prompt needs presence. The PIN verified below supplies the proof.
+            match (current_terminal_has_cash_drawer_role(db), approval) {
                 (Ok(true), None) => session,
                 (Ok(false), None) => {
                     return Err(PrivilegedActionError::shift_required(scope));
@@ -3456,7 +3630,7 @@ fn confirm_privileged_action_with_money_at(
     // Read the shift before taking auth locks. Checkout can hold db.conn
     // while reading the current sign-in.
     let expired = session.is_expired_at(now, || {
-        current_terminal_has_cash_drawer_role(db).unwrap_or(false)
+        current_terminal_has_checked_in_drawer_role(db).unwrap_or(false)
     });
     // A logout or new login during bcrypt must win. Hold the current-session
     // lock through renewal and grant publication, in logout's lock order.
@@ -4395,6 +4569,86 @@ pub(crate) mod tests {
             allowed(&db, &auth, "maria", &ORDER_MANAGEMENT);
             let approver = on_shift_cancel_approver(&db, &auth).unwrap();
             assert_eq!(approver.manager_staff_id.as_deref(), Some("maria"));
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn support_opened_shift_requires_an_approvers_pin() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            roster(&db, &[("maria", CASHIER)]);
+            open_shift(&db, "s1", "maria", "win3-test-till", "cashier");
+            allowed(&db, &auth, "maria", &ORDER_MANAGEMENT);
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE staff_shifts SET notes=?1 WHERE id='s1'",
+                    [crate::shifts::SUPPORT_OPENING_NOTE],
+                )
+                .unwrap();
+            refused(&db, &auth, "approver_required", &ORDER_MANAGEMENT);
+            assert!(on_shift_cancel_approver(&db, &auth).is_none());
+            let conn = db.conn.lock().unwrap();
+            assert!(authorize_edit_refund_in_connection(&conn, &auth).is_err());
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn support_opened_shift_lends_order_approval_after_hosted_check_in() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            roster(&db, &[(DRAWER_STAFF, CASHIER)]);
+            open_shift(&db, "s1", DRAWER_STAFF, DRAWER_TERMINAL, "cashier");
+            let opened = Utc::now() - Duration::minutes(1);
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE staff_shifts SET notes=?1, check_in_time=?2 WHERE id='s1'",
+                    rusqlite::params![crate::shifts::SUPPORT_OPENING_NOTE, opened.to_rfc3339()],
+                )
+                .unwrap();
+
+            check_in_drawer_staff(DRAWER_TERMINAL, opened - Duration::minutes(1));
+            assert_eq!(
+                on_shift_staff_holding(&db, MoneyApproval::VoidOrders, true).unwrap(),
+                OnShiftApproval::NoPermissionHolder,
+            );
+            check_in_drawer_staff(DRAWER_TERMINAL, opened);
+            assert_eq!(
+                on_shift_staff_holding(&db, MoneyApproval::VoidOrders, true).unwrap(),
+                OnShiftApproval::Permitted(DRAWER_STAFF.into()),
+            );
+            allowed(&db, &auth, DRAWER_STAFF, &ORDER_MANAGEMENT);
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn support_opened_shift_accepts_the_holders_own_pin_for_order_management() {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let (db, auth) = till();
+            let (pin, _) = win5_approval_directory(&db);
+            open_shift(&db, "s1", "test-approver", "win3-test-till", "cashier");
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE staff_shifts SET notes=?1",
+                    [crate::shifts::SUPPORT_OPENING_NOTE],
+                )
+                .unwrap();
+            for operation in ORDER_MANAGEMENT {
+                refused(&db, &auth, "approver_required", &[operation]);
+                let now = Utc::now();
+                confirm_privileged_action_at(Some(serde_json::json!({
+                    "pin": pin, "scope": "cash_drawer_control", "approval": operation.approval().as_str(),
+                    "operation": operation,
+                })), &db, &auth, now).unwrap();
+                let approved = authorize_money_operation_at(operation, &db, &auth, now).unwrap();
+                assert_eq!(approved.via, "manager_pin", "{operation:?}");
+                assert_eq!(approved.manager_staff_id.as_deref(), Some("test-approver"));
+            }
         }
 
         #[test]
@@ -5391,6 +5645,66 @@ pub(crate) mod tests {
              VALUES (?1, ?2, ?3, 'branch-1', ?4, ?5, ?6, 'active', ?6, ?6)",
             rusqlite::params![format!("shift-{staff_id}"), staff_id, name, terminal_id, role_type, at],
         ).expect("insert staff shift");
+    }
+
+    fn assert_support_actor(marked: bool, checked_in: bool) {
+        use crate::hosted_staff_sessions::{check_in_reply, record_check_in, SUPPORT_CONNECT};
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let staff = "44444444-4444-4444-8444-444444444444";
+        let session = "55555555-5555-4555-8555-555555555555";
+        let now = Utc::now();
+        let hosted = check_in_reply(
+            staff,
+            session,
+            "terminal-1",
+            "Cashier",
+            &[SUPPORT_CONNECT],
+            now + Duration::hours(1),
+        );
+        insert_staff_shift(&db, staff, "Maria", "terminal-1", "cashier", 5);
+        if marked {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE staff_shifts SET notes=?1 WHERE staff_id=?2",
+                    rusqlite::params![crate::shifts::SUPPORT_OPENING_NOTE, staff],
+                )
+                .unwrap();
+        }
+        record_check_in(
+            &hosted,
+            staff,
+            if checked_in {
+                now
+            } else {
+                now - Duration::minutes(30)
+            },
+        );
+        let roster =
+            crate::support::session::actors_on_shift(&db.conn.lock().unwrap(), "terminal-1", now)
+                .unwrap();
+        if marked && !checked_in {
+            assert_eq!(roster.actor(None).unwrap_err(), "SUPPORT_SIGN_IN_AGAIN");
+        } else {
+            assert_eq!(roster.actor(None).unwrap().staff_id, staff);
+        }
+    }
+
+    #[test]
+    fn support_opened_shift_cannot_reuse_a_previous_support_actor_session() {
+        assert_support_actor(true, false);
+    }
+
+    #[test]
+    fn support_actor_accepts_the_marked_staff_members_new_hosted_check_in() {
+        assert_support_actor(true, true);
+    }
+
+    #[test]
+    fn support_actor_keeps_the_unmarked_staff_members_existing_hosted_check_in() {
+        assert_support_actor(false, false);
     }
 
     /// 1.4.142: the till's own login is the PIN pseudo user, so support refused on
@@ -6870,6 +7184,222 @@ pub(crate) mod tests {
             on_shift_staff_holding(&db, MoneyApproval::VoidPayments, true).unwrap(),
             OnShiftApproval::Permitted("staff-cashier".to_string())
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn support_opened_drawer_does_not_extend_an_expired_till_session() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db_state();
+        let auth = AuthState::new();
+        set_terminal_id(&db, "terminal-cashier");
+        login_as_staff(&db, &auth);
+        insert_active_shift(&db, "terminal-cashier", "cashier");
+        let session = get_current_session(&auth, &db).unwrap();
+        auth.sessions
+            .lock()
+            .unwrap()
+            .get_mut(&session.session_id)
+            .unwrap()
+            .expires_at = Utc::now() - Duration::minutes(1);
+        assert_eq!(validate_session(&auth, &db)["valid"], true);
+
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE staff_shifts SET notes=?1 WHERE role_type='cashier'",
+                [crate::shifts::SUPPORT_OPENING_NOTE],
+            )
+            .unwrap();
+        assert_eq!(validate_session(&auth, &db)["valid"], false);
+    }
+
+    const DRAWER_STAFF: &str = "413f955a-54e2-421d-839c-3c27498be212";
+    const DRAWER_TERMINAL: &str = "win3-test-till";
+
+    fn support_drawer_fixture(marked: bool) -> (db::DbState, AuthState) {
+        let db = win3_till();
+        let auth = AuthState::new();
+        login_as_staff(&db, &auth);
+        insert_staff_shift(&db, DRAWER_STAFF, "Maria", DRAWER_TERMINAL, "cashier", 5);
+        if marked {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE staff_shifts SET notes=?1",
+                    [crate::shifts::SUPPORT_OPENING_NOTE],
+                )
+                .unwrap();
+        }
+        (db, auth)
+    }
+
+    fn check_in_drawer_staff(terminal: &str, at: DateTime<Utc>) {
+        let reply = crate::hosted_staff_sessions::check_in_reply(
+            DRAWER_STAFF,
+            "8ed78e78-2c67-4fbc-bae8-b3a50f482955",
+            terminal,
+            "cashier",
+            &[],
+            Utc::now() + Duration::hours(1),
+        );
+        crate::hosted_staff_sessions::record_check_in(&reply, DRAWER_STAFF, at);
+    }
+
+    fn assert_till_pin_controls_drawer(marked: bool, checked_in: bool) {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let (db, auth) = support_drawer_fixture(marked);
+        if checked_in {
+            check_in_drawer_staff(DRAWER_TERMINAL, Utc::now());
+        }
+        let scope = PrivilegedActionScope::CashDrawerControl;
+        let now = Utc::now();
+        assert_eq!(
+            authorize_privileged_action_at(scope, &db, &auth, now)
+                .unwrap_err()
+                .code,
+            "REAUTH_REQUIRED"
+        );
+        let confirmation = confirm_privileged_action_at(
+            Some(serde_json::json!({
+                "pin": "4321", "scope": "cash_drawer_control",
+            })),
+            &db,
+            &auth,
+            now,
+        )
+        .unwrap();
+        assert_eq!(confirmation["success"], true);
+        assert!(authorize_privileged_action_at(scope, &db, &auth, now).is_ok());
+        assert!(authorize_support_cash_drawer(&db, &auth, DRAWER_TERMINAL, "branch-1").is_ok());
+        assert!(authorize_health_drawer_action(&db, &auth).is_ok());
+        assert_eq!(
+            authorize_shift_currency_drawer(&db, &auth).is_ok(),
+            !marked || checked_in
+        );
+    }
+
+    #[test]
+    fn marked_drawer_accepts_fresh_till_pin_without_a_staff_check_in() {
+        assert_till_pin_controls_drawer(true, false);
+    }
+
+    #[test]
+    fn checked_in_marked_drawer_accepts_fresh_till_pin() {
+        assert_till_pin_controls_drawer(true, true);
+    }
+
+    #[test]
+    fn unmarked_drawer_keeps_its_fresh_till_pin_requirement() {
+        assert_till_pin_controls_drawer(false, false);
+    }
+
+    fn record_missing_payment_approval(
+        db: &db::DbState,
+        auth: &AuthState,
+    ) -> Result<MoneyApprover, MoneyActionError> {
+        authorize_money_action_at(
+            MoneyApproval::VoidPayments,
+            db,
+            auth,
+            Utc::now(),
+            Some(MoneyOperation::RecordMissingPayment),
+        )
+    }
+
+    #[test]
+    fn marked_drawer_requests_an_approver_and_accepts_their_own_pin() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let (db, auth) = support_drawer_fixture(true);
+        grant_cash_drawer_for_test(&auth);
+        let refusal = serde_json::to_value(
+            record_missing_payment_approval(&db, &auth)
+                .unwrap_err()
+                .for_operation(MoneyOperation::RecordMissingPayment),
+        )
+        .unwrap();
+        assert_eq!(refusal["reasonCode"], "approver_required");
+        let (pin, _) = win5_approval_directory(&db);
+        confirm_money_approval(
+            &pin,
+            MoneyApproval::VoidPayments,
+            MoneyOperation::RecordMissingPayment,
+            &db,
+            &auth,
+        )
+        .unwrap();
+        let approver = record_missing_payment_approval(&db, &auth).unwrap();
+        assert_eq!(approver.via, "manager_pin");
+        assert_eq!(approver.manager_staff_id.as_deref(), Some("test-approver"));
+    }
+
+    #[test]
+    fn marked_drawer_lends_the_money_route_only_after_check_in_on_this_till() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let (db, auth) = support_drawer_fixture(true);
+        grant_cash_drawer_for_test(&auth);
+        check_in_drawer_staff(DRAWER_TERMINAL, Utc::now() - Duration::minutes(10));
+        assert!(record_missing_payment_approval(&db, &auth).is_err());
+        check_in_drawer_staff("another-till", Utc::now());
+        assert!(record_missing_payment_approval(&db, &auth).is_err());
+        check_in_drawer_staff(DRAWER_TERMINAL, Utc::now());
+        assert_eq!(
+            record_missing_payment_approval(&db, &auth).unwrap().via,
+            "shift_session"
+        );
+    }
+
+    #[test]
+    fn marked_drawer_does_not_lend_authority_after_an_offline_pin() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let (db, auth) = support_drawer_fixture(true);
+        grant_cash_drawer_for_test(&auth);
+        let now = Utc::now();
+        offline_check_in::record_offline_check_in(DRAWER_STAFF, now);
+        assert_eq!(
+            offline_check_in::admission_for(DRAWER_STAFF, now),
+            offline_check_in::CheckInAdmission::Offline,
+        );
+        assert!(record_missing_payment_approval(&db, &auth).is_err());
+        offline_check_in::complete(DRAWER_STAFF);
+        check_in_drawer_staff(DRAWER_TERMINAL, Utc::now());
+        assert_eq!(
+            record_missing_payment_approval(&db, &auth).unwrap().via,
+            "shift_session"
+        );
+    }
+
+    #[test]
+    fn unmarked_drawer_keeps_the_shift_session_money_route() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let (db, auth) = support_drawer_fixture(false);
+        grant_cash_drawer_for_test(&auth);
+        assert_eq!(
+            record_missing_payment_approval(&db, &auth).unwrap().via,
+            "shift_session"
+        );
+    }
+
+    #[test]
+    fn staff_check_in_on_the_marked_drawer_extends_an_expired_till_session() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let (db, auth) = support_drawer_fixture(true);
+        let session_id = current_session_id(&auth);
+        {
+            let mut sessions = auth.sessions.lock().unwrap();
+            let staff = sessions.get_mut(&session_id).unwrap();
+            staff.expires_at = Utc::now() - Duration::minutes(1);
+            staff.permissions.push("test.scope".into());
+        }
+        assert_eq!(validate_session(&auth, &db)["valid"], false);
+        assert!(get_current_session_in_connection(&auth, &db.conn.lock().unwrap()).is_none());
+        assert!(!has_support_permission(&auth, &db, "test.scope"));
+        check_in_drawer_staff(DRAWER_TERMINAL, Utc::now());
+        assert_eq!(validate_session(&auth, &db)["valid"], true);
+        assert!(get_current_session_in_connection(&auth, &db.conn.lock().unwrap()).is_some());
+        assert!(has_support_permission(&auth, &db, "test.scope"));
     }
 
     #[test]

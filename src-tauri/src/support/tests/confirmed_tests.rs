@@ -610,6 +610,8 @@ fn support_confirmed_cap_and_critical_operations_refuse_without_changing_a_row()
 fn support_confirmed_sql_bound_proposal_and_protected_target_refusals() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
+    // Check SQL bindings and protected targets independently of the dry-run time budget.
+    let _clock = crate::support::clock::freeze_deadline_clock();
     let db = fixture();
     let store = SupportDb::open(db.state.db_path.parent().unwrap()).unwrap();
     let gate = critical_op::global();
@@ -829,6 +831,19 @@ fn support_confirmed_counted_drawer_uses_exact_cash_and_retains_close_sync() {
             .unwrap(),
         5000
     );
+    let attendance: Option<bool> = db
+        .state
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(data, '$.closed_by_support') FROM parity_sync_queue
+         WHERE table_name='staff_shifts' AND record_id=?1 AND operation='UPDATE'",
+            [SHIFT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attendance, Some(true));
 }
 
 #[test]

@@ -13,6 +13,8 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { DeliveryZoneValidator } from '../../services/DeliveryZoneValidator';
 import { useShift } from '../contexts/shift-context';
+import { actingStaffId } from '../contexts/shift-actor';
+import { normalizeUuid } from '../utils/staffAttribution';
 import type {
   DeliveryBoundaryValidationResponse,
   DeliveryOverrideResponse
@@ -61,6 +63,12 @@ export function useDeliveryValidation(
 
   // Get shift context for branch, terminal, staff
   const shift = useShift();
+  // The optional id attributes overrides and analytics to the person who acted.
+  const staffId = actingStaffId(
+    { staffId: normalizeUuid(shift.staff?.staffId), signedInAt: shift.staff?.signedInAt },
+    shift.activeShift,
+    shift.activeShift?.staff_id ?? null,
+  );
 
   // Initialize validator
   useEffect(() => {
@@ -70,7 +78,7 @@ export function useDeliveryValidation(
       validatorRef.current = new DeliveryZoneValidator({
         branchId: shift.activeShift.branch_id,
         terminalId: shift.activeShift.terminal_id,
-        staffId: shift.activeShift.staff_id,
+        staffId: staffId ?? undefined,
         enableCaching: cacheResults,
         cacheExpiryMs: 30 * 60 * 1000, // 30 minutes
         enableAnalytics: true,
@@ -86,7 +94,7 @@ export function useDeliveryValidation(
         clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [shift.activeShift, cacheResults]);
+  }, [shift.activeShift, staffId, cacheResults]);
 
   // Subscribe to delivery_zones changes for realtime updates
   useEffect(() => {

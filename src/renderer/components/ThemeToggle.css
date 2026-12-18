@@ -1,0 +1,34 @@
+.pos-theme-orb {
+  view-transition-name: pos-theme-switch;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 82%);
+  color: #28272d;
+  background: linear-gradient(145deg, #fffffff2, #ffffff3d 58%, #ffffff91);
+  box-shadow: inset 0 1px 1px #fff, inset 0 -2px 3px #423f5412, 0 0 0 1px #211c310e, 0 4px 12px #211c3114;
+  backdrop-filter: blur(12px) saturate(155%);
+  touch-action: manipulation;
+}
+.dark .pos-theme-orb {
+  color: #fff;
+  background: linear-gradient(145deg, #ffffff30, #12121657 58%, #ffffff14);
+  border-color: #ffffff30;
+  box-shadow: inset 0 1px 1px #fff4, inset 0 -2px 3px #0003, 0 4px 12px #0002;
+}
+.pos-theme-orb[data-mode="light"] svg circle { fill: var(--pos-s-yellow); }
+.pos-theme-orb[data-mode="dark"] svg { fill: #fef9c3; color: #fef9c3; }
+.pos-theme-orb:focus-visible { outline: 2px solid var(--pos-s-fg); outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  .pos-theme-orb { transition: transform 260ms cubic-bezier(.2,.85,.25,1.45); }
+  .pos-theme-orb:active { transform: scale(.88); }
+  .pos-theme-orb svg { animation: theme-icon-in 510ms cubic-bezier(.18,.78,.25,1) both; }
+}
+@keyframes theme-icon-in {
+  from { transform: rotate(-65deg) scale(.55); opacity: .2; }
+  60% { transform: rotate(7deg) scale(1.12); }
+  to { transform: rotate(0) scale(1); opacity: 1; }
+}

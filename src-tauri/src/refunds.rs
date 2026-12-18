@@ -389,7 +389,13 @@ fn build_adjustment_queue_payload(
 enum RefundCaller<'a> {
     Ordinary,
     ManualCancellation,
+    SupportedCancellation(&'a crate::gift_financial_opening::OpeningScope),
     Support(&'a SupportPaymentApproval<'a>),
+    AppliedSupportEdit {
+        adjustment_id: &'a str,
+        at: &'a str,
+        drawer: Option<&'a str>,
+    },
 }
 
 pub(crate) enum RefundRequest<'a> {
@@ -434,6 +440,55 @@ pub(crate) fn refund_manual_cancellation_in_connection(
     payload: &Value,
 ) -> Result<Value, String> {
     refund_payment_with_cash_handler(conn, payload, RefundCaller::ManualCancellation)
+}
+
+pub(crate) fn refund_supported_cancellation_in_connection(
+    conn: &Connection,
+    payload: &Value,
+    scope: &crate::gift_financial_opening::OpeningScope,
+) -> Result<Value, String> {
+    refund_payment_with_cash_handler(conn, payload, RefundCaller::SupportedCancellation(scope))
+}
+
+pub(crate) fn record_drawer_refund(
+    conn: &Connection,
+    shift: &str,
+    drawer: Option<&str>,
+    amount: f64,
+    cents: i64,
+    at: &str,
+) -> Result<(), String> {
+    let changed = conn
+        .execute(
+            "UPDATE cash_drawer_sessions SET
+            total_refunds=COALESCE(total_refunds,0)+?1,
+            total_refunds_cents=COALESCE(total_refunds_cents,0)+?2,
+            updated_at=?3 WHERE staff_shift_id=?4 AND (?5 IS NULL OR id=?5)",
+            params![amount, cents, at, shift, drawer],
+        )
+        .map_err(crate::edit_settlement_recovery::storage_error)?;
+    if drawer.is_some() && changed != 1 {
+        return Err("REFUND_CASH_DRAWER_REQUIRED".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn mirror_support_edit_refund(
+    conn: &Connection,
+    payload: &Value,
+    adjustment_id: &str,
+    at: &str,
+    drawer: Option<&str>,
+) -> Result<Value, String> {
+    refund_payment_with_cash_handler(
+        conn,
+        payload,
+        RefundCaller::AppliedSupportEdit {
+            adjustment_id,
+            at,
+            drawer,
+        },
+    )
 }
 
 fn refund_payment_with_cash_handler(
@@ -614,9 +669,13 @@ fn refund_payment_with_cash_handler(
     // R2: every new cash refund records who handed the money back, by the
     // rule only: the courier while they still hold the order's cash, else
     // the drawer. A caller's answer never overrides it.
-    let manual_cancellation = matches!(caller, RefundCaller::ManualCancellation);
+    let manual_cancellation = matches!(
+        caller,
+        RefundCaller::ManualCancellation | RefundCaller::SupportedCancellation(_)
+    );
+    let applied_edit = matches!(caller, RefundCaller::AppliedSupportEdit { .. });
     let cash_handler = match refund_method {
-        RefundMethod::Cash if manual_cancellation || support.is_some() => {
+        RefundMethod::Cash if manual_cancellation || support.is_some() || applied_edit => {
             Some(CashHandler::CashierDrawer)
         }
         // A Bank return of a payment whose staff cash the cashier received in
@@ -690,14 +749,20 @@ fn refund_payment_with_cash_handler(
         )
         .unwrap_or_else(|_| "pending".to_string());
 
-    let initial_sync_state = if pay_sync_state == "applied" {
+    let initial_sync_state = if applied_edit {
+        "applied"
+    } else if pay_sync_state == "applied" {
         "pending"
     } else {
         "waiting_parent"
     };
 
-    let adjustment_id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
+    let (adjustment_id, now) = match caller {
+        RefundCaller::AppliedSupportEdit {
+            adjustment_id, at, ..
+        } => (adjustment_id.to_owned(), at.to_owned()),
+        _ => (Uuid::new_v4().to_string(), Utc::now().to_rfc3339()),
+    };
     let new_total_refunds = prior_refunds + amount;
     // W4e: integer-cent equality replaces the float-distance epsilon.
     let is_fully_refunded = if support.is_some() {
@@ -718,6 +783,8 @@ fn refund_payment_with_cash_handler(
     let (resolved_staff_id, resolved_staff_shift_id) = if let Some(approval) = support {
         // A shift identifies the payout drawer only. It does not identify the actor.
         (None, approval.drawer().map(|(_, shift)| shift.to_owned()))
+    } else if applied_edit {
+        (None, requested_staff_shift_id.clone())
     } else if manual_cancellation {
         // The approving actor exactly, or nobody for the terminal's admin
         // session; never the shift owner, whose cancellation right the
@@ -770,7 +837,9 @@ fn refund_payment_with_cash_handler(
     )
     .map_err(crate::edit_settlement_recovery::storage_error)?;
 
-    if is_fully_refunded {
+    // For an applied support edit, the server's adjustment is the return
+    // record. Its original receipt keeps the server's status.
+    if is_fully_refunded && !applied_edit {
         conn.execute(
             "UPDATE order_payments SET status = 'refunded', updated_at = ?1 WHERE id = ?2",
             params![now, payment_id],
@@ -813,16 +882,11 @@ fn refund_payment_with_cash_handler(
                     return Err("REFUND_CASH_DRAWER_REQUIRED".into());
                 }
             } else if let Some(ref sid) = target_shift_id {
-                // W4c dual-write: maintain `total_refunds_cents` alongside REAL.
-                conn.execute(
-                    "UPDATE cash_drawer_sessions SET
-                        total_refunds = COALESCE(total_refunds, 0) + ?1,
-                        total_refunds_cents = COALESCE(total_refunds_cents, 0) + ?2,
-                        updated_at = ?3
-                     WHERE staff_shift_id = ?4",
-                    params![amount, amount_cents, now, sid],
-                )
-                .map_err(crate::edit_settlement_recovery::storage_error)?;
+                let drawer = match caller {
+                    RefundCaller::AppliedSupportEdit { drawer, .. } => drawer,
+                    _ => None,
+                };
+                record_drawer_refund(conn, sid, drawer, amount, amount_cents, &now)?;
             }
         }
         (RefundMethod::Cash, Some(CashHandler::DriverShift)) => {
@@ -903,11 +967,18 @@ fn refund_payment_with_cash_handler(
         _ => {}
     }
 
+    if applied_edit {
+        payments::recompute_order_payment_state(conn, &order_id, &now, &payment_id)?;
+        return Ok(serde_json::json!({"success":true,"adjustmentId":adjustment_id}));
+    }
+
     let (terminal_id, branch_id) = if let Some(approval) = support {
         (
             approval.scope().terminal_id.clone(),
             approval.scope().branch_id.clone(),
         )
+    } else if let RefundCaller::SupportedCancellation(scope) = caller {
+        (scope.terminal_id.clone(), scope.branch_id.clone())
     } else {
         (
             storage::get_credential("terminal_id").unwrap_or_default(),
@@ -937,6 +1008,9 @@ fn refund_payment_with_cash_handler(
     let mut sync_payload_value = serde_json::from_str::<Value>(&sync_payload)
         .map_err(|_| "REFUND_INVALID_REQUEST".to_string())?;
     stamp_canonical_payment_id(&mut sync_payload_value, remote_payment_id.as_deref());
+    if let RefundCaller::SupportedCancellation(scope) = caller {
+        sync_payload_value["organizationId"] = Value::from(scope.organization_id.clone());
+    }
     if let Some(approval) = support {
         sync_payload_value["organizationId"] =
             Value::from(approval.scope().organization_id.clone());

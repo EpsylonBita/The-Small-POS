@@ -2624,6 +2624,7 @@ mod dto_tests {
 
         let refusal = unit_phone_shift_gate(
             UnitReadinessOutcome::Ready(UnitReadiness {
+                pending_returns: None,
                 open_shifts: vec![open_phone_shift("open-1", "2026-10-14T08:00:00Z")],
                 closed_shifts: closed.clone(),
             }),
@@ -2646,6 +2647,7 @@ mod dto_tests {
         // An issued Z (frozen at 23:00) is not held by the next day's phone shift.
         let proceed = unit_phone_shift_gate(
             UnitReadinessOutcome::Ready(UnitReadiness {
+                pending_returns: None,
                 open_shifts: vec![open_phone_shift("next-day", "2026-10-15T07:00:00Z")],
                 closed_shifts: closed.clone(),
             }),

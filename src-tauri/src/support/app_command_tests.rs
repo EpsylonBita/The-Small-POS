@@ -8,17 +8,17 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-const AT: &str = "2026-12-05T12:00:00.000Z";
+pub(super) const AT: &str = "2026-12-05T12:00:00.000Z";
 const EXPIRES: &str = "2026-12-05T12:10:00.000Z";
-const ORG: &str = "10000000-0000-4000-8000-000000000001";
-const BRANCH: &str = "10000000-0000-4000-8000-000000000002";
+pub(super) const ORG: &str = "10000000-0000-4000-8000-000000000001";
+pub(super) const BRANCH: &str = "10000000-0000-4000-8000-000000000002";
 // A real till's terminal id is never a UUID: `terminal-…` or `GEMX-…` (acceptance F2, 10/12/2026).
-const TERMINAL: &str = "terminal-10000003";
+pub(super) const TERMINAL: &str = "terminal-10000003";
 const SESSION: &str = "10000000-0000-4000-8000-000000000004";
 const TASK: &str = "10000000-0000-4000-8000-000000000005";
 const OPERATOR: &str = "10000000-0000-4000-8000-000000000006";
 
-fn command(operation: &str, mode: &str, args: Value, sequence: i64) -> Command {
+pub(super) fn command(operation: &str, mode: &str, args: Value, sequence: i64) -> Command {
     let id = uuid::Uuid::new_v4().to_string();
     let payload = json!({"mode":"founder_conversation","step":"action","idempotency_key":id,
         "explanation":"Close the proven held correction","reason":"The founder approved this held correction",
@@ -93,8 +93,12 @@ fn the_shipped_till_names_app_commands_only_for_a_consent_1_2_session() {
     let store = &fixture.executor.db.conn;
     // No override: this is the flag the release ships.
     assert!(advertised());
+    assert_eq!(
+        contracts::shared().protocol["capabilities"]["appCommandsV2"],
+        CAPABILITY_V2
+    );
     let confirmed = vec![super::super::confirmed::CAPABILITY.to_string()];
-    for (version, caps, named) in [
+    for (version, mut caps, named) in [
         ("1.1", confirmed.clone(), false),
         ("1.2", confirmed.clone(), true),
         ("1.2", Vec::new(), false),
@@ -108,16 +112,20 @@ fn the_shipped_till_names_app_commands_only_for_a_consent_1_2_session() {
                 params![SESSION, version],
             )
             .unwrap();
+        advertise_for_session(store, SESSION, &mut caps).unwrap();
+        assert_eq!(caps.iter().any(|cap| cap == CAPABILITY), named, "{version}");
         assert_eq!(
-            advertise_for_session(store, SESSION, &caps),
-            Ok(named),
+            caps.iter().any(|cap| cap == CAPABILITY_V2),
+            named,
             "{version}"
         );
     }
     store
         .execute("DELETE FROM support_confirmed_sessions", [])
         .unwrap();
-    assert_eq!(advertise_for_session(store, SESSION, &confirmed), Ok(false));
+    let mut caps = confirmed.clone();
+    advertise_for_session(store, SESSION, &mut caps).unwrap();
+    assert_eq!(caps, confirmed);
 }
 
 #[test]
@@ -136,15 +144,10 @@ fn denies_inventory_entries_and_unclassified_native_operations() {
         assert_eq!(validate(&c, None), Err(code));
         app_command_result(&result_for_error(&c, code, 0).unwrap());
     }
-    for (operation, args) in [
-        ("ui.reload", json!({})),
-        ("app.restart", json!({})),
-        ("checkout.park", json!({"generation":10})),
-        (
-            "held_edit.close",
-            json!({"order_id":"ORD-00008","decision":"discard"}),
-        ),
-    ] {
+    for (operation, args) in [(
+        "held_edit.close",
+        json!({"order_id":"ORD-00008","decision":"discard"}),
+    )] {
         assert_eq!(
             validate(&command(operation, "preview", args, 1), None),
             Err(UNSUPPORTED)
@@ -152,14 +155,14 @@ fn denies_inventory_entries_and_unclassified_native_operations() {
     }
 }
 
-struct Fixture {
-    db: TestDb,
+pub(super) struct Fixture {
+    pub(super) db: TestDb,
     executor: Executor,
-    scope: guards::Scope,
+    pub(super) scope: guards::Scope,
     now: i64,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let db = TestDb::open();
         let support = SupportDb::open(db.dir()).unwrap();
         let scope = {
@@ -766,5 +769,459 @@ fn a_renderer_acknowledgement_reports_only_what_it_carries() {
     );
 }
 
+fn frozen_checkout(fixture: &Fixture) {
+    let conn = fixture.db.state.conn.lock().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS checkout_drafts_v1 (
+          organization_id TEXT NOT NULL, branch_id TEXT NOT NULL, terminal_id TEXT NOT NULL,
+          generation INTEGER NOT NULL, draft_json TEXT, updated_at TEXT NOT NULL,
+          PRIMARY KEY(organization_id,branch_id,terminal_id));",
+    )
+    .unwrap();
+    let draft = json!({"draftId":"frozen-draft","checkoutRequestId":"frozen-request",
+        "phase":"checkout_pending","context":{"editMode":false},
+        "submission":{"paymentData":{"method":"card","amount":10}}});
+    conn.execute(
+        "INSERT INTO checkout_drafts_v1 VALUES(?1,?2,?3,8,?4,?5)",
+        params![ORG, BRANCH, TERMINAL, draft.to_string(), AT],
+    )
+    .unwrap();
+    crate::db::set_setting(&conn, "ecr_orphaned_receipts", "frozen-request", "{}").unwrap();
+}
+
+fn table_rows(conn: &Connection, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+        .unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |row| {
+        (0..columns).map(|column| row.get(column)).collect()
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[test]
+fn park_previews_on_read_only_storage_and_replays_without_touching_sales() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    let mut fixture = Fixture::new();
+    frozen_checkout(&fixture);
+    let protected = [
+        "orders",
+        "order_payments",
+        "parity_sync_queue",
+        "ecr_transactions",
+    ];
+    let before = {
+        let conn = fixture.db.state.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO order_payments(id,order_id,method,amount,created_at,updated_at)
+             VALUES('other-paid','local-order','cash',12,?1,?1)",
+            [AT],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id)
+             VALUES('other-queue','orders','local-order','INSERT','{}',?1)",
+            [ORG],
+        )
+        .unwrap();
+        protected.map(|name| table_rows(&conn, name))
+    };
+    let readonly = Connection::open_with_flags(
+        &fixture.db.state.db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let c = command("checkout.park", "preview", json!({"generation":8}), 1);
+    let before_draft = table_rows(&readonly, "checkout_drafts_v1");
+    let proof = park::ParkProof::read(&readonly, &fixture.scope, &c).unwrap();
+    let mut preview = outcome(&c, "previewed", proof.effect(), fixture.now);
+    preview["verification"] = proof.verification(&fixture.scope, fixture.now);
+    app_command_result(&preview);
+    assert_eq!(preview["verification"]["checkout"]["state"], "active");
+    assert_eq!(table_rows(&readonly, "checkout_drafts_v1"), before_draft);
+    fixture.start(&c, 0);
+    fixture.executor.finish(&c, preview, fixture.now).unwrap();
+
+    let run = command("checkout.park", "run", json!({"generation":8}), 2);
+    fixture.start(&run, 15_000);
+    {
+        let conn = fixture.db.state.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM local_settings WHERE setting_category='ecr_orphaned_receipts'
+               AND setting_key='frozen-request'",
+            [],
+        )
+        .unwrap();
+        let changed = park::ParkProof::read(&readonly, &fixture.scope, &run).unwrap();
+        assert_eq!(
+            preview_matches(&fixture.executor.db.conn, &run, &changed),
+            Err(EFFECT.into())
+        );
+        crate::db::set_setting(&conn, "ecr_orphaned_receipts", "frozen-request", "{}").unwrap();
+    }
+    preview_matches(&fixture.executor.db.conn, &run, &proof).unwrap();
+    let gate = critical_op::global();
+    let reader = gate.try_begin_support(false, None).unwrap();
+    let snap = fixture.snapshot(&reader).unwrap();
+    intent(
+        &fixture.executor.db.conn,
+        &run,
+        &proof,
+        &snap,
+        &fixture.scope,
+        fixture.now,
+    )
+    .unwrap();
+    drop(reader);
+    let writer = gate.try_begin_support(true, None).unwrap();
+    let result = apply(
+        &fixture.executor.db.conn,
+        &fixture.db.state.db_path,
+        &run,
+        &fixture.scope,
+        proof,
+        &writer,
+        &snap,
+        &|| Ok(()),
+    )
+    .unwrap();
+    app_command_result(&result);
+    assert_eq!(result["status"], "done");
+    assert_eq!(
+        result["effect"]["ui"],
+        json!({"action":"checkout_park","generation":8})
+    );
+    assert_eq!(result["effect"]["money_legs"], json!([]));
+    assert_eq!(result["verification"]["application"], "unknown");
+    assert_eq!(result["verification"]["checkout"]["generation"], 9);
+    assert_eq!(result["verification"]["checkout"]["state"], "parked");
+    assert_eq!(
+        readonly
+            .query_row(
+                "SELECT json_extract(audit_json,'$.approval') FROM checkout_draft_parks_v1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+            .parse::<Value>()
+            .unwrap(),
+        json!({"approvedBy":support_actor(&run),"via":"support_founder_confirmed"})
+    );
+    assert_eq!(protected.map(|name| table_rows(&readonly, name)), before);
+    drop(writer);
+    fixture
+        .executor
+        .finish(&run, result.clone(), fixture.now)
+        .unwrap();
+    assert!(!fixture
+        .executor
+        .accept(&run, &admission(true), &server_clock(15_000))
+        .unwrap());
+    assert_eq!(
+        recover(&fixture.executor.db.conn, &fixture.db.state.db_path, &run),
+        Some(result)
+    );
+    assert_eq!(table_rows(&readonly, "checkout_draft_archive_v1").len(), 1);
+    assert_eq!(table_rows(&readonly, "checkout_draft_parks_v1").len(), 1);
+}
+
+#[test]
+fn park_refuses_an_active_press_saved_checkout_and_changed_generation() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    let mut fixture = Fixture::new();
+    frozen_checkout(&fixture);
+    let run = command("checkout.park", "run", json!({"generation":8}), 1);
+    fixture.start(&run, 0);
+    let proof = {
+        let conn = fixture.db.state.conn.lock().unwrap();
+        let press = crate::commands::orders::claim_checkout(&fixture.db.state, "frozen-request")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            park::ParkProof::read_for_execution(&conn, &fixture.scope, &run, &fixture.db.state)
+                .err()
+                .as_deref(),
+            Some(BUSY)
+        );
+        drop(press);
+        conn.execute(
+            "UPDATE orders SET client_request_id='frozen-request' WHERE id='local-order'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            park::ParkProof::read(&conn, &fixture.scope, &run)
+                .err()
+                .as_deref(),
+            Some(EFFECT)
+        );
+        conn.execute(
+            "UPDATE orders SET client_request_id=NULL WHERE id='local-order'",
+            [],
+        )
+        .unwrap();
+        park::ParkProof::read(&conn, &fixture.scope, &run).unwrap()
+    };
+    let gate = critical_op::global();
+    let reader = gate.try_begin_support(false, None).unwrap();
+    let snap = fixture.snapshot(&reader).unwrap();
+    intent(
+        &fixture.executor.db.conn,
+        &run,
+        &proof,
+        &snap,
+        &fixture.scope,
+        fixture.now,
+    )
+    .unwrap();
+    drop(reader);
+    let other = gate.clone();
+    BEFORE_EFFECT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            drop(other.begin_critical(critical_op::CriticalKind::Checkout));
+        }));
+    });
+    let apply_park = |proof: park::ParkProof, writer: &critical_op::SupportPermit| {
+        apply(
+            &fixture.executor.db.conn,
+            &fixture.db.state.db_path,
+            &run,
+            &fixture.scope,
+            proof,
+            writer,
+            &snap,
+            &|| Ok(()),
+        )
+    };
+    {
+        let writer = gate.try_begin_support(true, None).unwrap();
+        assert_eq!(apply_park(proof, &writer), Err(BUSY.into()));
+    }
+    let proof = {
+        let conn = fixture.db.state.conn.lock().unwrap();
+        let proof = park::ParkProof::read(&conn, &fixture.scope, &run).unwrap();
+        conn.execute("UPDATE checkout_drafts_v1 SET generation=9", [])
+            .unwrap();
+        proof
+    };
+    let writer = gate.try_begin_support(true, None).unwrap();
+    assert_eq!(apply_park(proof, &writer), Err(EFFECT.into()));
+}
+
+fn ui_intent(fixture: &Fixture, c: &Command, process: &str) {
+    let gate = critical_op::global();
+    let reader = gate.try_begin_support(false, None).unwrap();
+    let snap = fixture.snapshot(&reader).unwrap();
+    let action = if input(c)["operation"] == "app.restart" {
+        "restart"
+    } else {
+        "reload"
+    };
+    let evidence = json!({"process_run":process,
+        "effect":{"money_legs":[],"writes":[],"ui":{"action":action}}});
+    record_intent(
+        &fixture.executor.db.conn,
+        c,
+        &snap,
+        &fixture.scope,
+        fixture.now,
+        &evidence,
+    )
+    .unwrap();
+    assert_eq!(
+        record_intent(
+            &fixture.executor.db.conn,
+            c,
+            &snap,
+            &fixture.scope,
+            fixture.now,
+            &evidence
+        ),
+        Err(NOT_APPROVED.into())
+    );
+}
+
+#[test]
+fn ui_previews_report_the_same_checkout_without_saving_or_marking() {
+    let _keys = fake_keyring::install_empty();
+    let fixture = Fixture::new();
+    frozen_checkout(&fixture);
+    let conn = fixture.db.state.conn.lock().unwrap();
+    let before = table_rows(&conn, "checkout_drafts_v1");
+    let slot = crate::checkout_drafts::support_slot(&conn, &fixture.scope).unwrap();
+    for (operation, action) in [("app.restart", "restart"), ("ui.reload", "reload")] {
+        let c = command(operation, "preview", json!({}), 1);
+        assert_eq!(validate(&c, None), Ok(()));
+        let result = ui::preview_result(&c, &slot, fixture.now);
+        app_command_result(&result);
+        assert_eq!(result["status"], "previewed");
+        assert_eq!(
+            result["effect"],
+            json!({"writes":[],"money_legs":[],"ui":{"action":action}})
+        );
+        assert_eq!(result["verification"]["checkout"], slot);
+        assert!(read_intent(&fixture.executor.db.conn, &c).is_none());
+    }
+    assert_eq!(table_rows(&conn, "checkout_drafts_v1"), before);
+}
+
+#[test]
+fn no_ui_effect_after_checkout_preempts_the_notice() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    let gate = critical_op::global();
+    for operation in ["ui.reload", "app.restart"] {
+        let mut fixture = Fixture::new();
+        let c = command(operation, "run", json!({}), 1);
+        fixture.start(&c, 0);
+        ui_intent(&fixture, &c, ui::process_run());
+        let reader = gate.try_begin_support(false, None).unwrap();
+        let check = || {
+            drop(gate.begin_critical(critical_op::CriticalKind::Checkout));
+            if reader.is_cancelled() {
+                Err(BUSY.into())
+            } else {
+                Ok(())
+            }
+        };
+        let attempt = || ui::hold_notice(&check, Duration::from_millis(1));
+        let result = if operation == "app.restart" {
+            ui::with_restart_mark(&fixture.executor.db.conn, &c, attempt)
+        } else {
+            attempt()
+        };
+        assert_eq!(result, Err(BUSY.into()));
+        let token: Option<String> = fixture
+            .executor
+            .db
+            .conn
+            .query_row(
+                "SELECT resume_token FROM support_session_state WHERE session_id=?1",
+                [SESSION],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(token.is_none());
+    }
+}
+
+#[test]
+fn returning_restart_and_crashed_reload_are_unknown_and_cannot_replay() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    for operation in ["app.restart", "ui.reload"] {
+        let mut fixture = Fixture::new();
+        let run = command(operation, "run", json!({}), 1);
+        fixture.start(&run, 0);
+        ui_intent(&fixture, &run, ui::process_run());
+        if operation == "app.restart" {
+            ui::with_restart_mark(&fixture.executor.db.conn, &run, || Ok(())).unwrap();
+        }
+        let result = recover(&fixture.executor.db.conn, &fixture.db.state.db_path, &run).unwrap();
+        app_command_result(&result);
+        assert_eq!(result["status"], "unknown");
+        let (status, token): (String, Option<String>) = fixture
+            .executor
+            .db
+            .conn
+            .query_row(
+                "SELECT status,resume_token FROM support_session_state WHERE session_id=?1",
+                [SESSION],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "active");
+        assert!(token.is_none());
+        fixture.executor.finish(&run, result, fixture.now).unwrap();
+        assert!(!fixture
+            .executor
+            .accept(&run, &admission(true), &server_clock(0))
+            .unwrap());
+    }
+}
+
+#[test]
+fn restart_result_is_queued_with_or_without_server_resume() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    for allow in [true, false] {
+        let mut fixture = Fixture::new();
+        let run = command("app.restart", "run", json!({}), 1);
+        fixture.start(&run, 0);
+        ui_intent(&fixture, &run, &uuid::Uuid::new_v4().to_string());
+        ui::mark_restart(&fixture.executor.db.conn, &run).unwrap();
+        let mut core =
+            super::super::session::Core::new(SupportDb::open(fixture.db.dir()).unwrap()).unwrap();
+        assert!(core
+            .executor
+            .pending_results(fixture.now)
+            .unwrap()
+            .is_empty());
+        let response = super::super::transport::SessionFetch {
+            state: "active".into(),
+            session: Some(super::super::transport::SessionInfo {
+                confirmation_mode: None,
+                session_id: SESSION.into(),
+                operator_display_name: "Support".into(),
+                tier_ceiling: 3,
+                max_expires_at: EXPIRES.into(),
+                absolute_cap_at: EXPIRES.into(),
+                idle_timeout_s: 900,
+                ack_deadline_at: EXPIRES.into(),
+                doorbell_topic: format!("support:session:{SESSION}"),
+                resume_allowed: allow,
+            }),
+            server_time: AT.into(),
+            code: None,
+            end_reason: None,
+            unattended: None,
+        };
+        assert_eq!(core.resume_response(Some(response)), Ok(allow));
+        let results = core.executor.pending_results(fixture.now).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["data"]["status"], "done");
+        assert_eq!(
+            results[0]["data"]["effect"]["ui"],
+            json!({"action":"restart"})
+        );
+        app_command_result(&results[0]["data"]);
+        assert_eq!(
+            core.session.as_ref().map(|s| s.info.session_id.as_str()),
+            allow.then_some(SESSION)
+        );
+        let (token, end_notice): (Option<String>, bool) = core
+            .executor
+            .db
+            .conn
+            .query_row(
+                "SELECT resume_token, EXISTS(SELECT 1 FROM support_pending_notices
+             WHERE kind='end' AND json_extract(body_json,'$.reason')='app_restart')
+             FROM support_session_state WHERE session_id=?1",
+                [SESSION],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(token.is_none());
+        assert_eq!(end_notice, !allow);
+        assert!(!core
+            .executor
+            .accept(&run, &admission(true), &server_clock(0))
+            .unwrap());
+    }
+}
+
 #[path = "app_command_order_tests.rs"]
 mod order_tests;
+
+#[path = "app_command_menu_availability_tests.rs"]
+mod menu_availability_tests;

@@ -293,20 +293,56 @@ where
     Ok(())
 }
 
-fn write_menu_section(db: &db::DbState, section: &str, payload: &[Value]) -> Result<(), String> {
-    let json_str = serde_json::to_string(&Value::Array(payload.to_vec()))
+// Flag edits replace an entire section. Recheck both the terminal binding and
+// section version after serialization, without holding the database lock while
+// processing the catalogue. Legacy snapshots have no store identity yet.
+fn menu_patch_version(conn: &Connection, section: &str) -> Result<String, String> {
+    if super::settings::read_terminal_connection_rebind_markers(conn)? {
+        return Err("TERMINAL_REBIND_PENDING".into());
+    }
+    conn.query_row(
+        "SELECT json_array(version,
+            (SELECT data FROM menu_cache WHERE cache_key = ?2),
+            (SELECT setting_value FROM local_settings WHERE setting_category = 'terminal' AND setting_key = 'organization_id'),
+            (SELECT setting_value FROM local_settings WHERE setting_category = 'terminal' AND setting_key = 'branch_id'),
+            (SELECT setting_value FROM local_settings WHERE setting_category = 'terminal' AND setting_key = 'terminal_id'))
+         FROM menu_cache WHERE cache_key = ?1",
+        params![section, menu::MENU_IDENTITY_KEY],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|error| format!("read menu patch version: {error}"))?
+    .ok_or_else(|| "Menu cache item not found locally".to_string())
+}
+
+fn write_menu_section(
+    db: &db::DbState,
+    section: &str,
+    payload: &[Value],
+    expected: &str,
+) -> Result<(), String> {
+    let json_str = serde_json::to_string(payload)
         .map_err(|e| format!("serialize menu section {section}: {e}"))?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT INTO menu_cache (id, cache_key, data, version, updated_at)
-         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, datetime('now'))
-         ON CONFLICT(cache_key) DO UPDATE SET
-            data = excluded.data,
-            version = excluded.version,
-            updated_at = excluded.updated_at",
-        params![section, json_str, format!("offline:{}", Uuid::new_v4())],
-    )
-    .map_err(|e| format!("upsert menu cache {section}: {e}"))?;
+    db::with_immediate_admission(&conn, || {
+        if menu_patch_version(&conn, section)? != expected {
+            return Err("Menu changed during offline edit".into());
+        }
+        update_cached_section(&conn, section, &json_str)
+    })
+}
+
+fn update_cached_section(conn: &Connection, section: &str, data: &str) -> Result<(), String> {
+    let changed = conn
+        .execute(
+            "UPDATE menu_cache SET data=?1, version=?2, updated_at=datetime('now')
+             WHERE cache_key=?3",
+            params![data, format!("offline:{}", Uuid::new_v4()), section],
+        )
+        .map_err(|e| format!("update menu cache {section}: {e}"))?;
+    if changed != 1 {
+        return Err("Menu cache item not found locally".into());
+    }
     Ok(())
 }
 
@@ -317,6 +353,10 @@ pub(crate) fn patch_menu_flag(
     field: &str,
     value: bool,
 ) -> Result<Value, String> {
+    let version = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        menu_patch_version(&conn, section)?
+    };
     let mut items = match section {
         "categories" => menu::get_categories(db),
         "subcategories" => menu::get_subcategories(db),
@@ -324,15 +364,95 @@ pub(crate) fn patch_menu_flag(
         "combos" => menu::get_combos(db),
         _ => Vec::new(),
     };
+    let updated = edit_menu_flag(&mut items, item_id, field, value)?;
+    write_menu_section(db, section, &items, &version)?;
+    Ok(updated)
+}
+
+// The caller owns the transaction, including the scope check and queue entry.
+// Support and staff may only edit existing sections of the current catalogue.
+pub(crate) fn patch_menu_flag_in_connection(
+    conn: &Connection,
+    section: &str,
+    mut items: Vec<Value>,
+    item_id: &str,
+    field: &str,
+    value: bool,
+) -> Result<Value, String> {
+    if super::settings::read_terminal_connection_rebind_markers(conn)? {
+        return Err("TERMINAL_REBIND_PENDING".into());
+    }
+    let updated = edit_menu_flag(&mut items, item_id, field, value)?;
+    let data = serde_json::to_string(&items).map_err(|e| e.to_string())?;
+    update_cached_section(conn, section, &data)?;
+    Ok(updated)
+}
+
+fn edit_menu_flag(
+    items: &mut [Value],
+    item_id: &str,
+    field: &str,
+    value: bool,
+) -> Result<Value, String> {
     let now = now_rfc3339();
-    let updated = update_array_record(&mut items, item_id, |object| {
+    let updated = update_array_record(items, item_id, |object| {
         set_object_field(object, field, Value::Bool(value));
         set_object_field(object, "updated_at", Value::String(now.clone()));
         set_object_field(object, "updatedAt", Value::String(now.clone()));
     })
     .ok_or_else(|| "Menu cache item not found locally".to_string())?;
-    write_menu_section(db, section, &items)?;
     Ok(updated)
+}
+
+#[cfg(test)]
+mod menu_patch_tests {
+    use super::*;
+
+    #[test]
+    fn stale_offline_flag_cannot_replace_a_new_catalogue_or_cross_a_rebind() {
+        let database = crate::tests::harness::TestDb::open();
+        let db = &database.state;
+        let original = {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO menu_cache (id, cache_key, data, version)
+                 VALUES ('section', 'categories', '[]', 'v1')",
+                [],
+            )
+            .unwrap();
+            menu_patch_version(&conn, "categories").unwrap()
+        };
+        let fresh = [json!({"id": "fresh"})];
+        write_menu_section(db, "categories", &fresh, &original).unwrap();
+        assert!(write_menu_section(db, "categories", &[], &original).is_err());
+        let before_rebind = {
+            let conn = db.conn.lock().unwrap();
+            let version = menu_patch_version(&conn, "categories").unwrap();
+            db::set_setting(&conn, "terminal", "branch_id", "new-branch").unwrap();
+            version
+        };
+        assert!(write_menu_section(db, "categories", &[], &before_rebind).is_err());
+        let conn = db.conn.lock().unwrap();
+        let data: String = conn
+            .query_row(
+                "SELECT data FROM menu_cache WHERE cache_key = 'categories'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(data, serde_json::to_string(&fresh).unwrap());
+        db::set_setting(
+            &conn,
+            "sync",
+            crate::commands::settings::TERMINAL_CONNECTION_REBIND_PENDING_KEY,
+            "1",
+        )
+        .unwrap();
+        assert_eq!(
+            menu_patch_version(&conn, "categories").unwrap_err(),
+            "TERMINAL_REBIND_PENDING"
+        );
+    }
 }
 
 fn patch_inventory_cache(

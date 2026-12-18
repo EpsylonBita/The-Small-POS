@@ -18,7 +18,8 @@ import { useFeaturedItems } from '../hooks/useFeaturedItems';
 import { getMenuItemPrice, type OrderType } from '../../shared/services/PricingService';
 import { normalizePosOrderItems } from '../../shared/utils/pos-order-items';
 import { Utensils } from 'lucide-react';
-import { getBridge, onEvent, offEvent } from '../../lib';
+import { getBridge } from '../../lib';
+import { subscribeToMenuSnapshot } from '../services/menuSnapshot';
 import { pageMotionContainer, pageMotionItem } from '../components/ui/page-motion';
 import { getPosMenuImageUrl } from '../utils/menuImages';
 import { readSlipsPrintVat } from '../utils/printedVat';
@@ -85,6 +86,7 @@ const MenuPage: React.FC = () => {
   const [menuError, setMenuError] = useState<POSError | null>(null);
   const [hasLoadedMenu, setHasLoadedMenu] = useState(false);
   const bootstrapSyncAttemptedRef = useRef(false);
+  const menuGeneration = useRef(0);
 
   // The cart preview shows the order's one VAT (21/10/2026): the branch VAT
   // profile, and whether the slip prints VAT at all.
@@ -183,39 +185,38 @@ const MenuPage: React.FC = () => {
     ];
   };
 
-  // Load menu data from Supabase
+  // Read the local snapshot, bootstrapping only when empty.
   useEffect(() => {
-    let generation = 0;
     let disposed = false;
     const loadMenuData = async () => {
-      const currentGeneration = ++generation;
+      const currentGeneration = ++menuGeneration.current;
+      let invalidCredentials = false;
       try {
         setIsLoadingMenu(true);
         setMenuError(null);
 
-        // Use the singleton menuService instance
-
-        // Load menu items
-        let items = await menuService.getMenuItems();
-
-        // Load categories as objects with {id, name, icon}
-        let categoriesData = await menuService.getMenuCategories();
+        let [items, categoriesData] = await Promise.all([
+          menuService.getMenuItems(),
+          menuService.getMenuCategories(),
+        ]);
+        if (disposed || currentGeneration !== menuGeneration.current) return;
 
         if (items.length === 0 && !bootstrapSyncAttemptedRef.current) {
           bootstrapSyncAttemptedRef.current = true;
           console.warn('[MenuPage] Initial menu cache is empty, attempting bootstrap sync.');
 
           const bootstrapResult = await menuService.syncMenu();
+          if (disposed || currentGeneration !== menuGeneration.current) return;
           if (!bootstrapResult.success) {
             console.warn('[MenuPage] Bootstrap menu sync failed:', bootstrapResult);
-            if (bootstrapResult.errorCode === 'invalid_terminal_credentials') {
-              toast.error('Terminal credentials are invalid. Please reconnect this terminal.');
-            }
+            invalidCredentials = bootstrapResult.errorCode === 'invalid_terminal_credentials';
             throw new Error(bootstrapResult.error || 'Menu bootstrap sync failed');
           }
 
-          items = await menuService.getMenuItems();
-          categoriesData = await menuService.getMenuCategories();
+          [items, categoriesData] = await Promise.all([
+            menuService.getMenuItems(),
+            menuService.getMenuCategories(),
+          ]);
 
           if (items.length === 0) {
             console.warn('[MenuPage] Menu remains empty after bootstrap sync.', {
@@ -225,7 +226,7 @@ const MenuPage: React.FC = () => {
           }
         }
 
-        if (disposed || currentGeneration !== generation) return;
+        if (disposed || currentGeneration !== menuGeneration.current) return;
         setMenuItems(items);
         const categoryObjects = buildCategoryObjects(categoriesData);
 
@@ -239,29 +240,24 @@ const MenuPage: React.FC = () => {
         setHasLoadedMenu(true);
 
       } catch (error) {
-        if (disposed || currentGeneration !== generation) return;
+        if (disposed || currentGeneration !== menuGeneration.current) return;
         console.error('❌ Failed to load menu data:', error);
         // Store error as POSError
         const posError = error as POSError;
         setMenuError(posError);
-        toast.error(posError.message || t('menu.messages.loadFailed'));
+        toast.error(invalidCredentials ? t('modals.customerSearch.authFailed') : t('menu.messages.loadFailed'));
       } finally {
-        if (!disposed && currentGeneration === generation) setIsLoadingMenu(false);
+        if (!disposed && currentGeneration === menuGeneration.current) setIsLoadingMenu(false);
       }
     };
 
     loadMenuData();
 
-    // Native menu sync replaces the durable JSON cache before this event.
-    const handleMenuSync = () => {
-      menuService.clearCache();
-      loadMenuData();
-    };
-    onEvent('menu:sync', handleMenuSync);
+    const unsubscribe = subscribeToMenuSnapshot(loadMenuData);
     return () => {
       disposed = true;
-      generation++;
-      offEvent('menu:sync', handleMenuSync);
+      menuGeneration.current++;
+      unsubscribe();
     };
   }, []);
   // Resolve branchId from the native backend (TerminalConfigService)
@@ -487,6 +483,7 @@ const MenuPage: React.FC = () => {
   };
 
   const handleSyncMenu = async () => {
+    const currentGeneration = menuGeneration.current;
     try {
       if (!hasLoadedMenu) setIsLoadingMenu(true);
       toast.loading(t('menu.sync.syncing'), { id: 'sync-menu' });
@@ -494,22 +491,29 @@ const MenuPage: React.FC = () => {
       const syncResult = await menuService.syncMenu();
       if (!syncResult.success) {
         if (syncResult.errorCode === 'invalid_terminal_credentials') {
-          toast.error('Terminal credentials are invalid. Please reconnect this terminal.', { id: 'sync-menu' });
+          toast.error(t('modals.customerSearch.authFailed'), { id: 'sync-menu' });
           return;
         }
         throw new Error(syncResult.error || 'Menu sync failed');
       }
 
-      const items = await menuService.getMenuItems();
-      const categoriesData = await menuService.getMenuCategories();
-      setMenuItems(items);
-      setCategories(buildCategoryObjects(categoriesData));
+      if (syncResult.offline) {
+        toast(t('common.offline'), { id: 'sync-menu' });
+        return;
+      }
 
-      if (items.length === 0) {
-        console.warn('[MenuPage] Menu is still empty after manual sync.', {
-          version: syncResult.version,
-          counts: syncResult.counts,
-        });
+      // The native event normally starts the reload before this reply arrives.
+      if (currentGeneration === menuGeneration.current) {
+        const [items, categoriesData] = await Promise.all([
+          menuService.getMenuItems(),
+          menuService.getMenuCategories(),
+        ]);
+        if (currentGeneration === menuGeneration.current) {
+          setMenuItems(items);
+          setCategories(buildCategoryObjects(categoriesData));
+          setMenuError(null);
+          setHasLoadedMenu(true);
+        }
       }
 
       toast.success(t('menu.sync.syncSuccess'), { id: 'sync-menu' });
@@ -517,7 +521,7 @@ const MenuPage: React.FC = () => {
       console.error('Failed to sync menu:', error);
       toast.error(t('menu.sync.syncError'), { id: 'sync-menu' });
     } finally {
-      if (!hasLoadedMenu) setIsLoadingMenu(false);
+      if (!hasLoadedMenu && currentGeneration === menuGeneration.current) setIsLoadingMenu(false);
     }
   };
 

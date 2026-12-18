@@ -14,7 +14,7 @@ pub fn tableless(input: &Value, permit: &SupportPermit) -> Result<Option<Value>,
     if !single_read(sql) {
         return Err("POLICY_REFUSED".into());
     }
-    let conn = rusqlite::Connection::open_in_memory().map_err(replica::sql_error)?;
+    let mut conn = rusqlite::Connection::open_in_memory().map_err(replica::sql_error)?;
     let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let accessed = read.clone();
     conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
@@ -23,8 +23,9 @@ pub fn tableless(input: &Value, permit: &SupportPermit) -> Result<Option<Value>,
             Authorization::Deny
         }
         _ => Authorization::Allow,
-    }));
-    permit.guard_connection(&conn, Instant::now() + Duration::from_secs(5));
+    }))
+    .map_err(replica::sql_error)?;
+    permit.guard_connection(&conn, Instant::now() + Duration::from_secs(5))?;
     if let Err(error) = conn.prepare(sql) {
         return if read.load(std::sync::atomic::Ordering::Acquire)
             || super::evidence::sql_error(&error) == Some("TABLE_MISSING")
@@ -156,11 +157,7 @@ pub fn query(replica: &Replica, input: &Value, permit: &SupportPermit) -> Result
     if !stmt.readonly() {
         return Err("POLICY_REFUSED".into());
     }
-    let columns = stmt
-        .column_names()
-        .iter()
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
+    let columns = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
     let mut cursor = stmt.query([]).map_err(replica::sql_error)?;
     let mut rows: Vec<Vec<Value>> = Vec::new();
     let mut cells = false;

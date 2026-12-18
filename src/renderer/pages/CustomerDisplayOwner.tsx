@@ -1,5 +1,6 @@
 // The customer display's persistent owner. App mounts the provider for the whole session, so this
 // module loads eagerly; the screen itself (CustomerDisplayPage) stays a lazy chunk.
+import { resolveExternalDisplayKind } from '../utils/externalDisplayKind';
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../contexts/theme-context';
@@ -63,17 +64,8 @@ const CUSTOMER_DISPLAY_ORDER_TYPES = new Set(['pickup', 'takeaway', 'service']);
 const LOCAL_ORDER_EVENTS = ['order-created', 'order-status-updated', 'order-deleted'];
 const SYNC_REFRESH_INTERVAL_MS = 30000;
 
-function readSearchParam(name: string): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return new URLSearchParams(window.location.search).get(name);
-  } catch {
-    return null;
-  }
-}
-
 export function isExternalDisplayWindow(): boolean {
-  return readSearchParam('externalDisplay') === CUSTOMER_DISPLAY_CONTENT_TYPE;
+  return resolveExternalDisplayKind('') === CUSTOMER_DISPLAY_CONTENT_TYPE;
 }
 
 const hasValue = (value: unknown): boolean =>

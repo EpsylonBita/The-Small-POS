@@ -3,6 +3,17 @@
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
+/// [`collect`] for a reader: a check that could not run is itself an issue,
+/// never "nothing found".
+pub(crate) fn observe(conn: &Connection) -> Value {
+    collect(conn).unwrap_or_else(|_| {
+        json!({"status":"unavailable", "issues":[{
+            "entityType":"driver_earning", "entityId":"check-unavailable",
+            "reasonCode":"courier_cash_check_incomplete", "suggestedFix":"contact_support"
+        }]})
+    })
+}
+
 pub(crate) fn collect(conn: &Connection) -> Result<Value, String> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='driver_earnings')",
@@ -63,6 +74,14 @@ pub(crate) fn collect(conn: &Connection) -> Result<Value, String> {
         // A staff handback is separate from the customer refund already counted above.
         let returned = crate::staff_cash_returns::sum(conn, Some(&order), Some(&shift))?;
         if returned >= receipt_cents {
+            continue;
+        }
+        // While the shift is open the driver's checkout counts the payments
+        // themselves and saves them at close. Ask the same count: what the
+        // checkout already charges is not missing, whatever the saved zero
+        // says (Tomikro 16/12/2026: red Health beside a correct checkout).
+        let (counted_at_checkout, _) = crate::shifts::driver_earning_tender_cents(conn, &id, 0, 0)?;
+        if counted_at_checkout >= receipt_cents {
             continue;
         }
         issues.push(json!({

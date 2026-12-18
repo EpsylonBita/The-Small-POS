@@ -2,8 +2,10 @@
 use super::{
     confirmed_hash, contracts, critical_op, delivery, expected_writes, guards, identity, input,
     orders::{self, Order},
-    outcome, require_fiscal_inactive, result_for_error, rows_cap, schema, support_actor, unknown,
-    MutationProof, BUSY, EFFECT, NOT_PROVEN, UNSUPPORTED,
+    outcome,
+    owner::Rehearsal,
+    paid_cancel, require_fiscal_inactive, result_for_error, rows_cap, schema, support_actor,
+    unknown, MutationProof, BUSY, EFFECT, NOT_PROVEN, UNSUPPORTED,
 };
 use crate::{
     checkout_drafts, device_admission, money::Cents, order_ownership, payments, refunds, sync_queue,
@@ -14,11 +16,22 @@ use serde_json::{json, Value};
 const PAYMENT_PLUGIN: &str = "APP_COMMAND_DENIED: payment_plugin";
 const METHOD_AUDIT: &str = "manual_payment_method_correction";
 const REFUND_AUDIT: &str = "support.order.refund";
+const REFUND_TABLES: &[&str] = &[
+    "cash_drawer_sessions",
+    "driver_earnings",
+    "order_payments",
+    "orders",
+    "parity_sync_queue",
+    "payment_adjustments",
+    "recovery_action_log",
+];
 
 /// Only this executor can mint approval, after re-reading the approved effect
 /// inside its write transaction. Staff IPC still authorizes its own money actions.
 pub(crate) struct SupportPaymentApproval<'a> {
     command: &'a contracts::Command,
+    conn: &'a Connection,
+    rehearsal: Option<&'a Rehearsal<'a>>,
     scope: &'a guards::Scope,
     order: &'a str,
     payment: &'a str,
@@ -33,8 +46,15 @@ impl SupportPaymentApproval<'_> {
         order: &str,
         payment: &str,
     ) -> Result<(), String> {
-        if conn.is_autocommit()
-            || input(self.command)["mode"] != "run"
+        if !std::ptr::eq(self.conn, conn)
+            || conn.is_autocommit()
+            || !match input(self.command)["mode"].as_str() {
+                Some("preview") if operation == "order.refund" => {
+                    self.rehearsal.is_some_and(|scratch| scratch.owns(conn))
+                }
+                Some("run") => self.rehearsal.is_none(),
+                _ => false,
+            }
             || input(self.command)["operation"] != operation
             || self.order != order
             || self.payment != payment
@@ -99,7 +119,6 @@ struct Payment {
     prior_refunds: i64,
     currency: Option<String>,
     sync_state: String,
-    updated_at: String,
 }
 
 impl Payment {
@@ -113,7 +132,7 @@ impl Payment {
                  COALESCE((SELECT SUM(COALESCE(a.amount_cents,CAST(ROUND(a.amount*100) AS INTEGER)))
                            FROM payment_adjustments a WHERE a.payment_id=p.id
                            AND a.adjustment_type='refund'),0),
-                 NULLIF(TRIM(p.currency),''),p.sync_state,p.updated_at
+                 NULLIF(TRIM(p.currency),''),p.sync_state
              FROM order_payments p WHERE p.order_id=?1 AND (p.id=?2 OR p.remote_payment_id=?2)
              LIMIT 2",
             )
@@ -133,7 +152,6 @@ impl Payment {
                     prior_refunds: r.get(9)?,
                     currency: r.get(10)?,
                     sync_state: r.get(11)?,
-                    updated_at: r.get(12)?,
                 })
             })
             .map_err(guards::error)?;
@@ -309,7 +327,11 @@ fn resolve_targets(
     Ok((order, payment))
 }
 
-fn gift_evidence(conn: &Connection, scope: &guards::Scope, order: &Order) -> Result<bool, String> {
+pub(super) fn gift_evidence(
+    conn: &Connection,
+    scope: &guards::Scope,
+    order: &Order,
+) -> Result<bool, String> {
     let ledger: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM order_payments WHERE order_id IN (?1,?2) AND (
@@ -407,6 +429,8 @@ enum Operation {
 
 pub(super) struct MoneyProof {
     order: String,
+    checkout_request: Option<String>,
+    table_refund: bool,
     payment: String,
     method: String,
     balance: i64,
@@ -423,7 +447,14 @@ impl MutationProof for MoneyProof {
     ) -> Result<Self, String> {
         let (order, payment) = resolve_targets(conn, scope, c)?;
         order.require_internal()?;
-        order.require_open_day_and_no_table(conn, scope)?;
+        let table_refund =
+            input(c)["operation"] == "order.refund" && order.is_table(conn, scope)?;
+        if table_refund {
+            order.require_open_day(conn, scope)?;
+            order.require_no_conflict(conn, scope)?;
+        } else {
+            order.require_open_day_and_no_table(conn, scope)?;
+        }
         require_fiscal_inactive(&scope.branch_id)?;
         order.require_no_fiscal_evidence(conn, scope)?;
         if gift_evidence(conn, scope, &order)? {
@@ -473,7 +504,11 @@ impl MutationProof for MoneyProof {
             return Err(UNSUPPORTED.into());
         }
         if tender == "card" || (change && payment.method == "card") {
-            require_manual_card(conn, scope)?;
+            if table_refund {
+                paid_cancel::require_card_mark(scope, &json!([{"tender_from":"card"}]))?;
+            } else {
+                require_manual_card(conn, scope)?;
+            }
         }
         payment.require_non_provider(conn, &order)?;
         if change && !matches!(payment.method.as_str(), "cash" | "card") {
@@ -557,7 +592,11 @@ impl MutationProof for MoneyProof {
             }
             let drawer = if tender == "cash" {
                 writes.push(write("cash_drawer_sessions", 1));
-                Some(refund_drawer(conn, scope)?)
+                let drawer = refund_drawer(conn, scope)?;
+                if table_refund {
+                    paid_cancel::require_drawer(conn, scope, &drawer.id, &drawer.shift, &currency)?;
+                }
+                Some(drawer)
             } else {
                 if payment.method == "card" && earnings > 0 {
                     writes.push(write("driver_earnings", earnings));
@@ -582,8 +621,9 @@ impl MutationProof for MoneyProof {
             write("parity_sync_queue", queue_rows),
             write("recovery_action_log", 1),
         ]);
-        let effect = json!({"money_legs":[leg],"writes":writes});
-        if expected_writes(&effect)?.1 > rows_cap(c) {
+        let effect =
+            json!({"money_legs":[leg],"writes":if table_refund { vec![] } else { writes }});
+        if !table_refund && expected_writes(&effect)?.1 > rows_cap(c) {
             return Err(EFFECT.into());
         }
         let drawer_id = match &operation {
@@ -593,24 +633,43 @@ impl MutationProof for MoneyProof {
             } => Some((&drawer.id, &drawer.shift)),
             _ => None,
         };
-        let digest = confirmed_hash::hash(&json!([
+        // No sync stamps here: the till's own sync must not refuse an approved command.
+        let mut proof = json!([
             order.id,
             order.remote,
             order.status,
-            order.updated_at,
+            order.total,
             payment.id,
             payment.remote,
             payment.method,
-            payment.updated_at,
-            payment.sync_state,
             payment.gross,
             balance,
             drawer_id,
             earning,
             effect,
-        ]));
+        ]);
+        if table_refund {
+            let binding: String = conn.query_row(
+                "SELECT json_array(table_id,table_number,table_session_id,order_type,ghost_metadata)
+                 FROM orders WHERE id=?1", [&order.id], |r| r.get(0),
+            ).map_err(guards::error)?;
+            let allocation: String = conn.query_row(
+                "SELECT json_array(table_session_id,seat_number) FROM order_payments WHERE id=?1",
+                [&payment.id], |r| r.get(0),
+            ).map_err(guards::error)?;
+            proof = json!([
+                proof,
+                binding,
+                allocation,
+                payment.metadata,
+                retained_cents(conn, &order.id)?
+            ]);
+        }
+        let digest = confirmed_hash::hash(&proof);
         Ok(Self {
             order: order.id,
+            checkout_request: order.request,
+            table_refund,
             payment: payment.id,
             method: payment.method,
             balance,
@@ -618,6 +677,27 @@ impl MutationProof for MoneyProof {
             effect,
             digest,
         })
+    }
+
+    fn checkout_request(&self) -> Option<&str> {
+        self.checkout_request.as_deref()
+    }
+
+    fn owner_tables(&self) -> Option<&'static [&'static str]> {
+        self.table_refund.then_some(REFUND_TABLES)
+    }
+
+    fn set_owner_writes(&mut self, writes: Value) {
+        self.effect["writes"] = writes;
+    }
+
+    fn rehearse(
+        &self,
+        scratch: &Rehearsal<'_>,
+        scope: &guards::Scope,
+        c: &contracts::Command,
+    ) -> Result<(), String> {
+        self.apply_owner(scratch.connection(), scope, c, Some(scratch))
     }
 
     fn digest(&self) -> String {
@@ -644,12 +724,26 @@ impl MutationProof for MoneyProof {
         _: i64,
         _: &critical_op::SupportPermit,
     ) -> Result<(), String> {
+        self.apply_owner(conn, scope, c, None)
+    }
+}
+
+impl MoneyProof {
+    fn apply_owner<'a>(
+        &'a self,
+        conn: &'a Connection,
+        scope: &'a guards::Scope,
+        c: &'a contracts::Command,
+        rehearsal: Option<&'a Rehearsal<'a>>,
+    ) -> Result<(), String> {
         let drawer = match &self.operation {
             Operation::Refund { drawer, .. } => drawer.as_ref(),
             _ => None,
         };
         let approval = SupportPaymentApproval {
             command: c,
+            conn,
+            rehearsal,
             scope,
             order: &self.order,
             payment: &self.payment,

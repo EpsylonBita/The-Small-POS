@@ -2,6 +2,8 @@
   "tillHealth": {
     "title": "Stato della cassa",
     "lastChecked": "Ultimo controllo alle {{time}}",
+    "recheckCompleted": "Controllo completato alle {{time}}",
+    "recheckFailed": "Controllo non riuscito. Riprova.",
     "notChecked": "In attesa del primo controllo",
     "checkedServices": "La cassa alle {{time}}",
     "capacity": "Si stanno accumulando modifiche. Apri lo stato della cassa.",
@@ -156,6 +158,7 @@
       "not_applicable": "Sulla cassa principale"
     },
     "help": {
+      "details": "Puoi preparare un rapporto per il supporto di The Small.",
       "title": "Serve aiuto?",
       "available": "The Small può collegarsi a questa cassa. Vedrai un codice da comunicare.",
       "unavailable": "L’assistenza da remoto non si è avviata. Chiedi al responsabile di organizzare un intervento. Puoi comunque salvare un rapporto.",
@@ -197,6 +200,10 @@
         "platformCash": {
           "recorded_one": "Un ordine da piattaforma in contanti è stato assegnato a un corriere del negozio. La cassa ha registrato i contanti nel suo turno.",
           "recorded_other": "{{count}} ordini da piattaforma in contanti sono stati assegnati a corrieri del negozio. La cassa ha registrato i contanti nel turno di ciascuno."
+        },
+        "kioskPayment": {
+          "recorded_one": "Un ordine del chiosco è stato assegnato a un corriere del negozio. La cassa ha registrato il pagamento scelto dal cliente nel suo turno.",
+          "recorded_other": "{{count}} ordini del chiosco sono stati assegnati a corrieri del negozio. La cassa ha registrato ogni pagamento scelto dal cliente nel turno del corriere."
         },
         "managerApproval": { "recorded": "È stata registrata un’approvazione con il PIN." },
         "paymentApproval": { "recorded": "Un rimborso o una modifica del pagamento è stato approvato con il PIN." },

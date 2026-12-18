@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { getBridge, isTauri, offEvent, onEvent } from '../../lib'
+import i18n from '../../lib/i18n'
+import { isTauri, offEvent, onEvent } from '../../lib'
+import { observeMenuSync, resetMenuSnapshot } from '../services/menuSnapshot'
 
 interface PollState {
   isPolling: boolean
@@ -15,35 +17,35 @@ function normalizeVersion(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-function emitMenuRefreshed(latest: string | null) {
+function emitMenuRefreshed(latest: string | null, change: unknown) {
   try {
-    window.dispatchEvent(new CustomEvent('menu-sync:refreshed', { detail: { latest } }))
+    window.dispatchEvent(new CustomEvent('menu-sync:refreshed', { detail: { latest, change } }))
   } catch {}
 }
 
-export function useMenuVersionPolling(options?: { intervalMs?: number; enabled?: boolean }) {
+export function useMenuVersionPolling(options?: { intervalMs?: number; enabled?: boolean; trackStatus?: boolean }) {
   const enabled = options?.enabled ?? true
-  const bridge = getBridge()
+  const trackStatus = options?.trackStatus ?? true
   const [state, setState] = useState<PollState>({
     isPolling: false,
     lastSeen: null,
     error: null,
     checks: 0,
   })
-  const mountedRef = useRef(true)
+  const generation = useRef(0)
   const lastToastedVersionRef = useRef<string | null>(null)
 
   useEffect(() => {
-    return () => {
-      mountedRef.current = false
+    if (!enabled) {
+      lastToastedVersionRef.current = null
+      resetMenuSnapshot()
+      return
     }
-  }, [])
+    if (!isTauri()) return
 
-  useEffect(() => {
-    if (!enabled || !isTauri()) return
-
+    const active = ++generation.current
     const handleVersionChecked = (payload: any) => {
-      if (!mountedRef.current) return
+      if (active !== generation.current) return
 
       const success = payload?.success !== false
       const updated = payload?.updated === true
@@ -55,64 +57,73 @@ export function useMenuVersionPolling(options?: { intervalMs?: number; enabled?:
         null
       const error = success
         ? null
-        : (typeof payload?.error === 'string' ? payload.error : 'Menu check failed')
+        : (typeof payload?.error === 'string' ? payload.error : i18n.t('menu.sync.syncError'))
 
-      setState((prev) => ({
+      if (trackStatus) setState((prev) => ({
         isPolling: false,
         lastSeen: version ?? prev.lastSeen,
         error,
         checks: prev.checks + 1,
       }))
 
-      if (updated) {
-        emitMenuRefreshed(version)
+      if (success && updated) {
+        observeMenuSync(payload)
+        emitMenuRefreshed(version, payload)
         if (isMonitorUpdate && (!version || lastToastedVersionRef.current !== version)) {
           lastToastedVersionRef.current = version
-          toast.success('Menu updated')
+          toast.success(i18n.t('menu.sync.syncSuccess'))
         }
       }
     }
 
+    onEvent('menu:sync', observeMenuSync)
+    // A replacement admin host can use the same terminal and branch IDs.
+    onEvent('terminal-credentials-updated', resetMenuSnapshot)
     onEvent('menu:version-checked', handleVersionChecked)
     return () => {
+      generation.current++
+      offEvent('menu:sync', observeMenuSync)
+      offEvent('terminal-credentials-updated', resetMenuSnapshot)
       offEvent('menu:version-checked', handleVersionChecked)
     }
-  }, [enabled])
+  }, [enabled, trackStatus])
 
   const checkNow = useCallback(async () => {
     if (!enabled) return
+    const active = generation.current
 
-    setState((prev) => ({ ...prev, isPolling: true, error: null }))
+    if (trackStatus) setState((prev) => ({ ...prev, isPolling: true, error: null }))
     try {
-      const result = await bridge.menu.sync()
+      const { menuService } = await import('../services/MenuService')
+      if (active !== generation.current) return
+      const result = await menuService.syncMenu()
       const success = result?.success !== false
-      const updated = result?.updated === true
       const version =
         normalizeVersion(result?.version) ??
         normalizeVersion(result?.timestamp) ??
         null
       const error = success
         ? null
-        : (typeof result?.error === 'string' ? result.error : 'Menu sync failed')
+        : (typeof result?.error === 'string' ? result.error : i18n.t('menu.sync.syncError'))
 
-      if (!mountedRef.current) return
+      if (active !== generation.current) return
 
-      setState((prev) => ({
+      if (trackStatus) setState((prev) => ({
         isPolling: false,
         lastSeen: version ?? prev.lastSeen,
         error,
         checks: prev.checks + 1,
       }))
     } catch (error: any) {
-      if (!mountedRef.current) return
-      setState((prev) => ({
+      if (active !== generation.current) return
+      if (trackStatus) setState((prev) => ({
         ...prev,
         isPolling: false,
         checks: prev.checks + 1,
-        error: error?.message || 'Menu check failed',
+        error: error?.message || i18n.t('menu.sync.syncError'),
       }))
     }
-  }, [bridge.menu, enabled])
+  }, [enabled, trackStatus])
 
   return { ...state, checkNow }
 }

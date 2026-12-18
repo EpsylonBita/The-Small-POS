@@ -28,7 +28,7 @@ await build({
 });
 
 await new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, ['--test', outFile], {
+  const child = spawn(process.execPath, ['--enable-source-maps', '--test', outFile], {
     cwd: projectRoot,
     stdio: 'inherit',
   });

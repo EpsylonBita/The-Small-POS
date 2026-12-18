@@ -35,6 +35,7 @@ import type { RepairCatalogItem, RepairCatalogKind } from './RepairCatalogServic
 import { RepairMoneyPanel, type RepairMoneyService } from './RepairMoneyPanel'
 import type { RepairConnectivity } from './policy'
 import { CustomerMessagingPanel } from '../customer-messaging/CustomerMessagingPanel'
+import { useCustomerMessagingAssignment } from '../../services/store-acquisitions'
 
 export type RepairTabId =
   | 'overview'
@@ -524,14 +525,20 @@ function RepairWorkspace({
   onPrintRepair?: (kind: 'repair_intake' | 'repair_label') => Promise<void>
 }) {
   const { t } = useTranslation()
-  const [activeTab, setActiveTab] = useState<RepairTabId>('overview')
+  const messagingAssignment = useCustomerMessagingAssignment()
+  const tabs = messagingAssignment === null ? TAB_IDS.filter(tab => tab !== 'communication') : TAB_IDS
+  const [selectedTab, setActiveTab] = useState<RepairTabId>('overview')
+  const activeTab = selectedTab === 'communication' && messagingAssignment === null ? 'overview' : selectedTab
+  useEffect(() => {
+    if (selectedTab !== activeTab) setActiveTab(activeTab)
+  }, [activeTab, selectedTab])
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const repairReference = shortRepairReference(workspace.repair.displayNumber, ...workspace.aliases)
     ?? t('repairs.fields.notRecorded')
 
   const selectTab = (index: number) => {
-    const normalizedIndex = (index + TAB_IDS.length) % TAB_IDS.length
-    setActiveTab(TAB_IDS[normalizedIndex])
+    const normalizedIndex = (index + tabs.length) % tabs.length
+    setActiveTab(tabs[normalizedIndex])
     tabRefs.current[normalizedIndex]?.focus()
   }
 
@@ -553,7 +560,7 @@ function RepairWorkspace({
         className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 px-3 py-2 dark:border-white/10"
         role="tablist"
       >
-        {TAB_IDS.map((tab, index) => (
+        {tabs.map((tab, index) => (
           <button
             key={tab}
             ref={(node) => { tabRefs.current[index] = node }}
@@ -576,7 +583,7 @@ function RepairWorkspace({
                 selectTab(0)
               } else if (event.key === 'End') {
                 event.preventDefault()
-                selectTab(TAB_IDS.length - 1)
+                selectTab(tabs.length - 1)
               }
             }}
             className={`min-h-11 shrink-0 rounded-xl px-3 py-2 text-sm font-semibold ${activeTab === tab ? 'bg-blue-600 text-white' : 'text-slate-700 dark:text-zinc-300'}`}
@@ -682,6 +689,7 @@ export function RepairsShell({
   const queueAssigneeCurrent = workspace && workspaceRow?.assignedStaffId !== undefined
     && workspaceRow.authoritativeVersion >= workspace.repair.version
   const showQueuedReady = notificationState === 'queued_after_sync'
+  const messagingAssignment = useCustomerMessagingAssignment()
 
   return (
     <main className="flex h-full min-h-0 flex-col gap-4 overflow-hidden p-4 text-slate-950 dark:text-white">
@@ -714,7 +722,7 @@ export function RepairsShell({
           <div>
             {isOffline && <p>{t('repairs.messages.offline')}</p>}
             {showQueuedReady && <p className="font-semibold">{t('repairs.messages.readyQueued')}</p>}
-            {showQueuedReady && <p>{t('repairs.messages.noNotificationSent')}</p>}
+            {showQueuedReady && messagingAssignment !== null && <p>{t('repairs.messages.noNotificationSent')}</p>}
           </div>
         </div>
       )}

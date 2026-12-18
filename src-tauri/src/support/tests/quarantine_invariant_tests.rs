@@ -4,7 +4,7 @@ use serde_json::json;
 fn verified_copy_precedes_delete_and_marker_reconciles_crash_windows() {
     let root = std::env::temp_dir().join(format!("support-quarantine-{}", uuid::Uuid::new_v4()));
     let store = SupportDb::open(&root).unwrap();
-    let c = super::write_guard_tests::fixture();
+    let mut c = super::write_guard_tests::fixture();
     let scope = super::write_guard_tests::scope();
     let target =
         json!({"kind":"queue_items","database":"main","table":"parity_sync_queue","ids":["q"]});
@@ -41,7 +41,7 @@ fn verified_copy_precedes_delete_and_marker_reconciles_crash_windows() {
     )
     .unwrap();
     let copies = quarantine::load(&store.conn, "your_group2", "staged").unwrap();
-    let policy = guards::install(&c, &scope).unwrap();
+    let policy = guards::install(&mut c, &scope).unwrap();
     let native = crate::support::authorizer::native_scope(&policy);
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
     quarantine::delete_verified(&c, &policy, &scope, &copies).unwrap();
@@ -93,7 +93,7 @@ fn changed_or_protected_source_refuses_the_whole_group_without_losing_a_row() {
         let root =
             std::env::temp_dir().join(format!("support-copy-drift-{}", uuid::Uuid::new_v4()));
         let store = SupportDb::open(&root).unwrap();
-        let c = super::write_guard_tests::fixture();
+        let mut c = super::write_guard_tests::fixture();
         let scope = super::write_guard_tests::scope();
         let members=dry_run_groups::expand(&c,&json!({"kind":"queue_items","database":"main","table":"parity_sync_queue","ids":["q"]}),&scope).unwrap();
         quarantine::stage(
@@ -109,7 +109,7 @@ fn changed_or_protected_source_refuses_the_whole_group_without_losing_a_row() {
         .unwrap();
         let copies = quarantine::load(&store.conn, "your_group", "staged").unwrap();
         c.execute_batch(change).unwrap();
-        let policy = guards::install(&c, &scope).unwrap();
+        let policy = guards::install(&mut c, &scope).unwrap();
         let native = crate::support::authorizer::native_scope(&policy);
         let tx = crate::db::immediate_transaction(&c).unwrap();
         assert_eq!(

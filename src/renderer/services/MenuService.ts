@@ -1,9 +1,9 @@
 import i18n from 'i18next';
 import { configuredStoreCurrency } from '../utils/store-currency';
 import { supabase, isSupabaseConfigured } from '../../shared/supabase';
-import { ErrorFactory, ErrorHandler, withTimeout, withRetry, POSError } from '../../shared/utils/error-handler';
+import { ErrorFactory, ErrorHandler, withTimeout, withRetry } from '../../shared/utils/error-handler';
 import { TIMING, RETRY } from '../../shared/constants';
-import { isOwnEvent, addSessionId } from '../utils/session-utils';
+import { currentMenuSnapshot, observeMenuSync } from './menuSnapshot';
 import { getBridge, isBrowser } from '../../lib';
 import { posApiGet } from '../utils/api-helpers';
 import { getPosMenuImageUrl, projectPosMenuComboImages } from '../utils/menuImages';
@@ -316,6 +316,7 @@ export interface MenuSyncCounts {
 export interface MenuSyncResult {
   success: boolean;
   updated?: boolean;
+  offline?: boolean;
   version?: string;
   counts?: MenuSyncCounts;
   timestamp?: string;
@@ -346,6 +347,48 @@ class MenuService {
   private readonly CACHE_TTL = 5 * 60 * 1000; // 5 minutes
   private loadingStates: Map<string, 'loading' | 'loaded' | 'error'> = new Map();
   private errorHandler = ErrorHandler.getInstance();
+  private snapshot = currentMenuSnapshot();
+  private pending = new Map<string, Promise<unknown[]>>();
+  private pendingSync?: Promise<MenuSyncResult>;
+
+  private checkSnapshot(): void {
+    const next = currentMenuSnapshot();
+    if (next === this.snapshot) return;
+    if (next.scope !== this.snapshot.scope) this.pendingSync = undefined;
+    this.snapshot = next;
+    this.clearCache();
+  }
+
+  private readSection<T>(key: string, load: () => Promise<T[]>, retain = true): Promise<T[]> {
+    this.checkSnapshot();
+    if (this.isCacheValid(key)) return Promise.resolve(this.cache.get(key));
+    const pending = this.pending.get(key);
+    if (pending) return pending as Promise<T[]>;
+
+    if (retain) this.loadingStates.set(key, 'loading');
+    const scope = this.snapshot.scope;
+    const request: Promise<T[]> = load().catch((error) => {
+      console.warn(`[MenuService] Failed to load ${key}:`, formatError(this.errorHandler.handle(error)));
+      return null;
+    }).then((rows) => {
+      this.checkSnapshot();
+      if (scope !== this.snapshot.scope) return [];
+      // A superseded read must neither overwrite its replacement nor clear its loading state.
+      if (this.pending.get(key) !== request) {
+        return (this.pending.get(key) as Promise<T[]> | undefined) ?? this.cache.get(key) ?? [];
+      }
+      this.pending.delete(key);
+      if (retain) {
+        this.loadingStates.set(key, rows === null ? 'error' : 'loaded');
+        if (rows !== null) this.setCache(key, rows);
+      }
+      // Only browser previews can fall back to a previous in-memory snapshot.
+      // Desktop reads must be authorized by the current native menu epoch.
+      return rows ?? (isBrowser() ? this.cache.get(key) : undefined) ?? [];
+    });
+    this.pending.set(key, request);
+    return request;
+  }
 
   static getInstance(): MenuService {
     if (!MenuService.instance) {
@@ -397,7 +440,18 @@ class MenuService {
     return true;
   }
 
-  async syncMenu(): Promise<MenuSyncResult> {
+  syncMenu(): Promise<MenuSyncResult> {
+    this.checkSnapshot();
+    if (this.pendingSync) return this.pendingSync;
+    const request = this.runMenuSync().finally(() => {
+      if (this.pendingSync === request) this.pendingSync = undefined;
+    });
+    this.pendingSync = request;
+    return request;
+  }
+
+  private async runMenuSync(): Promise<MenuSyncResult> {
+    const start = this.snapshot;
     const invoke = getIpcInvoke();
     if (!invoke) {
       return {
@@ -411,6 +465,10 @@ class MenuService {
       const rawResult = await invoke('menu:sync');
       const result: MenuSyncResult = (rawResult || { success: false, error: 'menu:sync returned empty payload' }) as MenuSyncResult;
 
+      this.checkSnapshot();
+      if (start.scope !== this.snapshot.scope) {
+        return { success: false, errorCode: 'menu_scope_changed', error: 'Menu scope changed during sync' };
+      }
       if (!result.success) {
         console.warn('[MenuService] menu:sync failed:', {
           errorCode: result.errorCode,
@@ -419,40 +477,10 @@ class MenuService {
         return result;
       }
 
-      this.clearCache();
-      const [categories, menuItems, ingredients, combos] = await Promise.all([
-        this.getMenuCategories(),
-        this.getMenuItems(),
-        this.getIngredients(),
-        this.getMenuCombos(),
-      ]);
-
-      const countsFromCache: MenuSyncCounts = {
-        categories: categories.length,
-        subcategories: menuItems.length,
-        ingredients: ingredients.length,
-        combos: combos.length,
-      };
-
-      const mergedResult: MenuSyncResult = {
-        ...result,
-        counts: result.counts || countsFromCache,
-      };
-
-      if (menuItems.length === 0) {
-        console.warn('[MenuService] syncMenu completed but menu items are still empty after cache refresh', {
-          version: mergedResult.version,
-          counts: mergedResult.counts,
-        });
-      } else {
-        console.log('[MenuService] syncMenu loaded fresh menu data', {
-          version: mergedResult.version,
-          counts: mergedResult.counts,
-          updated: mergedResult.updated,
-        });
-      }
-
-      return mergedResult;
+      // The native reply already includes counts. Invalidate lazily so a refresh
+      // doesn't eagerly deserialize ingredients and combos for an unopened menu.
+      if (!result.offline && start === this.snapshot) observeMenuSync(result);
+      return result;
     } catch (error) {
       const message = formatError(error);
       console.error('[MenuService] menu:sync invoke error:', message);
@@ -469,6 +497,7 @@ class MenuService {
     categories: 'loading' | 'loaded' | 'error';
     ingredients: 'loading' | 'loaded' | 'error';
   } {
+    this.checkSnapshot();
     return {
       menuItems: this.loadingStates.get('menu_items') || 'loaded',
       categories: this.loadingStates.get('menu_categories') || 'loaded',
@@ -476,19 +505,8 @@ class MenuService {
     };
   }
 
-  async getMenuCategories(): Promise<MenuCategory[]> {
-    const cacheKey = 'menu_categories';
-
-    // Return cached data if valid
-    if (this.isCacheValid(cacheKey)) {
-      console.debug('[MenuService] getMenuCategories: using in-memory cache');
-      return this.cache.get(cacheKey);
-    }
-
-    // Set loading state
-    this.loadingStates.set(cacheKey, 'loading');
-
-    try {
+  getMenuCategories(): Promise<MenuCategory[]> {
+    return this.readSection('menu_categories', async () => {
       const ipcCategories = await this.fetchViaIpc<any[]>('menu:get-categories');
       if (ipcCategories) {
         const filteredData = ipcCategories.filter((item: any) => {
@@ -497,16 +515,11 @@ class MenuService {
           return item.is_active !== false;
         });
 
-        const normalized = filteredData.map((item: any) => this.normalizeMenuCategory(item));
-        this.setCache(cacheKey, normalized);
-        this.loadingStates.set(cacheKey, 'loaded');
-        console.log('[MenuService] getMenuCategories: loaded from IPC cache', { count: normalized.length });
-        return normalized;
+        return filteredData.map((item: any) => this.normalizeMenuCategory(item));
       }
 
       if (!this.canUseSupabaseFallback('getMenuCategories')) {
-        this.loadingStates.set(cacheKey, 'loaded');
-        return [];
+        throw new Error('Menu data unavailable');
       }
 
       // Wrap Supabase query with timeout and retry
@@ -534,29 +547,8 @@ class MenuService {
         return !name.includes('rls');
       });
 
-      const normalized = filteredData.map((item: any) => this.normalizeMenuCategory(item));
-      this.setCache(cacheKey, normalized);
-      this.loadingStates.set(cacheKey, 'loaded');
-      console.log('[MenuService] getMenuCategories: loaded from Supabase fallback', { count: normalized.length });
-      return normalized;
-    } catch (error) {
-      // Set error state
-      this.loadingStates.set(cacheKey, 'error');
-
-      // Log error
-      const posError = this.errorHandler.handle(error);
-      console.error('Error fetching menu categories:', formatError(posError));
-
-      // Check if cached data exists and return it with warning
-      if (isBrowser() && this.cache.has(cacheKey)) {
-        console.warn('Returning cached menu categories due to error');
-        return this.cache.get(cacheKey);
-      }
-
-      // Return empty array as graceful fallback
-      console.warn('[MenuService] getMenuCategories: returning empty array after fetch failure');
-      return [];
-    }
+      return filteredData.map((item: any) => this.normalizeMenuCategory(item));
+    });
   }
 
   async getIngredientCategories(): Promise<IngredientCategory[]> {
@@ -621,19 +613,8 @@ class MenuService {
     }
   }
 
-  async getIngredients(): Promise<Ingredient[]> {
-    const cacheKey = 'ingredients';
-
-    // Return cached data if valid
-    if (this.isCacheValid(cacheKey)) {
-      console.debug('[MenuService] getIngredients: using in-memory cache');
-      return this.cache.get(cacheKey);
-    }
-
-    // Set loading state
-    this.loadingStates.set(cacheKey, 'loading');
-
-    try {
+  getIngredients(): Promise<Ingredient[]> {
+    return this.readSection('ingredients', async () => {
       const ipcIngredients = await this.fetchViaIpc<any[]>('menu:get-ingredients');
       if (ipcIngredients) {
         const filteredData = ipcIngredients.filter((item: any) => {
@@ -642,16 +623,11 @@ class MenuService {
           return item.is_available !== false;
         });
 
-        const normalized = filteredData.map((raw: any) => this.normalizeIngredient(raw));
-        this.setCache(cacheKey, normalized);
-        this.loadingStates.set(cacheKey, 'loaded');
-        console.log('[MenuService] getIngredients: loaded from IPC cache', { count: normalized.length });
-        return normalized;
+        return filteredData.map((raw: any) => this.normalizeIngredient(raw));
       }
 
       if (!this.canUseSupabaseFallback('getIngredients')) {
-        this.loadingStates.set(cacheKey, 'loaded');
-        return [];
+        throw new Error('Menu data unavailable');
       }
 
       // First, fetch all ingredient categories to build a flavor_type lookup map
@@ -739,29 +715,8 @@ class MenuService {
       });
 
       // Normalize ingredients, using the category flavor map for hierarchical flavor_type resolution
-      const normalized = filteredData.map((raw: any) => this.normalizeIngredient(raw, categoryFlavorMap));
-      this.setCache(cacheKey, normalized);
-      this.loadingStates.set(cacheKey, 'loaded');
-      console.log('[MenuService] getIngredients: loaded from Supabase fallback', { count: normalized.length });
-      return normalized;
-    } catch (error) {
-      // Set error state
-      this.loadingStates.set(cacheKey, 'error');
-
-      // Log error
-      const posError = this.errorHandler.handle(error);
-      console.error('Error fetching ingredients:', posError);
-
-      // Check if cached data exists and return it with warning
-      if (isBrowser() && this.cache.has(cacheKey)) {
-        console.warn('Returning cached ingredients due to error');
-        return this.cache.get(cacheKey);
-      }
-
-      // Return empty array as graceful fallback
-      console.warn('[MenuService] getIngredients: returning empty array after fetch failure');
-      return [];
-    }
+      return filteredData.map((raw: any) => this.normalizeIngredient(raw, categoryFlavorMap));
+    });
   }
 
   async getIngredientsByCategory(categoryId: string): Promise<Ingredient[]> {
@@ -914,19 +869,8 @@ class MenuService {
     };
   }
 
-  async getMenuItems(): Promise<MenuItem[]> {
-    const cacheKey = 'menu_items';
-
-    // Return cached data if valid
-    if (this.isCacheValid(cacheKey)) {
-      console.debug('[MenuService] getMenuItems: using in-memory cache');
-      return this.cache.get(cacheKey);
-    }
-
-    // Set loading state
-    this.loadingStates.set(cacheKey, 'loading');
-
-    try {
+  getMenuItems(): Promise<MenuItem[]> {
+    return this.readSection('menu_items', async () => {
       const ipcItems = await this.fetchViaIpc<any[]>('menu:get-subcategories');
       if (ipcItems) {
         const filteredData = ipcItems.filter((item: any) => {
@@ -935,16 +879,11 @@ class MenuService {
           return item.is_available !== false;
         });
 
-        const normalized = filteredData.map((item: any) => this.normalizeMenuItem(item));
-        this.setCache(cacheKey, normalized);
-        this.loadingStates.set(cacheKey, 'loaded');
-        console.log('[MenuService] getMenuItems: loaded from IPC cache', { count: normalized.length });
-        return normalized;
+        return filteredData.map((item: any) => this.normalizeMenuItem(item));
       }
 
       if (!this.canUseSupabaseFallback('getMenuItems')) {
-        this.loadingStates.set(cacheKey, 'loaded');
-        return [];
+        throw new Error('Menu data unavailable');
       }
 
       // Wrap Supabase query with timeout and retry
@@ -977,29 +916,8 @@ class MenuService {
         return item.is_available !== false;
       });
 
-      const normalized = filteredData.map((item: any) => this.normalizeMenuItem(item));
-      this.setCache(cacheKey, normalized);
-      this.loadingStates.set(cacheKey, 'loaded');
-      console.log('[MenuService] getMenuItems: loaded from Supabase fallback', { count: normalized.length });
-      return normalized;
-    } catch (error) {
-      // Set error state
-      this.loadingStates.set(cacheKey, 'error');
-
-      // Log error
-      const posError = this.errorHandler.handle(error);
-      console.error('Error fetching menu items:', formatError(posError));
-
-      // Check if cached data exists and return it with warning
-      if (isBrowser() && this.cache.has(cacheKey)) {
-        console.warn('Returning cached menu items due to error');
-        return this.cache.get(cacheKey);
-      }
-
-      // Return empty array as graceful fallback
-      console.warn('[MenuService] getMenuItems: returning empty array after fetch failure');
-      return [];
-    }
+      return filteredData.map((item: any) => this.normalizeMenuItem(item));
+    });
   }
 
   async getMenuItemById(itemId: string): Promise<MenuItem | null> {
@@ -1065,67 +983,17 @@ class MenuService {
     }
   }
 
+  // Derived lists share the source's lifetime. Never retain arrays per category ID.
   async getMenuItemsByCategory(categoryId: string): Promise<MenuItem[]> {
-    const cacheKey = `menu_items_${categoryId}`;
-
-    // Return cached data if valid
-    if (this.isCacheValid(cacheKey)) {
-      return this.cache.get(cacheKey);
-    }
-
-    try {
-      // Reuse cached menu items source (native bridge IPC, Supabase fallback otherwise).
-      const allItems = await this.getMenuItems();
-      const normalized = allItems.filter((item) => item.category_id === categoryId);
-      this.setCache(cacheKey, normalized);
-      return normalized;
-    } catch (error) {
-      // Log error
-      const posError = this.errorHandler.handle(error);
-      console.error('Error fetching menu items by category:', formatError(posError));
-
-      // Check if cached data exists and return it with warning
-      if (isBrowser() && this.cache.has(cacheKey)) {
-        console.warn('Returning cached menu items by category due to error');
-        return this.cache.get(cacheKey);
-      }
-
-      // Return empty array as graceful fallback
-      return [];
-    }
+    return (await this.getMenuItems()).filter(item => item.category_id === categoryId);
   }
 
   async getCustomizableItems(): Promise<MenuItem[]> {
-    const cacheKey = 'customizable_items';
-
-    // Return cached data if valid
-    if (this.isCacheValid(cacheKey)) {
-      return this.cache.get(cacheKey);
-    }
-
-    try {
-      const allItems = await this.getMenuItems();
-      const normalized = allItems.filter((item) => item.is_customizable === true);
-      this.setCache(cacheKey, normalized);
-      return normalized;
-    } catch (error) {
-      // Log error
-      const posError = this.errorHandler.handle(error);
-      console.error('Error fetching customizable items:', formatError(posError));
-
-      // Check if cached data exists and return it with warning
-      if (isBrowser() && this.cache.has(cacheKey)) {
-        console.warn('Returning cached customizable items due to error');
-        return this.cache.get(cacheKey);
-      }
-
-      // Return empty array as graceful fallback
-      return [];
-    }
+    return (await this.getMenuItems()).filter(item => item.is_customizable === true);
   }
 
-  async getMenuItemIngredients(menuItemId: string): Promise<MenuItemIngredient[]> {
-    try {
+  getMenuItemIngredients(menuItemId: string): Promise<MenuItemIngredient[]> {
+    return this.readSection(`item_ingredients_${menuItemId}`, async () => {
       const ipcIngredients = await this.fetchViaIpc<any[]>('menu:get-subcategory-ingredients', menuItemId);
       if (ipcIngredients) {
         return ipcIngredients.map((item: any) => ({
@@ -1172,10 +1040,7 @@ class MenuService {
         is_optional: false,
         additional_price: 0
       }));
-    } catch (error) {
-      console.error('Error fetching menu item ingredients:', error);
-      return [];
-    }
+    }, false);
   }
 
   async getCustomizationPresets(menuItemId: string): Promise<CustomizationPreset[]> {
@@ -1236,6 +1101,8 @@ class MenuService {
 
   // Admin Dashboard Integration Methods
   async getAdminDashboardSettings(): Promise<any> {
+    this.checkSnapshot();
+    const snapshot = this.snapshot;
     const cacheKey = 'admin_settings';
     
     if (this.isCacheValid(cacheKey)) {
@@ -1269,6 +1136,7 @@ class MenuService {
       }
 
       const settings = normalizeAdminDashboardSettings(result.data);
+      if (snapshot.scope !== currentMenuSnapshot().scope) return DEFAULT_ADMIN_DASHBOARD_SETTINGS;
       this.setCache(cacheKey, settings);
       if (!isBrowser()) {
         await bridge.settings.updateLocal(cacheKey, settings).catch(() => null);
@@ -1282,6 +1150,7 @@ class MenuService {
           const normalized = normalizeAdminDashboardSettings(localSnapshot);
           const nativeSettings = await getBridge().terminalConfig.getSettings().catch(() => ({}));
           normalized.currency = configuredStoreCurrency(nativeSettings);
+          if (snapshot.scope !== currentMenuSnapshot().scope) return DEFAULT_ADMIN_DASHBOARD_SETTINGS;
           this.setCache(cacheKey, normalized);
           return normalized;
         }
@@ -1292,6 +1161,8 @@ class MenuService {
   }
 
   async getMenuConfiguration(): Promise<any> {
+    this.checkSnapshot();
+    const snapshot = this.snapshot;
     const cacheKey = 'menu_configuration';
     
     if (this.isCacheValid(cacheKey)) {
@@ -1325,6 +1196,7 @@ class MenuService {
       }
 
       const config = normalizeMenuConfiguration(result.data);
+      if (snapshot.scope !== currentMenuSnapshot().scope) return DEFAULT_MENU_CONFIGURATION;
       this.setCache(cacheKey, config);
       if (!isBrowser()) {
         await bridge.settings.updateLocal(cacheKey, config).catch(() => null);
@@ -1336,6 +1208,7 @@ class MenuService {
         const localSnapshot = await getBridge().settings.getLocal(cacheKey).catch(() => null);
         if (localSnapshot && typeof localSnapshot === 'object') {
           const normalized = normalizeMenuConfiguration(localSnapshot);
+          if (snapshot.scope !== currentMenuSnapshot().scope) return DEFAULT_MENU_CONFIGURATION;
           this.setCache(cacheKey, normalized);
           return normalized;
         }
@@ -1349,17 +1222,8 @@ class MenuService {
    * Fetch active menu combos/offers with their items
    * Includes combo_type, BOGO fields, and category_choice items
    */
-  async getMenuCombos(): Promise<any[]> {
-    const cacheKey = 'menu_combos';
-
-    // Return cached data if valid
-    if (this.isCacheValid(cacheKey)) {
-      return this.cache.get(cacheKey);
-    }
-
-    this.loadingStates.set(cacheKey, 'loading');
-
-    try {
+  getMenuCombos(): Promise<any[]> {
+    return this.readSection('menu_combos', async () => {
       const ipcCombos = await this.fetchViaIpc<any[]>('menu:get-combos');
       if (ipcCombos) {
         const now = new Date();
@@ -1386,14 +1250,11 @@ class MenuService {
           }
         }
 
-        this.setCache(cacheKey, availableCombos);
-        this.loadingStates.set(cacheKey, 'loaded');
         return availableCombos;
       }
 
       if (!this.canUseSupabaseFallback('getMenuCombos')) {
-        this.loadingStates.set(cacheKey, 'loaded');
-        return [];
+        throw new Error('Menu data unavailable');
       }
 
       const { data, error } = await withRetry(async () => {
@@ -1449,34 +1310,24 @@ class MenuService {
         }
       }
 
-      this.setCache(cacheKey, availableCombos);
-      this.loadingStates.set(cacheKey, 'loaded');
       return availableCombos;
-    } catch (error) {
-      this.loadingStates.set(cacheKey, 'error');
-      const posError = this.errorHandler.handle(error);
-      console.error('Error fetching menu combos:', formatError(posError));
-
-      // Return cached data if available
-      if (isBrowser() && this.cache.has(cacheKey)) {
-        console.warn('Returning cached menu combos due to error');
-        return this.cache.get(cacheKey);
-      }
-
-      return [];
-    }
+    });
   }
 
   // Clear cache (useful for real-time updates)
   clearCache(): void {
     this.cache.clear();
     this.lastFetch.clear();
+    this.pending.clear();
+    this.loadingStates.clear();
   }
 
   // Clear specific cache entry
   clearCacheEntry(key: string): void {
     this.cache.delete(key);
     this.lastFetch.delete(key);
+    this.pending.delete(key);
+    this.loadingStates.delete(key);
   }
 
   // Subscribe to real-time updates using subscription manager

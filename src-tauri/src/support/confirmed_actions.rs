@@ -169,7 +169,7 @@ pub(super) struct Effects {
     protected: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Effects {
-    pub(super) fn install(c: &Connection) -> Self {
+    pub(super) fn install(c: &mut Connection) -> Result<Self, String> {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         use std::sync::Arc;
         let count = Arc::new(AtomicU64::new(0));
@@ -192,8 +192,9 @@ impl Effects {
                     denied.store(true, Ordering::Release);
                 }
             },
-        ));
-        Self { count, protected }
+        ))
+        .map_err(guards::error)?;
+        Ok(Self { count, protected })
     }
 }
 pub(super) fn changes(_c: &Connection, before: &Effects, cap: u64) -> Result<usize, String> {
@@ -222,7 +223,7 @@ pub fn run(
         .as_u64()
         .filter(|n| (1..=50).contains(n))
         .ok_or("INVALID_INPUT")?;
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         live,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -231,17 +232,17 @@ pub fn run(
         .map_err(guards::error)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")
         .map_err(guards::error)?;
-    permit.guard_connection(&conn, clock::monotonic_now() + Duration::from_secs(2));
+    permit.guard_connection(&conn, clock::monotonic_now() + Duration::from_secs(2))?;
     // Scope is re-resolved on this connection, never accepted from the command.
     if super::identity::local(&conn)? != *scope {
         return Err("PAYLOAD_DRIFT".into());
     }
-    let before = Effects::install(&conn);
+    let before = Effects::install(&mut conn)?;
 
     recheck()?;
     let post = std::cell::RefCell::new(None::<Value>);
     let start = clock::monotonic_now();
-    permit.guard_connection(&conn, start + Duration::from_millis(250));
+    permit.guard_connection(&conn, start + Duration::from_millis(250))?;
     let db = crate::db::DbState {
         conn: std::sync::Mutex::new(conn),
         db_path: live.to_path_buf(),
@@ -590,7 +591,7 @@ pub fn run(
         }
     }
     let conn = db.conn.lock().map_err(|_| "INTERNAL_ERROR")?;
-    conn.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&conn);
     let changed = changes(&conn, &before, cap).map_err(|_| "OUTCOME_UNKNOWN")?;
     if evidence["kind"] == "queue" {
         let table = if input["queue"] == "financial" {

@@ -196,15 +196,14 @@ test('StaffShiftModal says each check-in fact once: the chosen person is one lin
   assert.match(modal, /\{renderSelectedStaffSummary\(\{ highlightedRoleId: selectedRoleId \}\)\}/);
 });
 
-test('StaffShiftModal renders the PIN continue action as the kit yellow primary', () => {
+test('StaffShiftModal checks the PIN on completion and reserves the footer for cash actions', () => {
   const modal = source(staffShiftModalPath);
   const footerStart = modal.indexOf('const renderCheckInFooter = () => {');
   const footer = modal.slice(footerStart, modal.indexOf('// Keyboard Shortcuts', footerStart));
 
-  assert.match(
-    footer,
-    /disabled=\{loading \|\| enteredPin\.length !== 4\}\s*className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary sm:min-w-\[220px\]"/,
-  );
+  assert.doesNotMatch(footer, /handlePinSubmit|modals\.staffShift\.continue/);
+  assert.match(modal, /if \(next\.length === 4\) void handlePinSubmit\(next\)/);
+  assert.match(modal, /aria-label=\{t\('common\.actions\.back'\)\}/);
   assert.doesNotMatch(footer, /hover:/, 'no hover-era class on this touch POS');
   assert.doesNotMatch(modal, /bg-blue-600 px-6 py-3\.5 text-base font-bold text-white/);
 });
@@ -229,11 +228,8 @@ test('StaffShiftModal renders the cashier-first role gate as a readable kit warn
     'Locked until cashier starts',
   ];
 
-  // founder 11/11/2026: the same readable kit warning now reveals with the form.
-  assert.match(
-    modal,
-    /cashierFirstGateActive && \(\s*<motion\.div key="reveal-\d+" \{\.\.\.revealMotion\} className="pos-notice pos-notice--warn mt-4 text-sm"><ShiftRevealContent>\s*<AlertTriangle className="pos-notice__icon h-5 w-5" \/>/,
-  );
+  assert.match(modal, /cashierFirstGateActive \? \(\s*<div className="staff-role-notice" role="status">/);
+  assert.match(modal, /disabled=\{isRoleLockedByCashierFirstGate\}/);
   for (const fallback of cashierFirstFallbacks) {
     assert.doesNotMatch(modal, new RegExp(fallback.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
@@ -281,14 +277,24 @@ test('StaffShiftModal renders role choices as glass cards with plain primary/sec
   assert.doesNotMatch(roleStep, /rolePresentation|badgeFilled|bg-amber-50/);
 });
 
-test('StaffShiftModal renders the cash-entry icon neutral, without a wrapper tile', () => {
+test('Opening cash keeps one accessible cents field and the original drawer currency', () => {
   const modal = source(staffShiftModalPath);
+  const start = modal.indexOf('data-testid="staff-cash-section"');
+  const cash = modal.slice(start, modal.indexOf('const renderCheckInFooter', start));
+  assert.match(cash, /<CentsMoneyInput\s+aria-label=\{cashTitle\}/);
+  assert.match(cash, /className="staff-cash-value"/);
+  assert.match(cash, /className="staff-cash-currency"/);
+  assert.doesNotMatch(cash, /<CashHandIcon/);
+  assert.match(modal, /originalCurrency \? financialEntry.currency .* : getStoreCurrency\(\)/);
+});
 
-  assert.match(modal, /<CashHandIcon\s+className="h-10 w-10 shrink-0 liquid-glass-modal-text-muted"\s*\/>/);
-  assert.doesNotMatch(
-    modal,
-    /rounded-\[20px\] border \$\{selectedRolePresentation\.iconSurface\}[\s\S]*<CashHandIcon/,
-  );
+test('The touch text rule keeps its minimum while letting the drawer amount grow', () => {
+  const global = source(path.join(projectRoot, 'src', 'renderer', 'styles', 'globals.css'));
+  const local = source(path.join(projectRoot, 'src', 'renderer', 'components', 'modals', 'staff-picker.css'));
+  assert.match(global, /font-size: max\(16px, var\(--pos-touch-input-size, 16px\)\) !important/);
+  assert.match(local, /\.staff-cash-well \.staff-cash-value \{\s*--pos-touch-input-size: clamp\(44px, 7\.25vh, 60px\)/);
+  assert.match(local, /\.staff-cash-currency \{ font-size: 22px/);
+  assert.match(local, /\[data-long="true"\] \.staff-cash-value/);
 });
 
 test('StaffShiftModal lists staff on shift as glass cards; the card itself opens the shift', () => {
@@ -296,11 +302,13 @@ test('StaffShiftModal lists staff on shift as glass cards; the card itself opens
   const listStart = modal.indexOf('data-testid="checkin-active-shifts"');
   const list = modal.slice(listStart, modal.indexOf('data-testid="checkin-ready-staff"', listStart));
 
-  assert.match(list, /activeCheckInStaff\.length > 0 \? 'text-\(--pos-s-ok\)' : 'liquid-glass-modal-text-muted'/);
+  const styles = source(path.join(projectRoot, 'src', 'renderer', 'components', 'modals', 'staff-picker.css'));
+  assert.match(styles, /\.staff-on-duty \{ color: var\(--pos-s-ok\);/);
   assert.match(list, /className="pos-glass-tap-card flex min-h-\[56px\] w-full items-center justify-between gap-3 px-4 py-3 relative text-left"/);
   // founder 11/11/2026: state words and icons stay green, with no decorative colour bar.
   assert.match(list, /className="truncate text-base font-semibold text-\(--pos-s-ok\)">\{staffMember\.name\}/);
-  assert.match(list, /<User className="h-7 w-7 shrink-0 text-\(--pos-s-ok\)"/);
+  assert.match(list, /<StaffInitials name=\{staffMember.name\} \/>/);
+  assert.match(styles, /\.staff-current \.staff-initials \{ color: var\(--pos-s-ok\);/);
   assert.match(list, /<span className="inline-flex items-center gap-1 font-semibold text-\(--pos-s-ok\)">\s*<CheckCircle/);
   assert.match(list, /\{t\('modals\.staffShift\.manageActiveShift'\)\}\s*<ChevronRight className="h-5 w-5 shrink-0" \/>/);
   assert.match(list, /satelliteShiftsByStaffId\.get\(staffMember\.id\) \|\|\s*staffActiveShifts\.get\(staffMember\.id\)/);

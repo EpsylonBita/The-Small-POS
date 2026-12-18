@@ -23,7 +23,7 @@ function response(messages = [message, handled], revision = 4, source = 'remote'
   return { success: true, source, data: { success: true, inbox_revision: revision, messages } }
 }
 
-function fixture(): {
+function fixture(assigned: (value: string) => boolean = () => true, revoke = vi.fn()): {
   inbox: AiReceptionistInbox
   request: ReturnType<typeof vi.fn<ConstructorParameters<typeof AiReceptionistInbox>[0]['request']>>
   load: ReturnType<typeof vi.fn<ConstructorParameters<typeof AiReceptionistInbox>[0]['load']>>
@@ -36,7 +36,7 @@ function fixture(): {
   const request = vi.fn<Dependencies['request']>().mockResolvedValue(response())
   let now = new Date('2026-11-24T21:59:59Z')
   return {
-    inbox: new AiReceptionistInbox({ load, save, request, now: () => now }),
+    inbox: new AiReceptionistInbox({ load, save, request, assigned, revoke, now: () => now }),
     request, load, save, setTime: time => { now = new Date(time) },
   }
 }
@@ -48,6 +48,61 @@ function deferred(): { promise: Promise<Reply>; resolve: (value: Reply) => void 
 }
 
 describe('AI Receptionist inbox', () => {
+  it('never reads a restored snapshot or requests the inbox for an unassigned heartbeat', async () => {
+    const { inbox, request, load, save } = fixture(() => false)
+    inbox.observe(binding)
+    inbox.open()
+    await inbox.refresh()
+    expect(request).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    expect(inbox.getSnapshot()).toMatchObject({ mark: 'none', open: false, snapshot: null })
+  })
+
+  it('discards late replies and disallows actions even before React cleans up', async () => {
+    let assigned = true
+    const { inbox, request, save } = fixture(() => assigned)
+    const pending = deferred()
+    request.mockReturnValueOnce(pending.promise)
+    inbox.observe(binding)
+    const first = inbox.refresh()
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    const epoch = inbox.getSnapshot().epoch
+    assigned = false
+    pending.resolve(response())
+    await first
+    expect(inbox.getSnapshot().snapshot).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+    expect(await inbox.markHandled(token, epoch, id, { staffId: handledId, sessionId: secondToken })).toBe('discarded')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['PLUGIN_REQUIRED', 'AI_RECEPTIONIST_TERMINAL_REQUIRED', 'AI_RECEPTIONIST_INACTIVE'])(
+    'drops the snapshot, notice and transport on an explicit %s denial', async code => {
+      const revoke = vi.fn()
+      const { inbox, request } = fixture(() => true, revoke)
+      inbox.observe(binding)
+      await inbox.refresh()
+      expect(receptionistNewCount(inbox.getSnapshot())).toBe(1)
+      request.mockResolvedValueOnce({ success: false, code })
+      inbox.open()
+      await inbox.refresh()
+      expect(inbox.getSnapshot()).toMatchObject({ mark: 'none', snapshot: null, noticeIds: [], open: false })
+      expect(revoke).toHaveBeenCalledTimes(1)
+    })
+
+  it('clears an open inbox when the handled action reports lost access', async () => {
+    const revoke = vi.fn()
+    const { inbox, request } = fixture(() => true, revoke)
+    inbox.observe(binding)
+    await inbox.refresh()
+    request.mockResolvedValueOnce({ success: false, code: 'AI_RECEPTIONIST_TERMINAL_REQUIRED' })
+    const result = await inbox.markHandled(token, inbox.getSnapshot().epoch, id, { staffId: handledId, sessionId: secondToken })
+    expect(result).toBe('discarded')
+    expect(inbox.getSnapshot().snapshot).toBeNull()
+    expect(revoke).toHaveBeenCalledTimes(1)
+  })
+
   // An open message stays listed for up to seven days, so a row must know
   // whether its hour belongs to the branch's current day. Same rule as Android.
   it('tells a message of the branch’s current day from an earlier one, in the branch’s own zone', () => {
@@ -79,7 +134,8 @@ describe('AI Receptionist inbox', () => {
     expect(receptionistMessages(inbox.getSnapshot())).toEqual([])
     await inbox.refresh()
     expect(save).toHaveBeenCalledTimes(1)
-    // A later activation asks the till again and fetches a live answer.
+    // A later activation asks the till again and fetches the newly advertised revision.
+    request.mockResolvedValueOnce(response(undefined, 5))
     inbox.observe({ ...binding, mark: { active: true, token: id, inboxRevision: 5 } })
     await inbox.refresh()
     expect(request).toHaveBeenCalledTimes(2)
@@ -125,8 +181,29 @@ describe('AI Receptionist inbox', () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(id, { day: '2026-11-24', fetchedAt: Date.parse('2026-11-24T21:59:59Z'), messages: [] })
   })
 
-  it('coalesces triggers, then fetches a newly advertised revision after the in-flight response', async () => {
+  it('never publishes or persists a reply older than the assigned revision', async () => {
+    const { inbox, request, save } = fixture()
+    request.mockResolvedValueOnce(response(undefined, 3))
+    inbox.observe(binding)
+    await inbox.refresh()
+    expect(inbox.getSnapshot()).toMatchObject({ snapshot: null, stale: true, noticeIds: [] })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('does not ask again for an older startup or heartbeat revision after a newer live answer', async () => {
     const { inbox, request } = fixture()
+    request.mockResolvedValueOnce(response([], 8))
+    inbox.observe(binding)
+    await inbox.refresh()
+    inbox.observe(binding)
+    inbox.observe({ ...binding, mark: { active: true, token, inboxRevision: 7 } })
+    await Promise.resolve()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(inbox.getSnapshot().loading).toBe(false)
+  })
+
+  it('coalesces triggers, then fetches a newly advertised revision after the in-flight response', async () => {
+    const { inbox, request, save } = fixture()
     const pending = deferred()
     request.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response([], 5))
     inbox.observe(binding)
@@ -139,6 +216,7 @@ describe('AI Receptionist inbox', () => {
     await first
     await inbox.refresh()
     expect(request).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenCalledTimes(1)
     expect(inbox.getSnapshot().snapshot?.messages).toEqual([])
   })
 

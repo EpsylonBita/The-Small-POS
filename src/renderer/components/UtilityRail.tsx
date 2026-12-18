@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import '../styles/workspace-glass.css';
+import './seasonal/ornament.css';
+import { ErrorBoundary } from './error/ErrorBoundary';
+import { resetSeasonalSession, useSeasonalTheme } from '../services/seasonalTheme';
 import { Moon, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../contexts/theme-context';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
 import { useCashierOperationsLocked } from '../contexts/cashier-gate-context';
+
+const ChristmasScene = React.lazy(() => import('./seasonal/ChristmasScene'));
 
 export const UTILITY_RAIL_EXPENSES_SLOT_ID = 'pos-utility-rail-expenses';
 export const UTILITY_RAIL_CALLS_SLOT_ID = 'pos-utility-rail-calls';
@@ -15,13 +20,37 @@ export const UtilityRail = ({ onHealthState }: { onHealthState?: React.Component
   const { t } = useTranslation();
   const { resolvedTheme, setTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
-  return (
+  const { christmasEnabled, christmasActive, toggleChristmas } = useSeasonalTheme();
+  const label = christmasActive
+    ? t('seasonalThemes.christmas.deactivate')
+    : t('seasonalThemes.christmas.activate');
+  // This rail lives for the signed-in session, even when switching pages.
+  useEffect(() => resetSeasonalSession, []);
+  return (<>
+    {christmasActive && (
+      <ErrorBoundary fallback={() => null} onError={resetSeasonalSession}>
+        <React.Suspense fallback={null}>
+          <ChristmasScene day={!isDark} />
+        </React.Suspense>
+      </ErrorBoundary>
+    )}
     <div
       data-utility-rail
       data-cashier-recovery="true"
       data-theme={resolvedTheme}
       className="pos-utility-rail pointer-events-none fixed top-1/2 z-50 -translate-y-1/2"
     >
+      {christmasEnabled && (
+        <button
+          className="winter-toggle"
+          type="button"
+          aria-label={label}
+          aria-pressed={christmasActive}
+          onClick={toggleChristmas}
+        >
+          <span aria-hidden="true" />
+        </button>
+      )}
       <div className="pos-utility-glass pointer-events-auto flex flex-col items-center">
         {/* Founder 23/11: a till that records its calls gets a phone button for the «Πρόσφατες κλήσεις»
             list, above the three fixed places. The slot stays empty on every other till. */}
@@ -41,7 +70,7 @@ export const UtilityRail = ({ onHealthState }: { onHealthState?: React.Component
         </button>
       </div>
     </div>
-  );
+  </>);
 };
 
 /** Places a button in one of the rail's slots. The rail is a recovery root so Health stays

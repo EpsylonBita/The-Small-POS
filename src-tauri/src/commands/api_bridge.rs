@@ -4,7 +4,9 @@ use serde_json::Value;
 use tauri::Manager;
 
 use crate::database_lock::run_blocking_command;
-use crate::{api, db, read_local_json, value_str, write_local_json};
+use crate::{api, db, value_str};
+#[cfg(test)]
+use crate::{read_local_json, write_local_json};
 
 const ADMIN_API_CACHE_PREFIX: &str = "admin_api_get::";
 
@@ -692,15 +694,23 @@ fn receptionist_hosted_session(
         return None;
     }
     let conn = db.conn.lock().ok()?;
-    let active = conn
+    let (marked, opened_at): (bool, String) = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM staff_shifts
-             WHERE staff_id = ?1 AND terminal_id = ?2 AND branch_id = ?3 AND status = 'active')",
+            "SELECT instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time
+             FROM staff_shifts WHERE staff_id = ?1 AND terminal_id = ?2 AND branch_id = ?3 AND status = 'active'",
             rusqlite::params![staff_id, scope.terminal_id, scope.branch_id],
-            |row| row.get::<_, bool>(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .ok()?;
-    active.then_some(session.session_id)
+    crate::auth::shift_can_lend_authority(
+        &staff_id,
+        &scope.terminal_id,
+        marked,
+        &opened_at,
+        now,
+        || Some(&session),
+    )
+    .then_some(session.session_id)
 }
 
 #[tauri::command]
@@ -789,6 +799,9 @@ pub(crate) async fn ai_receptionist_request(arg0: AiReceptionistRequest) -> Resu
                     "AI_RECEPTIONIST_STAFF_SESSION_REQUIRED"
                 }
                 Some("AI_RECEPTIONIST_MESSAGE_NOT_FOUND") => "AI_RECEPTIONIST_MESSAGE_NOT_FOUND",
+                Some("AI_RECEPTIONIST_TERMINAL_REQUIRED") => "AI_RECEPTIONIST_TERMINAL_REQUIRED",
+                Some("AI_RECEPTIONIST_INACTIVE") => "AI_RECEPTIONIST_INACTIVE",
+                Some("PLUGIN_REQUIRED") => "PLUGIN_REQUIRED",
                 _ => unavailable,
             };
             Ok(serde_json::json!({"success":false,"code":code}))
@@ -894,17 +907,28 @@ fn supplier_invoice_identity(
     uuid::Uuid::parse_str(staff_id).map_err(|_| denied())?;
     let terminal = crate::terminal_helpers::resolve_canonical_terminal_identity_in_connection(conn)
         .ok_or_else(denied)?;
-    let active: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM staff_shifts WHERE staff_id=?1 AND terminal_id=?2 AND status='active')",
-        rusqlite::params![staff_id, terminal], |row| row.get(0),
-    ).map_err(|_| denied())?;
+    let (marked, opened_at): (bool, String) = conn
+        .query_row(
+            "SELECT instr(COALESCE(notes,''), '[OPENED_BY_SUPPORT]') != 0, check_in_time
+         FROM staff_shifts WHERE staff_id=?1 AND terminal_id=?2 AND status='active'",
+            rusqlite::params![staff_id, terminal],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| denied())?;
     let now = Utc::now();
     let hosted = crate::hosted_staff_sessions::usable(staff_id, now)
         .filter(|session| {
-            active
-                && session.staff_id == staff_id
+            session.staff_id == staff_id
                 && session.terminal_id == terminal
                 && session.checked_in_at <= now
+                && crate::auth::shift_can_lend_authority(
+                    staff_id,
+                    &terminal,
+                    marked,
+                    &opened_at,
+                    now,
+                    || Some(session),
+                )
         })
         .ok_or_else(denied)?;
     let action_key = header("idempotency-key")
@@ -1054,12 +1078,25 @@ pub(crate) fn cache_admin_get_response(
     {
         return Ok(());
     }
-    let envelope = serde_json::json!({
-        "path": path,
-        "cachedAt": Utc::now().to_rfc3339(),
-        "data": response,
-    });
-    write_local_json(db, &admin_api_cache_key(path), &envelope)?;
+    // Serialize borrowed data before taking the database lock. Building an
+    // intermediate JSON value would copy the entire response tree.
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CacheEntry<'a> {
+        path: &'a str,
+        cached_at: String,
+        data: &'a serde_json::Value,
+    }
+    let raw = serde_json::to_string(&CacheEntry {
+        path,
+        cached_at: Utc::now().to_rfc3339(),
+        data: response,
+    })
+    .map_err(|error| error.to_string())?;
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        db::set_setting(&conn, "local", &admin_api_cache_key(path), &raw)?;
+    }
 
     if path.split('?').next() == Some("/api/pos/integrations") {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -1087,11 +1124,12 @@ pub(crate) fn read_cached_admin_get_response(
     {
         return None;
     }
-    let envelope = read_local_json(db, &admin_api_cache_key(path)).ok()?;
-    let data = envelope
-        .get("data")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
+    let raw = {
+        let conn = db.conn.lock().ok()?;
+        db::get_setting(&conn, "local", &admin_api_cache_key(path))?
+    };
+    let mut envelope = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let data = envelope.get_mut("data")?.take();
     if data.is_null() {
         return None;
     }
@@ -1355,6 +1393,16 @@ async fn admin_sync_terminal_config_core(
     Ok(serde_json::json!({ "success": true }))
 }
 
+fn admin_fetch_success_payload(
+    data: serde_json::Value,
+    meta: serde_json::Value,
+) -> serde_json::Value {
+    // Move the result into the IPC envelope, including for large cached GETs.
+    let mut result = serde_json::json!({ "success": true, "status": 200, "meta": meta });
+    result["data"] = data;
+    result
+}
+
 #[tauri::command]
 pub async fn api_fetch_from_admin(
     arg0: Option<serde_json::Value>,
@@ -1469,10 +1517,31 @@ pub async fn api_fetch_from_admin(
         }
     };
 
+    // Only the startup or manual integration read can unlock a local inbox.
+    // The session marker is IPC-only and is never sent to the server or cached.
+    let receptionist = if method == "GET" && final_path == "/api/pos/integrations" {
+        opts.get("receptionistSession")
+            .and_then(Value::as_str)
+            .and_then(|token| {
+                crate::ai_receptionist::AssignmentRead::begin(
+                    &crate::main_thread::state::<std::sync::Arc<crate::sync::SyncState>>(),
+                    token,
+                )
+            })
+    } else {
+        None
+    };
     match admin_fetch_with_request_headers(&db, &final_path, &method, body, &opts).await {
         Ok(mut v) => {
             if crate::group_scope::is_shared_path(&final_path) {
                 shared_scope.ensure(&db)?;
+            }
+            if let Some(read) = receptionist {
+                read.accept(
+                    &db,
+                    &crate::main_thread::state::<std::sync::Arc<crate::sync::SyncState>>(),
+                    &v,
+                );
             }
             // Staff PIN hashes (staff directory/schedule) never reach the
             // renderer or the response cache; the native directory refresh
@@ -1502,14 +1571,10 @@ pub async fn api_fetch_from_admin(
                 let _ = cache_admin_get_response(&db, &final_path, &v);
             }
 
-            Ok(serde_json::json!({
-                "success": true,
-                "data": v,
-                "status": 200,
-                "meta": {
-                    "source": "remote"
-                }
-            }))
+            Ok(admin_fetch_success_payload(
+                v,
+                serde_json::json!({ "source": "remote" }),
+            ))
         }
         Err(e) => {
             if let Some(original) = &table_original {
@@ -1527,17 +1592,15 @@ pub async fn api_fetch_from_admin(
             {
                 crate::staff_pin_vault::redact_pin_hashes(&mut cached_data);
                 overlay_pending_reservations(&db, &final_path, &mut cached_data, false)?;
-                return Ok(serde_json::json!({
-                    "success": true,
-                    "data": cached_data,
-                    "status": 200,
-                    "meta": {
+                return Ok(admin_fetch_success_payload(
+                    cached_data,
+                    serde_json::json!({
                         "source": "cache",
                         "cachedAt": cached_at,
                         "offlineFallback": true,
                         "path": final_path,
-                    }
-                }));
+                    }),
+                ));
             }
 
             if cacheable_get
@@ -1667,6 +1730,73 @@ pub async fn sync_test_parent_connection() -> Result<serde_json::Value, String> 
 
 #[cfg(test)]
 mod dto_tests {
+    fn assert_supplier_and_receptionist_identity(marked: bool, checked_in: bool) {
+        let _keyring = seed_command_identity("https://test.invalid");
+        let db = crate::tests::harness::TestDb::open();
+        seed_command_db(&db.state, "https://test.invalid");
+        let staff = "55555555-5555-4555-8555-555555555555";
+        let session = "66666666-6666-4666-8666-666666666666";
+        let scope = crate::support::guards::Scope {
+            organization_id: OLD_ORG.into(),
+            branch_id: OLD_BRANCH.into(),
+            terminal_id: OLD_TERMINAL.into(),
+        };
+        let now = chrono::Utc::now();
+        let reply = crate::hosted_staff_sessions::check_in_reply(
+            staff,
+            session,
+            OLD_TERMINAL,
+            "cashier",
+            &[],
+            now + chrono::Duration::hours(1),
+        );
+        crate::hosted_staff_sessions::record_check_in(
+            &reply,
+            staff,
+            if checked_in {
+                now
+            } else {
+                now - chrono::Duration::minutes(5)
+            },
+        );
+        db.state.conn.lock().unwrap().execute(
+            "INSERT INTO staff_shifts(id,staff_id,terminal_id,branch_id,role_type,check_in_time,created_at,updated_at,notes)
+             VALUES('marked-shift',?1,?2,?3,'cashier',?4,?4,?4,?5)",
+            rusqlite::params![staff, OLD_TERMINAL, OLD_BRANCH, now.to_rfc3339(), marked.then_some(crate::shifts::SUPPORT_OPENING_NOTE)],
+        ).unwrap();
+        let supplier = || {
+            supplier_invoice_identity(
+                &db.state.conn.lock().unwrap(),
+                &serde_json::json!({ "headers": { "x-supplier-staff-id": staff, "idempotency-key": "invoice-action" } }),
+            )
+        };
+        if marked && !checked_in {
+            assert_eq!(supplier().unwrap_err(), "SUPPLIER_STAFF_SESSION_REQUIRED");
+            assert_eq!(receptionist_hosted_session(&db.state, &scope, staff), None);
+        } else {
+            assert_eq!(supplier().unwrap().0, session);
+            assert_eq!(
+                receptionist_hosted_session(&db.state, &scope, staff).as_deref(),
+                Some(session)
+            );
+        }
+    }
+
+    #[test]
+    fn support_opened_shift_cannot_reuse_supplier_or_receptionist_hosted_identity() {
+        assert_supplier_and_receptionist_identity(true, false);
+    }
+
+    #[test]
+    fn new_hosted_pin_check_in_restores_the_marked_supplier_and_receptionist_actor() {
+        assert_supplier_and_receptionist_identity(true, true);
+    }
+
+    #[test]
+    fn unmarked_supplier_and_receptionist_keep_their_hosted_actor() {
+        assert_supplier_and_receptionist_identity(false, false);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn supplier_invoice_native_identity_is_hosted_scoped_and_sent_with_stable_key() {
         let server = crate::tests::fake_http::MockServer::new(r#"{"success":true}"#);
@@ -3080,6 +3210,48 @@ mod dto_tests {
 
         assert!(read_cached_admin_get_response(&db, sensitive_path).is_none());
         assert!(read_cached_admin_get_response(&db, ordinary_path).is_some());
+    }
+
+    #[test]
+    fn admin_success_moves_large_payloads_into_both_ipc_envelopes() {
+        for meta in [
+            serde_json::json!({ "source": "remote" }),
+            serde_json::json!({
+                "source": "cache", "offlineFallback": true,
+                "path": "/api/pos/suppliers", "cachedAt": "2026-01-01T00:00:00Z"
+            }),
+        ] {
+            let data = serde_json::json!({ "items": [{ "detail": "x".repeat(64 * 1024) }] });
+            let original = data["items"][0]["detail"].as_str().unwrap().as_ptr();
+            let reply = admin_fetch_success_payload(data, meta.clone());
+            assert_eq!(reply["success"], true);
+            assert_eq!(reply["status"], 200);
+            assert_eq!(reply["meta"], meta);
+            assert_eq!(
+                reply["data"]["items"][0]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .as_ptr(),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn cache_reads_legacy_timestamps_and_ignores_malformed_or_empty_entries() {
+        let db = test_db_state();
+        let path = "/api/pos/suppliers";
+        let key = admin_api_cache_key(path);
+        let seed = |raw| db::set_setting(&db.conn.lock().unwrap(), "local", &key, raw).unwrap();
+        seed(r#"{"updatedAt":"then","data":{"items":[]}}"#);
+        assert_eq!(
+            read_cached_admin_get_response(&db, path),
+            Some((serde_json::json!({ "items": [] }), Some("then".into())))
+        );
+        for raw in ["{", "{}", r#"{"data":null}"#] {
+            seed(raw);
+            assert!(read_cached_admin_get_response(&db, path).is_none());
+        }
     }
 
     #[test]

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MenuPage from '../MenuPage';
 
 const mocks = vi.hoisted(() => ({
-  items: [] as Array<Record<string, unknown>>, loadItems: vi.fn(), clearCache: vi.fn(),
+  items: [] as Array<Record<string, unknown>>, loadItems: vi.fn(), sync: vi.fn(),
+  notice: Object.assign(vi.fn(), { loading: vi.fn(), error: vi.fn(), success: vi.fn() }),
   handlers: new Map<string, () => void>(),
   cart: {} as any, createOrder: vi.fn(), fiscalActive: vi.fn(),
   getSetting: vi.fn(), searchParams: new URLSearchParams('customerName=A&customerPhone=123'),
@@ -12,8 +13,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../services/MenuService', () => ({ menuService: {
   getMenuItems: () => mocks.loadItems(),
   getMenuCategories: async () => [{ id: 'drinks', name: 'Drinks' }],
-  clearCache: mocks.clearCache, getIngredients: async () => [],
+  getIngredients: async () => [], syncMenu: mocks.sync,
 } }));
+vi.mock('react-hot-toast', () => ({ toast: mocks.notice }));
 vi.mock('../../../lib', () => ({
   getBridge: () => ({ settings: { get: mocks.fiscalActive }, terminalConfig: { getBranchId: async () => 'branch-1' } }),
   onEvent: (event: string, handler: () => void) => mocks.handlers.set(event, handler),
@@ -48,6 +50,7 @@ beforeEach(() => {
   mocks.fiscalActive.mockReset().mockResolvedValue(false);
   mocks.createOrder.mockReset().mockResolvedValue({ success: true });
   mocks.handlers.clear();
+  mocks.sync.mockReset();
   mocks.loadItems.mockReset().mockImplementation(async () => mocks.items);
 });
 afterEach(cleanup);
@@ -79,6 +82,26 @@ describe('mounted Windows ordering screen after durable photo sync', () => {
         vat_category_code: 'ch_reduced_26', price_includes_vat: true })],
     }));
   });
+
+  it('reports offline and retries an empty menu without overwriting the newer event reload', async () => {
+    mocks.items = [];
+    mocks.sync.mockResolvedValue({ success: true, updated: false, offline: true });
+    render(<MenuPage />);
+    const button = await screen.findByText('menu.sync.syncNow');
+    await act(async () => fireEvent.click(button));
+    expect(mocks.notice).toHaveBeenCalledWith('common.offline', { id: 'sync-menu' });
+    expect(mocks.notice.success).not.toHaveBeenCalled();
+    const reads = mocks.loadItems.mock.calls.length;
+    mocks.sync.mockImplementationOnce(async () => {
+      mocks.items = [row];
+      mocks.handlers.get('menu:sync')!();
+      return { success: true, updated: true };
+    });
+    await act(async () => fireEvent.click(button));
+    expect(await screen.findByText('Coffee')).toBeVisible();
+    expect(mocks.loadItems.mock.calls.length).toBe(reads + 1);
+  });
+
   it('reloads the saved projection and removes a photo without removing Coffee', async () => {
     render(<MenuPage />);
     await waitFor(() => expect(screen.getByRole('img', { name: 'Coffee' })).toHaveAttribute('src', photo));
@@ -86,7 +109,7 @@ describe('mounted Windows ordering screen after durable photo sync', () => {
     await act(async () => mocks.handlers.get('menu:sync')!());
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Coffee' })).toBeNull());
     expect(screen.getByText('Coffee')).toBeVisible();
-    expect(mocks.clearCache).toHaveBeenCalled();
+    expect(mocks.loadItems).toHaveBeenCalledTimes(2);
   });
 
   it('does not let an older in-flight snapshot restore a removed photograph', async () => {

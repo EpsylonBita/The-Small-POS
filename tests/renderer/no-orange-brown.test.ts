@@ -45,7 +45,12 @@ const sources = (dir: string): string[] =>
     return /\.(?:tsx?|css)$/.test(entry.name) && !/\.test\./.test(entry.name) ? [full] : [];
   });
 
-test('no Windows screen holds an orange or a brown', () => {
+// Only the cashier's warning heart uses orange. Other warning icons keep the brand yellow.
+const isHealthHeart = (rel: string, line: string) =>
+  rel === 'renderer/components/recovery/till-health.css' &&
+  /^(?:\.dark )?button\.till-health-launcher\[data-heart-tone='attention'\] \{ color: #(?:f68a1e|ffac54); \}$/.test(line.trim());
+
+test('orange and brown stay out of Windows screens except for the approved colours', () => {
   for (const hex of ['f59e0b', 'd97706', 'b45309', '92400e', 'fbbf24', 'f97316', 'ca8a04', 'a16207']) {
     assert.ok(isOrangeOrBrown(hex), `#${hex} reads as orange or brown`);
   }
@@ -58,7 +63,7 @@ test('no Windows screen holds an orange or a brown', () => {
       .split(/\r?\n/)
       .flatMap((line, i) =>
         coloursIn(line)
-          .filter(c => isOrangeOrBrown(c.hex) && !ALLOWED[rel]?.test(c.text))
+          .filter(c => isOrangeOrBrown(c.hex) && !ALLOWED[rel]?.test(c.text) && !isHealthHeart(rel, line))
           .map(c => `${rel}:${i + 1} ${c.text}`),
       );
   });

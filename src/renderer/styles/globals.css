@@ -814,3 +814,32 @@
   background: transparent !important;
 }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-rht-toaster] {
+    --pos-toast-in: pos-toast-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+    --pos-toast-out: pos-toast-out 110ms ease-out;
+  }
+
+  .pos-toast-success {
+    animation: pos-confirm 240ms cubic-bezier(0.2, 0.85, 0.3, 1);
+  }
+}
+
+.pos-toast-success { flex-shrink: 0; }
+
+@keyframes pos-toast-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pos-toast-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes pos-confirm {
+  from { transform: scale(0.72); }
+  65% { transform: scale(1.08); }
+  to { transform: none; }
+}

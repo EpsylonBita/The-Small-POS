@@ -162,7 +162,7 @@ pub fn predicate(s: &[Table], t: &Table, r: &str, scope: &Scope) -> String {
         .collect::<Vec<_>>()
         .join(" AND ")
 }
-pub fn install(c: &Connection, scope: &Scope) -> Result<Arc<Policy>, String> {
+pub fn install(c: &mut Connection, scope: &Scope) -> Result<Arc<Policy>, String> {
     if [&scope.organization_id, &scope.branch_id, &scope.terminal_id]
         .iter()
         .any(|s| s.is_empty())
@@ -274,12 +274,12 @@ pub fn install(c: &Connection, scope: &Scope) -> Result<Arc<Policy>, String> {
         rusqlite::ffi::sqlite3_limit(c.handle(), rusqlite::ffi::SQLITE_LIMIT_SQL_LENGTH, 8000);
         rusqlite::ffi::sqlite3_limit(c.handle(), rusqlite::ffi::SQLITE_LIMIT_EXPR_DEPTH, 100);
     }
-    Ok(authorizer::install(
+    authorizer::install(
         c,
         triggers,
         s.iter().map(|t| t.name.clone()).collect(),
         accessors,
-    ))
+    )
 }
 pub fn no_implicit_effects(
     c: &Connection,
@@ -320,12 +320,12 @@ pub fn no_implicit_effects(
     Ok(())
 }
 pub fn open(path: &Path, scope: &Scope) -> Result<(Connection, Arc<Policy>), String> {
-    let c = Connection::open_with_flags(
+    let mut c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(error)?;
-    let policy = install(&c, scope)?;
+    let policy = install(&mut c, scope)?;
     Ok((c, policy))
 }
 pub fn mode<T>(
@@ -365,11 +365,7 @@ pub fn marker(c: &Connection, p: &Policy, id: &str, at: &str) -> Result<(), Stri
 }
 pub fn rows(c: &Connection, sql: &str, params: &[SqlValue]) -> Result<Vec<Value>, String> {
     let mut s = c.prepare(sql).map_err(error)?;
-    let names = s
-        .column_names()
-        .iter()
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
+    let names = s.column_names().map(str::to_owned).collect::<Vec<_>>();
     let mut cursor = s.query(rusqlite::params_from_iter(params)).map_err(error)?;
     let mut out = Vec::new();
     while let Some(r) = cursor.next().map_err(error)? {

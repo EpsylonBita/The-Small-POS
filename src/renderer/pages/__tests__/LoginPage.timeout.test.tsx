@@ -107,6 +107,39 @@ describe('LoginPage login deadlines', () => {
     vi.useRealTimers();
   });
 
+  it('offers a retry instead of administrator setup when PIN discovery fails', async () => {
+    bridge.settings.getLocal.mockRejectedValueOnce(new Error('Unavailable'));
+    render(<LoginPage onLogin={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByRole('button', { name: 'Create PIN' })).toBeNull();
+    expect(screen.getByText('login.pinCheckFailed')).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(screen.queryByText('login.pinCheckFailed')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('checks the six masked digits twice, and submits only after explicit confirmation', async () => {
+    bridge.auth.setupPin.mockClear();
+    bridge.settings.getLocal.mockResolvedValue({ 'terminal.legacy_pin_migrated': true, 'terminal.pin_reset_required': true });
+    render(<LoginPage onLogin={vi.fn().mockResolvedValue(true)} />);
+    await act(async () => { await Promise.resolve(); });
+    const entry = screen.getByLabelText('New PIN (6 digits)');
+    expect(entry).toHaveAttribute('type', 'password');
+    const form = entry.closest('form')!;
+    fireEvent.change(entry, { target: { value: '123456' } });
+    fireEvent.submit(form);
+    const confirm = screen.getByLabelText('Confirm PIN', { selector: 'input' });
+    fireEvent.change(confirm, { target: { value: '123457' } });
+    fireEvent.submit(form);
+    expect(screen.getByText('login.pinMismatch')).toBeVisible();
+    fireEvent.change(confirm, { target: { value: '123456' } });
+    expect(bridge.auth.setupPin).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.submit(form); fireEvent.submit(form); });
+    expect(bridge.auth.setupPin).toHaveBeenCalledTimes(1);
+    expect(bridge.auth.setupPin).toHaveBeenCalledWith({ adminPin: '123456', staffPin: '123456' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('keeps waiting for a valid native login that takes longer than eight seconds', async () => {
     const onLogin = vi.fn(() => new Promise<boolean>((resolve) => {
       setTimeout(() => resolve(true), 9_000);
@@ -195,7 +228,10 @@ describe('LoginPage login deadlines', () => {
 
     expect(newPin).toHaveValue('123456');
 
+    expect(newPin).toHaveAttribute('type', 'password');
+    fireEvent.submit(newPin.closest('form')!);
     const saveButton = screen.getByRole('button', { name: 'Save PIN' });
+    expect(saveButton).toBeDisabled();
     // Wave ΣΤ7: «Save PIN» is the kit glass-modal primary (yellow in both themes, readable label).
     expect(saveButton).toHaveClass('whitespace-nowrap', 'liquid-glass-modal-button', 'pos-modal-primary');
 
@@ -231,6 +267,27 @@ describe('LoginPage without a sign-in button', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('keeps the measured logo above the PIN panel and outside its theme mask', async () => {
+    const onLogin = await renderWith({ 'staff.admin_pin_configured': true, 'terminal.login_pin_length_admin': 4 });
+    const card = screen.getByTestId('login-card');
+    expect(card).toHaveClass('pos-login-frame');
+    const panel = card.querySelector('.pos-login-card');
+    expect(panel).not.toBeNull();
+    const title = screen.getByRole('heading', { name: 'The Small' });
+    const logo = card.querySelector('[data-login-logo]');
+    expect(logo).not.toBeNull();
+    expect(logo?.parentElement).toHaveClass('pos-login-logo-frame');
+    expect(panel).not.toContainElement(logo);
+    expect(panel).toContainElement(title);
+    expect(card.querySelectorAll('.pos-login-keypad > button')).toHaveLength(12);
+    const field = screen.getByTestId('login-pin-field');
+    expect(field).toHaveAttribute('data-support-secret');
+    expect(field.querySelectorAll('.pos-pin-dot')).toHaveLength(4);
+    press('12');
+    expect(field.querySelectorAll('.pos-pin-dot[data-filled="true"]')).toHaveLength(2);
+    expect(onLogin).not.toHaveBeenCalled();
   });
 
   it.each([

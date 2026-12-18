@@ -8,6 +8,7 @@ vi.mock('../../../lib', () => ({
 }));
 
 import { applySavedAppAudioPreference } from '../appAudio';
+import { useSeasonalTheme } from '../seasonalTheme';
 import {
   __setPlatformSoundStoreForTests,
   getActivePlatformSoundUrl,
@@ -80,6 +81,8 @@ describe('platformNotificationSound', () => {
   });
 
   afterEach(() => {
+    useSeasonalTheme.getState().setChristmasEnabled(false);
+    localStorage.removeItem('pos-seasonal-theme-christmas');
     vi.unstubAllGlobals();
   });
 
@@ -155,6 +158,89 @@ describe('platformNotificationSound', () => {
     expect(getActivePlatformSoundUrl()).toContain('incoming-order');
     await selectPlatformSoundPreset('one_piece');
     expect(getActivePlatformSoundUrl()).toContain('one_piece');
+  });
+
+  it('overrides only incoming orders after ornament activation and restores the original choice', async () => {
+    await selectPlatformSoundPreset('one_piece');
+    const saved = store.record;
+    const { setChristmasEnabled, toggleChristmas } = useSeasonalTheme.getState();
+    setChristmasEnabled(true);
+    const before = playSelectedPlatformSound({ incomingOrder: true });
+    await settle();
+    expect(FakeAudio.instances[0].src).toContain('one_piece');
+    before();
+
+    toggleChristmas();
+    expect(previewPlatformSound('spiderman')).toBe(true);
+    expect(FakeAudio.instances[1].src).toContain('spiderman');
+    const cancellation = playSelectedPlatformSound();
+    await settle();
+    expect(FakeAudio.instances[2].src).toContain('one_piece');
+    cancellation();
+
+    const stop = playSelectedPlatformSound({ incomingOrder: true, volume: .41 });
+    await settle();
+    const clip = FakeAudio.instances[3];
+    expect(clip.src).toContain('christmas-incoming-order.mp3');
+    expect(clip.volume).toBe(.41);
+    expect(previewPlatformSound('spiderman')).toBe(false);
+    expect(store.record).toBe(saved);
+    expect(getActivePlatformSoundUrl()).toContain('one_piece');
+    setChristmasEnabled(false);
+    expect(clip.pause).toHaveBeenCalledOnce();
+    expect(FakeAudio.instances).toHaveLength(4);
+    stop();
+
+    const next = playSelectedPlatformSound({ incomingOrder: true });
+    await settle();
+    expect(FakeAudio.instances[4].src).toContain('one_piece');
+    next();
+  });
+
+  it('keeps imported audio and the original fallback chain when the seasonal file cannot play', async () => {
+    store.record = { selectedId: 'custom', importedName: 'store.mp3', importedBlob: new Blob(['sound']) };
+    const { setChristmasEnabled, toggleChristmas } = useSeasonalTheme.getState();
+    setChristmasEnabled(true);
+    toggleChristmas();
+    vi.stubGlobal('Audio', class extends FakeAudio {
+      play = vi.fn(async () => { throw new Error('unavailable'); });
+    });
+    const toneStop = vi.fn();
+    const tone = vi.fn(() => toneStop);
+    const stop = playSelectedPlatformSound({ incomingOrder: true, onFallbackToTones: tone });
+    for (let i = 0; i < 4; i++) await settle();
+    expect(FakeAudio.instances.map(audio => audio.src)).toEqual([
+      expect.stringContaining('christmas-incoming-order.mp3'), 'blob:fake-url', expect.stringMatching(/\/incoming-order\.mp3$/),
+    ]);
+    expect(tone).toHaveBeenCalledOnce();
+    stop();
+    expect(toneStop).toHaveBeenCalledOnce();
+    expect(store.record.importedName).toBe('store.mp3');
+  });
+
+  it('respects mute and cannot resume a stopped seasonal alert after a late decode error', async () => {
+    const { setChristmasEnabled, toggleChristmas } = useSeasonalTheme.getState();
+    setChristmasEnabled(true);
+    toggleChristmas();
+    applySavedAppAudioPreference(false);
+    const muted = playSelectedPlatformSound({ incomingOrder: true });
+    await settle();
+    expect(FakeAudio.instances).toHaveLength(0);
+    muted();
+    applySavedAppAudioPreference(true);
+
+    let reject!: (error: Error) => void;
+    vi.stubGlobal('Audio', class extends FakeAudio {
+      play = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
+    });
+    const stop = playSelectedPlatformSound({ incomingOrder: true });
+    await settle();
+    toggleChristmas();
+    reject(new Error('late failure'));
+    await settle();
+    expect(FakeAudio.instances).toHaveLength(1);
+    expect(FakeAudio.instances[0].pause).toHaveBeenCalledOnce();
+    stop();
   });
 
   it('falls back to the default clip, then to tones, when the selected clip and the default both fail to play', async () => {

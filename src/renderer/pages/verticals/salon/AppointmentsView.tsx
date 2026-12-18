@@ -33,6 +33,7 @@ import {
 } from '../../../services/terminal-credentials';
 import { posApiGet } from '../../../utils/api-helpers';
 import { useOptionalShift } from '../../../contexts/shift-context';
+import { actingStaffId } from '../../../contexts/shift-actor';
 import { SCHEDULE_REASON_CODES, scheduleConfirmerId, scheduleWarningText, type ScheduleWarningView } from '../../../utils/scheduleWarningText';
 import { appointmentClaimRefusalMessage } from './appointment-claim-message';
 import { appointmentUnavailableMessage, keepEligibleSelection, serviceOptionsFor, staffOptionsFor, type AppointmentFormService } from './appointment-form-options';
@@ -114,7 +115,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = memo(({
   const { getSetting } = useTerminalSettings();
   // Salon #84: the staff member on shift at this till confirms a booking outside the schedule.
   const shift = useOptionalShift();
-  const scheduleConfirmer = scheduleConfirmerId(shift?.staff?.staffId ?? shift?.activeShift?.staff_id);
+  const scheduleConfirmer = scheduleConfirmerId(actingStaffId(shift?.staff, shift?.activeShift));
   
   const [branchId, setBranchId] = useState<string | null>(null);
   const [localOrgId, setLocalOrgId] = useState<string | null>(null);
@@ -1170,7 +1171,7 @@ const CreateAppointmentModalContent: React.FC<CreateAppointmentModalContentProps
   const bridge = getBridge();
   // Salon #84: a time outside the schedule is confirmed by the staff member on shift; without one, no «Yes».
   const modalShift = useOptionalShift();
-  const canConfirmSchedule = Boolean(scheduleConfirmerId(modalShift?.staff?.staffId ?? modalShift?.activeShift?.staff_id));
+  const canConfirmSchedule = Boolean(scheduleConfirmerId(actingStaffId(modalShift?.staff, modalShift?.activeShift)));
   // The modal remounts on each open, so seed its visible date state from the parent's
   // formData.date (the open-time default, today). This makes the calendar, the time-slot
   // grid (gated on selectedDay) and the summary visible with the default startTime ('09:00')

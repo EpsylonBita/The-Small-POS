@@ -34,6 +34,36 @@
       "other": "Other reason"
     }
   },
+  "driverDispatch": {
+    "markFailed": "Could not save dispatch readiness.",
+    "unready": "Not ready",
+    "readySince": "Ready since {{time}}",
+    "noDriver": "no driver at the store",
+    "driversBusy": "the drivers already have orders",
+    "declined": "no driver took it",
+    "unknownDriver": "Driver",
+    "offers": "Dispatch offers",
+    "driverWaiting_one": "waiting {{count}} minute",
+    "driverWaiting_other": "waiting {{count}} minutes",
+    "atStore": "at the store",
+    "readyTime": "ready at {{time}}",
+    "late_one": "ready for {{count}} minute",
+    "late_other": "ready for {{count}} minutes",
+    "nearby": "near the first stop",
+    "give": "Assign",
+    "giveBoth": "Assign both",
+    "offerWaiting": "Waiting for acceptance · {{elapsed}}",
+    "accepted": "Accepted at {{time}}",
+    "overdue": "No acceptance · {{elapsed}}",
+    "pickupRefused": "{{driver}} picked up {{number}}, but the till could not assign it: {{reason}}.",
+    "refusal": {
+      "ORDER_NOT_FOUND": "the order is missing from this till",
+      "ALREADY_ASSIGNED": "another driver has it",
+      "SHIFT_CLOSED": "the driver's shift has closed",
+      "PLATFORM_FLEET": "the platform's courier delivers it",
+      "other": "assign it to the driver using “Driver”"
+    }
+  },
   "deliveryDispatch": {
     "title": "Driver phones",
     "settingsEntryDescription": "Turn the function on or off and connect your drivers' phones",
@@ -48,11 +78,18 @@
     "manual": "Manual",
     "suggest": "Suggestions",
     "auto": "Automatic",
-    "modeHelp": "Suggestions and Automatic are not available yet.",
+    "modeHelp": {
+      "manual": "The cashier assigns each order, as today.",
+      "suggest": "The till suggests who takes each ready order, and the cashier presses “Assign”.",
+      "auto": "Each ready order goes to the driver's phone automatically.",
+      "eligibleDrivers": "Only drivers at the store with a connected phone are considered."
+    },
     "lastRefresh": "Last updated {{time}}",
     "drivers": "Drivers on shift",
     "since": "since {{time}}",
     "lastSignal": "last signal {{n}} min ago",
+    "lastSignalHours": "last signal {{n}} h ago",
+    "lastSignalDays": "last signal {{n}} days ago",
     "noSignal": "no signal yet",
     "correct": "Correct status",
     "pair": "Pair phone",
@@ -71,6 +108,10 @@
     "expires": "Expires in {{time}}",
     "newCode": "New code",
     "expired": "The code has expired.",
+    "download": "Download The Small Driver for Android",
+    "hideDownload": "Hide download QR",
+    "downloadLabel": "QR code to download The Small Driver for Android",
+    "downloadHelp": "Scan with your phone camera to download The Small Driver. After installation, select “Pair phone” on the till.",
     "qrLabel": "Pairing QR code",
     "offline": "Offline. This information is from {{time}}.",
     "offlineNoTime": "Offline.",
@@ -1769,6 +1810,9 @@
       "printLabel": "Print Label"
     },
     "messages": {
+      "diagnosticCount": "Delivery orders found: {{count}}",
+      "diagnosticFixed": "Orders updated: {{fixed}}. Driver earnings recorded: {{earnings}}.",
+      "diagnosticDriverMissing": "Driver not found or has no shifts.",
       "noDeliveries": "No active deliveries",
       "driverAssigned": "Driver assigned successfully",
       "driverUnassigned": "Driver unassigned",
@@ -2388,6 +2432,16 @@
       "approved": "Approved",
       "rejected": "Rejected"
     }
+  },
+  "seasonalThemes": {
+    "title": "Seasonal themes",
+    "christmas": {
+      "title": "Christmas",
+      "help": "Tap the red ornament above the right toolbar to turn on decorations and a festive sound for incoming orders.",
+      "activate": "Turn on Christmas mode",
+      "deactivate": "Turn off Christmas mode"
+    },
+    "storageError": "Could not save this choice. It applies to this session only."
   },
   "settings": {
     "status": {
@@ -5037,6 +5091,7 @@
       "title": "Set Pricing"
     },
     "staffShift": {
+      "findStaff": "Search by name or role",
       "phoneShifts": {
         "closeWithoutHandover": {
           "action": "Close the phone shift without cash handover",
@@ -5077,6 +5132,7 @@
       "shiftSummary": "Shift Summary",
       "duration": "Duration: {{duration}}",
       "expenses": "Expenses",
+      "expensesReadOnly": "Expenses are recorded from cashier checkout. Existing shift expenses are shown here for reference.",
       "closingCash": "Closing Cash",
       "variance": "Variance: {{variance}}",
       "staffPayment": "Staff Payment",
@@ -5087,7 +5143,8 @@
       "next": "Next",
       "cancel": "Cancel",
       "continue": "Continue",
-      "selectRoleForShift": "Select your role for this shift",
+      "continueShiftWithPin": "Continue my shift with my PIN",
+      "selectRoleForShift": "Choose a role",
       "yourAssignedRole": "Your assigned role",
       "primaryRole": "Primary role",
       "secondaryRole": "Secondary role",
@@ -5365,14 +5422,14 @@
       "selectStaffStepHelper": "Choose a staff member to start a new shift or manage an active one.",
       "manageActiveShift": "Manage active shift",
       "enterPinAction": "Enter PIN",
-      "enterPinHelper": "Use the staff member's 4-digit POS PIN to continue.",
-      "roleSelectionHelper": "Choose the role for this shift before you continue.",
-      "cashierFirstCheckInRequired": "The first check-in for this business day must be a cashier.",
-      "cashierFirstCheckInHelper": "Start a cashier shift first. The other roles unlock after the cashier checks in.",
-      "cashierFirstCheckInBlocked": "This staff member does not have a cashier role. Go back and choose a cashier first.",
+      "enterPinHelper": "Enter your four-digit POS PIN.",
+      "roleSelectionHelper": "Which role will you work this shift?",
+      "cashierFirstCheckInRequired": "The cashier starts first",
+      "cashierFirstCheckInHelper": "Other roles unlock once the cashier starts the day.",
+      "cashierFirstCheckInBlocked": "Go back to the staff list and choose a cashier.",
       "cashierFirstRoleLockedHelper": "Cashier must start the current business day before this role can check in.",
       "roleLockedUntilCashier": "Locked until cashier starts",
-      "cashierRoleHelper": "Financial shift with drawer counting and end-of-shift reconciliation.",
+      "cashierRoleHelper": "Count the drawer at the start and end of the shift.",
       "driverRoleHelper": "Delivery shift. Starting cash from the active cashier is optional.",
       "serverRoleHelper": "Service shift. Starting cash from the active cashier is optional.",
       "kitchenRoleHelper": "Operational shift only. No drawer cash is required.",
@@ -5469,6 +5526,19 @@
       "ofWhichTips": "of which tips"
     },
     "zReport": {
+      "activity": {
+        "title": "Order flow",
+        "interval": "Orders per {{minutes}} min",
+        "peak": "Peak",
+        "partial": "Partial data · Orders with a recorded time: {{shown}}",
+        "unavailable": "Order times unavailable",
+        "empty": "No orders recorded",
+        "opening": "Opening",
+        "end": "Until",
+        "orders": "Orders",
+        "minute": "Orders per minute",
+        "beforeStart": "Before opening: {{earlier}}"
+      },
       "resolveBlockers": "Resolve Blockers",
       "sendFinancialData": "Send again",
       "nextStep": {
@@ -6848,6 +6918,10 @@
     "noAddressForDelivery": "This customer has no saved address. Add an address to continue with a delivery order."
   },
   "orderDashboard": {
+    "receiptPreviewFailed": "Could not preview the receipt.",
+    "convertedToPickup": "Order changed to pickup.",
+    "convertToPickupFailed": "Could not change the order to pickup.",
+    "savedOffline": "Order saved on this till. It will sync when the connection returns.",
     "unpaidOrderLeftPending": "Order {{orderNumber}} stays unpaid in Orders, waiting for payment.",
     "delivery": "Delivery",
     "pickup": "Pickup",
@@ -8014,6 +8088,10 @@
     "connect": "Connect & Sync"
   },
   "productCatalog": {
+    "notFound": "Product not found",
+    "searchFailed": "Product search failed",
+    "quantityUpdated": "Quantity updated",
+    "quantityUpdateFailed": "Could not update the quantity",
     "discountUpTo": "Discount (up to {{max}}%)",
     "allProducts": "All Products",
     "customer": "Customer",

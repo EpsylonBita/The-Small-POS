@@ -2,6 +2,7 @@ import React from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ConnectionSettingsModal from '../ConnectionSettingsModal'
+import { useSeasonalTheme } from '../../../services/seasonalTheme'
 
 const mocks = vi.hoisted(() => {
   const bridge = {
@@ -204,6 +205,26 @@ describe('ConnectionSettingsModal workflow', () => {
     expect(screen.getByText(/30-minute inactivity limit.*2 hours/i)).toBeVisible()
     expect(screen.getByText(/Custom auto-lock timing is not available/i)).toBeVisible()
     expect(document.querySelector('[data-session-timeout-card] input')).toBeNull()
+  })
+
+  it('offers the Christmas ornament under Display & sound and disabling it ends the scene', async () => {
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    const search = screen.getByRole('searchbox', { name: 'Find a setting' })
+    fireEvent.change(search, { target: { value: 'christmas' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    const panel = screen.getByTestId('settings-seasonal-themes')
+    const toggle = within(panel).getByRole('switch', { name: 'Christmas' })
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(useSeasonalTheme.getState().christmasActive).toBe(false)
+    act(() => useSeasonalTheme.getState().toggleChristmas())
+    expect(useSeasonalTheme.getState().christmasActive).toBe(true)
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(useSeasonalTheme.getState().christmasActive).toBe(false)
+    localStorage.removeItem('pos-seasonal-theme-christmas')
   })
 
   it('refreshes hardware status after connecting and prevents repeated pending actions', async () => {

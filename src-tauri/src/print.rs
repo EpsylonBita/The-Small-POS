@@ -590,7 +590,11 @@ pub fn is_print_action_enabled(db: &DbState, key: &str) -> bool {
 
 fn is_print_action_enabled_in_connection(conn: &rusqlite::Connection, key: &str) -> bool {
     let raw = crate::db::get_setting(conn, "receipt_actions", key);
-    match raw.as_deref() {
+    print_action_setting_enabled(key, raw.as_deref())
+}
+
+fn print_action_setting_enabled(key: &str, raw: Option<&str>) -> bool {
+    match raw {
         None => matches!(
             key,
             "after_order"
@@ -864,6 +868,37 @@ fn insert_print_job(
     }
     .map_err(|error| format!("enqueue print job: {error}"))?;
     Ok(())
+}
+
+pub(crate) fn support_kitchen_ticket_enabled(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<bool> {
+    let value: Option<String> = conn.query_row(
+        "SELECT setting_value FROM local_settings WHERE setting_category='receipt_actions' AND setting_key='kitchen_ticket'",
+        [],
+        |row| row.get(0),
+    ).optional()?.flatten();
+    Ok(print_action_setting_enabled(
+        "kitchen_ticket",
+        value.as_deref(),
+    ))
+}
+
+pub(crate) fn enqueue_support_kitchen_ticket(
+    conn: &rusqlite::Connection,
+    order_id: &str,
+    command_id: &str,
+) -> Result<(), String> {
+    insert_print_job(
+        conn,
+        &format!("support:{command_id}:kitchen"),
+        "kitchen_ticket",
+        order_id,
+        None,
+        None,
+        &Utc::now().to_rfc3339(),
+        None,
+    )
 }
 
 pub(crate) fn support_receipt_profile(
@@ -26076,7 +26111,7 @@ pub(crate) fn support_printer_connection(path: &Path) -> Result<DbState, String>
 struct SupportPrintConnectionReset<'a>(&'a Connection);
 impl Drop for SupportPrintConnectionReset<'_> {
     fn drop(&mut self) {
-        self.0.progress_handler(0, None::<fn() -> bool>);
+        crate::sqlite_progress::clear(self.0);
     }
 }
 struct SupportOwnedSpooler {
@@ -26393,7 +26428,7 @@ pub(crate) fn support_cancel_uncertain(
     support_control_check(permit, deadline)?;
     conn.busy_timeout(Duration::from_millis(5))
         .map_err(|_| "INTERNAL_ERROR")?;
-    permit.guard_connection(&conn, deadline);
+    permit.guard_connection(&conn, deadline)?;
     let result =
         durable_cancel_print_job_with_conn(&conn, &preview.job_id, &owner, false, false, &|tx| {
             // The write transaction prevents a profile/job/attempt change between
@@ -26408,7 +26443,7 @@ pub(crate) fn support_cancel_uncertain(
             before_effect()?;
             support_control_check(permit, deadline)
         });
-    conn.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&conn);
     result?;
     drop(association);
     let attempt = crate::print_dispatch::read_attempt(&conn, preview.attempt_id)
@@ -26436,7 +26471,7 @@ pub(crate) fn support_cancel_uncertain(
                 let conn=Connection::open(path).map_err(|_|"OUTCOME_UNKNOWN")?;
                 conn.busy_timeout(Duration::from_millis(5)).map_err(|_|"OUTCOME_UNKNOWN")?;
                 let progress_cancel=worker_cancelled.clone();
-                conn.progress_handler(1,Some(move || progress_cancel.load(Ordering::Acquire) || Instant::now()>=deadline));
+                crate::sqlite_progress::install(&conn, 1, move || progress_cancel.load(Ordering::Acquire) || Instant::now()>=deadline).map_err(|_|"OUTCOME_UNKNOWN")?;
                 let control=crate::print_dispatch::control_owned_windows_attempt_with_cancel(&conn,&spooler,attempt_id,crate::windows_spooler::SpoolJobControl::Delete,Utc::now(),worker_cancelled.as_ref()).map_err(|_|"OUTCOME_UNKNOWN")?;
                 if worker_cancelled.load(Ordering::Acquire) || Instant::now()>=deadline { return Err("OUTCOME_UNKNOWN"); }
                 if matches!(control,crate::print_dispatch::OwnedWindowsControlResult::OwnershipNotConfirmed{..}) { return Ok("unknown"); }

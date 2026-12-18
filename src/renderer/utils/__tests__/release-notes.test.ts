@@ -144,6 +144,19 @@ describe('selectReleaseNotesForLanguage', () => {
 });
 
 describe('getReleaseNotesHtml with a till language', () => {
+  it.each(LANGUAGES)('keeps permitted formatting and removes embedded content in %s', (language) => {
+    const notes = LANGUAGES.map((code) =>
+      `### ${RELEASE_NOTES_LANGUAGE_HEADINGS[code]}\n\n<p class="note"><strong>${code}</strong><img src="logo.png"></p>`
+    ).join('\n\n');
+    const html = getReleaseNotesHtml(notes, language);
+    expect(html).toContain(`<p><strong>${language}</strong></p>`);
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('class=');
+    for (const other of LANGUAGES.filter((code) => code !== language)) {
+      expect(html).not.toContain(`<strong>${other}</strong>`);
+    }
+  });
+
   it('renders only the block in the till language', () => {
     const html = getReleaseNotesHtml(section(LANGUAGES), 'fr');
 

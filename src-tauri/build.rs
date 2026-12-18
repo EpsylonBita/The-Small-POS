@@ -6,6 +6,22 @@ const DEV_CALLER_ID_VERIFIER_PINS: &str =
     include_str!("../config/caller-id-offline-lease-verifier.properties");
 
 fn main() {
+    // Direct Cargo builds bypass npm lifecycle scripts. This check is local only.
+    for input in [
+        "../scripts/check-version-baseline.mjs",
+        "../package.json",
+        "../package-lock.json",
+        "tauri.conf.json",
+        "Cargo.toml",
+        "Cargo.lock",
+    ] {
+        println!("cargo:rerun-if-changed={input}");
+    }
+    let status = Command::new("node")
+        .arg("../scripts/check-version-baseline.mjs")
+        .status()
+        .expect("Node.js is required for the POS checkout check");
+    assert!(status.success(), "POS checkout check failed");
     validate_caller_id_offline_lease_pins();
     tauri_build::build();
 
@@ -55,6 +71,7 @@ fn main() {
             }
         }
         watched.push(common.join("packed-refs"));
+        watched.push(common.join("refs/remotes/origin/master"));
         watched.dedup();
         for path in watched.into_iter().filter(|path| path.is_file()) {
             println!("cargo:rerun-if-changed={}", path.display());

@@ -1,34 +1,25 @@
 import React from 'react';
-import { Sun, Moon } from 'lucide-react';
+import { Moon, Sun, SunMoon } from 'lucide-react';
+import { toast } from 'react-hot-toast';
 import { useTheme } from '../contexts/theme-context';
 import { useI18n } from '../contexts/i18n-context';
-import { toast } from 'react-hot-toast';
+import './ThemeToggle.css';
 
 export default function ThemeToggle() {
-    const { theme, setTheme, resolvedTheme } = useTheme();
+    const { theme, setTheme } = useTheme();
     const { t } = useI18n();
-    const isDark = resolvedTheme === 'dark';
-    const cycle = () => {
+    const cycle = (event: React.MouseEvent<HTMLButtonElement>) => {
         try {
-            setTheme(theme === 'auto' ? 'dark' : theme === 'dark' ? 'light' : 'auto');
+            setTheme(theme === 'auto' ? 'dark' : theme === 'dark' ? 'light' : 'auto', event.currentTarget);
         } catch {
             toast.error(t('errors.saveFailed'));
         }
     };
-    const label = theme === 'auto' ? (
-        <span className="text-xs font-semibold">A</span>
-    ) : resolvedTheme === 'dark' ? (
-        <Moon className="h-5 w-5" />
-    ) : (
-        <Sun className="h-5 w-5" />
-    );
+    const Icon = theme === 'auto' ? SunMoon : theme === 'dark' ? Moon : Sun;
     return (
-        <button
-            onClick={cycle}
-            aria-label={t('app.themeToggle.title', { theme })}
-            className={`inline-flex items-center justify-center transition text-2xl p-2 active:scale-95 ${isDark ? 'text-white/70 active:text-white' : 'text-slate-900 active:text-black'}`}
-        >
-            <span className="leading-none select-none">{label}</span>
+        <button type="button" onClick={cycle} className="pos-theme-orb" data-mode={theme}
+            aria-label={t('app.themeToggle.title', { theme: t(`theme.${theme}`) })}>
+            <Icon key={theme} size={25} strokeWidth={1.85} aria-hidden="true" />
         </button>
     );
 }

@@ -54,11 +54,11 @@ impl Executor {
                     let mut result: Value =
                         serde_json::from_str(&encoded).map_err(|_| "INTERNAL_ERROR")?;
                     if same_command
-                        && super::app_commands::is_receipt_replay(c, &result)
+                        && super::app_commands::is_owner_replay(c, &result)
                         && !super::critical_op::global().active()
                     {
-                        // Refresh a deferred print from the already-owned job.
-                        // Replay never re-admits the command or wakes printing.
+                        // Read the original owner's durable outcome without
+                        // re-admitting or dispatching the command again.
                         let live = self.db.path.with_file_name("pos.db");
                         let data = super::app_commands::recover(&tx, &live, c)
                             .unwrap_or_else(|| super::app_commands::unknown(c, now));
@@ -225,6 +225,27 @@ impl Executor {
         }
         Ok(())
     }
+    pub(super) fn finish_resumed_restart(
+        &mut self,
+        c: &Command,
+        data: Value,
+        now: i64,
+        end_notice: Option<Value>,
+    ) -> Result<(), String> {
+        let tx = super::db::transaction(&self.db.conn).map_err(db_error)?;
+        let result = make_result(&tx, c, Some(data), None, now)?;
+        if let Some(notice) = end_notice {
+            tx.execute(
+                "UPDATE support_session_state SET status='ended',end_reason='app_restart',updated_at=?1
+                 WHERE session_id=?2",
+                params![clock::iso(now), c.session_id],
+            ).map_err(db_error)?;
+            super::session::queue_notice_on(&tx, "end", notice, now)?;
+        }
+        complete_on(&tx, c, &result, now, true)?;
+        tx.commit().map_err(db_error)
+    }
+
     pub fn fail_with_data(
         &mut self,
         c: &Command,
@@ -346,6 +367,13 @@ impl Executor {
         .collect()
     }
     pub fn recover(&mut self, now: i64) -> Result<(), String> {
+        self.recover_preserving_restart(now, None)
+    }
+    pub(super) fn recover_preserving_restart(
+        &mut self,
+        now: i64,
+        restart: Option<&Command>,
+    ) -> Result<(), String> {
         let unfinished: Vec<(Command, bool)> = {
             let mut stmt=self.db.conn.prepare("SELECT envelope_json,started_at IS NOT NULL FROM support_accepted_commands WHERE finished_at IS NULL").map_err(db_error)?;
             let rows = stmt
@@ -362,6 +390,9 @@ impl Executor {
         };
         let tx = super::db::transaction(&self.db.conn).map_err(db_error)?;
         for (c, started) in unfinished {
+            if restart.is_some_and(|pending| pending.command_id == c.command_id) {
+                continue;
+            }
             if started {
                 let live = self.db.path.with_file_name("pos.db");
                 if let Some(data) = super::confirmed_payment_receipt::recover(&tx, &live, &c)
@@ -385,7 +416,11 @@ impl Executor {
             )?;
             complete_on(&tx, &c, &result, now, false)?;
         }
-        tx.execute("UPDATE support_session_state SET status='ended',end_reason=COALESCE(end_reason,'app_restart'),updated_at=?1 WHERE status!='ended'",[clock::iso(now)]).map_err(db_error)?;
+        tx.execute(
+            "UPDATE support_session_state SET status='ended',end_reason=COALESCE(end_reason,'app_restart'),updated_at=?1
+             WHERE status!='ended' AND (?2 IS NULL OR session_id<>?2)",
+            params![clock::iso(now), restart.map(|c| c.session_id.as_str())],
+        ).map_err(db_error)?;
         tx.commit().map_err(db_error)
     }
     pub fn end(&mut self, id: &str, now: i64) -> Result<(), String> {
@@ -435,8 +470,10 @@ impl Executor {
             .into_iter()
             .map(|s| {
                 let mut result: Value = serde_json::from_str(&s).map_err(|_| "INTERNAL_ERROR")?;
-                if result["data"]["operation"] == "receipt.reprint"
-                    && result["data"]["status"] == "pending"
+                if (result["data"]["operation"] == "receipt.reprint"
+                    && result["data"]["status"] == "pending")
+                    || (result["data"]["operation"] == "order.cancel"
+                        && result["data"]["status"] == "unknown")
                 {
                     result = self.observe_pending_receipt(result, now)?;
                 }
@@ -483,6 +520,10 @@ impl Executor {
             )
             .map_err(db_error)?;
         let command: Command = serde_json::from_str(&encoded).map_err(|_| "INTERNAL_ERROR")?;
+        let table_cancel = result["data"]["operation"] == "order.cancel";
+        if table_cancel && !super::app_commands::has_table_cancel_intent(&tx, &command) {
+            return Ok(result);
+        }
         let live = self.db.path.with_file_name("pos.db");
         let mut data = if super::critical_op::global().active() {
             result["data"].clone()
@@ -490,12 +531,16 @@ impl Executor {
             super::app_commands::recover(&tx, &live, &command)
                 .unwrap_or_else(|| super::app_commands::unknown(&command, now))
         };
-        if data["status"] == "pending" && clock::parse(&command.expires_at).is_ok_and(|at| at > now)
+        if (table_cancel && data["status"] == "unknown")
+            || (data["status"] == "pending"
+                && clock::parse(&command.expires_at).is_ok_and(|at| at > now))
         {
             result["status"] = json!("pending");
             result["outcome"] = json!("pending");
             if let Some(fields) = result.as_object_mut() {
                 fields.remove("data");
+                fields.remove("error_code");
+                fields.remove("failure_detail_code");
                 fields.remove("result_sha256");
             }
             result["result_sha256"] = json!(contracts::payload_hash(&result));
@@ -578,6 +623,11 @@ fn complete_on(
         return Err("INVALID_INPUT".into());
     }
     store_result(conn, c, &result, now)?;
+    if super::app_commands::handles(c)
+        && c.payload["action"]["inputs"]["operation"] == "app.restart"
+    {
+        super::app_commands::clear_restart_mark(conn, c)?;
+    }
     super::confirmed::event(
         conn,
         c,

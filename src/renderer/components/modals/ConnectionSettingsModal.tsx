@@ -41,6 +41,7 @@ import { resolveTerminalConfigHealth } from '../../utils/terminal-config-health'
 import { requireSettingsSuccess } from '../../utils/settings-operation';
 import { rememberLoginPinLength } from '../../utils/loginPinLength';
 import { SettingsRuntimePreferences } from '../settings/SettingsRuntimePreferences';
+import { SeasonalThemeSettings } from '../settings/SeasonalThemeSettings';
 import {
   decodeConnectionString,
   looksLikeRawApiKey,
@@ -1142,7 +1143,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const topics: Partial<Record<SettingsSectionId, string[]>> = {
     status: [t('onboarding.connectionString'), t('tillHealth.title'), t('sync.syncNow'), t('settings.status.deviceDetails')],
     hardware: [t('settings.peripherals.callerId.title'), t('settings.peripherals.scanner.title'), t('settings.workflow.deviceLoyaltyTitle'), 'USB Bluetooth COM SIP barcode NFC'],
-    terminal: [t('modals.connectionSettings.language'), t('modals.connectionSettings.theme'), t('modals.connectionSettings.light'), t('modals.connectionSettings.dark')],
+    terminal: [t('modals.connectionSettings.language'), t('modals.connectionSettings.theme'), t('modals.connectionSettings.light'), t('modals.connectionSettings.dark'), t('seasonalThemes.title'), t('seasonalThemes.christmas.title'), 'Christmas'],
     database: [t('settings.database.repairToolsTitle'), t('settings.database.dangerFactoryResetButton'), t('settings.database.clearAllOrdersLabel')],
     printing: [t('settings.printer.addPrinter'), t('settings.printer.receiptLookTitle'), 'USB Bluetooth Wi-Fi'],
     payments: [t('settings.paymentTerminals.cardMachines'), t('settings.peripherals.cashRegister.title'), 'POS ECR'],
@@ -1574,6 +1575,8 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
           />
           </div>
         </section>
+
+        <SeasonalThemeSettings />
 
         <section data-settings-language className="pos-group">
           <header className="pos-group__head">

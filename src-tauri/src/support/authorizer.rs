@@ -38,6 +38,7 @@ impl Facts {
 }
 pub struct Policy {
     internal: AtomicBool,
+    printer_defaults: AtomicBool,
     confirmed: bool,
     pub facts: Mutex<Facts>,
     triggers: BTreeSet<String>,
@@ -55,29 +56,30 @@ pub fn allowed_function(name: &str) -> bool {
         })
 }
 pub fn install(
-    conn: &Connection,
+    conn: &mut Connection,
     triggers: BTreeSet<String>,
     tables: BTreeSet<String>,
     accessors: BTreeSet<String>,
-) -> Arc<Policy> {
+) -> Result<Arc<Policy>, String> {
     install_mode(conn, triggers, tables, accessors, false)
 }
 pub fn install_confirmed(
-    conn: &Connection,
+    conn: &mut Connection,
     tables: BTreeSet<String>,
     accessors: BTreeSet<String>,
-) -> Arc<Policy> {
+) -> Result<Arc<Policy>, String> {
     install_mode(conn, BTreeSet::new(), tables, accessors, true)
 }
 fn install_mode(
-    conn: &Connection,
+    conn: &mut Connection,
     triggers: BTreeSet<String>,
     tables: BTreeSet<String>,
     accessors: BTreeSet<String>,
     confirmed: bool,
-) -> Arc<Policy> {
+) -> Result<Arc<Policy>, String> {
     let policy = Arc::new(Policy {
         internal: AtomicBool::new(false),
+        printer_defaults: AtomicBool::new(false),
         confirmed,
         facts: Mutex::new(Facts::default()),
         triggers,
@@ -172,20 +174,64 @@ fn install_mode(
             }
             // INSERT stays fail-closed: Windows settings generate a protected
             // random primary key that the legacy insert proof cannot replay.
+            // SQLite 3.55 also reports the local_settings column defaults
+            // during UPDATE/DELETE preparation. These functions belong to
+            // the schema, not the function-free, bound printer statement.
+            AuthAction::Function { function_name }
+                if own.printer_defaults.load(Ordering::Acquire)
+                    && ctx.accessor.is_none()
+                    && facts.writes.len() == 1
+                    && facts.writes.contains_key("local_settings")
+                    && matches!(function_name, "lower" | "hex" | "randomblob" | "datetime") =>
+            {
+                Authorization::Allow
+            }
             AuthAction::Function { function_name } if allowed_function(function_name) => {
                 facts.functions.insert(function_name.into());
                 Authorization::Allow
             }
             _ => Authorization::Deny,
         }
-    }));
-    policy
+    }))
+    .map_err(guards::error)?;
+    Ok(policy)
 }
 struct Reset<'a>(&'a AtomicBool, bool);
 impl Drop for Reset<'_> {
     fn drop(&mut self) {
         self.0.store(self.1, Ordering::Release);
     }
+}
+/// Only these anonymous-parameter statements contain no user SQL expressions.
+/// Inspection compiles without executing. The actual write must also bind a
+/// reviewed printer key. Never add randomblob to the payload allowlist.
+fn printer_defaults<'a>(
+    policy: &'a Policy,
+    sql: &str,
+    bindings: Option<&[rusqlite::types::Value]>,
+) -> Result<Reset<'a>, String> {
+    use rusqlite::types::Value::Text;
+    const UPDATE: &str =
+        "UPDATE local_settings SET setting_value=? WHERE setting_category=? AND setting_key=?";
+    const DELETE: &str = "DELETE FROM local_settings WHERE setting_category=? AND setting_key=?";
+    let sql = sql.trim();
+    let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
+    let update = sql.eq_ignore_ascii_case(UPDATE);
+    let enabled = update || sql.eq_ignore_ascii_case(DELETE);
+    if enabled
+        && !match bindings {
+            None => true,
+            Some([_, Text(category), Text(key)]) if update => replica::safe_key(category, key),
+            Some([Text(category), Text(key)]) if !update => replica::safe_key(category, key),
+            _ => false,
+        }
+    {
+        return Err("POLICY_REFUSED".into());
+    }
+    Ok(Reset(
+        &policy.printer_defaults,
+        policy.printer_defaults.swap(enabled, Ordering::AcqRel),
+    ))
 }
 pub struct NativeScope<'a> {
     _reset: Reset<'a>,
@@ -248,6 +294,7 @@ pub fn inspect(conn: &Connection, policy: &Policy, sql: &str) -> Result<Facts, S
     *policy.facts.lock().map_err(|_| "INTERNAL_ERROR")? = Facts::default();
     let before = policy.internal.swap(false, Ordering::AcqRel);
     let _reset = Reset(&policy.internal, before);
+    let _defaults = printer_defaults(policy, sql, None)?;
     single_statement(conn, sql)?;
     let facts = policy.facts.lock().map_err(|_| "INTERNAL_ERROR")?.clone();
     if facts.writes.is_empty() {
@@ -275,6 +322,7 @@ pub fn payload_bound(
     *policy.facts.lock().map_err(|_| "INTERNAL_ERROR")? = Facts::default();
     let before = policy.internal.swap(false, Ordering::AcqRel);
     let _reset = Reset(&policy.internal, before);
+    let _defaults = printer_defaults(policy, sql, Some(params))?;
     single_statement(conn, sql)?;
     let mut s = conn.prepare(sql).map_err(guards::error)?;
     if s.parameter_count() != params.len()
@@ -284,4 +332,55 @@ pub fn payload_bound(
     }
     s.execute(rusqlite::params_from_iter(params))
         .map_err(guards::error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::types::Value::Text;
+
+    #[test]
+    fn implicit_printer_defaults_are_not_payload_functions_or_reusable_authority() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE local_settings(
+                id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+                setting_category TEXT, setting_key TEXT, setting_value TEXT,
+                updated_at TEXT DEFAULT (datetime('now')));
+             INSERT INTO local_settings(setting_category,setting_key,setting_value)
+             VALUES ('local','printer_last_known_brand:host','old'), ('local','api_key','private');",
+        ).unwrap();
+        let policy = install_confirmed(
+            &mut conn,
+            BTreeSet::from(["local_settings".into()]),
+            BTreeSet::new(),
+        )
+        .unwrap();
+        let sql =
+            "UPDATE local_settings SET setting_value=? WHERE setting_category=? AND setting_key=?";
+        let mut params = [
+            Text("new".into()),
+            Text("local".into()),
+            Text("printer_last_known_brand:host".into()),
+        ];
+        assert!(inspect(&conn, &policy, sql).unwrap().functions.is_empty());
+        assert_eq!(payload_bound(&conn, &policy, sql, &params).unwrap(), 1);
+        assert!(!allowed_function("randomblob"));
+        params[2] = Text("api_key".into());
+        assert!(payload_bound(&conn, &policy, sql, &params).is_err());
+        assert!(!policy.printer_defaults.load(Ordering::Acquire));
+        assert!(inspect(&conn, &policy,
+            "UPDATE local_settings SET setting_value=hex(randomblob(16)) WHERE setting_category=? AND setting_key=?"
+        ).is_err());
+        assert!(conn.prepare("SELECT randomblob(16)").is_err());
+        let private: String = internal(&policy, || {
+            conn.query_row(
+                "SELECT setting_value FROM local_settings WHERE setting_key='api_key'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+        assert_eq!(private, "private");
+    }
 }

@@ -145,6 +145,25 @@ pub struct SupportPermit {
 pub(crate) struct NonWaitingWrite<'a> {
     conn: &'a rusqlite::Connection,
     transaction: Option<rusqlite::Transaction<'a>>,
+    /// The connection's own lock wait before this write set it to zero. The
+    /// business connection waits 5000 ms (`db.rs`); a support write must not
+    /// leave it at zero, or a later staff write fails at once while a support
+    /// owner write holds the lock (round-4 review, 17/12/2026).
+    previous_busy_timeout: Option<std::time::Duration>,
+}
+
+/// The connection's current lock wait, read before a support write changes it.
+fn current_busy_timeout(conn: &rusqlite::Connection) -> Option<std::time::Duration> {
+    conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+        .ok()
+        .and_then(|ms| u64::try_from(ms).ok())
+        .map(std::time::Duration::from_millis)
+}
+
+fn restore_busy_timeout(conn: &rusqlite::Connection, previous: Option<std::time::Duration>) {
+    if let Some(previous) = previous {
+        let _ = conn.busy_timeout(previous);
+    }
 }
 impl std::ops::Deref for NonWaitingWrite<'_> {
     type Target = rusqlite::Connection;
@@ -162,12 +181,13 @@ impl NonWaitingWrite<'_> {
 }
 impl Drop for NonWaitingWrite<'_> {
     fn drop(&mut self) {
-        self.conn.progress_handler(0, None::<fn() -> bool>);
+        crate::sqlite_progress::clear(self.conn);
         drop(self.transaction.take());
         // COMMIT may have consumed the transaction before an interruption.
         if !self.conn.is_autocommit() {
             let _ = self.conn.execute_batch("ROLLBACK");
         }
+        restore_busy_timeout(self.conn, self.previous_busy_timeout);
     }
 }
 /// Keep alive until the command ends. A cancelled registration never becomes
@@ -447,7 +467,7 @@ impl SupportPermit {
         &self,
         conn: &'a rusqlite::Connection,
     ) -> Result<rusqlite::Transaction<'a>, String> {
-        self.begin_write_with_timeout(conn, std::time::Duration::from_millis(100))
+        self.begin_write_with_timeout(conn, std::time::Duration::from_millis(100), None)
     }
 
     /// Optional order helpers never queue behind the business writer.
@@ -455,13 +475,48 @@ impl SupportPermit {
         &self,
         conn: &'a rusqlite::Connection,
     ) -> Result<NonWaitingWrite<'a>, String> {
-        match self.begin_write_with_timeout(conn, std::time::Duration::ZERO) {
+        self.begin_write_nowait_with_deadline(conn, None)
+    }
+
+    pub(super) fn begin_owner_write<'a>(
+        &self,
+        conn: &'a rusqlite::Connection,
+        deadline: Instant,
+    ) -> Result<NonWaitingWrite<'a>, String> {
+        self.begin_write_nowait_with_deadline(
+            conn,
+            Some(deadline.min(
+                clock::monotonic_now()
+                    + std::time::Duration::from_millis(super::contracts::cap(
+                        "appCommands",
+                        "ownerWriteMs",
+                    )),
+            )),
+        )
+    }
+
+    fn begin_write_nowait_with_deadline<'a>(
+        &self,
+        conn: &'a rusqlite::Connection,
+        deadline: Option<Instant>,
+    ) -> Result<NonWaitingWrite<'a>, String> {
+        // Avoid running even a PRAGMA under the progress guard of an outer transaction.
+        if !conn.is_autocommit() {
+            return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
+        }
+        let previous_busy_timeout = current_busy_timeout(conn);
+        if previous_busy_timeout.is_none() {
+            return Err("INTERNAL_ERROR".into());
+        }
+        match self.begin_write_with_timeout(conn, std::time::Duration::ZERO, deadline) {
             Ok(transaction) => Ok(NonWaitingWrite {
                 conn,
                 transaction: Some(transaction),
+                previous_busy_timeout,
             }),
             Err(error) => {
-                conn.progress_handler(0, None::<fn() -> bool>);
+                // begin_write_with_timeout removes only the progress guard it installed.
+                restore_busy_timeout(conn, previous_busy_timeout);
                 Err(error)
             }
         }
@@ -471,6 +526,7 @@ impl SupportPermit {
         &self,
         conn: &'a rusqlite::Connection,
         timeout: std::time::Duration,
+        deadline: Option<Instant>,
     ) -> Result<rusqlite::Transaction<'a>, String> {
         if !self
             .gate
@@ -481,15 +537,27 @@ impl SupportPermit {
         {
             return Err("TIER_NOT_ALLOWED".into());
         }
+        // BEGIN cannot nest. Keep the outer owner's timeout and progress
+        // callback intact when the connection already has a transaction.
+        if !conn.is_autocommit() {
+            return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
+        }
         conn.busy_timeout(timeout).map_err(|_| "INTERNAL_ERROR")?;
-        self.guard_connection(
-            conn,
-            clock::monotonic_now() + std::time::Duration::from_millis(250),
-        );
+        if let Some(deadline) = deadline {
+            self.install_progress_guard(conn, deadline, None)?;
+        } else {
+            self.guard_connection(
+                conn,
+                clock::monotonic_now() + std::time::Duration::from_millis(250),
+            )?;
+        }
         if self.is_cancelled() {
+            crate::sqlite_progress::clear(conn);
             return Err("PREEMPTED_BY_CRITICAL_OPERATION".into());
         }
         crate::db::immediate_transaction(conn).map_err(|error| {
+            // No transaction guard exists to remove the callback on failed BEGIN.
+            crate::sqlite_progress::clear(conn);
             if timeout.is_zero()
                 && !self.is_cancelled()
                 && matches!(
@@ -505,7 +573,20 @@ impl SupportPermit {
     }
     /// Install before BEGIN and recheck cancellation before writing. This flag
     /// also closes SQLite's idle-interrupt race and caps transaction duration.
-    pub fn guard_connection(&self, conn: &rusqlite::Connection, deadline: Instant) {
+    pub fn guard_connection(
+        &self,
+        conn: &rusqlite::Connection,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        self.install_progress_guard(conn, deadline, Some(std::time::Duration::from_millis(250)))
+    }
+
+    fn install_progress_guard(
+        &self,
+        conn: &rusqlite::Connection,
+        deadline: Instant,
+        write_cap: Option<std::time::Duration>,
+    ) -> Result<(), String> {
         let mut state = self.gate.lock();
         let write = if let Some(work) = state.work.get_mut(&self.id) {
             let handle = Arc::new(conn.get_interrupt_handle());
@@ -518,16 +599,15 @@ impl SupportPermit {
             true
         };
         drop(state);
-        let deadline = if write {
-            deadline.min(clock::monotonic_now() + std::time::Duration::from_millis(250))
-        } else {
-            deadline
+        let deadline = match write_cap {
+            Some(cap) if write => deadline.min(clock::monotonic_now() + cap),
+            _ => deadline,
         };
         let cancel = self.cancelled.clone();
-        conn.progress_handler(
-            if write { 1 } else { 100 },
-            Some(move || cancel.load(Ordering::Acquire) || clock::monotonic_now() >= deadline),
-        );
+        crate::sqlite_progress::install(conn, if write { 1 } else { 100 }, move || {
+            cancel.load(Ordering::Acquire) || clock::monotonic_now() >= deadline
+        })
+        .map_err(|_| "INTERNAL_ERROR".to_string())
     }
 }
 pub fn global() -> Arc<CriticalOpGate> {
@@ -680,6 +760,62 @@ pub async fn support_payment_closed(
         Ok(())
     })
     .await
+}
+
+#[cfg(test)]
+mod lock_wait_tests {
+    use super::*;
+
+    fn wait_ms(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    // The business connection as `db::init` opens it: a 5000 ms lock wait.
+    #[test]
+    fn a_support_write_gives_the_business_connection_its_own_lock_wait_back() {
+        let fixture = crate::tests::harness::TestDb::open();
+        let conn = fixture.state.conn.lock().unwrap();
+        conn.execute_batch("CREATE TABLE support_lock_wait_probe(x INTEGER)")
+            .unwrap();
+        assert_eq!(wait_ms(&conn), 5000);
+        let gate = CriticalOpGate::new();
+        let permit = gate.try_begin_support(true, None).unwrap();
+
+        // Committed, rolled back, and an owner write: each leaves the 5000 ms wait.
+        let write = permit.begin_write_nowait(&conn).unwrap();
+        assert_eq!(wait_ms(&write), 0);
+        write
+            .execute("INSERT INTO support_lock_wait_probe VALUES(1)", [])
+            .unwrap();
+        write.commit().unwrap();
+        assert_eq!(wait_ms(&conn), 5000);
+
+        drop(permit.begin_write_nowait(&conn).unwrap());
+        assert_eq!(wait_ms(&conn), 5000);
+
+        let owner = permit
+            .begin_owner_write(
+                &conn,
+                clock::monotonic_now() + std::time::Duration::from_secs(5),
+            )
+            .unwrap();
+        drop(owner);
+        assert_eq!(wait_ms(&conn), 5000);
+    }
+
+    #[test]
+    fn a_refused_support_write_gives_the_lock_wait_back_too() {
+        let fixture = crate::tests::harness::TestDb::open();
+        let other = rusqlite::Connection::open(&fixture.state.db_path).unwrap();
+        let held = crate::db::immediate_transaction(&other).unwrap();
+        let conn = fixture.state.conn.lock().unwrap();
+        let gate = CriticalOpGate::new();
+        let permit = gate.try_begin_support(true, None).unwrap();
+        assert!(permit.begin_write_nowait(&conn).is_err());
+        assert_eq!(wait_ms(&conn), 5000);
+        drop(held);
+    }
 }
 
 #[cfg(test)]

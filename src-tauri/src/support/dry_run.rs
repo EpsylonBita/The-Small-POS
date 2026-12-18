@@ -124,6 +124,18 @@ impl Drop for Scratch {
     }
 }
 pub fn scratch(live: &Path, permit: &SupportPermit) -> Result<Scratch, String> {
+    scratch_until(
+        live,
+        permit,
+        clock::monotonic_now() + Duration::from_secs(30),
+    )
+}
+
+pub(super) fn scratch_until(
+    live: &Path,
+    permit: &SupportPermit,
+    deadline: std::time::Instant,
+) -> Result<Scratch, String> {
     snapshot::disk_guard(live)?;
     let dir = live
         .parent()
@@ -131,11 +143,7 @@ pub fn scratch(live: &Path, permit: &SupportPermit) -> Result<Scratch, String> {
         .join("support-replicas");
     std::fs::create_dir_all(&dir).map_err(|_| "SNAPSHOT_FAILED")?;
     let copy = Scratch(dir.join(format!("dry-{}.db", uuid::Uuid::new_v4())));
-    let c = replica::read_connection(
-        live,
-        permit,
-        clock::monotonic_now() + Duration::from_secs(30),
-    )?;
+    let c = replica::read_connection(live, permit, deadline)?;
     c.execute("VACUUM INTO ?1", [copy.0.to_string_lossy().as_ref()])
         .map_err(guards::error)?;
     Ok(copy)
@@ -347,7 +355,7 @@ pub fn sql(
     let (c, policy) = guards::open(&scratch.0, scope)?;
     let native = authorizer::native_scope(&policy);
     let started = Instant::now();
-    permit.guard_connection(&c, started + Duration::from_millis(100));
+    permit.guard_connection(&c, started + Duration::from_millis(100))?;
     let sql = payload["sql"].as_str().ok_or("INVALID_INPUT")?;
     let facts = authorizer::inspect(&c, &policy, sql)?;
     // Reads of mixed-identity tables are refused, including reads in subqueries.
@@ -408,7 +416,7 @@ pub fn sql(
     if record.result["rows_affected"] != json!(expected_rows) {
         return Err("PAYLOAD_DRIFT".into());
     }
-    c.progress_handler(0, None::<fn() -> bool>);
+    crate::sqlite_progress::clear(&c);
     drop(tx);
     drop(native);
     drop(c);

@@ -52,6 +52,11 @@ export const HISTORY_KINDS: Readonly<Record<string, HistoryKind>> = {
     key: 'platformCash', automatic: true, record: true,
     states: ['recorded'], counted: ['recorded'],
   },
+  // platform_cash_assignment.rs: the tender a kiosk customer chose, written the same way.
+  kiosk_tender_at_assignment: {
+    key: 'kioskPayment', automatic: true, record: true,
+    states: ['recorded'], counted: ['recorded'],
+  },
   // payments.rs: written in the transaction that changes the method.
   manual_payment_method_correction: {
     key: 'paymentMethod', automatic: false, record: true,

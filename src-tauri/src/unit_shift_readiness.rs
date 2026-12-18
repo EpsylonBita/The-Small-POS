@@ -41,11 +41,20 @@ pub(crate) const UNIT_SHIFTS_STAGE: &str = "unit_shifts";
 /// A queued Z's stored reason never grows past this (it names shifts).
 const WAIT_REASON_MAX_CHARS: usize = 400;
 
-/// The parts of the readiness answer the Z uses (server objects, unchanged).
+/// Readiness for the Z and cashier checkout.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnitReadiness {
     pub open_shifts: Vec<Value>,
     pub closed_shifts: Vec<Value>,
+    /// Missing or invalid pending returns block checkout only. Older Z
+    /// consumers can still use the open and closed shift lists.
+    pub pending_returns: Option<Vec<PendingReturn>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingReturn {
+    pub shift_id: String,
+    pub receivable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +105,17 @@ pub(crate) fn classify_readiness_response(
                     UnitReadinessOutcome::Ready(UnitReadiness {
                         open_shifts,
                         closed_shifts,
+                        pending_returns: shifts("pending_returns").and_then(|entries| {
+                            entries
+                                .iter()
+                                .map(|entry| {
+                                    Some(PendingReturn {
+                                        shift_id: text(entry, "id")?.to_owned(),
+                                        receivable: entry.get("receivable")?.as_bool()?,
+                                    })
+                                })
+                                .collect()
+                        }),
                     })
                 }
                 _ => UnitReadinessOutcome::Unavailable("UNIT_READINESS_MALFORMED".to_string()),
@@ -546,6 +566,22 @@ mod tests {
             ))),
             UnitReadinessOutcome::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn legacy_and_malformed_pending_returns_leave_the_z_readiness_available() {
+        let mut body = ready_body(vec![], vec![]);
+        body.as_object_mut().unwrap().remove("pending_returns");
+        for body in [body.clone(), {
+            body["pending_returns"] = json!([{"id":"phone-shift","receivable":null}]);
+            body
+        }] {
+            let UnitReadinessOutcome::Ready(readiness) = classify_readiness_response(Ok(body))
+            else {
+                panic!("the Z should still be able to read open and closed phone shifts");
+            };
+            assert!(readiness.pending_returns.is_none());
+        }
     }
 
     #[test]

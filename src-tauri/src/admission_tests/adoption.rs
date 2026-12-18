@@ -3,6 +3,29 @@ use crate::admission_tests::{before_admission, no_write, order, terminal, writer
 use crate::tests::{fake_keyring, harness::TestDb};
 use std::rc::Rc;
 
+#[test]
+fn support_opened_shift_cannot_supply_a_cashier_for_pin_free_discard() {
+    let _keyring = fake_keyring::install_empty();
+    let db = TestDb::open();
+    let conn = db.state.conn.lock().unwrap();
+    terminal(&conn);
+    let scope = table_session_cache::current_scope(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO staff_shifts (id,staff_id,staff_name,branch_id,terminal_id,role_type,check_in_time,created_at,updated_at,notes)
+         VALUES('marked-shift','cashier','Cashier',?1,?2,'cashier','now','now','now',?3)",
+        params![scope.branch, scope.terminal, crate::shifts::SUPPORT_OPENING_NOTE],
+    ).unwrap();
+    let terminal_login = json!({"staffId":"admin-user"});
+    assert_eq!(
+        discard_actor(&conn, &terminal_login).unwrap_err(),
+        "CASHIER_REQUIRED"
+    );
+    assert_eq!(
+        discard_actor(&conn, &json!({"staffId":"cashier"})).unwrap()["staffId"],
+        "cashier"
+    );
+}
+
 fn canonical() -> Value {
     json!({"id":"44444444-4444-4444-8444-444444444444","organization_id":"11111111-1111-4111-8111-111111111111","branch_id":"22222222-2222-4222-8222-222222222222","version":1,"notes":null,"special_instructions":null,"items":[]})
 }

@@ -8,9 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use tauri::Emitter;
 
-const ACTION: &str = "manual_order_cancel_v1";
+pub(crate) const ACTION: &str = "manual_order_cancel_v1";
 const PROVIDER_REQUIRED: &str = "ORIGINAL_PROVIDER_RETURN_REQUIRED";
 const SETUP_UNKNOWN: &str = "PAYMENT_CONNECTION_STATUS_UNAVAILABLE";
 /// A receipt this till mirrored from another till has no local provenance:
@@ -349,6 +348,23 @@ pub(crate) async fn fetch_return_evidence(
     order_id: &str,
     snapshot: Option<Option<&Value>>,
 ) -> Result<ReturnEvidence, String> {
+    read_return_evidence(db, order_id, snapshot, None).await
+}
+
+pub(crate) async fn read_support_return_evidence(
+    db: &db::DbState,
+    order_id: &str,
+    scope: &OpeningScope,
+) -> Result<ReturnEvidence, String> {
+    read_return_evidence(db, order_id, None, Some(scope)).await
+}
+
+async fn read_return_evidence(
+    db: &db::DbState,
+    order_id: &str,
+    snapshot: Option<Option<&Value>>,
+    support_scope: Option<&OpeningScope>,
+) -> Result<ReturnEvidence, String> {
     let (needs, scope) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         (
@@ -356,6 +372,9 @@ pub(crate) async fn fetch_return_evidence(
             OpeningScope::resolve(&conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?,
         )
     };
+    if support_scope.is_some_and(|expected| expected != &scope) {
+        return Err("APP_COMMAND_EFFECT_MISMATCH".into());
+    }
     let admission = if needs.admission {
         match crate::admin_fetch_detailed(
             Some(db),
@@ -373,7 +392,7 @@ pub(crate) async fn fetch_return_evidence(
     };
     // The same answer admits or retires this till's card terminal
     // (`crate::device_admission`); only a definite answer is kept.
-    {
+    if support_scope.is_none() {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         if OpeningScope::resolve(&conn).as_ref() == Some(&scope) {
             if let Err(error) =
@@ -621,9 +640,31 @@ pub(crate) fn prepare_validated(
     evidence: &ReturnEvidence,
 ) -> Result<Value, String> {
     let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
+    prepare_scoped(conn, id, evidence, &scope)
+}
+
+pub(crate) fn prepare_for_support(
+    conn: &Connection,
+    order: &str,
+    evidence: &ReturnEvidence,
+    scope: &OpeningScope,
+) -> Result<Value, String> {
+    let id = orders::validate_manual_cancel_target(conn, order)?;
+    if id != order {
+        return Err("APP_COMMAND_EFFECT_MISMATCH".into());
+    }
+    prepare_scoped(conn, &id, evidence, scope)
+}
+
+fn prepare_scoped(
+    conn: &Connection,
+    id: &str,
+    evidence: &ReturnEvidence,
+    scope: &OpeningScope,
+) -> Result<Value, String> {
     // Evidence read for another terminal scope (a rebind mid-request) proves
     // nothing here.
-    let (admission, receipts) = if evidence.scope.as_ref() == Some(&scope) {
+    let (admission, receipts) = if evidence.scope.as_ref() == Some(scope) {
         (evidence.admission, evidence.receipts.clone())
     } else {
         (ProviderAdmission::NotChecked, CanonicalReceipts::NotChecked)
@@ -791,223 +832,11 @@ fn commit(
     actor: &CancellationActor,
     evidence: &ReturnEvidence,
 ) -> Result<Value, String> {
-    let actor_id = actor.audit_id.as_str();
-    let order_id = input["orderId"].as_str().ok_or("Missing orderId")?;
-    let reason = input["reason"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 2000)
-        .ok_or("CANCELLATION_REASON_REQUIRED")?;
-    let key = input["requestId"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 100)
-        .ok_or("Missing requestId")?;
-    let channel = input["returnChannel"]
-        .as_str()
-        .ok_or("RETURN_CHANNEL_REQUIRED")?;
-    if !matches!(channel, "cash_drawer" | "bank") {
-        return Err("RETURN_CHANNEL_REQUIRED".into());
-    }
-    let audit_id = format!("manual-cancel:{key}");
+    let request = CancellationRequest::parse(input)?;
     db::with_full_sync(conn, |conn| {
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| e.to_string())?;
-        let result = (|| {
-            let scope = OpeningScope::resolve(conn).ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
-            let prior: Option<String> = conn
-                .query_row(
-                    "SELECT payload_json FROM recovery_action_log WHERE id=?1 AND action_id=?2",
-                    params![audit_id, ACTION],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            if let Some(raw) = prior {
-                let saved: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-                if saved["orderId"] != order_id
-                    || saved["reason"] != reason
-                    || saved["returnChannel"] != channel
-                    || saved["organizationId"] != scope.organization_id
-                    || saved["branchId"] != scope.branch_id
-                    || saved["terminalId"] != scope.terminal_id
-                {
-                    return Err("CANCELLATION_REQUEST_CONFLICT".into());
-                }
-                let (status, branch): (String, String) = conn
-                    .query_row(
-                        "SELECT status,COALESCE(branch_id,'') FROM orders WHERE id=?1",
-                        [order_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .map_err(|e| e.to_string())?;
-                if status != "cancelled" || branch != scope.branch_id {
-                    return Err("CANCELLATION_REQUEST_CONFLICT".into());
-                }
-                return Ok(json!({"success":true,"orderId":order_id,"duplicate":true}));
-            }
-            let plan = prepare(conn, order_id, evidence)?;
-            if (plan["requiresReturn"] != true && plan["requiresHandback"] != true)
-                || plan["generation"] != input["generation"]
-            {
-                return Err("CANCELLATION_PAYMENT_CHANGED".into());
-            }
-            let (shift_id, cashier_id) = crate::sync::require_active_cashier_for_order_create(
-                conn,
-                &scope.branch_id,
-                &scope.terminal_id,
-            )?;
-            let currency = crate::shifts::require_operating_currency(conn, &scope.branch_id)?;
-            if plan["currency"] != currency {
-                return Err("PAYMENT_CURRENCY_MISMATCH".into());
-            }
-            let (recorded_shift_currency, cashier_terminal): (Option<String>, String) = conn
-                .query_row(
-                    "SELECT currency,terminal_id FROM staff_shifts WHERE id=?1",
-                    [&shift_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(|e| e.to_string())?;
-            // A return has an immutable original payment currency. A pre-upgrade
-            // opening may remain unknown; this is not adoption or a new sale.
-            if recorded_shift_currency
-                .as_ref()
-                .is_some_and(|known| known != &currency)
-            {
-                return Err("PAYMENT_CURRENCY_MISMATCH".into());
-            }
-            let mut receiving_drawer = None;
-            if channel == "cash_drawer" || plan["requiresHandback"] == true {
-                let mut drawers=conn.prepare("SELECT cashier_id,branch_id,terminal_id,currency,closed_at,id FROM cash_drawer_sessions WHERE staff_shift_id=?1").map_err(|e|e.to_string())?;
-                let drawers = drawers
-                    .query_map([&shift_id], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, Option<String>>(3)?,
-                            r.get::<_, Option<String>>(4)?,
-                            r.get::<_, String>(5)?,
-                        ))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string())?;
-                if drawers.len() != 1 {
-                    return Err("CASHIER_DRAWER_UNAVAILABLE".into());
-                }
-                let (owner, branch, terminal, unit, closed, drawer) = &drawers[0];
-                if owner != &cashier_id
-                    || branch != &scope.branch_id
-                    || terminal != &cashier_terminal
-                    || closed.is_some()
-                {
-                    return Err("CASHIER_DRAWER_UNAVAILABLE".into());
-                }
-                if unit.as_ref().is_some_and(|known| known != &currency)
-                    || (plan["requiresHandback"] == true
-                        && (unit.as_ref() != Some(&currency)
-                            || recorded_shift_currency.as_ref() != Some(&currency)))
-                {
-                    return Err("PAYMENT_CURRENCY_MISMATCH".into());
-                }
-                receiving_drawer = Some(drawer.clone());
-            }
-            let now = chrono::Utc::now().to_rfc3339();
-            let mut receipts = Vec::new();
-            for source in plan["cashReturns"]
-                .as_array()
-                .ok_or("STAFF_CASH_CUSTODY_INVALID")?
-            {
-                let receipt = crate::staff_cash_returns::record(
-                    conn,
-                    &scope,
-                    order_id,
-                    source,
-                    &shift_id,
-                    receiving_drawer
-                        .as_deref()
-                        .ok_or("CASHIER_DRAWER_UNAVAILABLE")?,
-                    key,
-                    actor_id,
-                    reason,
-                    &now,
-                )?;
-                receipts.push((source.clone(), receipt));
-            }
-            // Payments whose staff-held cash the cashier receives in this
-            // cancellation: their customer return is linked to that handback.
-            let handback_payments: BTreeSet<&str> = receipts
-                .iter()
-                .filter_map(|(source, _)| source["paymentId"].as_str())
-                .collect();
-            let mut adjustments = std::collections::HashMap::new();
-            for portion in plan["payments"]
-                .as_array()
-                .ok_or("PAYMENT_BALANCE_INVALID")?
-            {
-                let payment_id = portion["paymentId"]
-                    .as_str()
-                    .ok_or("PAYMENT_BALANCE_INVALID")?;
-                // A Bank return linked to a handback still names the
-                // receiving cashier drawer: the server's atomic handback
-                // requires it. It never debits the drawer (refunds.rs).
-                let cash_handler = (channel == "cash_drawer"
-                    || handback_payments.contains(payment_id))
-                .then_some("cashier_drawer");
-                let refund = crate::refunds::refund_manual_cancellation_in_connection(
-                    conn,
-                    &json!({
-                        "paymentId":payment_id,"amount":Cents::new(portion["amountCents"].as_i64().ok_or("PAYMENT_BALANCE_INVALID")?).to_f64_dp2(),
-                        "reason":reason,"staffId":actor.staff_id,"staffShiftId":shift_id,
-                        "idempotencyKey":format!("manual-cancel:{key}:{payment_id}"),
-                        "refundMethod":if channel=="cash_drawer" {"cash"} else {"card"},"cashHandler":cash_handler
-                    }),
-                )?;
-                adjustments.insert(
-                    payment_id.to_string(),
-                    refund["adjustmentId"]
-                        .as_str()
-                        .ok_or("REFUND_NOT_RECORDED")?
-                        .to_string(),
-                );
-            }
-            for (source, receipt) in &receipts {
-                crate::staff_cash_returns::enqueue(
-                    conn,
-                    source,
-                    receipt,
-                    actor_id,
-                    reason,
-                    adjustments
-                        .get(source["paymentId"].as_str().unwrap_or_default())
-                        .map(String::as_str),
-                )?;
-            }
-            if !receipts.is_empty() {
-                crate::shifts::replace_unfinished_shift_sync_rows_with_current_snapshot(
-                    conn, &shift_id, &now,
-                )?;
-            }
-            match orders::apply_order_status_in_connection(
-                conn,
-                order_id,
-                "cancelled",
-                None,
-                Some(reason),
-                &now,
-            )? {
-                orders::LocalStatusChange::Applied { .. } => {}
-                orders::LocalStatusChange::Blocked(_) => {
-                    return Err("ORDER_CANCELLATION_BLOCKED".into())
-                }
-            }
-            let audit_actor = crate::order_ownership::resolve_audit_actor(conn, Some(actor_id));
-            let audit = json!({"organizationId":scope.organization_id,"branchId":scope.branch_id,"terminalId":scope.terminal_id,"orderId":order_id,"reason":reason,"returnChannel":channel,"plan":plan,"actorStaffId":audit_actor.staff_id,"authorizingStaffId":actor.staff_id,"staffShiftId":shift_id,"charged":false,"operatorConfirmedReturned":true});
-            conn.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,shift_id,success,actor_staff_id,actor_staff_name,payload_json,created_at) VALUES(?1,?2,'MANUAL_RETURN_AND_CANCEL','order',?3,?3,?4,1,?5,?6,?7,?8)",params![audit_id,ACTION,order_id,shift_id,audit_actor.staff_id,audit_actor.staff_name,audit.to_string(),now]).map_err(|e|e.to_string())?;
-            Ok(
-                json!({"success":true,"orderId":order_id,"amountCents":plan["amountCents"],"currency":currency}),
-            )
-        })();
+        let result = commit_in_connection(conn, &request, actor, evidence, None);
         match result {
             Ok(value) => {
                 conn.execute_batch("COMMIT").map_err(|e| {
@@ -1022,6 +851,309 @@ fn commit(
             }
         }
     })
+}
+
+pub(crate) struct CancellationReceiver {
+    pub(crate) shift_id: String,
+    pub(crate) cashier_id: String,
+    pub(crate) currency: String,
+    pub(crate) drawer: Option<String>,
+}
+
+pub(crate) fn cancellation_receiver(
+    conn: &Connection,
+    scope: &OpeningScope,
+    channel: &str,
+    plan: &Value,
+) -> Result<CancellationReceiver, String> {
+    let (shift_id, cashier_id) = crate::sync::require_active_cashier_for_order_create(
+        conn,
+        &scope.branch_id,
+        &scope.terminal_id,
+    )?;
+    let currency = crate::shifts::require_operating_currency(conn, &scope.branch_id)?;
+    if plan["currency"] != currency {
+        return Err("PAYMENT_CURRENCY_MISMATCH".into());
+    }
+    let (recorded_shift_currency, cashier_terminal): (Option<String>, String) = conn
+        .query_row(
+            "SELECT currency,terminal_id FROM staff_shifts WHERE id=?1",
+            [&shift_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    // A return has an immutable original payment currency. A pre-upgrade
+    // opening may remain unknown; this is not adoption or a new sale.
+    if recorded_shift_currency
+        .as_ref()
+        .is_some_and(|known| known != &currency)
+    {
+        return Err("PAYMENT_CURRENCY_MISMATCH".into());
+    }
+    let mut receiving_drawer = None;
+    if channel == "cash_drawer" || plan["requiresHandback"] == true {
+        let mut drawers=conn.prepare("SELECT cashier_id,branch_id,terminal_id,currency,closed_at,id FROM cash_drawer_sessions WHERE staff_shift_id=?1").map_err(|e|e.to_string())?;
+        let drawers = drawers
+            .query_map([&shift_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if drawers.len() != 1 {
+            return Err("CASHIER_DRAWER_UNAVAILABLE".into());
+        }
+        let (owner, branch, terminal, unit, closed, drawer) = &drawers[0];
+        if owner != &cashier_id
+            || branch != &scope.branch_id
+            || terminal != &cashier_terminal
+            || closed.is_some()
+        {
+            return Err("CASHIER_DRAWER_UNAVAILABLE".into());
+        }
+        if unit.as_ref().is_some_and(|known| known != &currency)
+            || (plan["requiresHandback"] == true
+                && (unit.as_ref() != Some(&currency)
+                    || recorded_shift_currency.as_ref() != Some(&currency)))
+        {
+            return Err("PAYMENT_CURRENCY_MISMATCH".into());
+        }
+        receiving_drawer = Some(drawer.clone());
+    }
+    Ok(CancellationReceiver {
+        shift_id,
+        cashier_id,
+        currency,
+        drawer: receiving_drawer,
+    })
+}
+
+pub(crate) fn commit_for_support(
+    conn: &Connection,
+    input: &Value,
+    evidence: &ReturnEvidence,
+    approval: &crate::support::app_commands::PaidCancelApproval<'_>,
+) -> Result<Value, String> {
+    let actor = CancellationActor {
+        audit_id: approval.actor(),
+        staff_id: None,
+    };
+    let request = CancellationRequest::parse(input)?;
+    let scope = approval.require_target(conn, input)?;
+    commit_in_connection(conn, &request, &actor, evidence, Some(scope))
+}
+
+struct CancellationRequest<'a> {
+    order_id: &'a str,
+    reason: &'a str,
+    key: &'a str,
+    channel: &'a str,
+    generation: &'a Value,
+}
+
+impl<'a> CancellationRequest<'a> {
+    fn parse(input: &'a Value) -> Result<Self, String> {
+        let order_id = input["orderId"].as_str().ok_or("Missing orderId")?;
+        let reason = input["reason"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 2000)
+            .ok_or("CANCELLATION_REASON_REQUIRED")?;
+        let key = input["requestId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 100)
+            .ok_or("Missing requestId")?;
+        let channel = input["returnChannel"]
+            .as_str()
+            .ok_or("RETURN_CHANNEL_REQUIRED")?;
+        if !matches!(channel, "cash_drawer" | "bank") {
+            return Err("RETURN_CHANNEL_REQUIRED".into());
+        }
+        Ok(Self {
+            order_id,
+            reason,
+            key,
+            channel,
+            generation: &input["generation"],
+        })
+    }
+}
+
+fn commit_in_connection(
+    conn: &Connection,
+    request: &CancellationRequest<'_>,
+    actor: &CancellationActor,
+    evidence: &ReturnEvidence,
+    support_scope: Option<OpeningScope>,
+) -> Result<Value, String> {
+    let actor_id = actor.audit_id.as_str();
+    let CancellationRequest {
+        order_id,
+        reason,
+        key,
+        channel,
+        generation,
+    } = *request;
+    let audit_id = format!("manual-cancel:{key}");
+    let support = support_scope.is_some();
+    let scope = support_scope
+        .or_else(|| OpeningScope::resolve(conn))
+        .ok_or("TERMINAL_SCOPE_UNAVAILABLE")?;
+    let prior: Option<String> = conn
+        .query_row(
+            "SELECT payload_json FROM recovery_action_log WHERE id=?1 AND action_id=?2",
+            params![audit_id, ACTION],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(raw) = prior {
+        let saved: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if saved["orderId"] != order_id
+            || saved["reason"] != reason
+            || saved["returnChannel"] != channel
+            || saved["organizationId"] != scope.organization_id
+            || saved["branchId"] != scope.branch_id
+            || saved["terminalId"] != scope.terminal_id
+        {
+            return Err("CANCELLATION_REQUEST_CONFLICT".into());
+        }
+        let (status, branch): (String, String) = conn
+            .query_row(
+                "SELECT status,COALESCE(branch_id,'') FROM orders WHERE id=?1",
+                [order_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        if status != "cancelled" || branch != scope.branch_id {
+            return Err("CANCELLATION_REQUEST_CONFLICT".into());
+        }
+        return Ok(json!({"success":true,"orderId":order_id,"duplicate":true}));
+    }
+    let plan = if support {
+        prepare_for_support(conn, order_id, evidence, &scope)?
+    } else {
+        prepare(conn, order_id, evidence)?
+    };
+    if (plan["requiresReturn"] != true && plan["requiresHandback"] != true)
+        || &plan["generation"] != generation
+    {
+        return Err("CANCELLATION_PAYMENT_CHANGED".into());
+    }
+    let receiver = cancellation_receiver(conn, &scope, channel, &plan)?;
+    let shift_id = receiver.shift_id;
+    let currency = receiver.currency;
+    let receiving_drawer = receiver.drawer;
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut receipts = Vec::new();
+    for source in plan["cashReturns"]
+        .as_array()
+        .ok_or("STAFF_CASH_CUSTODY_INVALID")?
+    {
+        let receipt = crate::staff_cash_returns::record(
+            conn,
+            &scope,
+            order_id,
+            source,
+            &shift_id,
+            receiving_drawer
+                .as_deref()
+                .ok_or("CASHIER_DRAWER_UNAVAILABLE")?,
+            key,
+            actor_id,
+            reason,
+            &now,
+        )?;
+        receipts.push((source.clone(), receipt));
+    }
+    // Payments whose staff-held cash the cashier receives in this
+    // cancellation: their customer return is linked to that handback.
+    let handback_payments: BTreeSet<&str> = receipts
+        .iter()
+        .filter_map(|(source, _)| source["paymentId"].as_str())
+        .collect();
+    let mut adjustments = std::collections::HashMap::new();
+    for portion in plan["payments"]
+        .as_array()
+        .ok_or("PAYMENT_BALANCE_INVALID")?
+    {
+        let payment_id = portion["paymentId"]
+            .as_str()
+            .ok_or("PAYMENT_BALANCE_INVALID")?;
+        // A Bank return linked to a handback still names the
+        // receiving cashier drawer: the server's atomic handback
+        // requires it. It never debits the drawer (refunds.rs).
+        let cash_handler = (channel == "cash_drawer" || handback_payments.contains(payment_id))
+            .then_some("cashier_drawer");
+        let payload = json!({
+            "paymentId":payment_id,"amount":Cents::new(portion["amountCents"].as_i64().ok_or("PAYMENT_BALANCE_INVALID")?).to_f64_dp2(),
+            "reason":reason,"staffId":actor.staff_id,"staffShiftId":shift_id,
+            "idempotencyKey":format!("manual-cancel:{key}:{payment_id}"),
+            "refundMethod":if channel=="cash_drawer" {"cash"} else {"card"},"cashHandler":cash_handler
+        });
+        let refund = if support {
+            crate::refunds::refund_supported_cancellation_in_connection(conn, &payload, &scope)?
+        } else {
+            crate::refunds::refund_manual_cancellation_in_connection(conn, &payload)?
+        };
+        adjustments.insert(
+            payment_id.to_string(),
+            refund["adjustmentId"]
+                .as_str()
+                .ok_or("REFUND_NOT_RECORDED")?
+                .to_string(),
+        );
+    }
+    for (source, receipt) in &receipts {
+        crate::staff_cash_returns::enqueue(
+            conn,
+            source,
+            receipt,
+            actor_id,
+            reason,
+            adjustments
+                .get(source["paymentId"].as_str().unwrap_or_default())
+                .map(String::as_str),
+        )?;
+    }
+    if !receipts.is_empty() {
+        crate::shifts::replace_unfinished_shift_sync_rows_with_current_snapshot(
+            conn, &shift_id, &now,
+        )?;
+    }
+    match orders::apply_order_status_in_connection(
+        conn,
+        order_id,
+        "cancelled",
+        None,
+        Some(reason),
+        &now,
+    )? {
+        orders::LocalStatusChange::Applied { .. } => {}
+        orders::LocalStatusChange::Blocked(_) => return Err("ORDER_CANCELLATION_BLOCKED".into()),
+    }
+    let (audit_staff_id, audit_staff_name) = if support {
+        (None, None)
+    } else {
+        let resolved = crate::order_ownership::resolve_audit_actor(conn, Some(actor_id));
+        (resolved.staff_id, resolved.staff_name)
+    };
+    let mut audit = json!({"organizationId":scope.organization_id,"branchId":scope.branch_id,"terminalId":scope.terminal_id,"orderId":order_id,"reason":reason,"returnChannel":channel,"plan":plan,"actorStaffId":audit_staff_id,"authorizingStaffId":actor.staff_id,"staffShiftId":shift_id,"charged":false,"operatorConfirmedReturned":true});
+    if support {
+        audit["actor"] = json!(actor_id);
+        audit["receivingDrawerId"] = json!(receiving_drawer);
+    }
+    conn.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,shift_id,success,actor_staff_id,actor_staff_name,payload_json,created_at) VALUES(?1,?2,'MANUAL_RETURN_AND_CANCEL','order',?3,?3,?4,1,?5,?6,?7,?8)",params![audit_id,ACTION,order_id,shift_id,audit_staff_id,audit_staff_name,audit.to_string(),now]).map_err(|e|e.to_string())?;
+    Ok(
+        json!({"success":true,"orderId":order_id,"amountCents":plan["amountCents"],"currency":currency}),
+    )
 }
 
 #[tauri::command]
@@ -1156,7 +1288,6 @@ pub async fn order_cancel_manual_refund(
     arg0: Value,
     db: tauri::State<'_, db::DbState>,
     auth: tauri::State<'_, auth::AuthState>,
-    app: tauri::AppHandle,
 ) -> Result<Value, String> {
     let _binding = crate::repairs::acquire_terminal_binding_lease()?;
     let (actor, order_id, replay) = {
@@ -1179,10 +1310,14 @@ pub async fn order_cancel_manual_refund(
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         commit(&conn, &arg0, &actor, &evidence)?
     };
-    let event = json!({"orderId":result["orderId"],"status":"cancelled","cancellationReason":arg0["reason"]});
-    let _ = app.emit("order_status_updated", event.clone());
-    let _ = app.emit("order_realtime_update", event);
+    emit_cancelled(&result["orderId"], &arg0["reason"]);
     Ok(result)
+}
+
+pub(crate) fn emit_cancelled(order_id: &Value, reason: &Value) {
+    let event = json!({"orderId":order_id,"status":"cancelled","cancellationReason":reason});
+    let _ = crate::main_thread::emit("order_status_updated", event.clone());
+    let _ = crate::main_thread::emit("order_realtime_update", event);
 }
 
 #[cfg(test)]

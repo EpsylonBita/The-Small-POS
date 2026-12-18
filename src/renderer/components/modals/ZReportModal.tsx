@@ -5,9 +5,11 @@ import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotio
 import '../OrderTabsBar.css';
 import './operations-glass.css';
 import './z-report-ledger.css';
+import { ZOrderActivityChart } from './z-report/ZOrderActivityChart';
 import { translateRoleName } from '../../utils/role-labels';
 import { CashierRecovery, useCashierOperationsLocked } from '../../contexts/cashier-gate-context';
 import { useShift } from '../../contexts/shift-context';
+import { actingStaffId } from '../../contexts/shift-actor';
 import { useFeatures } from '../../hooks/useFeatures';
 import type {
   ZReportData,
@@ -318,6 +320,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const bridge = getBridge();
   const workCard = useWorkCardStatus(isOpen);
   const { clearShift, staff, activeShift } = useShift();
+  // These are optional audit actors. A marked drawer supplies the person only after Staff signs in.
+  const recordedActor = actingStaffId(staff, activeShift, staff?.databaseStaffId || activeShift?.staff_id || null);
   const cashierOperationsLocked = useCashierOperationsLocked();
   const { runWithPrivilegedConfirmation, confirmationModal } = usePrivilegedActionConfirmation();
   const { t } = useTranslation();
@@ -406,6 +410,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const [phoneShiftsReading, setPhoneShiftsReading] = useState(false);
   const [phoneShiftsReadVersion, setPhoneShiftsReadVersion] = useState(0);
   const phoneShiftsSeqRef = useRef(0);
+  // The chart ends at opening, even while the rest of the Z refreshes in the background.
+  const [activityOpenedAt, setActivityOpenedAt] = useState(0);
   // When the shown preview arrived: a live preview ends at its build moment,
   // a frozen (issued) Z window at its cutoff.
   const [zReportReceivedAt, setZReportReceivedAt] = useState<number | null>(null);
@@ -524,6 +530,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     if (isOpen && !wasOpenRef.current) {
       const nextDate = date || toLocalDateString(new Date());
       pendingOpenDateRef.current = nextDate;
+      setActivityOpenedAt(Date.now());
       setActiveTab('review');
       setOrderTypeFilter('all');
       setPaymentMethodFilter('all');
@@ -777,10 +784,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     setResolvingBlockerKey(setAsideResolvingKey(paymentId));
     setSubmitResult(null);
     try {
-      const resolvedBy =
-        (staff as { databaseStaffId?: string } | null | undefined)?.databaseStaffId
-        || activeShift?.staff_id
-        || null;
+      const resolvedBy = recordedActor;
       const result = await runWithPrivilegedConfirmation({
         scope: 'cash_drawer_control',
         action: () =>
@@ -827,7 +831,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       setResolvingBlockerKey(null);
       setReportReloadVersion((current) => current + 1);
     }
-  }, [activeShift?.staff_id, bridge, runWithPrivilegedConfirmation, setAsideConfirmation, staff, t]);
+  }, [recordedActor, bridge, runWithPrivilegedConfirmation, setAsideConfirmation, t]);
 
   // "Save payment again" for a card charged on this till whose payment is not
   // saved yet: the same write and key, no new charge. The report is read
@@ -883,10 +887,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     setResolvingBlockerKey(unsavedResolvingKey(idempotencyKey));
     setSubmitResult(null);
     try {
-      const resolvedBy =
-        (staff as { databaseStaffId?: string } | null | undefined)?.databaseStaffId
-        || activeShift?.staff_id
-        || null;
+      const resolvedBy = recordedActor;
       const result = await runWithPrivilegedConfirmation({
         scope: 'cash_drawer_control',
         action: () =>
@@ -938,7 +939,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       setResolvingBlockerKey(null);
       setReportReloadVersion((current) => current + 1);
     }
-  }, [activeShift?.staff_id, bridge, runWithPrivilegedConfirmation, staff, t, unsavedConfirmation]);
+  }, [recordedActor, bridge, runWithPrivilegedConfirmation, t, unsavedConfirmation]);
 
   // A manager can close any held correction native proves never applied.
   // The same proof runs before approval and again under the native lock.
@@ -1041,10 +1042,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     setResolvingBlockerKey(unsavedResolvingKey(idempotencyKey));
     setSubmitResult(null);
     try {
-      const resolvedBy =
-        (staff as { databaseStaffId?: string } | null | undefined)?.databaseStaffId
-        || activeShift?.staff_id
-        || null;
+      const resolvedBy = recordedActor;
       const result = await runWithPrivilegedConfirmation({
         scope: 'cash_drawer_control',
         action: () => resolveReturnedTwintReceipt({ idempotencyKey, reference, resolvedBy, managerPin }),
@@ -1087,7 +1085,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       setResolvingBlockerKey(null);
       setReportReloadVersion((current) => current + 1);
     }
-  }, [activeShift?.staff_id, closeTwintReturn, runWithPrivilegedConfirmation, staff, t, twintReturn, twintReturnPin, twintReturnReference]);
+  }, [recordedActor, closeTwintReturn, runWithPrivilegedConfirmation, t, twintReturn, twintReturnPin, twintReturnReference]);
 
   const title = useMemo(() => t('modals.zReport.title', { date: selectedDate }), [selectedDate, t]);
   const resolvedBusinessDate = zReport?.date || selectedDate;
@@ -3512,6 +3510,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                           {t('modals.zReport.clarity.readyHint', { defaultValue: 'Everything checks out -- submit to admin.' })}
                         </ZReportReveal>
                       )}</AnimatePresence>
+                      {zReport && activityOpenedAt > 0 && (
+                        <ZOrderActivityChart report={zReport} orders={dayOrderDetails} openedAt={activityOpenedAt} />
+                      )}
                     </ZReportReveal>
                   )}
                 </ZReportReveal>

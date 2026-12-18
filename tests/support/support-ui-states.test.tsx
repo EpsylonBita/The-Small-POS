@@ -73,7 +73,9 @@ register('one shared session owner mounts the banner and direct Health action', 
   assert.equal(app.split('<SupportSessionProvider>').length - 1, 1);
   assert.match(app, /<SupportSessionProvider>(?:(?!<\/SupportSessionProvider>).)*<AppContent \/>(?:(?!<\/SupportSessionProvider>).)*<\/SupportSessionProvider>/);
   assert.ok(app.includes('<SupportBanner />'));
-  assert.match(health, /onAskSupport=\{\(\) => \{ void supportSession\?\.start\(\); \}\}/);
+  assert.match(health, /onAskSupport=\{\(\) => \{ if \(availableToAsk\) void supportSession\?\.start\(\); \}\}/);
+  assert.match(health, /const availableToAsk = canAskSupport && online && !remoteSupportUnavailable/);
+  assert.match(window, /disabled=\{!props\.canAskSupport\} onClick=\{askSupport\}/);
   assert.match(health, /supportFlowOpen=\{!focus\?\.orderId && supportLive\}/);
   assert.match(window, /openSupport\(\); props\.onAskSupport\(\)/);
   assert.match(window, /supportOpen && props\.support/);
