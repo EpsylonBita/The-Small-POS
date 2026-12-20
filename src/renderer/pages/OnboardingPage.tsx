@@ -83,6 +83,7 @@ const OnboardingPage: React.FC = () => {
     const submitting = useRef(false);
     const stepHeading = useRef<HTMLHeadingElement>(null);
     const errorPanel = useRef<HTMLDivElement>(null);
+    const connectionErrorToasts = useRef<string[]>([]);
     const isSubmitting = savingLanguage || phase !== 'idle';
     const decoded = useMemo(() => decodeConnectionString(connectionString), [connectionString]);
     const transition = { duration: reduceMotion ? 0 : 0.18, ease: 'easeOut' as const };
@@ -256,7 +257,8 @@ const OnboardingPage: React.FC = () => {
                 ? t('modals.connectionSettings.unsyncedQueue')
                 : getErrorMessage(err, t('onboarding.unexpectedError', { defaultValue: 'An unexpected error occurred' }));
             setError({ message, syncing, unsyncedQueue });
-            toast.error(message);
+            const toastId = toast.error(message);
+            if (toastId) connectionErrorToasts.current.push(toastId);
         } finally {
             // Keep the form locked during the brief success/reload transition.
             if (!completed) {
@@ -280,6 +282,8 @@ const OnboardingPage: React.FC = () => {
     );
 
     const backToLanguage = () => {
+        for (const id of connectionErrorToasts.current) toast.remove(id);
+        connectionErrorToasts.current = [];
         ++pasteRequest.current;
         setPasting(false);
         setPasteError(false);

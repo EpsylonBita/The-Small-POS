@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   readText: vi.fn(), webRead: vi.fn(),
-  updateCredentials: vi.fn(), sync: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn(),
+  updateCredentials: vi.fn(), sync: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn(), toastRemove: vi.fn(),
 }));
 vi.mock('../../../lib', () => ({ isTauri: () => true, getBridge: () => ({
   clipboard: { readText: mocks.readText },
@@ -21,7 +21,7 @@ vi.mock('../../contexts/i18n-context', async () => {
 });
 vi.mock('../../components/recovery/RecoveryPanel', () => ({ default: () => null }));
 vi.mock('react-hot-toast', () => ({
-  Toaster: () => null, toast: { error: mocks.toastError, success: mocks.toastSuccess },
+  Toaster: () => null, toast: { error: mocks.toastError, success: mocks.toastSuccess, remove: mocks.toastRemove },
 }));
 
 import OnboardingPage from '../OnboardingPage';
@@ -35,6 +35,7 @@ beforeEach(() => {
   mocks.updateCredentials.mockReset().mockResolvedValue({ success: true });
   mocks.sync.mockReset().mockResolvedValue({ success: true });
   mocks.toastError.mockReset();
+  mocks.toastRemove.mockReset();
   mocks.toastSuccess.mockReset();
   localStorage.clear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -292,6 +293,23 @@ it('keeps the code after sync failure and permits a successful retry', async () 
   expect(mocks.updateCredentials).toHaveBeenCalledTimes(2);
   expect(mocks.sync).toHaveBeenCalledTimes(2);
   expect(localStorage.getItem('pos-terminal-configured')).toBe('1');
+});
+
+it('removes only connection errors on Back, including repeated failed attempts', async () => {
+  mocks.toastError.mockReturnValueOnce('first').mockReturnValueOnce('second');
+  const input = await openConnection('not-a-code');
+  fireEvent.submit(input.closest('form')!);
+  await screen.findByRole('alert');
+  fireEvent.submit(input.closest('form')!);
+  expect(mocks.toastRemove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  expect(mocks.toastRemove.mock.calls).toEqual([['first'], ['second']]);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'English' }));
+  expect(await screen.findByRole('textbox')).toHaveValue('not-a-code');
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  expect(mocks.toastRemove).toHaveBeenCalledTimes(2);
+  expect(mocks.updateCredentials).not.toHaveBeenCalled();
 });
 
 it('clears a stale error when input changes and preserves input when returning from language selection', async () => {

@@ -136,10 +136,10 @@ test('MenuManagementPage renders a localized glass empty state for the offers ta
   assert.match(source, /import \{ Eye, EyeOff, Search, RefreshCw, BadgePercent \} from 'lucide-react'/);
   assert.match(source, /<BadgePercent className="h-10 w-10 text-\(--pos-s-muted\)" aria-hidden="true" \/>/);
 
-  // Search-no-results copy + a clear-search button that only resets the search term.
+  // Search-no-results copy + clearing the query returns focus to the search input.
   assert.match(source, /t\('menu\.offersEmpty\.searchTitle', 'No offers match the search'\)/);
   assert.match(source, /t\('menu\.offersEmpty\.searchSubtitle', 'Clear the search or try another term'\)/);
-  assert.match(source, /onClick=\{\(\) => setSearchTerm\(''\)\}/);
+  assert.match(source, /const clearSearch = \(\) => \{\s*setSearchTerm\(''\);\s*searchInput\.current\?\.focus\(\);\s*\}/);
   assert.match(source, /t\('menu\.offersEmpty\.clearSearch', 'Clear search'\)/);
 
   // No-data copy (no data-creation action).
@@ -151,6 +151,7 @@ test('MenuManagementPage renders a localized glass empty state for the offers ta
   const emptyEnd = source.indexOf('filteredOffers.map', emptyStart);
   assert.ok(emptyStart >= 0 && emptyEnd > emptyStart, 'empty-state region must precede the grid');
   const emptyRegion = source.slice(emptyStart, emptyEnd);
+  assert.match(emptyRegion, /onClick=\{clearSearch\}/);
   assert.match(emptyRegion, /flex justify-center py-12/);
   assert.match(emptyRegion, /rounded-2xl border border-dashed border-zinc-400 px-8 py-10 text-center dark:border-zinc-600/);
   assert.match(emptyRegion, /className="pos-solid-btn pos-solid-btn--sm mt-1"/);

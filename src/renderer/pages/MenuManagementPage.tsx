@@ -63,6 +63,11 @@ export const MenuManagementPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'categories' | 'subcategories' | 'ingredients' | 'offers'>('categories');
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const searchInput = React.useRef<HTMLInputElement>(null);
+  const clearSearch = () => {
+    setSearchTerm('');
+    searchInput.current?.focus();
+  };
   const [isOnline, setIsOnline] = useState(navigator.onLine);
 
   // Data states
@@ -403,6 +408,13 @@ export const MenuManagementPage: React.FC = () => {
         <input
           type="text"
           placeholder={t('menu.searchPlaceholder')}
+          ref={searchInput}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && searchTerm && !event.nativeEvent.isComposing) {
+              event.stopPropagation();
+              clearSearch();
+            }
+          }}
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="min-h-[48px] w-full rounded-xl border border-(--pos-s-control) bg-(--pos-s-surface) pl-10 pr-4 text-(--pos-s-fg) outline-hidden transition-colors placeholder:text-zinc-400 focus:border-(--pos-s-yellow) dark:placeholder:text-zinc-500"
@@ -559,7 +571,7 @@ export const MenuManagementPage: React.FC = () => {
             {isSearching && (
               <button
                 type="button"
-                onClick={() => setSearchTerm('')}
+                onClick={clearSearch}
                 className="pos-solid-btn pos-solid-btn--sm mt-1"
               >
                 {t('menu.offersEmpty.clearSearch', 'Clear search')}
