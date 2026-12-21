@@ -5718,7 +5718,7 @@ impl DriverDeliveriesTally {
     }
 
     /// Cash of a cancelled delivery can still be in the driver's hands. It is
-    /// then part of what they return, so that delivery counts with the cash.
+    /// still part of the cash tender, but never a second, completed delivery.
     fn settle(
         mut self,
         opening: f64,
@@ -5732,7 +5732,6 @@ impl DriverDeliveriesTally {
         if self.cancelled_cash_cents > 0
             && Cents::round_half_even(returned) == Cents::round_half_even(amount_to_return)
         {
-            self.collections.deliveries += self.cancelled_cash_orders;
             self.collections.add(
                 "cash",
                 self.cancelled_cash_orders,
@@ -7537,6 +7536,26 @@ mod tests {
 
     mod box_tip_driver_scenarios {
         include!("box_tip_driver_scenarios.rs");
+    }
+
+    #[test]
+    fn driver_collections_count_a_cancelled_delivery_once_even_with_retained_cash() {
+        let mut tally = DriverDeliveriesTally::default();
+        for (status, cents) in [("delivered", 1200), ("cancelled", 800)] {
+            let delivery: DriverCheckoutDelivery = serde_json::from_value(serde_json::json!({
+                "id": status, "order_id": status, "status": status, "total_amount_cents": cents,
+                "delivery_fee_cents": 0, "tip_amount_cents": 0, "total_earning_cents": 0,
+                "cash_collected_cents": cents, "card_amount_cents": 0,
+                "original_cash_collected_cents": cents, "cash_returned_to_cashier_cents": 0
+            }))
+            .unwrap();
+            tally.add(&delivery, DeliveryOtherMoney::default());
+        }
+        let summary = tally.settle(20.0, 0.0, 0.0, 40.0);
+        assert_eq!(summary.deliveries, 1);
+        assert_eq!(summary.cancelled.as_ref().unwrap().orders, 1);
+        assert_eq!(summary.tender_cents("cash"), 2000);
+        assert_eq!(summary.tenders[0].orders, 2);
     }
 
     const TEST_MANAGER_UUID: &str = "11111111-1111-4111-8111-111111111111";
