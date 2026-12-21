@@ -564,10 +564,7 @@ fn assert_cash_lines(
         cash_in_due,
         screen.iter().map(|line| line.cents).sum::<i64>()
     );
-    assert_eq!(
-        Cents::round_half_even(doc.total_cash_collected).as_i64(),
-        cash_in_due
-    );
+    assert_eq!(doc.driver_collections.tender_cents("cash"), cash_in_due);
     assert_eq!(Cents::round_half_even(doc.amount_to_return).as_i64(), due);
 }
 
@@ -764,9 +761,16 @@ fn fu_win_fix_mixed_handover_freezes_split_tender_cents() {
     let crate::receipt_renderer::ReceiptDocument::ShiftCheckout(checkout) = &doc else {
         panic!("expected a shift checkout document");
     };
+    // Paid part in cash and part by card: one delivery, on both lines.
     assert_eq!(
-        Cents::round_half_even(checkout.total_card_collected).as_i64(),
-        600
+        serde_json::to_value(&checkout.driver_collections).unwrap(),
+        json!({
+            "version": 1, "deliveries": 1, "total": 10.0, "totalCents": 1000,
+            "tenders": [
+                {"tender": "card", "orders": 1, "amount": 6.0, "amountCents": 600},
+                {"tender": "cash", "orders": 1, "amount": 4.0, "amountCents": 400},
+            ],
+        })
     );
     let html = crate::receipt_renderer::render_html(
         &doc,
@@ -1033,8 +1037,8 @@ fn tomikro_evening_orders() -> Vec<Order> {
     .unwrap()
 }
 
-/// What the checkout shows and prints for the evening: per delivery its mark
-/// and what the driver collected, and the document's totals.
+/// What the checkout shows and prints: per delivery its mark and what the
+/// driver collected, and the document's totals.
 fn evening_checkout(
     db: &DbState,
     shift_id: &str,
@@ -1107,14 +1111,23 @@ fn a_delivery_the_customer_paid_online_is_never_shown_as_cash() {
 
         let money = |value: f64| Cents::round_half_even(value).as_i64();
         assert_eq!(
-            (
-                money(doc.opening_amount),
-                money(doc.total_cash_collected),
-                money(doc.total_card_collected),
-                money(doc.total_paid_online),
-                money(doc.amount_to_return),
-            ),
-            (2000, 5450, 0, 6670, 7450),
+            (money(doc.opening_amount), money(doc.amount_to_return)),
+            (2000, 7450),
+            "{when}"
+        );
+        // One line for every card, and the part the platform took beside it.
+        let collections = json!({
+            "version": 1, "deliveries": 12, "total": 121.2, "totalCents": 12120,
+            "tenders": [
+                {"tender": "card", "orders": 6, "amount": 66.7, "amountCents": 6670,
+                 "onlineCents": 6670},
+                {"tender": "cash", "orders": 6, "amount": 54.5, "amountCents": 5450},
+            ],
+        });
+        assert_eq!(summary["driverCollections"], collections, "{when}");
+        assert_eq!(
+            serde_json::to_value(&doc.driver_collections).unwrap(),
+            collections,
             "{when}"
         );
         // The same twelve lines on paper, each with the mark the screen has.
@@ -1138,8 +1151,8 @@ fn a_delivery_the_customer_paid_online_is_never_shown_as_cash() {
 
     let (summary, doc) = assert_evening("before the close");
 
-    // In Greek: six card marks, the line for the money paid online and the
-    // unchanged return. (The currency row is the raster slip's matter:
+    // In Greek: six card marks, every card in one line (founder, 20/12/2026)
+    // and the unchanged return. (The currency row is the raster slip's matter:
     // `the_printed_shift_checkout_has_no_currency_row`.)
     let layout = crate::receipt_renderer::LayoutConfig {
         language: "el".to_string(),
@@ -1153,20 +1166,19 @@ fn a_delivery_the_customer_paid_online_is_never_shown_as_cash() {
     assert_eq!(html.matches("data-payment-icon=\"cash\"").count(), 6);
     // The slip's own text, whatever decimal sign its layout prints.
     let slip = html[html.find("<body>").unwrap()..].replace(',', ".");
-    assert!(
-        slip.contains("<span>Κάρτα online</span><span>66.70</span>"),
-        "{slip}"
-    );
-    assert!(
-        slip.contains("<strong>Επιστροφή</strong><strong>74.50</strong>"),
-        "{slip}"
-    );
-    assert!(
-        slip.contains("<span>Εισπραχθέντα Μετρητά</span><span>54.50</span>"),
-        "{slip}"
-    );
-    // Never the twelve orders added up as if all were cash.
-    assert!(!slip.contains("121.20"), "{slip}");
+    for line in [
+        "<strong>12 ΠΑΡΑΔΟΣΕΙΣ</strong><strong>121.20</strong>",
+        "<span>Κάρτα: 6</span><span>66.70</span>",
+        "<span>Μετρητά: 6</span><span>54.50</span>",
+        "<strong>Επιστροφή</strong><strong>74.50</strong>",
+    ] {
+        assert!(slip.contains(line), "{line} in {slip}");
+    }
+    // The driver holds the cash only, and no amount is told twice.
+    assert!(!slip.contains("Κάρτα online"), "{slip}");
+    for amount in ["121.20", "66.70", "54.50", "74.50"] {
+        assert_eq!(slip.matches(amount).count(), 1, "{amount} in {slip}");
+    }
 
     // The stored earnings keep the label their schema allows; the mark is
     // read from the order when the checkout is shown.
@@ -1212,6 +1224,91 @@ fn a_delivery_the_customer_paid_online_is_never_shown_as_cash() {
     assert_eq!(reprint["driverDeliveries"], summary["driverDeliveries"]);
 }
 
+/// Το Μικρό Παρίσι, 20/12/2026: an order paid in cash at 00:13, and a driver
+/// who checked in at 00:27 and took it out. The slip's first calculation left
+/// out what was received before the check-in: cash 10.00 and a total of 16.60,
+/// above a correct return of 36.10. Every reader of the shift has the cash the
+/// driver returns, before and after the close.
+#[test]
+fn cash_received_before_the_driver_checked_in_is_in_every_figure_of_their_checkout() {
+    let _fake = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let cashier = open_cashier(&db);
+    let order = |code: &str, source: &str, method: &str, flow: &str, cents: i64| -> Order {
+        serde_json::from_value(json!({
+            "code": code, "source": source, "fleet": (source == "box").then_some("store"),
+            "totalCents": cents, "headerTipCents": 0, "flow": flow, "earning": "active",
+            "payments": [{"method": method, "amountCents": cents, "tipCents": 0,
+                          "status": "completed", "tipTo": "none"}],
+        }))
+        .unwrap()
+    };
+    let early = order("#0061", "phone", "cash", "prepaid_before_check_in", 610);
+    seed_scenario_order(&db, &early);
+    let early_receipts = record_receipts(&db, &early, &cashier, None);
+    let shift_id = open_driver(&db, 20.0);
+    run_order(&db, &early, &cashier, &shift_id, early_receipts);
+    for later in [
+        order("#0062", "phone", "cash", "assign_then_pay", 1000),
+        order("#0068", "phone", "card", "assign_then_pay", 660),
+        order("B478", "box", "platform_settlement", "assign_then_pay", 10400),
+    ] {
+        run_order(&db, &later, &cashier, &shift_id, Vec::new());
+    }
+
+    let check = |when: &str| {
+        let (summary, doc) = evening_checkout(&db, &shift_id);
+        let collections = json!({
+            "version": 1, "deliveries": 4, "total": 126.7, "totalCents": 12670,
+            "tenders": [
+                {"tender": "card", "orders": 2, "amount": 110.6, "amountCents": 11060,
+                 "onlineCents": 10400},
+                {"tender": "cash", "orders": 2, "amount": 16.1, "amountCents": 1610},
+            ],
+        });
+        assert_eq!(summary["driverCollections"], collections, "{when}");
+        assert_eq!(cents(&summary["amountToReturn"]), 3610, "{when}");
+        // The readings that stopped at the check-in, still kept for the admin.
+        assert_eq!(
+            summary["netCollections"]["tenders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| (line["tender"].as_str().unwrap(), &line["keptCents"]))
+                .collect::<Vec<_>>(),
+            [("cash", &json!(1610)), ("card", &json!(660))],
+            "{when}"
+        );
+        let delivery = &summary["breakdown"]["delivery"];
+        assert_eq!(
+            (cents(&delivery["cashTotal"]), cents(&delivery["cardTotal"])),
+            (1610, 660),
+            "{when}"
+        );
+        assert_eq!(doc.net_collections, None, "{when}");
+        summary
+    };
+    let live = check("before the close");
+    let closed = close_shift(
+        &db,
+        &json!({
+            "shiftId": shift_id, "closingCash": 36.1,
+            "expectedDriverKeptTips": live["tipsReceived"], "expectedDriverPayout": 0.0,
+        }),
+    )
+    .unwrap();
+    assert_eq!(closed["success"], true, "{closed}");
+    assert_eq!(cents(&closed["variance"]), 0);
+    let shift = check("after the close")["shift"].clone();
+    assert_eq!(
+        (
+            cents(&shift["total_cash_sales"]),
+            cents(&shift["total_card_sales"])
+        ),
+        (1610, 660)
+    );
+}
+
 #[test]
 fn only_money_the_platform_took_online_reads_as_online() {
     let delivery = |cash: i64, card: i64| DriverCheckoutDelivery {
@@ -1232,8 +1329,12 @@ fn only_money_the_platform_took_online_reads_as_online() {
         original_cash_collected_cents: cash,
         cash_returned_to_cashier_cents: 0,
     };
+    let other_money = |paid_online: bool| DeliveryOtherMoney {
+        paid_online,
+        ..DeliveryOtherMoney::default()
+    };
     let shown = |cash: i64, card: i64, paid_online: bool| {
-        let row = delivery(cash, card).into_summary(paid_online);
+        let row = delivery(cash, card).into_summary(other_money(paid_online));
         (
             row["payment_method"].as_str().unwrap().to_owned(),
             cents(&row["online_amount"]),
@@ -1253,7 +1354,16 @@ fn only_money_the_platform_took_online_reads_as_online() {
     let mut returned = delivery(0, 0);
     returned.original_cash_collected_cents = 1000;
     returned.cash_returned_to_cashier_cents = 1000;
-    let row = returned.into_summary(true);
+    let row = returned.into_summary(other_money(true));
     assert_eq!(row["payment_method"], "cash");
     assert_eq!(cents(&row["online_amount"]), 0);
+    // A payment that is neither cash nor card has its own name.
+    for (twint_cents, other_cents, name) in [(1000, 0, "twint"), (0, 1000, "other")] {
+        let row = delivery(0, 0).into_summary(DeliveryOtherMoney {
+            paid_online: false,
+            twint_cents,
+            other_cents,
+        });
+        assert_eq!(row["payment_method"], name);
+    }
 }

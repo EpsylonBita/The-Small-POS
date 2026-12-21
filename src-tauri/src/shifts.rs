@@ -16,6 +16,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::db::DbState;
+use crate::driver_collections::DriverCollections;
 use crate::kept_tips::{Line as KeptTipLine, Role as KeptTipRole, Snapshot as KeptTipSnapshot};
 use crate::money::Cents;
 use crate::offline_check_in::CheckInAdmission;
@@ -1764,6 +1765,19 @@ fn account_shift_close(
                     && closing_cash < 0.0
                     && Cents::round_half_even(closing_cash) != Cents::round_half_even(due);
                 if changed_figures || invalid_count || stale_count {
+                    // The screen replaces its figures with these, so the
+                    // deliveries come along: the lines must add up to the
+                    // new amount to return.
+                    let collections = driver_shift_collections(
+                        conn,
+                        shift_id,
+                        Some(shift_check_in_time.as_str()),
+                        Some(now.as_str()),
+                        opening_cash,
+                        expenses,
+                        due,
+                    )
+                    .ok();
                     changed_checkout = Some((
                         "DRIVER_CHECKOUT_CHANGED",
                         "driverCheckout",
@@ -1772,6 +1786,7 @@ fn account_shift_close(
                             "tipsReceived": tips.total,
                             "driverKeptTipLines": tips.lines,
                             "driverDrawerPayout": payout_to_confirm,
+                            "driverCollections": collections,
                         }),
                     ));
                     return Err("DRIVER_CHECKOUT_CHANGED".to_string());
@@ -3215,7 +3230,7 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
            AND COALESCE(o.is_ghost, 0) = 0
            AND o.status NOT IN ('cancelled', 'canceled')
            {}
-           AND {order_financial_expr} >= ?2
+           AND (?4 = 'driver' OR {order_financial_expr} >= ?2)
            AND (?3 IS NULL OR {order_financial_expr} <= ?3)
          GROUP BY COALESCE(o.order_type, 'dine-in'), op.method",
         role_order_type_filter_sql(&role_type, "o")
@@ -3225,14 +3240,17 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
         .map_err(|e| format!("prepare breakdown: {e}"))?;
 
     let rows: Vec<(String, String, i64, f64)> = breakdown_stmt
-        .query_map(params![shift_id, check_in_time, shift_end_param], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, f64>(3)?,
-            ))
-        })
+        .query_map(
+            params![shift_id, check_in_time, shift_end_param, role_type],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, f64>(3)?,
+                ))
+            },
+        )
         .map_err(|e| format!("query breakdown: {e}"))?
         .filter_map(|r| r.ok())
         .collect();
@@ -3464,6 +3482,7 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
     let mut staff_payments: Vec<Value> = Vec::new();
     let mut cashier_orders: Vec<Value> = Vec::new();
     let mut kept_tips = DriverKeptTips::default();
+    let mut driver_tally = DriverDeliveriesTally::default();
 
     if role_type == "cashier" || role_type == "manager" {
         cashier_orders =
@@ -3635,27 +3654,18 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
             shift_end_param,
         )?;
 
-        let checkout_deliveries = match kept_tips.checkout_deliveries.take() {
-            Some(deliveries) => deliveries,
-            None => read_driver_checkout_deliveries(
-                &conn,
-                shift_id,
-                kept_tips.checkout_earning_ids.as_ref(),
-            )?,
-        };
+        let checkout_deliveries = take_driver_checkout_deliveries(&conn, shift_id, &mut kept_tips)?;
+        if checkout_deliveries.is_empty() {
+            driver_tally.add_payments_without_deliveries(&conn, shift_id)?;
+        }
         // Whether the customer paid the platform online is read from the
         // order each time, live or closed: it is not part of the frozen
         // amounts, so a slip printed before this mark existed reprints with it.
-        driver_deliveries = checkout_deliveries
-            .into_iter()
-            .map(|delivery| {
-                let paid_online = matches!(
-                    crate::payments::platform_settlement_kind(&conn, &delivery.order_id),
-                    Some(crate::payments::PlatformSettlementKind::PrepaidOnline)
-                );
-                delivery.into_summary(paid_online)
-            })
-            .collect();
+        for delivery in checkout_deliveries {
+            let money = read_delivery_other_money(&conn, &delivery.order_id)?;
+            driver_tally.add(&delivery, money);
+            driver_deliveries.push(delivery.into_summary(money));
+        }
     } else if is_waiter_role(&role_type) {
         waiter_tables = build_waiter_tables(&conn, shift_id)?;
     }
@@ -3726,6 +3736,18 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
 
     if let Some(tips) = waiter_tips {
         result["keptTips"] = json!(tips);
+    }
+
+    if role_type == "driver" {
+        let opening = result["shift"]["opening_cash_amount"]
+            .as_f64()
+            .unwrap_or(0.0);
+        result["driverCollections"] = json!(driver_tally.settle(
+            opening,
+            total_expenses,
+            kept_tips.total,
+            amount_to_return.unwrap_or(0.0),
+        ));
     }
 
     if role_type == "driver" && kept_tips.total > 0.0 {
@@ -5392,34 +5414,57 @@ struct DriverCheckoutDelivery {
     cash_returned_to_cashier_cents: i64,
 }
 
+/// The money of a delivery that never passed through the driver's hands as
+/// cash or as a card payment. Read from the order each time, live or closed:
+/// it is not part of the frozen amounts.
+#[derive(Clone, Copy, Debug, Default)]
+struct DeliveryOtherMoney {
+    /// The customer paid the delivery platform online.
+    paid_online: bool,
+    twint_cents: i64,
+    /// Any other recorded payment, such as a gift card.
+    other_cents: i64,
+}
+
 impl DriverCheckoutDelivery {
-    /// `paid_online`: the customer paid the delivery platform online, so the
-    /// driver collected nothing for this order (founder, 23/11/2026: the
-    /// checkout showed such an order as cash). The line then reads `online`
-    /// and carries the order's total as `online_amount`, for the eye only:
-    /// no return, drawer or tip amount is derived from either. The stored
-    /// earning keeps its cash, card or mixed label. A delivery with nothing
-    /// collected that the platform did not take online, such as a cancelled
-    /// one, keeps the historic `cash`.
-    fn into_summary(self, paid_online: bool) -> Value {
+    /// What the platform took online for this delivery. Money the driver did
+    /// collect is never counted as paid online as well.
+    fn online_cents(&self, money: DeliveryOtherMoney) -> Option<i64> {
+        (money.paid_online
+            && self.original_cash_collected_cents <= 0
+            && self.card_amount_cents <= 0)
+            .then(|| self.total_amount_cents.unwrap_or(0).max(0))
+    }
+
+    /// When the customer paid the delivery platform online, the driver
+    /// collected nothing for this order (founder, 23/11/2026: the checkout
+    /// showed such an order as cash). The line then reads `online` and carries
+    /// the order's total as `online_amount`, for the eye only: no return,
+    /// drawer or tip amount is derived from either. An order paid with TWINT
+    /// or another recorded payment reads `twint` or `other` for the same
+    /// reason. The stored earning keeps its cash, card or mixed label. A
+    /// delivery with nothing collected and no such payment, such as a
+    /// cancelled one, keeps the historic `cash`.
+    fn into_summary(self, money: DeliveryOtherMoney) -> Value {
         let amount = |cents| Cents::new(cents).to_f64_dp2();
-        let shown_online =
-            paid_online && self.original_cash_collected_cents <= 0 && self.card_amount_cents <= 0;
+        let online = self.online_cents(money);
         let payment_method = if self.original_cash_collected_cents > 0 && self.card_amount_cents > 0
         {
             "mixed"
         } else if self.card_amount_cents > 0 {
             "card"
-        } else if shown_online {
+        } else if online.is_some() {
             "online"
+        } else if self.original_cash_collected_cents > 0 {
+            "cash"
+        } else if money.twint_cents > 0 {
+            "twint"
+        } else if money.other_cents > 0 {
+            "other"
         } else {
             "cash"
         };
-        let online_cents = if shown_online {
-            self.total_amount_cents.unwrap_or(0).max(0)
-        } else {
-            0
-        };
+        let online_cents = online.unwrap_or(0);
         let cash = amount(self.cash_collected_cents);
         let mut detail = json!({
             "id": self.id,
@@ -5534,6 +5579,196 @@ fn read_driver_checkout_deliveries(
         delivery.cash_returned_to_cashier_cents = returned;
     }
     Ok(deliveries)
+}
+
+/// The deliveries of a driver's checkout: the rows its close froze, else the
+/// live ones.
+fn take_driver_checkout_deliveries(
+    conn: &Connection,
+    shift_id: &str,
+    kept_tips: &mut DriverKeptTips,
+) -> Result<Vec<DriverCheckoutDelivery>, String> {
+    match kept_tips.checkout_deliveries.take() {
+        Some(deliveries) => Ok(deliveries),
+        None => {
+            read_driver_checkout_deliveries(conn, shift_id, kept_tips.checkout_earning_ids.as_ref())
+        }
+    }
+}
+
+fn read_delivery_other_money(
+    conn: &Connection,
+    order_id: &str,
+) -> Result<DeliveryOtherMoney, String> {
+    if matches!(
+        crate::payments::platform_settlement_kind(conn, order_id),
+        Some(crate::payments::PlatformSettlementKind::PrepaidOnline)
+    ) {
+        // The platform holds the whole order, so no other payment is read.
+        return Ok(DeliveryOtherMoney {
+            paid_online: true,
+            ..DeliveryOtherMoney::default()
+        });
+    }
+    let counted = crate::payments::counted_financial_payment_sql(conn, "op")?;
+    let settlement = crate::payments::platform_settlement_row_sql("op");
+    let (twint_cents, other_cents) = conn
+        .query_row(
+            &format!(
+                "SELECT COALESCE(SUM(CASE WHEN method = 'twint' THEN cents ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN method <> 'twint' THEN cents ELSE 0 END), 0)
+                 FROM (
+                    SELECT LOWER(TRIM(op.method)) AS method,
+                        MAX(COALESCE(op.amount_cents, CAST(ROUND(op.amount * 100) AS INTEGER), 0)
+                            - (SELECT COALESCE(SUM(COALESCE(pa.amount_cents,
+                                  CAST(ROUND(pa.amount * 100) AS INTEGER), 0)), 0)
+                               FROM payment_adjustments pa
+                               WHERE pa.payment_id = op.id AND pa.adjustment_type = 'refund'),
+                            0) AS cents
+                    FROM order_payments op
+                    WHERE op.order_id = ?1 AND {counted} AND NOT {settlement}
+                      AND LOWER(TRIM(op.method)) NOT IN ('cash', 'card')
+                 )"
+            ),
+            [order_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .map_err(|e| format!("read the other payments of a delivery: {e}"))?;
+    Ok(DeliveryOtherMoney {
+        paid_online: false,
+        twint_cents,
+        other_cents,
+    })
+}
+
+fn is_cancelled_or_refunded_status(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "cancelled" | "canceled" | "refunded"
+    )
+}
+
+/// A driver's deliveries added up, before the amount to return is known.
+#[derive(Default)]
+struct DriverDeliveriesTally {
+    collections: DriverCollections,
+    cancelled_cash_orders: i64,
+    cancelled_cash_cents: i64,
+}
+
+impl DriverDeliveriesTally {
+    fn add(&mut self, delivery: &DriverCheckoutDelivery, money: DeliveryOtherMoney) {
+        if is_cancelled_or_refunded_status(&delivery.status) {
+            self.collections
+                .add_cancelled(1, delivery.total_amount_cents.unwrap_or(0));
+            if delivery.cash_collected_cents > 0 {
+                self.cancelled_cash_orders += 1;
+                self.cancelled_cash_cents += delivery.cash_collected_cents;
+            }
+            return;
+        }
+        let online = delivery.online_cents(money).unwrap_or(0);
+        self.collections.deliveries += 1;
+        self.collections
+            .add("card", 1, delivery.card_amount_cents + online, online);
+        self.collections
+            .add("cash", 1, delivery.cash_collected_cents, 0);
+        self.collections.add("twint", 1, money.twint_cents, 0);
+        self.collections.add("other", 1, money.other_cents, 0);
+    }
+
+    /// A shift with no delivery rows returns the cash its payments name
+    /// (`compute_shift_cash_collected`), so the same payments show here.
+    fn add_payments_without_deliveries(
+        &mut self,
+        conn: &Connection,
+        shift_id: &str,
+    ) -> Result<(), String> {
+        let (orders, ..) = compute_shift_payment_totals(conn, shift_id, "driver")?;
+        let counted = crate::payments::counted_completed_payment_sql("op");
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT op.method, COUNT(DISTINCT o.id),
+                        SUM(COALESCE(op.amount_cents, CAST(ROUND(op.amount * 100) AS INTEGER), 0))
+                 FROM order_payments op JOIN orders o ON o.id = op.order_id
+                 WHERE COALESCE(op.staff_shift_id, o.staff_shift_id) = ?1
+                   AND {counted} AND op.method IN ('cash', 'card')
+                   AND COALESCE(o.is_ghost, 0) = 0
+                   AND o.status NOT IN ('cancelled', 'canceled', 'refunded')
+                   {}
+                 GROUP BY op.method",
+                role_order_type_filter_sql("driver", "o")
+            ))
+            .map_err(|e| format!("prepare driver payments: {e}"))?;
+        let rows = statement
+            .query_map([shift_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| format!("query driver payments: {e}"))?;
+        self.collections.deliveries += orders;
+        for row in rows {
+            let (method, orders, cents) = row.map_err(|e| format!("read driver payments: {e}"))?;
+            self.collections.add(&method, orders, cents, 0);
+        }
+        Ok(())
+    }
+
+    /// Cash of a cancelled delivery can still be in the driver's hands. It is
+    /// then part of what they return, so that delivery counts with the cash.
+    fn settle(
+        mut self,
+        opening: f64,
+        expenses: f64,
+        kept_tips: f64,
+        amount_to_return: f64,
+    ) -> DriverCollections {
+        let cash = self.collections.tender_cents("cash") + self.cancelled_cash_cents;
+        let returned =
+            calculate_driver_return(opening, Cents::new(cash).to_f64_dp2(), expenses, kept_tips);
+        if self.cancelled_cash_cents > 0
+            && Cents::round_half_even(returned) == Cents::round_half_even(amount_to_return)
+        {
+            self.collections.deliveries += self.cancelled_cash_orders;
+            self.collections.add(
+                "cash",
+                self.cancelled_cash_orders,
+                self.cancelled_cash_cents,
+                0,
+            );
+        }
+        self.collections
+    }
+}
+
+/// What one driver's deliveries brought in, for their part of the Z: the same
+/// reading as the checkout slip and screen ([`get_shift_summary`]).
+pub(crate) fn driver_shift_collections(
+    conn: &Connection,
+    shift_id: &str,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    opening: f64,
+    expenses: f64,
+    amount_to_return: f64,
+) -> Result<DriverCollections, String> {
+    let mut kept_tips =
+        compute_driver_shift_kept_tips_in_window(conn, shift_id, window_start, window_end)?;
+    let deliveries = take_driver_checkout_deliveries(conn, shift_id, &mut kept_tips)?;
+    let mut tally = DriverDeliveriesTally::default();
+    if deliveries.is_empty() {
+        tally.add_payments_without_deliveries(conn, shift_id)?;
+    }
+    for delivery in &deliveries {
+        tally.add(
+            delivery,
+            read_delivery_other_money(conn, &delivery.order_id)?,
+        );
+    }
+    Ok(tally.settle(opening, expenses, kept_tips.total, amount_to_return))
 }
 
 pub(crate) fn driver_drawer_payout(expected_return: f64, kept_tips: f64) -> Option<f64> {
@@ -5868,6 +6103,12 @@ pub(crate) fn load_frozen_net_collections(
         .transpose()
 }
 
+/// What one shift received, gave back and kept, per payment method.
+///
+/// A driver's shift has no start bound. An order can be paid before the driver
+/// checks in and handed to them afterwards, and its payment then names their
+/// shift: that money is part of this shift (a driver who returned 16.10 of cash
+/// had 10.00 here, 20/12/2026).
 pub(crate) fn compute_shift_net_collections(
     conn: &Connection,
     shift_id: &str,
@@ -5892,7 +6133,8 @@ pub(crate) fn compute_shift_net_collections(
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id,''))='')
            AND NOT {platform} AND NOT {set_aside}
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0 {role_filter}
-           AND julianday(op.created_at)>=julianday(?2) AND julianday(op.created_at)<=julianday(?3)"
+           AND (?4='driver' OR julianday(op.created_at)>=julianday(?2))
+           AND julianday(op.created_at)<=julianday(?3)"
     );
     let mut buckets = BTreeMap::<String, [i64; 2]>::new();
     let tender_key = |method: &str| match method {
@@ -5939,16 +6181,18 @@ pub(crate) fn compute_shift_net_collections(
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id,''))='')
            AND NOT {platform} AND NOT {set_aside}
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0 {role_filter}
-           AND julianday(pa.created_at)>=julianday(?2) AND julianday(pa.created_at)<=julianday(?3)"
+           AND (?4='driver' OR julianday(pa.created_at)>=julianday(?2))
+           AND julianday(pa.created_at)<=julianday(?3)"
     );
     let mut refund_count = 0;
     let mut stmt = conn
         .prepare(&refund_sql)
         .map_err(|e| format!("prepare shift returns: {e}"))?;
     let rows = stmt
-        .query_map(params![shift_id, window_start, window_end], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
+        .query_map(
+            params![shift_id, window_start, window_end, role_type],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
         .map_err(|e| format!("read shift returns: {e}"))?;
     for row in rows {
         let (method, amount) = row.map_err(|e| e.to_string())?;
@@ -5983,6 +6227,7 @@ pub(crate) fn compute_shift_net_collections(
 
 /// Collections are gross: refund payouts are deducted separately by the drawer.
 /// Group before summing order totals so split payments never multiply a sale.
+/// A driver's shift has no start bound, as in [`compute_shift_net_collections`].
 fn compute_shift_close_totals(
     conn: &rusqlite::Connection,
     shift_id: &str,
@@ -6004,19 +6249,23 @@ fn compute_shift_close_totals(
                  AND COALESCE(o.is_ghost, 0) = 0 AND COALESCE(o.is_test, 0) = 0
                  AND o.status NOT IN ('cancelled', 'canceled')
                  {}
-                 AND {financial_expr} >= ?2 AND {financial_expr} <= ?3
+                 AND (?4 = 'driver' OR {financial_expr} >= ?2) AND {financial_expr} <= ?3
              GROUP BY o.id
          )",
         role_order_type_filter_sql(role_type, "o")
     );
-    conn.query_row(&sql, params![shift_id, window_start, window_end], |row| {
-        Ok((
-            row.get(0)?,
-            Cents::new(row.get::<_, i64>(1)?).to_f64_dp2(),
-            Cents::new(row.get::<_, i64>(2)?).to_f64_dp2(),
-            Cents::new(row.get::<_, i64>(3)?).to_f64_dp2(),
-        ))
-    })
+    conn.query_row(
+        &sql,
+        params![shift_id, window_start, window_end, role_type],
+        |row| {
+            Ok((
+                row.get(0)?,
+                Cents::new(row.get::<_, i64>(1)?).to_f64_dp2(),
+                Cents::new(row.get::<_, i64>(2)?).to_f64_dp2(),
+                Cents::new(row.get::<_, i64>(3)?).to_f64_dp2(),
+            ))
+        },
+    )
     .map_err(|error| format!("query shift close totals: {error}"))
 }
 
@@ -8386,6 +8635,15 @@ mod tests {
             "late-card-tip"
         );
         assert_eq!(live["driverKeptTipLines"][0]["amount"], 0.75);
+        // The lines above the amount to return changed with it.
+        assert_eq!(
+            live["driverCollections"],
+            get_shift_summary(&db, &shift_id).unwrap()["driverCollections"]
+        );
+        assert_eq!(
+            live["driverCollections"]["tenders"],
+            json!([{"tender": "card", "orders": 1, "amount": 10.75, "amountCents": 1075}])
+        );
         let drawer = || {
             get_shift_summary(&db, &cashier).unwrap()["cashDrawer"]["driver_cash_returned"].clone()
         };
@@ -8444,6 +8702,9 @@ mod tests {
             json!({
                 "tipsReceived": 0.0, "driverKeptTipLines": [], "driverDrawerPayout": 0.0,
                 "amountToReturn": 20.0,
+                "driverCollections": {
+                    "version": 1, "deliveries": 1, "total": 0.0, "totalCents": 0, "tenders": [],
+                },
             })
         );
         assert_eq!(

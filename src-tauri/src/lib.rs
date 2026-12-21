@@ -54,6 +54,7 @@ mod diagnostics;
 mod diagnostics_outbox;
 mod dispatch_ready;
 mod drawer;
+mod driver_collections;
 mod ecr;
 mod edit_settlement_recovery;
 mod escpos;

@@ -5461,6 +5461,14 @@
       "driverTipCard": "Carte",
       "driverTipOnline": "En ligne",
       "driverTipsTotal": "Total",
+      "driverLines": {
+        "deliveries_one": "{{count}} livraison",
+        "deliveries_other": "{{count}} livraisons",
+        "cancelled": "Annulé/Remboursé",
+        "opening": "Montant initial",
+        "actualReturned": "Rendu effectif",
+        "variance": "Écart"
+      },
       "tipsSeparateFromCashReturn": "Les pourboires sont enregistrés séparément et ne sont pas inclus dans les espèces à rendre.",
       "tipAllocations": "Attributions des pourboires",
       "tipOrder": "Commande",

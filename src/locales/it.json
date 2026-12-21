@@ -5461,6 +5461,14 @@
       "driverTipCard": "Carta",
       "driverTipOnline": "Pagato online",
       "driverTipsTotal": "Totale",
+      "driverLines": {
+        "deliveries_one": "{{count}} consegna",
+        "deliveries_other": "{{count}} consegne",
+        "cancelled": "Annullato/Rimborsato",
+        "opening": "Importo iniziale",
+        "actualReturned": "Reso effettivo",
+        "variance": "Differenza"
+      },
       "tipsSeparateFromCashReturn": "Le mance sono registrate separatamente e non sono incluse nei contanti da restituire.",
       "tipAllocations": "Attribuzioni delle mance",
       "tipOrder": "Ordine",

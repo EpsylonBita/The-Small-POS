@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::db::{self, DbState};
 use crate::drawer;
+use crate::driver_collections::DriverCollections;
 use crate::printers;
 use crate::receipt_renderer::{
     self, AdjustmentLine, ClassicCustomerRenderMode, CommandProfile, DeliverySlipMode, FontType,
@@ -7414,10 +7415,7 @@ fn build_shift_checkout_doc(
                 .or_else(|| number_from_paths(&shift, &["/cash_variance", "/cashVariance"]))
         }),
         driver_deliveries: Vec::new(),
-        total_cash_collected: 0.0,
-        total_card_collected: 0.0,
-        total_paid_online: 0.0,
-        total_delivery_fees: 0.0,
+        driver_collections: DriverCollections::default(),
         total_tips: 0.0,
         tips_received: number_from_paths(&summary, &["/tipsReceived", "/tips_received"])
             .unwrap_or(0.0),
@@ -7432,72 +7430,20 @@ fn build_shift_checkout_doc(
         waiter_kept_tips: summary
             .get("keptTips")
             .and_then(|tips| serde_json::from_value(tips.clone()).ok()),
-        total_sells: 0.0,
-        cancelled_or_refunded_total: 0.0,
-        cancelled_or_refunded_count: 0,
         gift_close: None,
     });
 
     // Populate driver-specific fields
     let role = doc.as_ref().map(|d| d.role_type.as_str()).unwrap_or("");
     if role == "driver" {
-        let mut cash_total = number_from_paths(
-            &summary,
-            &[
-                "/breakdown/delivery/cashTotal",
-                "/breakdown/overall/cashTotal",
-            ],
-        )
-        .unwrap_or(0.0);
-        let mut card_total = number_from_paths(
-            &summary,
-            &[
-                "/breakdown/delivery/cardTotal",
-                "/breakdown/overall/cardTotal",
-            ],
-        )
-        .unwrap_or(0.0);
-        let mut lines = Vec::new();
-        let mut fees_total = 0.0_f64;
-        // Orders the customer paid the platform online: shown, never summed
-        // into what the driver collected or returns.
-        let mut paid_online_total = 0.0_f64;
-        let mut cancelled_or_refunded_cash = 0.0_f64;
-        let mut cancelled_or_refunded_total = 0.0_f64;
-        let mut cancelled_or_refunded_count = 0_i64;
-
-        if let Some(deliveries) = summary.get("driverDeliveries").and_then(Value::as_array) {
-            let mut delivery_cash_total = 0.0_f64;
-            let mut delivery_card_total = 0.0_f64;
-
-            for d in deliveries {
-                let cash = d
-                    .get("cash_collected")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let card = d.get("card_amount").and_then(Value::as_f64).unwrap_or(0.0);
-                let online = d
-                    .get("online_amount")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let fee = d.get("delivery_fee").and_then(Value::as_f64).unwrap_or(0.0);
-                let tip = d.get("tip_amount").and_then(Value::as_f64).unwrap_or(0.0);
-                let total = d.get("total_amount").and_then(Value::as_f64).unwrap_or(0.0);
-                let status = d.get("status").and_then(Value::as_str).unwrap_or("");
-                let is_cancelled_or_refunded = is_cancelled_or_refunded_status(status);
-
-                if is_cancelled_or_refunded {
-                    cancelled_or_refunded_cash += cash;
-                    cancelled_or_refunded_total += total;
-                    cancelled_or_refunded_count += 1;
-                } else {
-                    delivery_cash_total += cash;
-                    delivery_card_total += card;
-                    paid_online_total += online;
-                    fees_total += fee;
-                }
-
-                lines.push(crate::receipt_renderer::DriverDeliveryLine {
+        let lines = summary
+            .get("driverDeliveries")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|d| {
+                let amount = |key: &str| d.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+                crate::receipt_renderer::DriverDeliveryLine {
                     box_order_label: text_from_paths(d, &["/box_order_label"]),
                     order_number: d
                         .get("order_number")
@@ -7509,49 +7455,33 @@ fn build_shift_checkout_doc(
                         d,
                         &["/delivery_address", "/deliveryAddress"],
                     ),
-                    total_amount: total,
+                    total_amount: amount("total_amount"),
                     payment_method: d
                         .get("payment_method")
                         .and_then(Value::as_str)
                         .unwrap_or("cash")
                         .to_string(),
-                    cash_collected: cash,
-                    delivery_fee: fee,
-                    tip_amount: tip,
-                    status: status.to_string(),
-                });
-            }
-            if !lines.is_empty() {
-                cash_total = delivery_cash_total;
-                card_total = delivery_card_total;
-            }
-        }
+                    cash_collected: amount("cash_collected"),
+                    delivery_fee: amount("delivery_fee"),
+                    tip_amount: amount("tip_amount"),
+                    status: d
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                }
+            })
+            .collect();
 
         if let Ok(ref mut doc) = doc {
+            // One calculation of the driver's money prints, not two
+            // (founder, 20/12/2026).
+            doc.net_collections = None;
             doc.driver_deliveries = lines;
-            doc.total_card_collected = card_total;
-            doc.total_paid_online = paid_online_total;
-            doc.total_delivery_fees = fees_total;
+            doc.driver_collections =
+                DriverCollections::read(summary.get("driverCollections")).unwrap_or_default();
             doc.total_tips = doc.tips_received;
-            doc.total_sells = cash_total + card_total;
-            doc.cancelled_or_refunded_total = cancelled_or_refunded_total;
-            doc.cancelled_or_refunded_count = cancelled_or_refunded_count;
             doc.amount_to_return = number_from_paths(&summary, &["/amountToReturn"]).unwrap_or(0.0);
-            // Cash from cancelled sales can still be in the driver's hands.
-            // Include it in the cash breakdown when it reconciles to the hand-in.
-            let all_cash = cash_total + cancelled_or_refunded_cash;
-            doc.total_cash_collected = if cancelled_or_refunded_cash > 0.0
-                && crate::shifts::calculate_driver_return(
-                    doc.opening_amount,
-                    all_cash,
-                    doc.total_expenses,
-                    doc.total_tips,
-                ) == doc.amount_to_return
-            {
-                all_cash
-            } else {
-                cash_total
-            };
             if shift["status"] == "closed" || shift["check_out_time"].is_string() {
                 doc.expected_amount = number_from_paths(&shift, &["/expected_cash_amount"]);
                 doc.closing_amount = number_from_paths(&shift, &["/closing_cash_amount"]);
@@ -7577,13 +7507,6 @@ fn build_shift_checkout_doc(
     }
 
     doc
-}
-
-fn is_cancelled_or_refunded_status(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "cancelled" | "canceled" | "refunded"
-    )
 }
 
 fn number_from_paths(payload: &Value, paths: &[&str]) -> Option<f64> {
@@ -7616,6 +7539,94 @@ fn text_from_paths(payload: &Value, paths: &[&str]) -> Option<String> {
     None
 }
 
+/// The staff of a Z, read the same way from a live payload and a stored one.
+fn z_report_staff_entries(payload: &Value) -> Vec<receipt_renderer::ZReportStaffEntry> {
+    payload
+        .get("staffReports")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|s| receipt_renderer::ZReportStaffEntry {
+                    name: s
+                        .get("staffName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("—")
+                        .to_string(),
+                    role: s
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("cashier")
+                        .to_string(),
+                    check_in: s
+                        .get("checkIn")
+                        .and_then(Value::as_str)
+                        .map(|v| v.to_string()),
+                    check_out: s
+                        .get("checkOut")
+                        .and_then(Value::as_str)
+                        .map(|v| v.to_string()),
+                    order_count: s
+                        .pointer("/orders/count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    cash_amount: s
+                        .pointer("/orders/cashAmount")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    card_amount: s
+                        .pointer("/orders/cardAmount")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    twint_amount: number_from_paths(s, &["/orders/twintAmount"]).unwrap_or(0.0),
+                    net_collections: s
+                        .get("netCollections")
+                        .filter(|value| value.is_object())
+                        .cloned(),
+                    total_amount: s
+                        .pointer("/orders/totalAmount")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    opening_cash: s
+                        .pointer("/drawer/opening")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    staff_payment: s
+                        .pointer("/payments/staffPayments")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    tips_received: s
+                        .pointer("/driver/tips")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    waiter_kept_tips: s
+                        .get("keptTips")
+                        .and_then(|tips| serde_json::from_value(tips.clone()).ok()),
+                    driver_kept_tips: s.pointer("/driver/keptTips").and_then(Value::as_f64),
+                    driver_drawer_payout: s.pointer("/driver/drawerPayout").and_then(Value::as_f64),
+                    driver_checkout: z_report_driver_checkout(s),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A driver's checkout out of their Z entry: the figures of their own slip.
+/// `None` for everyone else, and for a Z closed before it stored them.
+fn z_report_driver_checkout(staff: &Value) -> Option<receipt_renderer::DriverCheckoutFigures> {
+    let collections = DriverCollections::read(staff.get("driverCollections"))?;
+    let amount = |path: &str| staff.pointer(path).and_then(Value::as_f64);
+    Some(receipt_renderer::DriverCheckoutFigures {
+        collections,
+        opening_amount: amount("/drawer/opening").unwrap_or(0.0),
+        total_expenses: amount("/expenses/total").unwrap_or(0.0),
+        kept_tips: amount("/driver/keptTips").unwrap_or(0.0),
+        amount_to_return: amount("/driver/cashToReturn").unwrap_or(0.0),
+        drawer_payout: amount("/driver/drawerPayout"),
+        actual_returned: amount("/drawer/closing"),
+        variance: amount("/drawer/variance"),
+    })
+}
+
 fn z_report_platform_entries(payload: &Value) -> Vec<receipt_renderer::ZReportPlatformEntry> {
     payload
         .pointer("/sales/platforms")
@@ -7635,6 +7646,7 @@ fn z_report_platform_entries(payload: &Value) -> Vec<receipt_renderer::ZReportPl
                     vendor_orders: p.get("vendorOrders").and_then(Value::as_i64).unwrap_or(0),
                     vendor_cash: p.get("vendorCash").and_then(Value::as_f64).unwrap_or(0.0),
                     vendor_card: p.get("vendorCard").and_then(Value::as_f64).unwrap_or(0.0),
+                    vendor_online: p.get("vendorOnline").and_then(Value::as_f64),
                 })
                 .collect()
         })
@@ -8212,74 +8224,7 @@ fn build_z_report_doc_from_payload(db: &DbState, payload: &Value, entity_id: &st
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
-        staff_reports: payload
-            .get("staffReports")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .map(|s| receipt_renderer::ZReportStaffEntry {
-                        name: s
-                            .get("staffName")
-                            .and_then(Value::as_str)
-                            .unwrap_or("—")
-                            .to_string(),
-                        role: s
-                            .get("role")
-                            .and_then(Value::as_str)
-                            .unwrap_or("cashier")
-                            .to_string(),
-                        check_in: s
-                            .get("checkIn")
-                            .and_then(Value::as_str)
-                            .map(|v| v.to_string()),
-                        check_out: s
-                            .get("checkOut")
-                            .and_then(Value::as_str)
-                            .map(|v| v.to_string()),
-                        order_count: s
-                            .pointer("/orders/count")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0),
-                        cash_amount: s
-                            .pointer("/orders/cashAmount")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        card_amount: s
-                            .pointer("/orders/cardAmount")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        twint_amount: number_from_paths(s, &["/orders/twintAmount"]).unwrap_or(0.0),
-                        net_collections: s
-                            .get("netCollections")
-                            .filter(|value| value.is_object())
-                            .cloned(),
-                        total_amount: s
-                            .pointer("/orders/totalAmount")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        opening_cash: s
-                            .pointer("/drawer/opening")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        staff_payment: s
-                            .pointer("/payments/staffPayments")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        tips_received: s
-                            .pointer("/driver/tips")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        waiter_kept_tips: s
-                            .get("keptTips")
-                            .and_then(|tips| serde_json::from_value(tips.clone()).ok()),
-                        driver_kept_tips: s.pointer("/driver/keptTips").and_then(Value::as_f64),
-                        driver_drawer_payout: s
-                            .pointer("/driver/drawerPayout")
-                            .and_then(Value::as_f64),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        staff_reports: z_report_staff_entries(payload),
     }
 }
 
@@ -8547,74 +8492,7 @@ fn build_z_report_doc_with_conn(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
-        staff_reports: rj
-            .get("staffReports")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .map(|s| receipt_renderer::ZReportStaffEntry {
-                        name: s
-                            .get("staffName")
-                            .and_then(Value::as_str)
-                            .unwrap_or("—")
-                            .to_string(),
-                        role: s
-                            .get("role")
-                            .and_then(Value::as_str)
-                            .unwrap_or("cashier")
-                            .to_string(),
-                        check_in: s
-                            .get("checkIn")
-                            .and_then(Value::as_str)
-                            .map(|v| v.to_string()),
-                        check_out: s
-                            .get("checkOut")
-                            .and_then(Value::as_str)
-                            .map(|v| v.to_string()),
-                        order_count: s
-                            .pointer("/orders/count")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0),
-                        cash_amount: s
-                            .pointer("/orders/cashAmount")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        card_amount: s
-                            .pointer("/orders/cardAmount")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        twint_amount: number_from_paths(s, &["/orders/twintAmount"]).unwrap_or(0.0),
-                        net_collections: s
-                            .get("netCollections")
-                            .filter(|value| value.is_object())
-                            .cloned(),
-                        total_amount: s
-                            .pointer("/orders/totalAmount")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        opening_cash: s
-                            .pointer("/drawer/opening")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        staff_payment: s
-                            .pointer("/payments/staffPayments")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        tips_received: s
-                            .pointer("/driver/tips")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0),
-                        waiter_kept_tips: s
-                            .get("keptTips")
-                            .and_then(|tips| serde_json::from_value(tips.clone()).ok()),
-                        driver_kept_tips: s.pointer("/driver/keptTips").and_then(Value::as_f64),
-                        driver_drawer_payout: s
-                            .pointer("/driver/drawerPayout")
-                            .and_then(Value::as_f64),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        staff_reports: z_report_staff_entries(&rj),
     })
 }
 
@@ -19405,7 +19283,7 @@ mod tests {
     fn driver_delivery_line_without_order_number_prints_a_dash() {
         let source = include_str!("print.rs");
         let builder = &source[source
-            .find("lines.push(crate::receipt_renderer::DriverDeliveryLine {")
+            .find("crate::receipt_renderer::DriverDeliveryLine {")
             .expect("driver delivery line builder")..];
         let order_number = &builder[..builder.find("delivery_address").expect("next field")];
         assert!(order_number.contains("unwrap_or(\"—\")"), "{order_number}");
@@ -20663,10 +20541,8 @@ mod tests {
                 assert_eq!(doc.terminal_name, "Front Counter");
                 assert!(doc.driver_deliveries.is_empty());
                 assert_eq!(doc.opening_amount, 25.0);
-                assert_eq!(doc.total_cash_collected, 0.0);
+                assert_eq!(doc.driver_collections, DriverCollections::default());
                 assert_eq!(doc.expected_amount, Some(25.0));
-                assert_eq!(doc.total_sells, 0.0);
-                assert_eq!(doc.cancelled_or_refunded_total, 0.0);
                 assert_eq!(doc.amount_to_return, 25.0);
                 assert_eq!(doc.closing_amount, Some(20.0));
                 assert_eq!(doc.variance_amount, Some(-5.0));
@@ -20915,13 +20791,19 @@ mod tests {
             ReceiptDocument::ShiftCheckout(doc) => {
                 assert_eq!(doc.role_type, "driver");
                 assert_eq!(doc.expected_amount, Some(26.60));
-                assert!((doc.total_cash_collected - 67.75).abs() < f64::EPSILON);
-                assert!((doc.total_card_collected - 83.85).abs() < f64::EPSILON);
+                assert_eq!(
+                    serde_json::to_value(&doc.driver_collections).unwrap(),
+                    serde_json::json!({
+                        "version": 1, "deliveries": 2, "total": 151.6, "totalCents": 15160,
+                        "tenders": [
+                            {"tender": "card", "orders": 1, "amount": 83.85, "amountCents": 8385},
+                            {"tender": "cash", "orders": 1, "amount": 67.75, "amountCents": 6775},
+                        ],
+                        "cancelled": {"orders": 1, "amount": 9.0, "amountCents": 900},
+                    })
+                );
                 assert_eq!(doc.total_tips, 0.0);
                 assert!(doc.driver_kept_tip_lines.is_empty());
-                assert!((doc.total_sells - 151.60).abs() < 0.0001);
-                assert_eq!(doc.cancelled_or_refunded_count, 1);
-                assert!((doc.cancelled_or_refunded_total - 9.0).abs() < f64::EPSILON);
                 assert_eq!(doc.amount_to_return, 26.60);
                 assert_eq!(doc.closing_amount, Some(87.75));
                 assert_eq!(doc.variance_amount, Some(61.15));
@@ -21324,7 +21206,7 @@ mod tests {
             27.75
         );
         let printed = build_shift_checkout_doc(&db, shift_id, None).unwrap();
-        assert_eq!(printed.total_cash_collected, 10.0);
+        assert_eq!(printed.driver_collections.tender_cents("cash"), 1000);
         assert_eq!(printed.total_tips, 2.25);
         assert_eq!(printed.amount_to_return, 27.75);
         assert_eq!(printed.driver_kept_tip_lines, tip_lines);
@@ -21700,11 +21582,10 @@ mod tests {
         assert_eq!(summary["shift"]["closing_cash_amount"], 29.50);
         let checkout = build_shift_checkout_doc(&db, shift_id, None).unwrap();
         assert_eq!(checkout.amount_to_return, 30.0);
-        assert_eq!(checkout.total_cash_collected, 10.0);
+        let cash = Cents::new(checkout.driver_collections.tender_cents("cash")).to_f64_dp2();
+        assert_eq!(cash, 10.0);
         assert_eq!(
-            checkout.opening_amount + checkout.total_cash_collected
-                - checkout.total_expenses
-                - checkout.total_tips,
+            checkout.opening_amount + cash - checkout.total_expenses - checkout.total_tips,
             checkout.amount_to_return
         );
         assert_eq!(checkout.closing_amount, Some(29.50));

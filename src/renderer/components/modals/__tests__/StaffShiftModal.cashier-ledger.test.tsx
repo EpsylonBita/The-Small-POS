@@ -271,6 +271,83 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
     expect(row('Μαρία')).not.toHaveTextContent(card);
   });
 
+  // Founder 20/12 (Το Μικρό Παρίσι): the driver's checkout said cash twice and card twice, with
+  // different amounts. Every card is one line now, whoever took it, and each amount stands once.
+  it('shows a driver each amount once, with every card in one line', async () => {
+    const i18n = i18next.createInstance();
+    await i18n.init({ lng: 'el', resources: { el: { translation: localeBundles.el } } });
+    fixture.localizedT = i18n.getFixedT('el');
+    const driver = shift({ role_type: 'driver', staff_name: 'Νίκος Δοκιμή', calculation_version: 2, opening_cash_amount: 20 });
+    fixture.activeShift = driver;
+    bridge.shifts.getSummary.mockResolvedValue({ success: true, data: {
+      ...summary(0), shift: driver, currency: 'EUR', tipsReceived: 0, amountToReturn: 36.1,
+      driverDeliveries: [
+        { id: 'cash', order_id: 'cash', customer_name: 'Μαρία', payment_method: 'cash', status: 'delivered', total_amount: 16.1, cash_collected: 16.1 },
+        { id: 'online', order_id: 'online', customer_name: 'Λίνα', payment_method: 'online', status: 'delivered', total_amount: 104, cash_collected: 0 },
+      ],
+      driverKeptTipLines: [],
+      driverCollections: { version: 1, deliveries: 12, total: 126.7, totalCents: 12670, tenders: [
+        { tender: 'card', orders: 10, amount: 110.6, amountCents: 11060, onlineCents: 10400 },
+        { tender: 'cash', orders: 2, amount: 16.1, amountCents: 1610 },
+      ] },
+      // What the second block on the same screen used to say.
+      netCollections: { version: 1, total: 22.7, totalCents: 2270, refunded: 0, refundedCents: 0, tips: 0, tipsCents: 0, tenders: [
+        { tender: 'cash', kept: 16.1, keptCents: 1610 }, { tender: 'card', kept: 6.6, keptCents: 660 },
+      ] },
+    } });
+    render(<StaffShiftModal {...props} />);
+
+    const lines = await screen.findByTestId('driver-checkout-lines');
+    const shown = (text: string | null) => (text ?? '').replace(/[\s\u00a0\u202f€]/g, '').replace(/\./g, ',');
+    expect(Array.from(lines.children).slice(0, 5).map((line) => shown(line.textContent))).toEqual([
+      '12παραδόσεις126,70', 'Κάρτα:10110,60', 'Μετρητά:216,10', 'Αρχικόποσό20,00', 'Επιστροφή36,10',
+    ]);
+    expect(screen.queryByTestId('shift-net-collections')).toBeNull();
+    const body = shown(screen.getByTestId('staff-shift-scroll-body').textContent);
+    for (const amount of ['126,70', '110,60', '36,10']) expect(body.split(amount)).toHaveLength(2);
+    expect(body).not.toContain('6,60');
+    expect(body).not.toContain('22,70');
+
+    // The footer closes the shift and names its person; the return does not stand there again.
+    const footer = screen.getByTestId('staff-checkout-footer');
+    expect(footer).toHaveTextContent('Νίκος Δοκιμή');
+    expect(footer).toHaveTextContent(i18n.t('modals.staffShift.actualCashReturnedRequired'));
+    expect(shown(footer.textContent)).not.toMatch(/\d+,\d{2}/);
+
+    // The variance answers what was typed, with its sign.
+    fireEvent.change(screen.getByRole('textbox', { name: i18n.t('modals.staffShift.cashActuallyHandedOver') }), { target: { value: '3560' } });
+    await waitFor(() => expect(shown(lines.textContent)).toMatch(/-0,50/));
+    expect(footer).not.toHaveTextContent(i18n.t('modals.staffShift.actualCashReturnedRequired'));
+  });
+
+  it('explains what left the driver cash, cancelled orders and other methods in their own lines', async () => {
+    const i18n = i18next.createInstance();
+    await i18n.init({ lng: 'el', resources: { el: { translation: localeBundles.el } } });
+    fixture.localizedT = i18n.getFixedT('el');
+    const driver = shift({ role_type: 'driver', calculation_version: 2, opening_cash_amount: 20 });
+    fixture.activeShift = driver;
+    bridge.shifts.getSummary.mockResolvedValue({ success: true, data: {
+      ...summary(0), shift: driver, currency: 'EUR', totalExpenses: 3.5, tipsReceived: 2, amountToReturn: 22.5,
+      driverKeptTipLines: [{ orderId: 'tip', orderNumber: '#101', source: 'phone', paymentMethods: ['card'], amount: 2 }],
+      driverCollections: { version: 1, deliveries: 1, total: 15.5, totalCents: 1550, tenders: [
+        { tender: 'cash', orders: 1, amount: 8, amountCents: 800 },
+        { tender: 'twint', orders: 1, amount: 4.5, amountCents: 450 },
+        { tender: 'other', orders: 1, amount: 3, amountCents: 300 },
+      ], cancelled: { orders: 2, amount: 11.5, amountCents: 1150 } },
+    } });
+    render(<StaffShiftModal {...props} />);
+
+    const lines = await screen.findByTestId('driver-checkout-lines');
+    const shown = (text: string | null) => (text ?? '').replace(/[\s\u00a0\u202f€]/g, '').replace(/\./g, ',');
+    const texts = Array.from(lines.children).map((line) => shown(line.textContent));
+    expect(texts.slice(0, 7)).toEqual([
+      '1παράδοση15,50', 'Μετρητά:18,00', 'TWINT:14,50', 'Άλλο:13,00',
+      'Ακυρωμένα/Επιστροφές:211,50', 'Αρχικόποσό20,00', 'Έξοδα-3,50',
+    ]);
+    expect(texts[7]).toMatch(/^Φιλοδωρήματαπουκρατά.*#101.*-2,00$/);
+    expect(texts[8]).toBe('Επιστροφή22,50');
+  });
+
   it.each(['returned', 'thrown'] as const)('uses localized cashier refusal text for a %s response', async (kind) => {
     const i18n = i18next.createInstance();
     await i18n.init({
@@ -502,7 +579,7 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
     bridge.shifts.close.mockResolvedValue({ success: true, expected: -0.75, closing: -0.75, variance: 0 });
 
     render(<StaffShiftModal {...props} />);
-    const payout = await screen.findByText('Πληρωμή από το συρτάρι:');
+    const payout = await screen.findByText('Πληρωμή από το συρτάρι');
     expect(payout.parentElement).toHaveTextContent(/0[,.]75/);
     expect(screen.queryByRole('textbox', { name: t('modals.staffShift.cashActuallyHandedOver') })).toBeNull();
     const tips = screen.getByTestId('driver-kept-tips');
@@ -559,16 +636,21 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
       driverCheckout: {
         amountToReturn: -0.50, tipsReceived: 0.50, driverDrawerPayout: 0.50,
         driverKeptTipLines: [{ ...tip, amount: 0.50 }],
+        driverCollections: { version: 1, deliveries: 3, total: 24, totalCents: 2400, tenders: [
+          { tender: 'card', orders: 3, amount: 24, amountCents: 2400, onlineCents: 2400 },
+        ] },
       },
     }).mockResolvedValueOnce({ success: true, expected: -0.50, closing: -0.50, variance: 0 });
 
     render(<StaffShiftModal {...props} />);
-    const payout = await screen.findByText('Drawer payout:');
+    const payout = await screen.findByText('Drawer payout');
     expect(payout.parentElement).toHaveTextContent(/0[,.]75/);
     const confirm = screen.getByTestId('staff-checkout-confirm-button');
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
     await waitFor(() => expect(payout.parentElement).toHaveTextContent(/0[,.]50/));
+    // The refusal brings the deliveries of that moment too, not only the payout.
+    expect(screen.getByTestId('driver-checkout-lines')).toHaveTextContent(/Card: 3\s*€?\s*24[,.]00/);
     expect(bridge.shifts.close).toHaveBeenCalledTimes(1);
     expect(bridge.shifts.close).toHaveBeenNthCalledWith(1, expect.objectContaining({
       closingCash: -0.75, expectedDriverKeptTips: 0.75, expectedDriverPayout: 0.75,
@@ -603,7 +685,7 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
     // A zero hand-in asks the released zero-cash confirmation first.
     const zero = await screen.findByRole('dialog', { name: 'Confirm Zero Closing Cash' });
     fireEvent.click(within(zero).getByRole('button', { name: 'common.actions.confirm' }));
-    const payout = await screen.findByText('Drawer payout:');
+    const payout = await screen.findByText('Drawer payout');
     expect(payout.parentElement).toHaveTextContent(/0[,.]75/);
     expect(screen.getByTestId('driver-kept-tips')).toHaveTextContent('#101');
     expect(bridge.shifts.close).toHaveBeenCalledTimes(1);
@@ -663,7 +745,7 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
 
     const input = await screen.findByRole('textbox', { name: 'Cash Actually Handed Over' });
     expect(screen.queryByTestId('driver-kept-tips')).toBeNull();
-    expect(screen.queryByText('Drawer payout:')).toBeNull();
+    expect(screen.queryByText('Drawer payout')).toBeNull();
     expect(screen.getAllByText('Return').some((label) => /30[,.]00/.test(label.parentElement?.textContent ?? ''))).toBe(true);
     fireEvent.change(input, { target: { value: '2950' } });
     const closeButton = screen.getByTestId('staff-checkout-confirm-button');

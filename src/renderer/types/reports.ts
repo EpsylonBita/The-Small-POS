@@ -1,4 +1,5 @@
 import type { KeptTips } from '../utils/kept-tips';
+import type { DriverCollections } from '../../../../shared/reports/driver-checkout';
 import type { ZVatBreakdown } from '../../../../shared/reports/z-vat-breakdown';
 // Report-related types for the POS renderer
 
@@ -360,6 +361,8 @@ export interface ZReportData {
     cashCollectedTotal?: number;
     cardAmountTotal?: number;
     cashToReturnTotal?: number;
+    /** The drivers' checkout lines added up. Absent in a Z closed by an older till. */
+    collections?: DriverCollections;
     breakdown?: Array<{ driverId: string; name: string; deliveries: number; earnings: number; unsettled?: boolean; cashCollected?: number; cardAmount?: number; cashToReturn?: number }>;
   };
   drawers?: Array<{
@@ -437,6 +440,8 @@ export interface ZReportData {
       /** What the drawer paid him when his tips exceeded his cash. */
       drawerPayout?: number;
     };
+    /** The lines of a driver's own checkout slip. Absent in a Z closed by an older till. */
+    driverCollections?: DriverCollections;
     drawer?: {
       opening: number;
       expected?: number;

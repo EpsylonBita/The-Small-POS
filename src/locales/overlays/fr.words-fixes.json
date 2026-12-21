@@ -84,6 +84,49 @@
       "reception": "Réceptionniste",
       "front_desk_agent": "Réceptionniste",
       "warehouse": "Agent d'entrepôt"
+    },
+    "unknown": "Inconnu"
+  },
+  "modals": {
+    "staffShift": {
+      "cashierExpenseOnly": "Les dépenses ne s’enregistrent qu’à la clôture de service du caissier.",
+      "checkoutPrintFailed": "Le ticket de fin de service n’a pas pu être imprimé.",
+      "checkoutPrintQueued": "Le ticket de fin de service a été envoyé à l’imprimante.",
+      "checkoutPrintSkipped": "L’impression du ticket de fin de service est désactivée sur cette caisse.",
+      "checkoutPrintUnavailable": "Complétez la clôture avant d’imprimer.",
+      "checkoutTimeRecordedOnClose": "Enregistrée automatiquement à la fermeture du service",
+      "closeShiftHelper": "Vérifiez les informations et fermez le service.",
+      "errors": {
+        "noBranchConfigured": "Aucun magasin n’est défini sur cette caisse. Contactez l’administrateur.",
+        "noTerminalConfigured": "Cette caisse n’est pas configurée. Contactez l’administrateur."
+      },
+      "noCashierForDriverCash": "Aucun caissier en service. Le fond de départ ne peut venir que d’un caissier.",
+      "nonFinancialCheckoutHelper": "Ce rôle ne compte pas d’espèces. La fermeture enregistre seulement la personne, le rôle et l’heure de départ.",
+      "nonFinancialFooterNote": "Aucune vente, dépense, remboursement ni espèce n’est enregistré pour ce rôle à la clôture.",
+      "nonFinancialRoleNote": "À la clôture, ce rôle ne gère ni espèces du tiroir, ni rapprochement des ventes, ni remboursements, ni dépenses.",
+      "nonFinancialRoleTitle": "Service sans argent",
+      "qrRequiresErgani": "Le pointage par badge QR nécessite le module ERGANI, acheté et activé.",
+      "qrResolveFailed": "Le badge QR n’a pas été reconnu.",
+      "qrStaffUnavailable": "Cette personne ne peut pas travailler sur cette caisse.",
+      "readyToClose": "Prêt à clôturer",
+      "resolveQr": "Scanner le QR",
+      "serverRole": "Serveur",
+      "shortage": "Manque",
+      "staffMember": "Employé",
+      "staffQrBadge": "Badge QR du personnel",
+      "staffQrPlaceholder": "Scannez ou collez le badge QR",
+      "tipAllocationHelp": "Crédité à cette personne pour ce service."
+    },
+    "zReport": {
+      "closed": "Fermé",
+      "printFailed": "Échec de l’impression : {{error}}",
+      "printNotQueued": "l’imprimante n’a pas accepté la tâche",
+      "printQueued": "Le rapport Z a été envoyé à l’imprimante."
+    }
+  },
+  "terminal": {
+    "messages": {
+      "zReportMainOnly": "Le rapport Z ne peut être fait que sur la caisse principale."
     }
   }
 }

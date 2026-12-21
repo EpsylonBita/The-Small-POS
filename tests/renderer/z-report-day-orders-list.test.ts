@@ -44,9 +44,15 @@ test('Rust Z builder emits a day-level order list with the headline predicate an
   assert.match(helper, /AND \{reportable_order\}/);
   assert.doesNotMatch(helper, /staff_shift_id = \?/, 'the day list must not be scoped to a staff shift');
   assert.doesNotMatch(helper, /plugin, ''\)\) != ''/, 'the day list must not be scoped to platform orders either');
-  // Platform-settled tenders are named like paymentsBreakdown, never bare `other`.
-  assert.match(helper, /LIKE 'platform_settlement:online:%'[\s\S]*?THEN 'platform_online'/);
-  assert.match(helper, /LIKE 'platform_settlement:cod:%'[\s\S]*?THEN 'platform_cod'/);
+  // Platform-settled tenders are named like paymentsBreakdown, never bare `other`. One helper
+  // names them in the day list and, since 20/12/2026, in a driver's own list, which said «cash»
+  // for an order the customer had paid the platform online.
+  const tenderNames = rs.slice(rs.indexOf('fn order_tender_name_sql('), rs.indexOf('fn load_driver_order_details('));
+  assert.match(tenderNames, /LIKE 'platform_settlement:online:%'[\s\S]*?THEN 'platform_online'/);
+  assert.match(tenderNames, /LIKE 'platform_settlement:cod:%'[\s\S]*?THEN 'platform_cod'/);
+  assert.match(helper, /COALESCE\(\{tender_name\}, 'pending'\) AS payment_method/);
+  const driverList = rs.slice(rs.indexOf('fn load_driver_order_details('), rs.indexOf('fn load_day_order_details('));
+  assert.match(driverList, /COALESCE\(\{tender_name\}, de\.payment_method\)/);
   assert.match(helper, /"platform": row\.get::<_, Option<String>>\(10\)\?/);
   assert.match(helper, /"platformFleet": row\.get::<_, i64>\(11\)\? == 1/);
   assert.match(helper, /"staffName": row\.get::<_, Option<String>>\(13\)\?/);

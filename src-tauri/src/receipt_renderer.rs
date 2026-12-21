@@ -6,6 +6,7 @@ use image::{GrayImage, Luma};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
+use crate::driver_collections::DriverCollections;
 use crate::escpos::{EscPosBuilder, PaperWidth};
 use crate::receipt_font::ReceiptFont;
 
@@ -863,17 +864,9 @@ pub struct ShiftCheckoutDoc {
     pub variance_amount: Option<f64>,
     #[serde(default)]
     pub driver_deliveries: Vec<DriverDeliveryLine>,
+    /// What a driver's deliveries brought in.
     #[serde(default)]
-    pub total_cash_collected: f64,
-    #[serde(default)]
-    pub total_card_collected: f64,
-    /// A driver's deliveries the customers paid the platform online. The
-    /// driver collected none of it: it prints as its own line and is in no
-    /// total, no return and no variance.
-    #[serde(default)]
-    pub total_paid_online: f64,
-    #[serde(default)]
-    pub total_delivery_fees: f64,
+    pub(crate) driver_collections: DriverCollections,
     #[serde(default)]
     pub total_tips: f64,
     #[serde(default)]
@@ -887,13 +880,22 @@ pub struct ShiftCheckoutDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) waiter_kept_tips: Option<crate::kept_tips::Snapshot>,
     #[serde(default)]
-    pub total_sells: f64,
-    #[serde(default)]
-    pub cancelled_or_refunded_total: f64,
-    #[serde(default)]
-    pub cancelled_or_refunded_count: i64,
-    #[serde(default)]
     pub gift_close: Option<GiftCloseDrawerLine>,
+}
+
+/// The money of one driver's checkout. Their slip and their part of the Z
+/// print it through the same rows ([`driver_checkout_rows`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DriverCheckoutFigures {
+    pub(crate) collections: DriverCollections,
+    pub opening_amount: f64,
+    pub total_expenses: f64,
+    pub kept_tips: f64,
+    pub amount_to_return: f64,
+    /// Paid to the driver from the drawer, in place of a return.
+    pub drawer_payout: Option<f64>,
+    pub actual_returned: Option<f64>,
+    pub variance: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -924,6 +926,10 @@ pub struct ZReportStaffEntry {
         skip_serializing_if = "Option::is_none"
     )]
     pub net_collections: Option<serde_json::Value>,
+    /// A driver's checkout. A Z closed before it was stored has none and
+    /// prints as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_checkout: Option<DriverCheckoutFigures>,
 }
 
 /// One phone shift of the unit in the Z staff section (founder rule
@@ -993,7 +999,8 @@ pub struct ZReportStaffPaymentEntry {
 
 /// Per-platform Z line (founder request 01/09/2026): orders the platform's
 /// own rider carried show count + amount (bank-settled money), orders the
-/// store's own driver carried split into the cash/card actually collected.
+/// store's own driver carried split into the cash/card actually collected and
+/// the money the customer paid the platform online.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ZReportPlatformEntry {
     pub platform: String,
@@ -1007,6 +1014,9 @@ pub struct ZReportPlatformEntry {
     pub vendor_cash: f64,
     #[serde(default)]
     pub vendor_card: f64,
+    /// `None` in a Z closed before this was stored: it prints as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_online: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1535,13 +1545,10 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
             "Discounts" => "Εκπτώσεις",
             "DELIVERIES" => "ΠΑΡΑΔΟΣΕΙΣ",
             "DRIVER SUMMARY" => "ΣΥΝΟΨΗ ΟΔΗΓΟΥ",
-            "Cash Collected" => "Εισπραχθέντα Μετρητά",
-            "Card Collected" => "Εισπραχθείσα Κάρτα",
             "Card Online" => "Κάρτα online",
             "Delivery Fees" => "Χρεώσεις Παράδοσης",
             "Starting" => "Εκκίνηση",
             "Starting Amount" => "Αρχικό Ποσό",
-            "Total Sells" => "Σύνολο Πωλήσεων",
             "+ Cash" => "+ Μετρητά",
             "- Expenses" => "- Έξοδα",
             "= To Return" => "= Προς Επιστροφή",
@@ -1722,13 +1729,10 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
             "Discounts" => "Rabatte",
             "DELIVERIES" => "LIEFERUNGEN",
             "DRIVER SUMMARY" => "FAHRER-ZUSAMMENFASSUNG",
-            "Cash Collected" => "Bar kassiert",
-            "Card Collected" => "Karte kassiert",
             "Card Online" => "Karte online",
             "Delivery Fees" => "Liefergebuhren",
             "Starting" => "Start",
             "Starting Amount" => "Startbetrag",
-            "Total Sells" => "Gesamtumsatz",
             "+ Cash" => "+ Bar",
             "- Expenses" => "- Ausgaben",
             "= To Return" => "= Rueckgabe",
@@ -1909,13 +1913,10 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
             "Discounts" => "Remises",
             "DELIVERIES" => "LIVRAISONS",
             "DRIVER SUMMARY" => "RESUME LIVREUR",
-            "Cash Collected" => "Especes encaissees",
-            "Card Collected" => "Carte encaissee",
             "Card Online" => "Carte en ligne",
             "Delivery Fees" => "Frais de livraison",
             "Starting" => "Depart",
             "Starting Amount" => "Montant initial",
-            "Total Sells" => "Ventes totales",
             "+ Cash" => "+ Especes",
             "- Expenses" => "- Depenses",
             "= To Return" => "= A rendre",
@@ -2097,13 +2098,10 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
             "Discounts" => "Sconti",
             "DELIVERIES" => "CONSEGNE",
             "DRIVER SUMMARY" => "RIEPILOGO CORRIERE",
-            "Cash Collected" => "Contanti incassati",
-            "Card Collected" => "Carta incassata",
             "Card Online" => "Carta online",
             "Delivery Fees" => "Spese consegna",
             "Starting" => "Inizio",
             "Starting Amount" => "Importo iniziale",
-            "Total Sells" => "Vendite totali",
             "+ Cash" => "+ Contanti",
             "- Expenses" => "- Spese",
             "= To Return" => "= Da restituire",
@@ -2284,15 +2282,12 @@ pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
             "Net" => "Neto",
             "Voids" => "Anulime",
             "Discounts" => "Ulje",
-            "DELIVERIES" => "DËRGESAT",
+            "DELIVERIES" => "DËRGESA",
             "DRIVER SUMMARY" => "PËRMBLEDHJE KORRIERI",
-            "Cash Collected" => "Mbledhur kesh",
-            "Card Collected" => "Mbledhur me kartë",
             "Card Online" => "Kartë online",
             "Delivery Fees" => "Tarifat e dërgesës",
             "Starting" => "Fillimi",
             "Starting Amount" => "Shuma fillestare",
-            "Total Sells" => "Shitjet gjithsej",
             "+ Cash" => "+ Kesh",
             "- Expenses" => "- Shpenzime",
             "= To Return" => "= Për t'u kthyer",
@@ -2582,7 +2577,8 @@ struct ZPlatformRow {
 /// Rows for the Z slip's ΠΛΑΤΦΟΡΜΕΣ section (founder request 01/09/2026):
 /// platform-fleet orders as count + bank-settled amount, own-driver orders
 /// split into the cash/card actually collected (those also keep appearing in
-/// the driver's own checkout section). Returns (rows, section total).
+/// the driver's own checkout section) and the money paid online (founder,
+/// 20/12/2026: it was missing here). Returns (rows, section total).
 fn z_report_platform_rows(doc: &ZReportDoc, lang: &str) -> (Vec<ZPlatformRow>, f64) {
     let mut rows = Vec::new();
     let mut total = 0.0_f64;
@@ -2603,39 +2599,34 @@ fn z_report_platform_rows(doc: &ZReportDoc, lang: &str) -> (Vec<ZPlatformRow>, f
             total += entry.fleet_amount;
         }
         // Own-driver orders: cash/card split, because this money must
-        // reconcile with the drawer and the card terminal at close.
-        let has_vendor_money = entry.vendor_cash != 0.0 || entry.vendor_card != 0.0;
+        // reconcile with the drawer and the card terminal at close. The first
+        // line carries the count; orders with no money print it at zero.
+        let online = entry.vendor_online.unwrap_or(0.0);
+        let no_other_money = entry.vendor_card == 0.0 && online == 0.0;
+        let has_vendor_money = entry.vendor_cash != 0.0 || !no_other_money;
         if entry.vendor_orders > 0 || has_vendor_money {
-            let mut count_shown = false;
-            if entry.vendor_cash != 0.0 || entry.vendor_card == 0.0 {
+            let mut count = format!(" ×{}", entry.vendor_orders);
+            for (method, amount, prints) in [
+                (
+                    "Cash",
+                    entry.vendor_cash,
+                    entry.vendor_cash != 0.0 || no_other_money,
+                ),
+                ("Card", entry.vendor_card, entry.vendor_card != 0.0),
+                ("Card Online", online, online != 0.0),
+            ] {
+                if !prints {
+                    continue;
+                }
                 rows.push(ZPlatformRow {
                     label: format!(
-                        "{} ×{} · {}",
-                        name,
-                        entry.vendor_orders,
-                        receipt_label(lang, "Cash")
+                        "{name}{} · {}",
+                        std::mem::take(&mut count),
+                        receipt_label(lang, method)
                     ),
-                    amount: entry.vendor_cash,
+                    amount,
                 });
-                total += entry.vendor_cash;
-                count_shown = true;
-            }
-            if entry.vendor_card != 0.0 {
-                let label = if count_shown {
-                    format!("{} · {}", name, receipt_label(lang, "Card"))
-                } else {
-                    format!(
-                        "{} ×{} · {}",
-                        name,
-                        entry.vendor_orders,
-                        receipt_label(lang, "Card")
-                    )
-                };
-                rows.push(ZPlatformRow {
-                    label,
-                    amount: entry.vendor_card,
-                });
-                total += entry.vendor_card;
+                total += amount;
             }
         }
     }
@@ -2847,9 +2838,9 @@ fn driver_delivery_label(line: &DriverDeliveryLine) -> String {
 
 fn driver_payment_marker(lang: &str, payment_method: &str) -> String {
     let method = payment_method.trim().to_ascii_lowercase();
-    let label = if method.contains("online") {
-        receipt_label(lang, "Card Online")
-    } else if method.contains("card") {
+    // Paid to a platform online counts as card, as on the line above the list
+    // (founder, 20/12/2026).
+    let label = if method.contains("online") || method.contains("card") {
         receipt_label(lang, "Card")
     } else if method.contains("cash") {
         receipt_label(lang, "Cash")
@@ -3975,14 +3966,64 @@ fn driver_shift_checkout_variance(doc: &ShiftCheckoutDoc) -> Option<f64> {
     })
 }
 
-#[derive(Clone, Copy)]
-struct DriverShiftCheckoutSummaryRow {
-    label_key: &'static str,
-    amount: f64,
-    emphasize: bool,
+/// How strongly a driver's checkout row prints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowStrength {
+    Plain,
+    Strong,
+    Total,
 }
 
-impl DriverShiftCheckoutSummaryRow {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DriverCheckoutRow {
+    label_key: &'static str,
+    /// How many orders the amount comes from.
+    orders: Option<i64>,
+    amount: f64,
+    strength: RowStrength,
+}
+
+impl DriverCheckoutRow {
+    fn plain(label_key: &'static str, amount: f64) -> Self {
+        Self {
+            label_key,
+            orders: None,
+            amount,
+            strength: RowStrength::Plain,
+        }
+    }
+
+    fn counted(label_key: &'static str, orders: i64, amount: f64) -> Self {
+        Self {
+            orders: Some(orders),
+            ..Self::plain(label_key, amount)
+        }
+    }
+
+    /// `12 DELIVERIES`, `Card: 10`, `Starting Amount`.
+    fn label(&self, lang: &str) -> String {
+        let label = receipt_label(lang, self.label_key);
+        match self.orders {
+            Some(1) if self.label_key == "DELIVERIES" => {
+                format!("1 {}", receipt_label(lang, "DELIVERY"))
+            }
+            Some(orders) if self.label_key == "DELIVERIES" => format!("{orders} {label}"),
+            Some(orders) => format!("{label}: {orders}"),
+            None if self.label_key == "Drawer payout" => format!("{label}:"),
+            None => label.to_string(),
+        }
+    }
+
+    /// The image prints put a colon after a label that has no number.
+    fn label_with_colon(&self, lang: &str) -> String {
+        let label = self.label(lang);
+        if self.orders.is_some() || label.ends_with(':') {
+            label
+        } else {
+            format!("{label}:")
+        }
+    }
+
     /// The variance prints its sign; every other row prints as it is.
     fn format(&self, money: impl Fn(f64) -> String) -> String {
         if self.label_key == "Variance" {
@@ -4014,149 +4055,114 @@ fn driver_kept_tip_label(lang: &str, line: &crate::shifts::DriverKeptTipLine) ->
     format!("{} · {source} · {methods}", line.order_number)
 }
 
-fn driver_shift_checkout_summary_rows(
-    doc: &ShiftCheckoutDoc,
-) -> Vec<DriverShiftCheckoutSummaryRow> {
-    let total_sells = if doc.total_sells > 0.0 {
-        doc.total_sells
-    } else {
-        doc.total_cash_collected + doc.total_card_collected
-    };
+/// A driver's checkout, each amount once, for their slip and their part of the
+/// Z (founder, 20/12/2026: cash and card each printed twice, and the two did
+/// not agree). What the deliveries brought in comes first, with every card in
+/// one line («όλα τα κάρτα σε ένα»); then the cash the driver hands over.
+///
+/// The deliveries, the starting amount and the return always print; the rest
+/// only when non-zero (founder, 13/10/2026). Nothing under the starting amount
+/// is computed from money the driver did not collect.
+fn driver_checkout_rows(figures: &DriverCheckoutFigures) -> Vec<DriverCheckoutRow> {
+    let collections = &figures.collections;
+    let mut rows = vec![DriverCheckoutRow {
+        strength: RowStrength::Strong,
+        ..DriverCheckoutRow::counted("DELIVERIES", collections.deliveries, collections.total)
+    }];
+    rows.extend(collections.tenders.iter().map(|line| {
+        let label_key = match line.tender.as_str() {
+            "card" => "Card",
+            "cash" => "Cash",
+            "twint" => "TWINT",
+            _ => "Other",
+        };
+        DriverCheckoutRow::counted(label_key, line.orders, line.amount)
+    }));
+    rows.extend(
+        collections
+            .cancelled
+            .iter()
+            .map(|line| DriverCheckoutRow::counted("Canceled/Refunded", line.orders, line.amount))
+            .filter(|row| has_print_money(row.amount)),
+    );
 
-    // Starting amount, sales, the amount to return, the actual return and the
-    // variance always print; the rest only when non-zero (founder, 13/10/2026).
-    let mut rows = vec![
-        DriverShiftCheckoutSummaryRow {
-            label_key: "Starting Amount",
-            amount: doc.opening_amount,
-            emphasize: false,
-        },
-        DriverShiftCheckoutSummaryRow {
-            label_key: "Total Sells",
-            amount: total_sells,
-            emphasize: false,
-        },
-    ];
-    if doc.net_collections.is_some() {
-        rows.pop();
+    rows.push(DriverCheckoutRow::plain(
+        "Starting Amount",
+        figures.opening_amount,
+    ));
+    rows.extend(
+        [
+            DriverCheckoutRow::plain("Expenses", -figures.total_expenses),
+            DriverCheckoutRow::plain("Tips kept", -figures.kept_tips),
+        ]
+        .into_iter()
+        .filter(|row| has_print_money(row.amount)),
+    );
+    rows.push(DriverCheckoutRow {
+        strength: RowStrength::Total,
+        ..match figures.drawer_payout {
+            Some(payout) => DriverCheckoutRow::plain("Drawer payout", payout),
+            None => DriverCheckoutRow::plain("Return", figures.amount_to_return),
+        }
+    });
+    if figures.drawer_payout.is_none() {
         rows.extend(
-            shift_net_collections_rows(doc)
-                .into_iter()
-                .filter_map(|row| {
-                    let amount = match row.value {
-                        CheckoutValue::Money(amount) => amount,
-                        CheckoutValue::Out(amount) => -amount,
-                        _ => return None,
-                    };
-                    Some(DriverShiftCheckoutSummaryRow {
-                        label_key: row.label_key,
-                        amount,
-                        emphasize: false,
-                    })
-                }),
+            figures
+                .actual_returned
+                .map(|actual| DriverCheckoutRow::plain("Actual Returned", actual)),
         );
     }
-    for (label_key, amount) in [
-        (
-            if doc.net_collections.is_some() {
-                "Card Collected"
-            } else {
-                "Card"
-            },
-            doc.total_card_collected,
-        ),
-        (
-            if doc.net_collections.is_some() {
-                "Cash Collected"
-            } else {
-                "Cash"
-            },
-            doc.total_cash_collected,
-        ),
-    ] {
-        if has_print_money(amount) {
-            rows.push(DriverShiftCheckoutSummaryRow {
-                label_key,
-                amount,
-                emphasize: false,
-            });
-        }
-    }
-
-    // Founder, 23/11/2026: the orders paid by card online did not show on the
-    // driver's checkout at all. One line, for the eye: the driver did not
-    // collect this money, so nothing below is computed from it.
-    if has_print_money(doc.total_paid_online) {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Card Online",
-            amount: doc.total_paid_online,
-            emphasize: false,
-        });
-    }
-
-    if has_print_money(doc.total_expenses) {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Expenses",
-            amount: -doc.total_expenses,
-            emphasize: false,
-        });
-    }
-
-    if !doc.driver_kept_tip_lines.is_empty() && has_print_money(doc.cancelled_or_refunded_total) {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Canceled/Refunded",
-            amount: doc.cancelled_or_refunded_total,
-            emphasize: false,
-        });
-    }
-
-    let tips_received = shift_checkout_tips_received(doc);
-    if has_print_money(tips_received) {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Tips Received",
-            amount: -tips_received,
-            emphasize: false,
-        });
-    }
-
-    if doc.driver_kept_tip_lines.is_empty() && has_print_money(doc.cancelled_or_refunded_total) {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Canceled/Refunded",
-            amount: doc.cancelled_or_refunded_total,
-            emphasize: false,
-        });
-    }
-
-    rows.push(DriverShiftCheckoutSummaryRow {
-        label_key: if doc.driver_drawer_payout.is_some() {
-            "Drawer payout"
-        } else {
-            "Return"
-        },
-        amount: doc.driver_drawer_payout.unwrap_or(doc.amount_to_return),
-        emphasize: true,
-    });
-
-    if let Some(closing) = doc
-        .closing_amount
-        .filter(|_| doc.driver_drawer_payout.is_none())
-    {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Actual Returned",
-            amount: closing,
-            emphasize: false,
-        });
-    }
-
-    if let Some(variance) = driver_shift_checkout_variance(doc) {
-        rows.push(DriverShiftCheckoutSummaryRow {
-            label_key: "Variance",
-            amount: variance,
-            emphasize: false,
-        });
-    }
-
+    rows.extend(
+        figures
+            .variance
+            .map(|variance| DriverCheckoutRow::plain("Variance", variance)),
+    );
     rows
+}
+
+fn driver_checkout_row_html(lang: &str, row: &DriverCheckoutRow, decimal_comma: bool) -> String {
+    let tag = match row.strength {
+        RowStrength::Plain => "span",
+        RowStrength::Strong | RowStrength::Total => "strong",
+    };
+    format!(
+        "<div class=\"line\"><{tag}>{}</{tag}><{tag}>{}</{tag}></div>",
+        esc(&row.label(lang)),
+        row.format(|amount| money_locale(amount, decimal_comma)),
+    )
+}
+
+fn emit_driver_checkout_row(
+    builder: &mut EscPosBuilder,
+    lang: &str,
+    row: &DriverCheckoutRow,
+    decimal_comma: bool,
+    width: usize,
+) {
+    let emit = if row.strength == RowStrength::Plain {
+        emit_pair
+    } else {
+        emit_pair_bold
+    };
+    emit(
+        builder,
+        &row.label(lang),
+        &row.format(|amount| money_locale(amount, decimal_comma)),
+        width,
+    );
+}
+
+fn shift_checkout_driver_figures(doc: &ShiftCheckoutDoc) -> DriverCheckoutFigures {
+    DriverCheckoutFigures {
+        collections: doc.driver_collections.clone(),
+        opening_amount: doc.opening_amount,
+        total_expenses: doc.total_expenses,
+        kept_tips: shift_checkout_tips_received(doc),
+        amount_to_return: doc.amount_to_return,
+        drawer_payout: doc.driver_drawer_payout,
+        actual_returned: doc.closing_amount,
+        variance: driver_shift_checkout_variance(doc),
+    }
 }
 
 /// How a checkout row prints its value.
@@ -6610,9 +6616,8 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                 }
                 if should_render_shift_checkout_driver_summary(doc) {
                     let tip_money = |amount| money_locale(amount, cfg.decimal_comma);
-                    for row in driver_shift_checkout_summary_rows(doc) {
-                        if row.label_key == "Tips Received" && !doc.driver_kept_tip_lines.is_empty()
-                        {
+                    for row in driver_checkout_rows(&shift_checkout_driver_figures(doc)) {
+                        if row.label_key == "Tips kept" && !doc.driver_kept_tip_lines.is_empty() {
                             body.push_str(&format!(
                                 "<div><strong>{}</strong></div>",
                                 esc(receipt_label(lang, "Tips kept"))
@@ -6631,25 +6636,7 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                             ));
                             continue;
                         }
-                        if row.label_key == "Drawer payout" {
-                            body.push_str(&format!(
-                                "<div class=\"line\"><strong>{}:</strong><strong>{}</strong></div>",
-                                esc(receipt_label(lang, row.label_key)),
-                                row.format(tip_money),
-                            ));
-                        } else if row.emphasize {
-                            body.push_str(&format!(
-                                "<div class=\"line\"><strong>{}</strong><strong>{}</strong></div>",
-                                esc(receipt_label(lang, row.label_key)),
-                                row.format(money),
-                            ));
-                        } else {
-                            body.push_str(&format!(
-                                "<div class=\"line\"><span>{}</span><span>{}</span></div>",
-                                esc(receipt_label(lang, row.label_key)),
-                                row.format(money),
-                            ));
-                        }
+                        body.push_str(&driver_checkout_row_html(lang, &row, cfg.decimal_comma));
                     }
 
                     if !doc.driver_deliveries.is_empty() {
@@ -6662,7 +6649,7 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                             body.push_str(&format!(
                                 "<div class=\"line\"><span>{}</span><span class=\"payment-value\"><span>{}</span>{}</span></div>",
                                 esc(&label),
-                                money(line.total_amount),
+                                money_locale(line.total_amount, cfg.decimal_comma),
                                 driver_payment_icon_html(&line.payment_method),
                             ));
                         }
@@ -6890,10 +6877,25 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                 for staff in &visible_staff {
                     let role_label = receipt_role_text(lang, &staff.role);
                     body.push_str(&format!(
-                        "<div><strong>{} ({})</strong></div>\
-                         <div class=\"line\"><span>{}</span><span>{}</span></div>",
+                        "<div><strong>{} ({})</strong></div>",
                         esc(&staff.name),
                         esc(&role_label),
+                    ));
+                    if let Some(checkout) = &staff.driver_checkout {
+                        if has_print_money(staff.staff_payment) {
+                            body.push_str(&format!(
+                                "<div class=\"line\"><span>{}</span><span>{}</span></div>",
+                                esc(receipt_label(lang, "Payout")),
+                                money_locale(staff.staff_payment, cfg.decimal_comma),
+                            ));
+                        }
+                        for row in driver_checkout_rows(checkout) {
+                            body.push_str(&driver_checkout_row_html(lang, &row, cfg.decimal_comma));
+                        }
+                        continue;
+                    }
+                    body.push_str(&format!(
+                        "<div class=\"line\"><span>{}</span><span>{}</span></div>",
                         esc(receipt_label(lang, "Orders")),
                         staff.order_count,
                     ));
@@ -10724,9 +10726,8 @@ fn render_classic_non_customer_raster_exact_ttf(
             if !should_render_minimal_shift_checkout(doc) {
                 canvas.draw_rule();
                 if should_render_shift_checkout_driver_summary(doc) {
-                    for row in driver_shift_checkout_summary_rows(doc) {
-                        if row.label_key == "Tips Received" && !doc.driver_kept_tip_lines.is_empty()
-                        {
+                    for row in driver_checkout_rows(&shift_checkout_driver_figures(doc)) {
+                        if row.label_key == "Tips kept" && !doc.driver_kept_tip_lines.is_empty() {
                             canvas.draw_wrapped(
                                 receipt_label(lang, "Tips kept"),
                                 BitmapAlign::Left,
@@ -10748,15 +10749,14 @@ fn render_classic_non_customer_raster_exact_ttf(
                             );
                             continue;
                         }
-                        let style = if row.emphasize {
-                            preset.total_style
-                        } else {
-                            preset.item_style
-                        };
                         canvas.draw_pair(
-                            &format!("{}:", receipt_label(lang, row.label_key)),
+                            &row.label_with_colon(lang),
                             &row.format(|amount| money_with_currency_locale(amount, &cur, comma)),
-                            style,
+                            match row.strength {
+                                RowStrength::Plain => preset.item_style,
+                                RowStrength::Strong => preset.section_style,
+                                RowStrength::Total => preset.total_style,
+                            },
                         );
                     }
 
@@ -11006,6 +11006,22 @@ fn render_classic_non_customer_raster_exact_ttf(
                             &money_with_currency_locale(staff.staff_payment, &cur, comma),
                             preset.item_style,
                         );
+                    }
+                    if let Some(checkout) = &staff.driver_checkout {
+                        for row in driver_checkout_rows(checkout) {
+                            canvas.draw_pair(
+                                &format!("  {}", row.label_with_colon(lang)),
+                                &row.format(|amount| {
+                                    money_with_currency_locale(amount, &cur, comma)
+                                }),
+                                if row.strength == RowStrength::Plain {
+                                    preset.item_style
+                                } else {
+                                    preset.section_style
+                                },
+                            );
+                        }
+                        continue;
                     }
                     for (label, amount) in z_report_shift_tip_rows(staff) {
                         canvas.draw_pair(
@@ -13687,9 +13703,8 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
             );
             if !should_render_minimal_shift_checkout(doc) {
                 if should_render_shift_checkout_driver_summary(doc) {
-                    for row in driver_shift_checkout_summary_rows(doc) {
-                        if row.label_key == "Tips Received" && !doc.driver_kept_tip_lines.is_empty()
-                        {
+                    for row in driver_checkout_rows(&shift_checkout_driver_figures(doc)) {
+                        if row.label_key == "Tips kept" && !doc.driver_kept_tip_lines.is_empty() {
                             builder.with_bold(|builder| {
                                 emit_wrapped(builder, receipt_label(lang, "Tips kept"), width)
                             });
@@ -13709,28 +13724,10 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
                             );
                             continue;
                         }
-                        if row.emphasize {
-                            let label = receipt_label(lang, row.label_key);
-                            let payout_label = format!("{label}:");
+                        if row.strength == RowStrength::Total {
                             emit_rule(&mut builder, width, '-');
-                            emit_pair_bold(
-                                &mut builder,
-                                if row.label_key == "Drawer payout" {
-                                    &payout_label
-                                } else {
-                                    label
-                                },
-                                &row.format(|amount| money_locale(amount, comma)),
-                                width,
-                            );
-                        } else {
-                            emit_pair(
-                                &mut builder,
-                                receipt_label(lang, row.label_key),
-                                &row.format(|amount| money_locale(amount, comma)),
-                                width,
-                            );
                         }
+                        emit_driver_checkout_row(&mut builder, lang, &row, comma, width);
                     }
 
                     if !doc.driver_deliveries.is_empty() {
@@ -13981,6 +13978,12 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
                             &money_locale(staff.staff_payment, comma),
                             width,
                         );
+                    }
+                    if let Some(checkout) = &staff.driver_checkout {
+                        for row in driver_checkout_rows(checkout) {
+                            emit_driver_checkout_row(&mut builder, lang, &row, comma, width);
+                        }
+                        continue;
                     }
                     for (label, amount) in z_report_shift_tip_rows(staff) {
                         let translated = receipt_label(lang, label);
@@ -15041,7 +15044,23 @@ mod tests {
         );
     }
 
+    /// What a driver's deliveries brought in, as `(method, orders, cents)`.
+    fn driver_collections(deliveries: i64, tenders: &[(&str, i64, i64)]) -> DriverCollections {
+        let mut collections = DriverCollections::default();
+        collections.deliveries = deliveries;
+        for (tender, orders, cents) in tenders {
+            collections.add(tender, *orders, *cents, 0);
+        }
+        collections
+    }
+
+    fn driver_slip_rows(doc: &ShiftCheckoutDoc) -> Vec<DriverCheckoutRow> {
+        driver_checkout_rows(&shift_checkout_driver_figures(doc))
+    }
+
     fn sample_driver_shift_checkout_doc() -> ShiftCheckoutDoc {
+        let mut collections = driver_collections(4, &[("card", 1, 1250), ("cash", 3, 1800)]);
+        collections.add_cancelled(1, 550);
         ShiftCheckoutDoc {
             shift_id: "SHIFT-DRIVER-001".to_string(),
             role_type: "driver".to_string(),
@@ -15057,14 +15076,9 @@ mod tests {
             expected_amount: Some(40.0),
             closing_amount: Some(38.0),
             variance_amount: Some(-2.0),
-            total_cash_collected: 18.0,
-            total_card_collected: 12.5,
-            total_delivery_fees: 4.0,
+            driver_collections: collections,
             total_tips: 2.0,
             amount_to_return: 40.0,
-            total_sells: 30.5,
-            cancelled_or_refunded_total: 5.5,
-            cancelled_or_refunded_count: 1,
             ..ShiftCheckoutDoc::default()
         }
     }
@@ -16674,6 +16688,7 @@ mod tests {
                     vendor_orders: 3,
                     vendor_cash: 15.30,
                     vendor_card: 32.70,
+                    vendor_online: None,
                 },
                 ZReportPlatformEntry {
                     platform: "wolt".to_string(),
@@ -16712,6 +16727,89 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].label, "BOX ×2 · Κάρτα");
         assert!((total - 21.00).abs() < 0.001);
+    }
+
+    /// Founder, 20/12/2026: «οι πλατφόρμες δεν αναγράφονται στο Ζ». Thirteen
+    /// BOX orders of 19/12/2026, all paid online and carried by the store's own
+    /// drivers, printed «BOX ×13 · Μετρητά 0,00», and the section's total was
+    /// short by their 151.00.
+    #[test]
+    fn z_report_platform_rows_show_own_driver_orders_paid_online() {
+        let rows = |entries: Vec<ZReportPlatformEntry>, language: &str| {
+            let doc = ZReportDoc {
+                platform_lines: entries,
+                ..ZReportDoc::default()
+            };
+            let (rows, total) = z_report_platform_rows(&doc, language);
+            let rows: Vec<(String, f64)> = rows
+                .into_iter()
+                .map(|row| (row.label, row.amount))
+                .collect();
+            (rows, crate::money::Cents::round_half_even(total).as_i64())
+        };
+        let online_only = ZReportPlatformEntry {
+            platform: "box".to_string(),
+            vendor_orders: 13,
+            vendor_online: Some(151.0),
+            ..ZReportPlatformEntry::default()
+        };
+        let fleet = |platform: &str, orders: i64, amount: f64| ZReportPlatformEntry {
+            platform: platform.to_string(),
+            fleet_orders: orders,
+            fleet_amount: amount,
+            vendor_online: Some(0.0),
+            ..ZReportPlatformEntry::default()
+        };
+        assert_eq!(
+            rows(
+                vec![
+                    online_only.clone(),
+                    fleet("efood", 37, 447.35),
+                    fleet("wolt", 33, 397.01)
+                ],
+                "el"
+            ),
+            (
+                vec![
+                    ("BOX ×13 · Κάρτα online".to_string(), 151.0),
+                    ("EFOOD ×37".to_string(), 447.35),
+                    ("WOLT ×33".to_string(), 397.01),
+                ],
+                99536
+            )
+        );
+
+        // Every method once, the count on the first line only.
+        let mixed = ZReportPlatformEntry {
+            vendor_orders: 15,
+            vendor_cash: 8.4,
+            vendor_card: 6.6,
+            ..online_only.clone()
+        };
+        assert_eq!(
+            rows(vec![mixed], "en"),
+            (
+                vec![
+                    ("BOX ×15 · Cash".to_string(), 8.4),
+                    ("BOX · Card".to_string(), 6.6),
+                    ("BOX · Card Online".to_string(), 151.0),
+                ],
+                16600
+            )
+        );
+
+        // A Z closed before the figure existed prints as it was stored, and
+        // orders that brought in nothing stay visible.
+        for vendor_online in [None, Some(0.0)] {
+            let nothing = ZReportPlatformEntry {
+                vendor_online,
+                ..online_only.clone()
+            };
+            assert_eq!(
+                rows(vec![nothing], "el"),
+                (vec![("BOX ×13 · Μετρητά".to_string(), 0.0)], 0)
+            );
+        }
     }
 
     #[test]
@@ -16763,6 +16861,7 @@ mod tests {
                     vendor_orders: 3,
                     vendor_cash: 15.30,
                     vendor_card: 32.70,
+                    vendor_online: None,
                 },
                 ZReportPlatformEntry {
                     platform: "wolt".to_string(),
@@ -17942,9 +18041,9 @@ mod tests {
         assert!(text.contains("05/03/2026 11:00"), "{text}");
         assert!(!text.contains("05/03/2026 16:00"), "{text}");
         assert!(text.contains("Starting Amount"));
-        assert!(text.contains("Total Sells"));
-        assert!(text.contains("Tips Received"));
-        assert!(text.contains("Canceled/Refunded"));
+        assert!(text.contains("4 DELIVERIES"));
+        assert!(text.contains("Tips kept"));
+        assert!(text.contains("Canceled/Refunded: 1"));
         assert!(text.contains("30.50") || text.contains("30,50"));
         assert!(text.contains("40.00") || text.contains("40,00"));
         assert!(text.contains("Actual Returned"));
@@ -17955,7 +18054,8 @@ mod tests {
         assert!(!text.contains("Expected"));
         assert!(!text.contains("Closing"));
         assert!(!text.contains("42.50"));
-        assert!(!text.contains("DRIVER DELIVERIES"));
+        // The line that adds the deliveries up, and no list of them.
+        assert_eq!(text.matches("DELIVERIES").count(), 1, "{text}");
     }
 
     #[test]
@@ -17967,7 +18067,7 @@ mod tests {
             ..sample_driver_shift_checkout_doc()
         };
 
-        let variance = driver_shift_checkout_summary_rows(&doc)
+        let variance = driver_slip_rows(&doc)
             .into_iter()
             .find(|row| row.label_key == "Variance")
             .expect("driver variance row")
@@ -18041,114 +18141,9 @@ mod tests {
         assert!(!html.contains("[Card]"));
     }
 
-    /// Founder, 23/11/2026 (Το Μικρό Παρίσι): six BOX orders the customers
-    /// had paid online printed on the driver's checkout with the cash mark,
-    /// and the summary did not mention them.
-    #[test]
-    fn driver_checkout_marks_a_delivery_paid_online_as_card_and_gives_it_one_summary_line() {
-        let online = DriverDeliveryLine {
-            order_number: "#B477".to_string(),
-            box_order_label: Some("#B477".to_string()),
-            delivery_address: Some("Οδός Δ 13".to_string()),
-            total_amount: 5.70,
-            payment_method: "online".to_string(),
-            status: "delivered".to_string(),
-            ..DriverDeliveryLine::default()
-        };
-        let cash = DriverDeliveryLine {
-            order_number: "ORD-23112026-00043".to_string(),
-            delivery_address: Some("Οδός Α 37".to_string()),
-            total_amount: 13.30,
-            payment_method: "cash".to_string(),
-            cash_collected: 13.30,
-            status: "delivered".to_string(),
-            ..DriverDeliveryLine::default()
-        };
-        // The mark: a card, never the banknote, and never both.
-        assert_eq!(driver_payment_icons("online"), &[DriverPaymentIcon::Card]);
-        assert_eq!(driver_payment_icons("cash"), &[DriverPaymentIcon::Cash]);
-        assert_eq!(driver_payment_marker("el", "online"), "[Κάρτα online]");
-        assert_eq!(driver_payment_marker("en", "online"), "[Card Online]");
-        assert_eq!(driver_payment_marker("el", "card"), "[Κάρτα]");
-
-        let doc = ShiftCheckoutDoc {
-            driver_deliveries: vec![cash, online],
-            total_cash_collected: 13.30,
-            total_card_collected: 0.0,
-            total_paid_online: 5.70,
-            opening_amount: 20.0,
-            amount_to_return: 33.30,
-            total_expenses: 0.0,
-            total_sells: 13.30,
-            cancelled_or_refunded_total: 0.0,
-            cancelled_or_refunded_count: 0,
-            closing_amount: None,
-            variance_amount: None,
-            ..sample_driver_shift_checkout_doc()
-        };
-
-        // One line for the money paid online, after what the driver collected
-        // and before the return. The return is the float and the cash.
-        let rows: Vec<(&str, f64)> = driver_shift_checkout_summary_rows(&doc)
-            .iter()
-            .map(|row| (row.label_key, row.amount))
-            .collect();
-        let position = |key: &str| rows.iter().position(|(label, _)| *label == key);
-        let online_row = position("Card Online").expect("the line for orders paid online");
-        assert_eq!(rows[online_row].1, 5.70);
-        assert!(position("Cash").unwrap() < online_row);
-        assert!(online_row < position("Return").unwrap());
-        assert_eq!(rows[position("Return").unwrap()].1, 33.30);
-        // It is its own line: never the card the driver collected.
-        assert_eq!(position("Card"), None);
-        assert_eq!(position("Card Collected"), None);
-
-        // Without such an order the slip is as it was.
-        let without = ShiftCheckoutDoc {
-            total_paid_online: 0.0,
-            ..doc.clone()
-        };
-        assert!(driver_shift_checkout_summary_rows(&without)
-            .iter()
-            .all(|row| row.label_key != "Card Online"));
-
-        for language in ["el", "en", "de", "fr", "it", "sq"] {
-            let label = receipt_label(language, "Card Online");
-            assert!(!label.trim().is_empty(), "{language}");
-            assert_ne!(
-                label,
-                receipt_label(language, "Card Collected"),
-                "{language}"
-            );
-            if language != "en" {
-                assert_ne!(label, "Card Online", "{language}: not translated");
-            }
-        }
-
-        let cfg = |language: &str| LayoutConfig {
-            template: ReceiptTemplate::Classic,
-            language: language.to_string(),
-            classic_customer_render_mode: ClassicCustomerRenderMode::Text,
-            ..LayoutConfig::default()
-        };
-        let document = ReceiptDocument::ShiftCheckout(doc);
-        // The plain-text bytes are in the printer's code page: read in English.
-        let text = String::from_utf8_lossy(&render_escpos(&document, &cfg("en")).bytes).to_string();
-        assert!(text.contains("[Card Online]"), "{text}");
-        assert!(text.contains("[Cash]"), "{text}");
-        assert_eq!(text.matches("Card Online").count(), 2, "{text}");
-        let html = render_html(&document, &cfg("el"));
-        assert_eq!(html.matches("data-payment-icon=\"card\"").count(), 1);
-        assert_eq!(html.matches("data-payment-icon=\"cash\"").count(), 1);
-        assert!(html.contains("<span>Κάρτα online</span>"), "{html}");
-    }
-
-    /// The slip stores print is the raster one. The evening of 23/11/2026 in
-    /// its shape (six deliveries in cash, six paid online; made-up addresses):
-    /// the line for the money paid online is drawn, and nothing else moves.
-    /// Set DRIVER_CHECKOUT_PREVIEW_PNG to a path to keep the picture.
-    #[test]
-    fn the_printed_driver_checkout_draws_the_line_for_orders_paid_online() {
+    /// The driver of 20/12/2026: two deliveries in cash, one by card and nine
+    /// the customers had paid BOX online.
+    fn driver_slip_with_orders_paid_online() -> ShiftCheckoutDoc {
         let delivery = |label: &str, address: &str, total: f64, method: &str| DriverDeliveryLine {
             order_number: label.to_string(),
             box_order_label: label.starts_with('#').then(|| label.to_string()),
@@ -18159,41 +18154,255 @@ mod tests {
             status: "delivered".to_string(),
             ..DriverDeliveryLine::default()
         };
-        let evening = ShiftCheckoutDoc {
+        let mut collections = driver_collections(12, &[("card", 1, 660), ("cash", 2, 1610)]);
+        collections.add("card", 9, 10400, 10400);
+        ShiftCheckoutDoc {
             shift_id: "evening".to_string(),
             role_type: "driver".to_string(),
             staff_name: "Οδηγός".to_string(),
             terminal_name: "Ταμείο".to_string(),
-            check_in: "2026-11-23T16:21:00Z".to_string(),
-            check_out: "2026-11-23T21:50:00Z".to_string(),
+            check_in: "2026-12-19T22:27:00Z".to_string(),
+            check_out: "2026-12-20T05:05:00Z".to_string(),
             opening_amount: 20.0,
-            total_cash_collected: 54.5,
-            total_card_collected: 0.0,
-            total_paid_online: 66.7,
-            total_sells: 54.5,
-            amount_to_return: 74.5,
-            closing_amount: Some(74.5),
+            driver_collections: collections,
+            amount_to_return: 36.1,
+            closing_amount: Some(36.1),
             variance_amount: Some(0.0),
-            net_collections: Some(serde_json::json!({
-                "totalCents": 5450,
-                "tenders": [{"tender": "cash", "receivedCents": 5450}],
-            })),
             driver_deliveries: vec![
-                delivery("043", "Οδός Α 37", 13.3, "cash"),
-                delivery("040", "Οδός Β 104", 5.9, "cash"),
-                delivery("#B478", "Οδός Γ 118", 15.4, "cash"),
-                delivery("#B477", "Οδός Δ 13", 5.7, "online"),
-                delivery("032", "Οδός Ε 52", 6.8, "cash"),
-                delivery("#B476", "Οδός Ζ 5", 24.4, "online"),
-                delivery("#B475", "Οδός Η 27", 10.9, "online"),
-                delivery("#B474", "Οδός Θ 24", 9.6, "online"),
-                delivery("017", "Οδός Ι 27", 7.8, "cash"),
-                delivery("013", "Οδός Κ 47", 5.3, "cash"),
-                delivery("#B473", "Οδός Λ 52", 6.1, "online"),
-                delivery("#B472", "Οδός Μ 8", 10.0, "online"),
+                delivery("068", "Οδός Α 37", 6.6, "card"),
+                delivery("040", "Οδός Β 104", 10.0, "cash"),
+                delivery("061", "Οδός Γ 118", 6.1, "cash"),
+                delivery("#B478", "Οδός Δ 13", 11.5, "online"),
+                delivery("#B477", "Οδός Ε 52", 12.4, "online"),
+                delivery("#B476", "Οδός Ζ 5", 9.8, "online"),
+                delivery("#B475", "Οδός Η 27", 14.3, "online"),
+                delivery("#B474", "Οδός Θ 24", 10.0, "online"),
+                delivery("#B473", "Οδός Ι 27", 13.2, "online"),
+                delivery("#B472", "Οδός Κ 47", 8.7, "online"),
+                delivery("#B471", "Οδός Λ 52", 12.1, "online"),
+                delivery("#B470", "Οδός Μ 8", 12.0, "online"),
             ],
             ..ShiftCheckoutDoc::default()
+        }
+    }
+
+    /// Founder, 20/12/2026 (Το Μικρό Παρίσι): this driver's slip had cash
+    /// twice and card twice, and the two calculations did not agree. Each
+    /// amount prints once and every card is in one line («όλα τα κάρτα σε ένα,
+    /// δε χρειάζεται να διαχωρίζει και πλατφόρμα»); their part of the Z prints
+    /// the same lines. It replaces the separate «Κάρτα online» line of
+    /// 23/11/2026.
+    #[test]
+    fn a_driver_slip_and_their_z_entry_print_each_amount_once_with_every_card_in_one_line() {
+        let doc = driver_slip_with_orders_paid_online();
+        let expected = [
+            ("strong", "12 ΠΑΡΑΔΟΣΕΙΣ", "126,70"),
+            ("span", "Κάρτα: 10", "110,60"),
+            ("span", "Μετρητά: 2", "16,10"),
+            ("span", "Αρχικό Ποσό", "20,00"),
+            ("strong", "Επιστροφή", "36,10"),
+            ("span", "Πραγματική Επιστροφή", "36,10"),
+            ("span", "Διαφορά", "0,00"),
+        ]
+        .map(|(tag, label, amount)| {
+            format!("<div class=\"line\"><{tag}>{label}</{tag}><{tag}>{amount}</{tag}></div>")
+        })
+        .concat();
+        let z = ReceiptDocument::ZReport(ZReportDoc {
+            delivery_module_enabled: Some(true),
+            staff_reports: vec![ZReportStaffEntry {
+                name: "Οδηγός".to_string(),
+                role: "driver".to_string(),
+                // What a Z without the driver's checkout prints from.
+                order_count: 12,
+                cash_amount: 16.1,
+                card_amount: 6.6,
+                total_amount: 126.7,
+                opening_cash: 20.0,
+                driver_checkout: Some(shift_checkout_driver_figures(&doc)),
+                ..ZReportStaffEntry::default()
+            }],
+            ..ZReportDoc::default()
+        });
+        let slip = ReceiptDocument::ShiftCheckout(doc);
+        let greek = slip_cfg("el", "€");
+        let slip_html = render_html(&slip, &greek);
+        assert!(slip_html.contains(&expected), "{slip_html}");
+        let z_html = render_html(&z, &greek);
+        assert!(z_html.contains(&expected), "{z_html}");
+        // The driver's entry has nothing but their name and these lines.
+        let entry = z_html.split("<strong>Οδηγός (").nth(1).unwrap();
+        let (_, lines) = entry.split_once("</strong></div>").unwrap();
+        assert!(lines.starts_with(&format!("{expected}</div>")), "{entry}");
+
+        // The plain-text bytes are in the printer's code page: read in English.
+        for output in [
+            escpos_text(&slip, &slip_cfg("en", "€")),
+            escpos_text(&z, &slip_cfg("en", "€")),
+        ] {
+            let mut at = 0;
+            for (label, amount) in [
+                ("12 DELIVERIES", "126.70"),
+                ("Card: 10", "110.60"),
+                ("Cash: 2", "16.10"),
+                ("Starting Amount", "20.00"),
+                ("Return", "36.10"),
+                ("Actual Returned", "36.10"),
+                ("Variance", "0.00"),
+            ] {
+                let found = output[at..]
+                    .find(label)
+                    .unwrap_or_else(|| panic!("no {label:?} after {at} in:\n{output}"));
+                at += found;
+                let line = output[at..].lines().next().unwrap();
+                assert!(line.contains(amount), "{label}: {line:?}");
+            }
+            // Nothing the two old calculations printed.
+            for old in ["16.60", "22.70", "104.00", "Net collections", "Total Sells"] {
+                assert!(!output.contains(old), "{old:?} in:\n{output}");
+            }
+        }
+    }
+
+    /// The rows a driver's checkout adds only when they carry money, in the
+    /// order of the calculation, and the words of each language.
+    #[test]
+    fn a_driver_slip_explains_expenses_tips_cancellations_and_a_payout() {
+        let mut collections =
+            driver_collections(1, &[("cash", 1, 800), ("twint", 1, 450), ("other", 1, 300)]);
+        collections.add_cancelled(2, 1150);
+        let mut doc = ShiftCheckoutDoc {
+            role_type: "driver".to_string(),
+            opening_amount: 20.0,
+            driver_collections: collections,
+            total_expenses: 3.5,
+            tips_received: 2.0,
+            amount_to_return: 22.5,
+            closing_amount: Some(22.0),
+            variance_amount: Some(-0.5),
+            ..ShiftCheckoutDoc::default()
         };
+        let printed = |doc: &ShiftCheckoutDoc, language: &str| -> Vec<(String, String)> {
+            driver_slip_rows(doc)
+                .iter()
+                .map(|row| (row.label(language), row.format(money)))
+                .collect()
+        };
+        let expected = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+            rows.iter()
+                .map(|(label, amount)| (label.to_string(), amount.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            printed(&doc, "en"),
+            expected(&[
+                ("1 DELIVERY", "15.50"),
+                ("Cash: 1", "8.00"),
+                ("TWINT: 1", "4.50"),
+                ("Other: 1", "3.00"),
+                ("Canceled/Refunded: 2", "11.50"),
+                ("Starting Amount", "20.00"),
+                ("Expenses", "-3.50"),
+                ("Tips kept", "-2.00"),
+                ("Return", "22.50"),
+                ("Actual Returned", "22.00"),
+                ("Variance", "-0.50"),
+            ])
+        );
+        for (language, one, many) in [
+            ("el", "1 ΠΑΡΑΔΟΣΗ", "3 ΠΑΡΑΔΟΣΕΙΣ"),
+            ("en", "1 DELIVERY", "3 DELIVERIES"),
+            ("de", "1 LIEFERUNG", "3 LIEFERUNGEN"),
+            ("fr", "1 LIVRAISON", "3 LIVRAISONS"),
+            ("it", "1 CONSEGNA", "3 CONSEGNE"),
+            ("sq", "1 DËRGESË", "3 DËRGESA"),
+        ] {
+            assert_eq!(printed(&doc, language)[0].0, one);
+            let three = ShiftCheckoutDoc {
+                driver_collections: driver_collections(3, &[]),
+                ..doc.clone()
+            };
+            assert_eq!(printed(&three, language)[0].0, many);
+        }
+
+        // Money the drawer owes the driver stands in place of the return, and
+        // nothing was handed over.
+        doc.driver_drawer_payout = Some(4.0);
+        let rows = printed(&doc, "el");
+        assert!(rows.contains(&("Πληρωμή από το συρτάρι:".to_string(), "4.00".to_string())));
+        for absent in ["Επιστροφή", "Πραγματική Επιστροφή"] {
+            assert!(rows.iter().all(|(label, _)| label != absent), "{rows:?}");
+        }
+    }
+
+    /// The screen, Android and the exports take these lines from
+    /// `shared/reports/driver-checkout.ts`, pinned by the same vectors.
+    #[test]
+    fn a_driver_checkout_has_the_lines_of_the_shared_vectors() {
+        let vectors = crate::driver_collections::shared_vectors();
+        for vector in vectors["checkouts"].as_array().unwrap() {
+            let money = |key: &str| vector[key].as_i64().map(|cents| cents as f64 / 100.0);
+            let block = vector["block"].as_u64().unwrap() as usize;
+            let rows = driver_checkout_rows(&DriverCheckoutFigures {
+                collections: crate::driver_collections::shared_vector_block(&vectors, block),
+                opening_amount: money("openingCents").unwrap(),
+                total_expenses: money("expensesCents").unwrap(),
+                kept_tips: money("keptTipsCents").unwrap(),
+                amount_to_return: money("returnCents").unwrap(),
+                drawer_payout: money("payoutCents"),
+                actual_returned: money("actualReturnedCents"),
+                variance: money("varianceCents"),
+            });
+            let lines = rows
+                .iter()
+                .map(|row| {
+                    let key = match row.label_key {
+                        "DELIVERIES" => "deliveries",
+                        "Card" => "card",
+                        "Cash" => "cash",
+                        "TWINT" => "twint",
+                        "Other" => "other",
+                        "Canceled/Refunded" => "cancelled",
+                        "Starting Amount" => "opening",
+                        "Expenses" => "expenses",
+                        "Tips kept" => "keptTips",
+                        "Return" => "return",
+                        "Drawer payout" => "payout",
+                        "Actual Returned" => "actualReturned",
+                        "Variance" => "variance",
+                        unknown => unknown,
+                    };
+                    let strength = match row.strength {
+                        RowStrength::Plain => "plain",
+                        RowStrength::Strong => "strong",
+                        RowStrength::Total => "total",
+                    };
+                    let cents = (row.amount * 100.0).round() as i64;
+                    serde_json::json!([key, row.orders, cents, strength])
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                serde_json::Value::from(lines),
+                vector["lines"],
+                "{}",
+                vector["name"]
+            );
+        }
+    }
+
+    /// The slip stores print is the raster one. Each delivery paid online
+    /// keeps the card mark, and every payment method takes one row.
+    /// Set DRIVER_CHECKOUT_PREVIEW_PNG to a path to keep the picture.
+    #[test]
+    fn the_printed_driver_checkout_draws_one_row_per_payment_method() {
+        // The mark: a card, never the banknote, and never both.
+        assert_eq!(driver_payment_icons("online"), &[DriverPaymentIcon::Card]);
+        assert_eq!(driver_payment_icons("cash"), &[DriverPaymentIcon::Cash]);
+        assert_eq!(driver_payment_marker("el", "online"), "[Κάρτα]");
+        assert_eq!(driver_payment_marker("en", "online"), "[Card]");
+        assert_eq!(driver_payment_marker("el", "card"), "[Κάρτα]");
+
+        let evening = driver_slip_with_orders_paid_online();
         let cfg = LayoutConfig {
             template: ReceiptTemplate::Classic,
             classic_customer_render_mode: ClassicCustomerRenderMode::RasterExact,
@@ -18203,6 +18412,10 @@ mod tests {
             store_time_zone: Some(chrono_tz::Europe::Athens),
             ..LayoutConfig::default()
         };
+        let html = render_html(&ReceiptDocument::ShiftCheckout(evening.clone()), &cfg);
+        assert_eq!(html.matches("data-payment-icon=\"card\"").count(), 10);
+        assert_eq!(html.matches("data-payment-icon=\"cash\"").count(), 2);
+
         let draw = |doc: ShiftCheckoutDoc| {
             let document = ReceiptDocument::ShiftCheckout(doc);
             assert_eq!(
@@ -18212,17 +18425,13 @@ mod tests {
             render_classic_non_customer_raster_exact_ttf(&document, &cfg)
                 .expect("draw the driver checkout")
         };
-        let with_line = draw(evening.clone());
-        let without_line = draw(ShiftCheckoutDoc {
-            total_paid_online: 0.0,
-            ..evening.clone()
-        });
-        // One summary row taller, at the same width: nothing else was drawn.
-        assert_eq!(with_line.width(), without_line.width());
-        let one_row = with_line.height() - without_line.height();
+        let slip = draw(evening.clone());
+        let mut more_methods = evening.clone();
+        more_methods.driver_collections.add("twint", 1, 450, 0);
+        let one_row = draw(more_methods).height() - slip.height();
         assert!(
             (20..=80).contains(&one_row),
-            "the line for orders paid online adds {one_row} px"
+            "a payment method adds {one_row} px"
         );
         // Marking a delivery differently changes the picture, never its size:
         // the card mark stands where the banknote stood.
@@ -18238,11 +18447,11 @@ mod tests {
                 .collect(),
             ..evening.clone()
         });
-        assert_eq!(all_cash.dimensions(), with_line.dimensions());
-        assert_ne!(all_cash.as_raw(), with_line.as_raw());
+        assert_eq!(all_cash.dimensions(), slip.dimensions());
+        assert_ne!(all_cash.as_raw(), slip.as_raw());
 
         if let Ok(path) = std::env::var("DRIVER_CHECKOUT_PREVIEW_PNG") {
-            with_line.save(&path).expect("keep the picture");
+            slip.save(&path).expect("keep the picture");
         }
     }
 
@@ -18417,10 +18626,9 @@ mod tests {
 
         let text = String::from_utf8_lossy(&render_escpos(&doc, &cfg).bytes).to_string();
         let html = render_html(&doc, &cfg);
-        assert!(text.contains("Tips Received"));
+        assert!(text.contains("Tips kept"));
         assert!(text.contains("-6.50") || text.contains("-6,50"));
-        assert!(html.contains("Tips Received"));
-        assert!(html.contains("-6.50"));
+        assert!(html.contains("<span>Tips kept</span><span>-6.50</span>"));
     }
 
     #[test]
@@ -18440,7 +18648,7 @@ mod tests {
         assert!(html.contains("05/03/2026 09:00"), "{html}");
         assert!(html.contains("05/03/2026 17:00"), "{html}");
         assert!(html.contains("Starting Amount"));
-        assert!(html.contains("Total Sells"));
+        assert!(html.contains("<strong>4 DELIVERIES</strong><strong>30.50</strong>"));
         assert!(html.contains(">Return<"));
         assert!(!html.contains("Amount to be Returned"));
         assert!(html.contains("Canceled/Refunded"));
@@ -21477,22 +21685,21 @@ mod tests {
             role_type: "driver".into(),
             staff_name: "Luc".into(),
             opening_amount: 20.0,
-            total_cash_collected: 84.0,
-            total_sells: 84.0,
+            driver_collections: driver_collections(5, &[("cash", 5, 8400)]),
             amount_to_return: 104.0,
             closing_amount: Some(104.0),
             ..ShiftCheckoutDoc::default()
         };
-        let keys = driver_shift_checkout_summary_rows(&doc)
+        let keys = driver_slip_rows(&doc)
             .iter()
             .map(|row| row.label_key)
             .collect::<Vec<_>>();
         assert_eq!(
             keys,
             vec![
-                "Starting Amount",
-                "Total Sells",
+                "DELIVERIES",
                 "Cash",
+                "Starting Amount",
                 "Return",
                 "Actual Returned",
                 "Variance"
@@ -21511,18 +21718,21 @@ mod tests {
         "Currency",
         "Terminal",
         "Starting Amount",
-        "Total Sells",
         "Card",
+        "Card Online",
         "Cash",
         "Expenses",
         "Expense",
         "Tips Received",
+        "Tips kept",
         "Canceled/Refunded",
         "Return",
+        "Drawer payout",
         "Actual Returned",
         "Variance",
         "DRIVER DELIVERIES",
         "DELIVERIES",
+        "DELIVERY",
         "Orders",
         "Sales",
         "Cash Sales",
@@ -21829,12 +22039,11 @@ mod tests {
             let doc = ShiftCheckoutDoc {
                 role_type: "driver".into(),
                 opening_amount: 20.0,
-                total_cash_collected: 84.0,
                 amount_to_return: 104.0,
                 closing_amount: Some(closing),
                 ..ShiftCheckoutDoc::default()
             };
-            let variance = driver_shift_checkout_summary_rows(&doc)
+            let variance = driver_slip_rows(&doc)
                 .into_iter()
                 .find(|row| row.label_key == "Variance")
                 .expect("driver variance");

@@ -1,5 +1,7 @@
 // Shift management types
 
+import type { DriverCollections } from '../../../../shared/reports/driver-checkout';
+
 export interface StaffShift {
   id: string;
   staff_id: string;
@@ -325,6 +327,8 @@ export interface ShiftSummary {
     totalDeliveries: number;
     totalEarnings: number;
   };
+  /** What a driver's deliveries brought in, each payment method once (`shared/reports/driver-checkout.ts`). */
+  driverCollections?: DriverCollections | null;
   cashierOrders?: Array<{
     order_id: string;
     order_number?: string;

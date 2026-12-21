@@ -18,6 +18,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::db::{self, DbState};
+use crate::driver_collections::DriverCollections;
 use crate::money::Cents;
 use crate::{business_day, order_ownership, payment_integrity, storage, sync_queue};
 
@@ -4337,19 +4338,44 @@ fn load_non_driver_order_details(
     Ok((rows, truncated))
 }
 
+/// How an order was paid, as the Z's order lists name it: a platform's own
+/// money by its kind (`platform_online` / `platform_cod`), never the bare
+/// `other`; `split` for two methods; NULL with no completed payment.
+fn order_tender_name_sql(order_id: &str) -> String {
+    format!(
+        "(SELECT CASE
+              WHEN COUNT(DISTINCT LOWER(TRIM(op2.method))) > 1 THEN 'split'
+              WHEN LOWER(TRIM(MIN(op2.method))) = 'other'
+                   AND MAX(CASE WHEN COALESCE(op2.transaction_ref, '') LIKE 'platform_settlement:online:%' THEN 1 ELSE 0 END) = 1
+                THEN 'platform_online'
+              WHEN LOWER(TRIM(MIN(op2.method))) = 'other'
+                   AND MAX(CASE WHEN COALESCE(op2.transaction_ref, '') LIKE 'platform_settlement:cod:%' THEN 1 ELSE 0 END) = 1
+                THEN 'platform_cod'
+              ELSE LOWER(TRIM(MIN(op2.method)))
+          END
+          FROM order_payments op2
+          WHERE op2.order_id = {order_id}
+            AND op2.status = 'completed'
+            AND TRIM(COALESCE(op2.method, '')) != '')"
+    )
+}
+
 fn load_driver_order_details(
     conn: &Connection,
     shift_id: &str,
 ) -> Result<(Vec<Value>, bool), String> {
+    // The earning only knows cash, card and mixed: it says cash for an order
+    // the customer paid the platform online.
+    let tender_name = order_tender_name_sql("o.id");
     let mut rows = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT de.id,
                     COALESCE(o.id, de.order_id),
                     COALESCE(NULLIF(TRIM(o.order_number), ''), de.order_id),
                     COALESCE(o.order_type, 'delivery'),
                     o.delivery_address,
                     COALESCE(o.total_amount, de.cash_collected + de.card_amount),
-                    de.payment_method,
+                    COALESCE({tender_name}, de.payment_method),
                     COALESCE(o.payment_status, 'paid'),
                     COALESCE(o.status, 'completed'),
                     COALESCE(o.created_at, de.created_at)
@@ -4358,8 +4384,8 @@ fn load_driver_order_details(
              WHERE de.staff_shift_id = ?1
                AND (o.id IS NULL OR COALESCE(o.is_ghost, 0) = 0)
              ORDER BY COALESCE(o.created_at, de.created_at) ASC
-             LIMIT 1001",
-        )
+             LIMIT 1001"
+        ))
         .map_err(|e| format!("prepare driver order details: {e}"))?
         .query_map(params![shift_id], |row| {
             let raw_order_type = row.get::<_, String>(3)?;
@@ -4427,6 +4453,7 @@ fn load_day_order_details(
     // `integrity.unclassifiedPlatforms` instead of being guessed into a
     // marketplace it may have nothing to do with.
     let external_platform_label = crate::platforms::external_marketplace_label_sql_expr("o.plugin");
+    let tender_name = order_tender_name_sql("o.id");
     // instr() instead of LIKE for the fleet marker: it contains `_`, which
     // LIKE treats as a single-character wildcard.
     let sql = format!(
@@ -4440,22 +4467,7 @@ fn load_day_order_details(
                    o.table_number AS table_number,
                    o.delivery_address AS delivery_address,
                    COALESCE(o.total_amount_cents, CAST(ROUND(o.total_amount * 100) AS INTEGER), 0) AS amount_cents,
-                   COALESCE((
-                       SELECT CASE
-                           WHEN COUNT(DISTINCT LOWER(TRIM(op2.method))) > 1 THEN 'split'
-                           WHEN LOWER(TRIM(MIN(op2.method))) = 'other'
-                                AND MAX(CASE WHEN COALESCE(op2.transaction_ref, '') LIKE 'platform_settlement:online:%' THEN 1 ELSE 0 END) = 1
-                             THEN 'platform_online'
-                           WHEN LOWER(TRIM(MIN(op2.method))) = 'other'
-                                AND MAX(CASE WHEN COALESCE(op2.transaction_ref, '') LIKE 'platform_settlement:cod:%' THEN 1 ELSE 0 END) = 1
-                             THEN 'platform_cod'
-                           ELSE LOWER(TRIM(MIN(op2.method)))
-                       END
-                       FROM order_payments op2
-                       WHERE op2.order_id = o.id
-                         AND op2.status = 'completed'
-                         AND TRIM(COALESCE(op2.method, '')) != ''
-                   ), 'pending') AS payment_method,
+                   COALESCE({tender_name}, 'pending') AS payment_method,
                    o.payment_status AS payment_status,
                    o.status AS status,
                    o.created_at AS created_at,
@@ -4807,6 +4819,20 @@ fn build_staff_report(
     if let Some(tips) = waiter_tips {
         report["keptTips"] = serde_json::json!(tips);
     }
+    if shift.role_type == "driver" {
+        // The lines of the driver's own checkout slip, each amount once.
+        report["driverCollections"] = serde_json::json!(crate::shifts::driver_shift_collections(
+            conn,
+            &shift.id,
+            shift.check_in_time.as_deref(),
+            shift.check_out_time.as_deref(),
+            shift.opening_cash,
+            expenses_total,
+            report["driver"]["cashToReturn"]
+                .as_f64()
+                .unwrap_or_default(),
+        )?);
+    }
     let frozen = if shift.status == "closed" || shift.check_out_time.is_some() {
         crate::shifts::load_frozen_net_collections(conn, &shift.id)?
     } else {
@@ -4863,10 +4889,14 @@ fn build_driver_summary(staff_reports: &[Value], unsettled_counts: &HashMap<Stri
     }
 
     let mut drivers: HashMap<String, DriverAggregate> = HashMap::new();
+    let mut collections = DriverCollections::default();
 
     for staff in staff_reports {
         if staff.get("role").and_then(Value::as_str) != Some("driver") {
             continue;
+        }
+        if let Some(block) = DriverCollections::read(staff.get("driverCollections")) {
+            collections.merge(&block);
         }
         let Some(staff_id) = staff.get("staffId").and_then(Value::as_str) else {
             continue;
@@ -4963,6 +4993,7 @@ fn build_driver_summary(staff_reports: &[Value], unsettled_counts: &HashMap<Stri
         "cashCollectedTotal": total_cash_collected,
         "cardAmountTotal": total_card_amount,
         "cashToReturnTotal": total_cash_to_return,
+        "collections": collections,
         "breakdown": breakdown,
     })
 }
@@ -8095,7 +8126,10 @@ fn build_z_report_for_window(
     // orders carried by the platform's own rider show count + amount (bank
     // money), while orders delivered by the store's own driver split into
     // the cash/card actually collected (those also keep appearing inside the
-    // driver's own checkout section, unchanged).
+    // driver's own checkout section, unchanged) and the money the customer
+    // paid the platform online. Without that last part the section said
+    // «BOX ×13 · cash 0.00» for 151.00 of BOX orders, and its total was short
+    // by the same amount (founder, 20/12/2026).
     #[derive(Default)]
     struct PlatformDayAgg {
         fleet_orders: i64,
@@ -8104,6 +8138,7 @@ fn build_z_report_for_window(
         vendor_amount: f64,
         vendor_cash: f64,
         vendor_card: f64,
+        vendor_online: f64,
     }
     let mut platform_aggs: std::collections::BTreeMap<String, PlatformDayAgg> =
         std::collections::BTreeMap::new();
@@ -8168,7 +8203,7 @@ fn build_z_report_for_window(
 
         let vendor_payments_sql = format!(
             "SELECT LOWER(TRIM(COALESCE(o.plugin, ''))) AS platform,
-                    op.method,
+                    CASE WHEN op.method IN ('cash', 'card') THEN op.method ELSE 'online' END AS tender,
                     COALESCE(SUM(COALESCE(op.amount_cents,
                                           CAST(ROUND(op.amount * 100) AS INTEGER))), 0)
              FROM order_payments op
@@ -8178,14 +8213,15 @@ fn build_z_report_for_window(
                OR {older_payment_scope})
                AND (?3 = '' OR o.branch_id = ?3 OR o.branch_id IS NULL)
                AND (op.status = 'completed' AND NOT (COALESCE(op.payment_origin, '') = 'sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id, '')) = ''))
-               AND op.method IN ('cash', 'card')
+               AND (op.method IN ('cash', 'card')
+                    OR COALESCE(op.transaction_ref, '') LIKE 'platform_settlement:online:%')
                AND COALESCE(o.is_ghost, 0) = 0
                AND COALESCE(o.is_test, 0) = 0
                AND o.status NOT IN ('cancelled', 'canceled', 'refunded')
                AND {is_external_platform}
                AND instr(COALESCE(o.ghost_metadata, ''),
                          '\"delivery_provider\":\"platform_delivery\"') = 0
-             GROUP BY platform, op.method"
+             GROUP BY platform, tender"
         );
         let mut vendor_stmt = conn
             .prepare(&vendor_payments_sql)
@@ -8200,12 +8236,12 @@ fn build_z_report_for_window(
             })
             .map_err(|e| format!("query platform vendor payments: {e}"))?;
         for row in vendor_rows.flatten() {
-            let (platform, method, total) = row;
+            let (platform, tender, total) = row;
             let agg = platform_aggs.entry(platform).or_default();
-            match method.as_str() {
+            match tender.as_str() {
                 "cash" => agg.vendor_cash += total,
                 "card" => agg.vendor_card += total,
-                _ => {}
+                _ => agg.vendor_online += total,
             }
         }
     }
@@ -8224,6 +8260,8 @@ fn build_z_report_for_window(
                 "vendorCash_cents": Cents::round_half_even(agg.vendor_cash).as_i64(),
                 "vendorCard": agg.vendor_card,
                 "vendorCard_cents": Cents::round_half_even(agg.vendor_card).as_i64(),
+                "vendorOnline": agg.vendor_online,
+                "vendorOnline_cents": Cents::round_half_even(agg.vendor_online).as_i64(),
             })
         })
         .collect();
@@ -14990,6 +15028,160 @@ mod tests {
         assert_eq!(efood["vendorOrders"], 2);
         assert_eq!(efood["vendorCash"], 8.0);
         assert_eq!(efood["vendorCard"], 5.0);
+        // Nothing was paid online to the store's own driver's orders.
+        assert_eq!(efood["vendorOnline"], 0.0);
+    }
+
+    /// Founder, 20/12/2026 (Το Μικρό Παρίσι): the Z gave a driver 6.60 of card
+    /// while they had also carried 104.00 of BOX orders paid online, and its
+    /// platforms section said «BOX · cash 0.00». Every card of a driver is one
+    /// figure now, and the section names the money paid online.
+    #[test]
+    fn a_z_counts_the_online_orders_the_stores_own_driver_carried() {
+        let db = test_db();
+        seed_closed_shift(&db);
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO staff_shifts (
+                    id, staff_id, staff_name, branch_id, terminal_id, role_type,
+                    opening_cash_amount, opening_cash_amount_cents,
+                    closing_cash_amount, closing_cash_amount_cents,
+                    expected_cash_amount, expected_cash_amount_cents,
+                    cash_variance, cash_variance_cents,
+                    check_in_time, check_out_time, status, calculation_version,
+                    sync_status, created_at, updated_at
+                 ) VALUES (
+                    'shift-driver', 'driver-1', 'Nikos', 'branch-1', 'term-1', 'driver',
+                    20.0, 2000, 36.1, 3610, 36.1, 3610, 0.0, 0,
+                    '2026-02-16T11:00:00Z', '2026-02-16T17:00:00Z', 'closed', 2,
+                    'pending', '2026-02-16T11:00:00Z', '2026-02-16T17:00:00Z'
+                 )",
+                [],
+            )
+            .unwrap();
+            let box_online = r#"{"food_delivery":{"delivery_provider":"vendor_delivery","payment_method":"online","prepaid":true}}"#;
+            for (id, plugin, metadata, cents, method, paid_at) in [
+                // Paid in cash at the counter before this driver checked in.
+                ("early", None, None, 610_i64, "cash", "2026-02-16T10:45:00Z"),
+                ("late", None, None, 1000, "cash", "2026-02-16T13:00:00Z"),
+                ("shop", None, None, 660, "card", "2026-02-16T13:10:00Z"),
+                (
+                    "box-1",
+                    Some("box"),
+                    Some(box_online),
+                    9000,
+                    "other",
+                    "2026-02-16T14:00:00Z",
+                ),
+                (
+                    "box-2",
+                    Some("box"),
+                    Some(box_online),
+                    1400,
+                    "other",
+                    "2026-02-16T15:00:00Z",
+                ),
+            ] {
+                let amount = Cents::new(cents).to_f64_dp2();
+                conn.execute(
+                    "INSERT INTO orders (
+                        id, order_number, items, total_amount, total_amount_cents, status, order_type,
+                        payment_status, staff_shift_id, driver_id, plugin, ghost_metadata,
+                        sync_status, created_at, updated_at
+                     ) VALUES (?1, ?1, '[]', ?2, ?3, 'delivered', 'delivery', 'paid',
+                        'shift-driver', 'driver-1', ?4, ?5, 'pending', ?6, ?6)",
+                    params![id, amount, cents, plugin, metadata, paid_at],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO order_payments (
+                        id, order_id, method, amount, amount_cents, status, transaction_ref,
+                        staff_shift_id, currency, sync_status, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, 'completed', ?6, ?7, 'EUR', 'pending', ?8, ?8)",
+                    params![
+                        format!("pay-{id}"),
+                        id,
+                        method,
+                        amount,
+                        cents,
+                        plugin.map(|_| format!("platform_settlement:online:{id}")),
+                        plugin.is_none().then_some("shift-driver"),
+                        paid_at
+                    ],
+                )
+                .unwrap();
+                let cash = if method == "cash" { cents } else { 0 };
+                let card = if method == "card" { cents } else { 0 };
+                conn.execute(
+                    "INSERT INTO driver_earnings (
+                        id, driver_id, staff_shift_id, order_id, branch_id, delivery_fee, tip_amount,
+                        total_earning, payment_method, cash_collected, cash_collected_cents,
+                        card_amount, card_amount_cents, cash_to_return, cash_to_return_cents,
+                        settled, created_at, updated_at
+                     ) VALUES (?1, 'driver-1', 'shift-driver', ?2, 'branch-1', 0, 0, 0, ?3,
+                        ?4, ?5, ?6, ?7, ?4, ?5, 1, ?8, ?8)",
+                    params![
+                        format!("earning-{id}"),
+                        id,
+                        if method == "card" { "card" } else { "cash" },
+                        Cents::new(cash).to_f64_dp2(),
+                        cash,
+                        Cents::new(card).to_f64_dp2(),
+                        card,
+                        // Handed to the driver after the check-in.
+                        "2026-02-16T15:30:00Z"
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        let payload = serde_json::json!({ "branchId": "branch-1", "date": "2026-02-16" });
+        let result = generate_z_report_for_date(&db, &payload).expect("generate with a driver");
+        let report = &result["report"]["reportJson"];
+        let driver = report["staffReports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|staff| staff["role"] == "driver")
+            .expect("the driver's part of the Z");
+        let carried = serde_json::json!({
+            "version": 1, "deliveries": 5, "total": 126.7, "totalCents": 12670,
+            "tenders": [
+                { "tender": "card", "orders": 3, "amount": 110.6, "amountCents": 11060, "onlineCents": 10400 },
+                { "tender": "cash", "orders": 2, "amount": 16.1, "amountCents": 1610 },
+            ],
+        });
+        assert_eq!(driver["driverCollections"], carried);
+        assert_eq!(report["driverEarnings"]["collections"], carried);
+        // Figures stored before this one keep their meaning: what the driver collected.
+        assert_eq!(driver["driver"]["cardAmount"], 6.6);
+        assert_eq!(driver["driver"]["cashCollected"], 16.1);
+        assert_eq!(driver["driver"]["cashToReturn"], 36.1);
+        let listed: Vec<_> = driver["ordersDetails"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|order| {
+                (
+                    order["id"].as_str().unwrap(),
+                    order["paymentMethod"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(listed.contains(&("box-1", "platform_online")), "{listed:?}");
+        assert!(listed.contains(&("shop", "card")), "{listed:?}");
+
+        let platforms = report["sales"]["platforms"].as_array().unwrap();
+        assert_eq!(platforms.len(), 1, "{platforms:?}");
+        assert_eq!(platforms[0]["platform"], "box");
+        assert_eq!(platforms[0]["vendorOrders"], 2);
+        assert_eq!(platforms[0]["vendorAmount"], 104.0);
+        assert_eq!(platforms[0]["vendorCash"], 0.0);
+        assert_eq!(platforms[0]["vendorCard"], 0.0);
+        assert_eq!(platforms[0]["vendorOnline"], 104.0);
+        assert_eq!(platforms[0]["vendorOnline_cents"], 10400);
     }
 
     #[test]

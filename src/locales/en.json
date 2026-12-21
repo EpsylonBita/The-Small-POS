@@ -5461,6 +5461,14 @@
       "driverTipCard": "Card",
       "driverTipOnline": "Online",
       "driverTipsTotal": "Total",
+      "driverLines": {
+        "deliveries_one": "{{count}} delivery",
+        "deliveries_other": "{{count}} deliveries",
+        "cancelled": "Canceled/Refunded",
+        "opening": "Starting amount",
+        "actualReturned": "Actual returned",
+        "variance": "Variance"
+      },
       "tipsSeparateFromCashReturn": "Tips are recorded separately and are not included in the cash to return.",
       "tipAllocations": "Tip Allocations",
       "tipOrder": "Order",

@@ -84,6 +84,49 @@
       "reception": "Recepsionist",
       "front_desk_agent": "Punonjës recepsioni",
       "warehouse": "Magazinier"
+    },
+    "unknown": "I panjohur"
+  },
+  "modals": {
+    "staffShift": {
+      "cashierExpenseOnly": "Shpenzimet regjistrohen vetëm kur arkëtari mbyll turnin.",
+      "checkoutPrintFailed": "Kuponi i mbylljes së turnit nuk u printua.",
+      "checkoutPrintQueued": "Kuponi i mbylljes së turnit u dërgua te printeri.",
+      "checkoutPrintSkipped": "Printimi i mbylljes së turnit është i fikur në këtë arkë.",
+      "checkoutPrintUnavailable": "Plotëso mbylljen para se ta printosh.",
+      "checkoutTimeRecordedOnClose": "Regjistrohet vetë kur mbyll turnin",
+      "closeShiftHelper": "Kontrollo të dhënat dhe mbyll turnin.",
+      "errors": {
+        "noBranchConfigured": "Kjo arkë nuk ka dyqan të caktuar. Fol me administratorin.",
+        "noTerminalConfigured": "Kjo arkë nuk është konfiguruar. Fol me administratorin."
+      },
+      "noCashierForDriverCash": "Nuk ka arkëtar në turn. Keshi fillestar jepet vetëm nga arkëtari.",
+      "nonFinancialCheckoutHelper": "Ky rol nuk numëron kesh. Mbyllja regjistron vetëm personin, rolin dhe orën e daljes.",
+      "nonFinancialFooterNote": "Për këtë rol, në mbyllje nuk regjistrohen shitje, shpenzime, kthime parash apo kesh.",
+      "nonFinancialRoleNote": "Në mbyllje ky rol nuk merret me keshin e arkës, me xhiron, me kthimet e parave apo me shpenzimet.",
+      "nonFinancialRoleTitle": "Turn pa para",
+      "qrRequiresErgani": "Hyrja me kartën QR kërkon shtojcën ERGANI, të blerë dhe të aktivizuar.",
+      "qrResolveFailed": "Karta QR nuk u njoh.",
+      "qrStaffUnavailable": "Ky person nuk mund të punojë në këtë arkë.",
+      "readyToClose": "Gati për mbyllje",
+      "resolveQr": "Skano QR",
+      "serverRole": "Kamarier",
+      "shortage": "Mungesë",
+      "staffMember": "Punonjësi",
+      "staffQrBadge": "Karta QR e stafit",
+      "staffQrPlaceholder": "Skano ose ngjit kartën QR",
+      "tipAllocationHelp": "I kreditohet këtij personi për këtë turn."
+    },
+    "zReport": {
+      "closed": "Mbyllur",
+      "printFailed": "Printimi dështoi: {{error}}",
+      "printNotQueued": "printeri nuk e pranoi",
+      "printQueued": "Raporti Z u dërgua te printeri."
+    }
+  },
+  "terminal": {
+    "messages": {
+      "zReportMainOnly": "Raporti Z bëhet vetëm nga arka kryesore."
     }
   }
 }

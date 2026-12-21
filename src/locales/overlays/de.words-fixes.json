@@ -84,6 +84,49 @@
       "reception": "Rezeptionist/in",
       "front_desk_agent": "Empfangsmitarbeiter/in",
       "warehouse": "Lagermitarbeiter/in"
+    },
+    "unknown": "Unbekannt"
+  },
+  "modals": {
+    "staffShift": {
+      "cashierExpenseOnly": "Ausgaben können nur beim Kassenabschluss des Kassierers erfasst werden.",
+      "checkoutPrintFailed": "Der Schichtabschluss konnte nicht gedruckt werden.",
+      "checkoutPrintQueued": "Der Schichtabschluss wurde an den Drucker gesendet.",
+      "checkoutPrintSkipped": "Der Druck des Schichtabschlusses ist an dieser Kasse ausgeschaltet.",
+      "checkoutPrintUnavailable": "Füllen Sie den Abschluss aus, bevor Sie drucken.",
+      "checkoutTimeRecordedOnClose": "Wird beim Schließen der Schicht automatisch erfasst",
+      "closeShiftHelper": "Prüfen Sie die Angaben und schließen Sie die Schicht.",
+      "errors": {
+        "noBranchConfigured": "Für diese Kasse ist keine Filiale eingestellt. Wenden Sie sich an den Administrator.",
+        "noTerminalConfigured": "Diese Kasse ist nicht eingerichtet. Wenden Sie sich an den Administrator."
+      },
+      "noCashierForDriverCash": "Kein Kassierer im Dienst. Anfangsbestand gibt es nur von einem Kassierer.",
+      "nonFinancialCheckoutHelper": "Diese Rolle zählt kein Bargeld. Beim Schließen werden nur Person, Rolle und Schichtende erfasst.",
+      "nonFinancialFooterNote": "Für diese Rolle werden beim Abschluss keine Umsätze, Ausgaben, Erstattungen oder Bargeldbeträge erfasst.",
+      "nonFinancialRoleNote": "Diese Rolle hat beim Abschluss kein Kassenbargeld, keinen Umsatzabgleich, keine Erstattungen und keine Ausgaben.",
+      "nonFinancialRoleTitle": "Schicht ohne Geld",
+      "qrRequiresErgani": "Die Anmeldung mit Mitarbeiter-QR-Code braucht das ERGANI-Plugin, gekauft und eingeschaltet.",
+      "qrResolveFailed": "Der Mitarbeiter-QR-Code wurde nicht erkannt.",
+      "qrStaffUnavailable": "Diese Person kann an dieser Kasse nicht arbeiten.",
+      "readyToClose": "Bereit zum Schließen",
+      "resolveQr": "QR scannen",
+      "serverRole": "Kellner/in",
+      "shortage": "Fehlbetrag",
+      "staffMember": "Mitarbeiter/in",
+      "staffQrBadge": "Mitarbeiter-QR-Code",
+      "staffQrPlaceholder": "Mitarbeiter-QR-Code scannen oder einfügen",
+      "tipAllocationHelp": "Wird dieser Person für diese Schicht gutgeschrieben."
+    },
+    "zReport": {
+      "closed": "Geschlossen",
+      "printFailed": "Druck fehlgeschlagen: {{error}}",
+      "printNotQueued": "der Drucker hat den Auftrag nicht angenommen",
+      "printQueued": "Der Z-Report wurde an den Drucker gesendet."
+    }
+  },
+  "terminal": {
+    "messages": {
+      "zReportMainOnly": "Der Z-Report kann nur an der Hauptkasse erstellt werden."
     }
   }
 }

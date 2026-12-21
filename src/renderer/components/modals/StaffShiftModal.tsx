@@ -58,6 +58,8 @@ import { normalizeShiftRole, type StaffShiftRole } from '../../utils/shift-role'
 import { centsEntryDisplay, parseMoneyInputValue } from '../../utils/moneyInput';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 import { calculateDriverReturn } from '../../utils/driver-checkout';
+import { driverCheckoutRows } from '../../utils/driverCheckoutRows';
+import { readDriverCollections, type DriverCollections } from '../../../../../shared/reports/driver-checkout';
 import { toLocalDateString } from '../../utils/date';
 import { posApiGet } from '../../utils/api-helpers';
 import { debugLog } from '../../utils/debugLog';
@@ -152,6 +154,7 @@ interface ShiftIpcResult extends PaymentIntegrityErrorPayload {
     tipsReceived: number;
     driverDrawerPayout: number;
     driverKeptTipLines: Array<{ orderId: string; orderNumber: string; source: string; paymentMethods: string[]; amount: number }>;
+    driverCollections?: DriverCollections | null;
   };
   data?: { shiftId?: string; id?: string; expected?: number; closing?: number; variance?: number; currency?: string | null };
 }
@@ -4486,6 +4489,10 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       case 'online':
       case 'digital':
         return t('modals.staffShift.card');
+      case 'twint':
+        return 'TWINT';
+      case 'other':
+        return t('payment.methods.other', 'Other');
       case 'mixed':
       case 'split':
         return t('modals.staffShift.mixed');
@@ -4691,41 +4698,18 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     }
 
     if (effectiveShift.role_type === 'driver' && shiftSummary) {
-      if (driverDrawerPayout > 0) {
-        return {
-          label: t('modals.staffShift.drawerPayout', 'Drawer payout'),
-          amount: driverDrawerPayout,
-          note: '',
-          accentClass: 'liquid-glass-modal-text-muted',
-          minimal: false,
-        };
-      }
-      const deliveries = Array.isArray(shiftSummary.driverDeliveries) ? shiftSummary.driverDeliveries : [];
-      const expected = shiftSummary.amountToReturn ?? calculateDriverReturn({
-        openingAmount: getEffectiveOpeningAmount(effectiveShift, shiftSummary),
-        cashCollected: deliveries.reduce((sum: number, d: any) => sum + (d.cash_collected || 0), 0),
-        expenses: shiftSummary.totalExpenses || 0,
-        tipsReceived: Number(shiftSummary.tipsReceived ?? 0),
-      });
-      const actual = driverActualCash.trim() ? parseMoneyInputValue(driverActualCash) : null;
-      const variance = actual === null ? null : actual - expected;
-
+      // The return and its variance stand once, in the driver's own lines. Here: whose shift closes,
+      // and what is still missing.
       return {
-        label: t('modals.staffShift.cashToHandToCashier', {
-          defaultValue: 'Cash To Hand To Cashier',
-        }),
-        amount: Math.abs(expected),
-        note: driverActualCash.trim()
-          ? t('modals.staffShift.countedCashVariance', {
-            defaultValue: 'Returned {{counted}} · Variance {{variance}}',
-            counted: formatCurrency(actual ?? 0),
-            variance: `${(variance ?? 0) >= 0 ? '+' : '-'}${formatCurrency(Math.abs(variance ?? 0))}`,
-          })
-          : t('modals.staffShift.actualCashReturnedRequired', {
+        label: effectiveShift.staff_name || checkoutHeaderData?.roleLabel || '',
+        amount: 0,
+        note: isCheckoutAmountMissing
+          ? t('modals.staffShift.actualCashReturnedRequired', {
             defaultValue: 'Enter the cash actually handed to the cashier before checkout.',
-          }),
-        accentClass: expected >= 0 ? 'liquid-glass-modal-text-muted' : 'text-red-800 dark:text-red-300',
-        minimal: false,
+          })
+          : checkoutHeaderData?.shiftWindow ?? '',
+        accentClass: '',
+        minimal: true,
       };
     }
 
@@ -6634,29 +6618,26 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     );
   };
 
+  // What the deliveries brought in, then the cash handed over, each amount once and in the order of
+  // the printed slip and the Z (founder 20/12/2026: cash and card stood twice, with other amounts).
   const renderDriverCheckoutView = () => {
     if (!effectiveShift || !shiftSummary) {
       return null;
     }
 
     const deliveries = Array.isArray(shiftSummary.driverDeliveries) ? shiftSummary.driverDeliveries : [];
-    const completedDeliveries = deliveries.filter((delivery: any) => {
-      const status = (delivery.status || delivery.order_status || '').toLowerCase();
-      return status !== 'cancelled' && status !== 'canceled' && status !== 'refunded';
-    });
     const opening = getEffectiveOpeningAmount(effectiveShift, shiftSummary);
-    const cashCollected = deliveries.reduce((sum: number, delivery: any) => sum + Number(delivery.cash_collected || 0), 0);
+    const expensesTotal = shiftSummary.totalExpenses || 0;
     const tipsReceived = Number(shiftSummary.tipsReceived ?? 0);
     const amountToReturn = shiftSummary.amountToReturn ?? calculateDriverReturn({
       openingAmount: opening,
-      cashCollected,
-      expenses: shiftSummary.totalExpenses || 0,
+      cashCollected: deliveries.reduce((sum: number, delivery: any) => sum + Number(delivery.cash_collected || 0), 0),
+      expenses: expensesTotal,
       tipsReceived,
     });
     const actualReturned = driverActualCash.trim() ? parseMoneyInputValue(driverActualCash) : null;
     const variance = actualReturned === null ? null : actualReturned - amountToReturn;
 
-    const payout = driverDrawerPayout;
     const tipLines: Array<{
       orderId: string;
       orderNumber: string;
@@ -6670,30 +6651,58 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       card: t('modals.staffShift.driverTipCard', 'Card'),
       online: t('modals.staffShift.driverTipOnline', 'Online'),
     };
+    const rows = driverCheckoutRows(t, {
+      collections: readDriverCollections(shiftSummary.driverCollections),
+      openingCents: toCents(opening),
+      expensesCents: toCents(expensesTotal),
+      keptTipsCents: toCents(tipsReceived),
+      returnCents: toCents(amountToReturn),
+      payoutCents: toCents(driverDrawerPayout),
+    }, formatCurrency);
 
     return (
       <div className="space-y-3" data-testid="staff-checkout-section">
         {renderCheckoutBackButton()}
 
         <div className="grid gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.95fr)]">
-          <div className="space-y-3">
-            {payout <= 0 && <div className={checkoutSurfaceClass}>
-              <div className="text-sm liquid-glass-modal-text-muted font-semibold">
-                {t('modals.staffShift.amountToReturn', {
-                  defaultValue: 'Return',
-                })}
-              </div>
-              <div className="mt-3 text-4xl font-black tracking-tight liquid-glass-modal-text">
-                {formatCurrency(Math.abs(amountToReturn))}
-              </div>
-              <p className="mt-3 text-sm liquid-glass-modal-text-muted">
-                {t('modals.staffShift.cashReturnHelper', {
-                  defaultValue: 'Hand this cash to the cashier. Tips are recorded separately.',
-                })}
-              </p>
-
-              <div className={`mt-5 ${checkoutInsetSurfaceClass}`}>
-                <label className="block text-xs font-semibold liquid-glass-modal-text-muted">
+          <div className={`${checkoutSurfaceClass} space-y-1`} data-testid="driver-checkout-lines">
+            {rows.map((row) => {
+              if (row.key === 'keptTips' && tipLines.length > 0) {
+                return (
+                  <React.Fragment key={row.key}>
+                    {renderKeptTipLines(tipLines.map((line) => ({
+                      id: line.orderId,
+                      label: <>{line.orderNumber} · {platformNames[line.source] ?? t('modals.staffShift.driverTipPhone', 'Phone')} · {line.paymentMethods.map((method) => tenderLabels[method]).join(' / ')}</>,
+                      amount: line.amount,
+                    })), row.value, formatCurrency, 'driver-kept-tips')}
+                  </React.Fragment>
+                );
+              }
+              const total = row.strength === 'total';
+              return (
+                <div
+                  key={row.key}
+                  className={total
+                    ? `flex items-center justify-between gap-4 ${checkoutInsetSurfaceClass}`
+                    : 'flex items-baseline justify-between gap-4 px-1 py-2'}
+                >
+                  <span className={row.strength === 'plain'
+                    ? 'text-base font-medium liquid-glass-modal-text-muted'
+                    : 'text-lg font-bold liquid-glass-modal-text'}>
+                    {row.label}
+                  </span>
+                  <span className={`shrink-0 ${total ? 'text-3xl font-black' : row.strength === 'strong' ? 'text-xl font-black' : 'text-lg font-bold'} ${checkoutAmountClass(
+                    row.cents / 100,
+                    row.cents < 0 ? 'text-rose-600 dark:text-rose-300' : 'liquid-glass-modal-text',
+                  )}`}>
+                    {row.value}
+                  </span>
+                </div>
+              );
+            })}
+            {driverDrawerPayout <= 0 && (
+              <div className="px-1 pt-4">
+                <label className="block text-sm font-semibold liquid-glass-modal-text-muted">
                   {t('modals.staffShift.cashActuallyHandedOver', {
                     defaultValue: 'Cash Actually Handed Over',
                   })}
@@ -6703,95 +6712,22 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
                   value={driverActualCash}
                   onValueChange={setDriverActualCash}
                   placeholder="0,00"
-                  className="liquid-glass-modal-input pos-glass-field min-h-[44px] mt-3 w-full text-3xl font-black text-center"
+                  className="liquid-glass-modal-input pos-glass-field min-h-[44px] mt-2 w-full text-3xl font-black text-center"
                   autoFocus
                 />
                 <AnimatePresence initial={false}>
-                {variance === null ? <motion.div key="reveal-27-yes" {...revealMotion}><ShiftRevealContent>
-                  <p className="mt-4 text-center text-sm liquid-glass-modal-text-muted">
-                    {t('modals.staffShift.actualCashReturnedRequired', {
-                      defaultValue: 'Enter the cash actually handed to the cashier before checkout.',
-                    })}
-                  </p>
-                </ShiftRevealContent></motion.div> : (
-                  <motion.div key="reveal-27-next" {...revealMotion} className="mt-4 flex justify-center"><ShiftRevealContent>
+                {variance !== null && (
+                  <motion.div key="reveal-27" {...revealMotion} className="mt-4 flex justify-center"><ShiftRevealContent>
                     <VarianceBadge currency={checkoutDisplayCurrency} variance={variance} size="lg" showIcon />
                   </ShiftRevealContent></motion.div>
                 )}
                 </AnimatePresence>
               </div>
-            </div>}
-
-            <div className={checkoutSurfaceClass}>
-              <h3 className="text-xl font-semibold liquid-glass-modal-text">
-                {t('receipt.formula.label')}
-              </h3>
-              <div className="mt-5 space-y-2">
-                {[
-                  { label: t('modals.staffShift.startingAmount', 'Starting Amount'), amount: opening, tone: 'liquid-glass-modal-text-muted', prefix: '+' },
-                  { label: t('modals.staffShift.cashCollected', 'Cash Collected'), amount: cashCollected, tone: 'text-emerald-600 dark:text-emerald-300', prefix: '+' },
-                  { label: t('modals.staffShift.expenses', 'Expenses'), amount: shiftSummary.totalExpenses || 0, tone: 'text-rose-600 dark:text-rose-300', prefix: '-' },
-                  ...(tipLines.length === 0
-                    ? [{ label: t('modals.staffShift.driverTipsKept', 'Tips kept'), amount: tipsReceived, tone: 'text-rose-600 dark:text-rose-300', prefix: '-' }]
-                    : []),
-                ].map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex items-center justify-between px-1 py-3"
-                  >
-                    <span className="text-sm font-medium liquid-glass-modal-text-muted">{row.label}</span>
-                    <span className={`text-lg font-black ${checkoutAmountClass(row.amount, row.tone)}`}>
-                      {row.prefix}{formatCurrency(row.amount)}
-                    </span>
-                  </div>
-                ))}
-                {tipLines.length > 0 && renderKeptTipLines(tipLines.map((line) => ({
-                  id: line.orderId,
-                  label: <>{line.orderNumber} · {platformNames[line.source] ?? t('modals.staffShift.driverTipPhone', 'Phone')} · {line.paymentMethods.map((method) => tenderLabels[method]).join(' / ')}</>,
-                  amount: line.amount,
-                })), '-' + formatCurrency(tipsReceived), formatCurrency, 'driver-kept-tips')}
-                <div className="pos-glass-form-card flex items-center justify-between px-4! py-3!">
-                  <span className="text-sm font-semibold liquid-glass-modal-text">
-                    {payout > 0
-                      ? t('modals.staffShift.drawerPayout', 'Drawer payout') + ':'
-                      : t('modals.staffShift.amountToReturn', { defaultValue: 'Return' })}
-                  </span>
-                  <span className={`text-xl font-black ${amountToReturn >= 0 ? 'liquid-glass-modal-text' : 'text-rose-600 dark:text-rose-300'}`}>
-                    {formatCurrency(payout > 0 ? payout : Math.abs(amountToReturn))}
-                  </span>
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
           <div className="space-y-3">
             {renderExpensesPanel()}
-            {tipLines.length === 0 && renderTipsSummaryCard()}
-
-            <div className={checkoutSurfaceClass}>
-              <div className="text-sm liquid-glass-modal-text-muted font-semibold">
-                {t('modals.staffShift.informationOnlyTitle', 'Information Only')}
-              </div>
-              <h3 className="mt-2 text-xl font-semibold liquid-glass-modal-text">
-                {t('modals.staffShift.reviewAndConfirm')}
-              </h3>
-              <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                <div className={checkoutInsetSurfaceClass}>
-                  <div className="text-sm liquid-glass-modal-text-muted font-semibold">
-                    {t('modals.staffShift.totalOrders')}
-                  </div>
-                  <div className="mt-2 text-2xl font-black liquid-glass-modal-text">{completedDeliveries.length}</div>
-                </div>
-                <div className={checkoutInsetSurfaceClass}>
-                  <div className="text-sm liquid-glass-modal-text-muted font-semibold">
-                    {t('modals.staffShift.cashCollected', 'Cash Collected')}
-                  </div>
-                  <div className={`mt-2 text-2xl font-black text-emerald-600 dark:text-emerald-300`}>
-                    {formatCurrency(cashCollected)}
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
         </div>
 
@@ -7995,7 +7931,9 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
             ref={shiftScrollRef}
             data-testid="staff-shift-scroll-body"
           >
-          {effectiveMode === 'checkout' && !satelliteCheckout && shiftSummary?.netCollections && renderNetCollections(shiftSummary.netCollections)}
+          {/* A driver's own lines say the same money: cash and card stood twice (founder 20/12/2026). */}
+          {effectiveMode === 'checkout' && !satelliteCheckout && shiftSummary?.netCollections
+            && effectiveShift?.role_type !== 'driver' && renderNetCollections(shiftSummary.netCollections)}
           {/* Satellite handover: a real back button ABOVE the step circles
               (founder 30/08 — the old inline text link was invisible). */}
           {satelliteCheckout && (

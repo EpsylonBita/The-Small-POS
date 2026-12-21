@@ -71,9 +71,10 @@ fn print_figures(db: &DbState, shift_id: &str, label: &str) {
         .map(|row| (&row.order_number, &row.status, row.cash_collected))
         .collect();
     let print_line_sum = print_lines.iter().map(|row| row.2).sum::<f64>();
+    let print_cash = Cents::new(doc.driver_collections.tender_cents("cash")).to_f64_dp2();
     eprintln!("{label} print: due={}, opening={}, cash={}, expenses={}, tips={}, delivery cash lines={print_lines:?}, delivery cash-line sum={print_line_sum}, formula sum={}",
-        doc.amount_to_return, doc.opening_amount, doc.total_cash_collected, doc.total_expenses,
-        doc.total_tips, doc.opening_amount + doc.total_cash_collected - doc.total_expenses - doc.total_tips);
+        doc.amount_to_return, doc.opening_amount, print_cash, doc.total_expenses,
+        doc.total_tips, doc.opening_amount + print_cash - doc.total_expenses - doc.total_tips);
 }
 
 #[test]

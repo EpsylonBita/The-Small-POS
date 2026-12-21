@@ -84,7 +84,8 @@
       "reception": "Receptionist",
       "front_desk_agent": "Front Desk Agent",
       "warehouse": "Warehouse Associate"
-    }
+    },
+    "unknown": "Unknown"
   },
   "staffDirectoryRoleCatalogue": {
     "admin": [
@@ -342,5 +343,47 @@
     "warehouse": [
       "Warehouse Associate"
     ]
+  },
+  "modals": {
+    "staffShift": {
+      "cashierExpenseOnly": "Expenses can only be recorded at the cashier's checkout.",
+      "checkoutPrintFailed": "The checkout slip could not be printed.",
+      "checkoutPrintQueued": "The checkout slip was sent to the printer.",
+      "checkoutPrintSkipped": "Checkout slips are turned off on this till.",
+      "checkoutPrintUnavailable": "Fill in the checkout before printing.",
+      "checkoutTimeRecordedOnClose": "Recorded automatically when you close the shift",
+      "closeShiftHelper": "Check the details and close the shift.",
+      "errors": {
+        "noBranchConfigured": "No store is set on this till. Contact your administrator.",
+        "noTerminalConfigured": "This till is not set up. Contact your administrator."
+      },
+      "noCashierForDriverCash": "No cashier is on shift. Starting cash can only come from a cashier.",
+      "nonFinancialCheckoutHelper": "This role counts no cash. Closing the shift only records the staff member, the role and the checkout time.",
+      "nonFinancialFooterNote": "No sales, expenses, refunds or cash are recorded for this role at checkout.",
+      "nonFinancialRoleNote": "This role handles no drawer cash, sales count, refunds or expenses at checkout.",
+      "nonFinancialRoleTitle": "Shift without money",
+      "qrRequiresErgani": "Checking in with a staff QR badge needs the ERGANI plugin, bought and turned on.",
+      "qrResolveFailed": "The staff QR badge was not recognised.",
+      "qrStaffUnavailable": "This staff member cannot work on this till.",
+      "readyToClose": "Ready to close",
+      "resolveQr": "Scan QR",
+      "serverRole": "Waiter",
+      "shortage": "Shortage",
+      "staffMember": "Staff member",
+      "staffQrBadge": "Staff QR badge",
+      "staffQrPlaceholder": "Scan or paste the staff QR badge",
+      "tipAllocationHelp": "Credited to this staff member for this shift."
+    },
+    "zReport": {
+      "closed": "Closed",
+      "printFailed": "Print failed: {{error}}",
+      "printNotQueued": "the printer did not take it",
+      "printQueued": "The Z report was sent to the printer."
+    }
+  },
+  "terminal": {
+    "messages": {
+      "zReportMainOnly": "The Z report can only be run on the main till."
+    }
   }
 }

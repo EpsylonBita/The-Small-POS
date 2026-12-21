@@ -5395,6 +5395,14 @@
       "driverTipCard": "Κάρτα",
       "driverTipOnline": "Ηλεκτρονικά",
       "driverTipsTotal": "Σύνολο",
+      "driverLines": {
+        "deliveries_one": "{{count}} παράδοση",
+        "deliveries_other": "{{count}} παραδόσεις",
+        "cancelled": "Ακυρωμένα/Επιστροφές",
+        "opening": "Αρχικό ποσό",
+        "actualReturned": "Πραγματική επιστροφή",
+        "variance": "Διαφορά"
+      },
       "tipsSeparateFromCashReturn": "Τα φιλοδωρήματα καταγράφονται ξεχωριστά και δεν περιλαμβάνονται στα μετρητά προς επιστροφή.",
       "tipAllocations": "Κατανομές φιλοδωρημάτων",
       "tipOrder": "Παραγγελία",

@@ -690,5 +690,26 @@ fn no_waiter_baseline() {
         normalize(&mut value, &ids, &date, start, end);
         golden(name, &value);
     }
+    // From 20/12/2026 the Z also stores the lines of the driver's own slip, and the
+    // drivers' sum of them. They are checked here; the rest must stay as released.
+    let collections = json!({ "version": 1, "deliveries": 2, "total": 28.75, "totalCents": 2875,
+        "tenders": [
+            { "tender": "card", "orders": 1, "amount": 13.75, "amountCents": 1375 },
+            { "tender": "cash", "orders": 1, "amount": 15.0, "amountCents": 1500 },
+        ],
+    });
+    let report = &mut z["report"]["reportJson"];
+    let stored: Vec<_> = report["staffReports"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter_map(|staff| staff.as_object_mut().unwrap().remove("driverCollections"))
+        .collect();
+    assert_eq!(stored, [collections.clone()]);
+    let day = report["driverEarnings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("collections");
+    assert_eq!(day, Some(collections));
     golden("z-report.json", &z);
 }

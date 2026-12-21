@@ -264,6 +264,45 @@ describe('ZReportModal phone shifts', () => {
     }
   });
 
+  it('shows a driver the lines of their own checkout slip, each amount once and every card in one', async () => {
+    serveReport(liveReport({
+      presentation: { deliveryModuleEnabled: true },
+      staffReports: [
+        { staffShiftId: 'own', staffName: 'Own Driver', role: 'driver', shiftStatus: 'closed', returnedToDrawerAmount: 66.5,
+          orders: { count: 12, cashAmount: 49, cardAmount: 14.2, totalAmount: 149 },
+          expenses: { total: 3.5 },
+          driver: { deliveries: 12, cashCollected: 49, cardAmount: 14.2, cashToReturn: 63.5, keptTips: 2 },
+          drawer: { opening: 20, expected: 63.5, closing: 64, variance: 0.5 },
+          netCollections: { version: 1, total: 63.2, totalCents: 6320, refunded: 0, refundedCents: 0, tips: 2, tipsCents: 200,
+            tenders: [{ tender: 'cash', received: 49, receivedCents: 4900 }, { tender: 'card', received: 14.2, receivedCents: 1420 }] },
+          driverCollections: { version: 1, deliveries: 12, total: 149, totalCents: 14900, tenders: [
+            { tender: 'card', orders: 8, amount: 100, amountCents: 10000, onlineCents: 8580 },
+            { tender: 'cash', orders: 4, amount: 49, amountCents: 4900 }] } },
+      ],
+    }));
+    renderModal();
+    await waitFor(() => expect(mocks.bridge.reports.generateZReport).toHaveBeenCalled());
+    openStaffTab();
+    const card = (await screen.findByText('Own Driver')).closest('article')!;
+    const lines = [...card.querySelectorAll('.z-stat-lines > div')].map((line) => [...line.children].map((part) => part.textContent));
+    const money = (amount: number) => formatCurrency(amount, 'EUR');
+    expect(lines).toEqual([
+      ['12 deliveries', money(149)],
+      ['Card: 8', money(100)],
+      ['Cash: 4', money(49)],
+      ['Starting amount', money(20)],
+      ['Expenses', money(-3.5)],
+      ['Tips kept', money(-2)],
+      ['Return', money(63.5)],
+      ['Actual returned', money(64)],
+      ['Variance', `+${money(0.5)}`],
+    ]);
+    // Nothing else on the card names money: no second cash, card or tips.
+    expect(card.textContent).not.toContain(money(14.2));
+    expect(within(card).queryByText('Net collections')).toBeNull();
+    expect(within(card).queryByText('Tips kept by the driver:')).toBeNull();
+  });
+
   it('keeps a staff card without the block on its stored legacy figures', async () => {
     serveReport(liveReport({ staffReports: [{ staffShiftId: 'a', staffId: 'a', staffName: 'Legacy A', role: 'cashier',
       orders: { count: 1, totalAmount: 100, cashAmount: 40, cardAmount: 60 } }] }));

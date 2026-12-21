@@ -84,6 +84,49 @@
       "reception": "Receptionist",
       "front_desk_agent": "Addetto alla reception",
       "warehouse": "Addetto al magazzino"
+    },
+    "unknown": "Sconosciuto"
+  },
+  "modals": {
+    "staffShift": {
+      "cashierExpenseOnly": "Le spese si registrano solo alla chiusura turno del cassiere.",
+      "checkoutPrintFailed": "Lo scontrino di fine turno non è stato stampato.",
+      "checkoutPrintQueued": "Lo scontrino di fine turno è stato inviato alla stampante.",
+      "checkoutPrintSkipped": "La stampa di fine turno è disattivata su questa cassa.",
+      "checkoutPrintUnavailable": "Completa la chiusura prima di stampare.",
+      "checkoutTimeRecordedOnClose": "Registrata automaticamente quando chiudi il turno",
+      "closeShiftHelper": "Controlla i dati e chiudi il turno.",
+      "errors": {
+        "noBranchConfigured": "Su questa cassa non è impostato nessun negozio. Rivolgiti all'amministratore.",
+        "noTerminalConfigured": "Questa cassa non è configurata. Rivolgiti all'amministratore."
+      },
+      "noCashierForDriverCash": "Nessun cassiere in turno. Il fondo iniziale può arrivare solo da un cassiere.",
+      "nonFinancialCheckoutHelper": "Questo ruolo non conta contanti. La chiusura registra solo la persona, il ruolo e l'ora di fine.",
+      "nonFinancialFooterNote": "Per questo ruolo alla chiusura non si registrano vendite, spese, rimborsi o contanti.",
+      "nonFinancialRoleNote": "Alla chiusura questo ruolo non gestisce contanti del cassetto, quadratura vendite, rimborsi o spese.",
+      "nonFinancialRoleTitle": "Turno senza denaro",
+      "qrRequiresErgani": "L'accesso con badge QR richiede il plugin ERGANI, acquistato e attivo.",
+      "qrResolveFailed": "Il badge QR non è stato riconosciuto.",
+      "qrStaffUnavailable": "Questa persona non può lavorare su questa cassa.",
+      "readyToClose": "Pronto per chiudere",
+      "resolveQr": "Scansiona QR",
+      "serverRole": "Cameriere",
+      "shortage": "Ammanco",
+      "staffMember": "Dipendente",
+      "staffQrBadge": "Badge QR del personale",
+      "staffQrPlaceholder": "Scansiona o incolla il badge QR",
+      "tipAllocationHelp": "Accreditato a questa persona per questo turno."
+    },
+    "zReport": {
+      "closed": "Chiuso",
+      "printFailed": "Stampa non riuscita: {{error}}",
+      "printNotQueued": "la stampante non l'ha accettata",
+      "printQueued": "Il rapporto Z è stato inviato alla stampante."
+    }
+  },
+  "terminal": {
+    "messages": {
+      "zReportMainOnly": "Il rapporto Z si fa solo dalla cassa principale."
     }
   }
 }

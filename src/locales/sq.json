@@ -5461,6 +5461,14 @@
       "driverTipCard": "Kartë",
       "driverTipOnline": "Pagesë online",
       "driverTipsTotal": "Gjithsej",
+      "driverLines": {
+        "deliveries_one": "{{count}} dërgesë",
+        "deliveries_other": "{{count}} dërgesa",
+        "cancelled": "Anuluar/Rimbursuar",
+        "opening": "Shuma fillestare",
+        "actualReturned": "Kthyer realisht",
+        "variance": "Diferenca"
+      },
       "tipsSeparateFromCashReturn": "Bakshishet regjistrohen veçmas dhe nuk përfshihen në keshin për t'u kthyer.",
       "tipAllocations": "Ndarja e bakshisheve",
       "tipOrder": "Porosia",

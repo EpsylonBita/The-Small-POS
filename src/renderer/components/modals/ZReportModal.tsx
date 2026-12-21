@@ -1,4 +1,5 @@
 import twintLogo from '../../../../../shared/payments/assets/twint-logo.png';
+import { zReportDriverCheckout } from '../../../../../shared/reports/z-report-document';
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotionProps } from 'framer-motion';
@@ -23,6 +24,7 @@ import ZReportExportDialog, { type ZReportExportKind } from './ZReportExportDial
 import { CardsIcon, CashHandIcon } from '../icons/PaymentMethodIcons';
 import { formatCurrency, formatDate, formatTime } from '../../utils/format';
 import { parseLocalDateString, toLocalDateString } from '../../utils/date';
+import { driverCheckoutRows } from '../../utils/driverCheckoutRows';
 import { clearBusinessDayStorage } from '../../utils/session-utils';
 import {
   GIFT_CLOSE_LABELS,
@@ -1386,7 +1388,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         terminalName: typeof zReport.terminalName === 'string' ? zReport.terminalName : undefined,
       });
       if (result?.success === false) {
-        throw new Error(result?.error || t('modals.zReport.printFailed', 'Failed to queue print'));
+        // The catch below wraps this reason in "Print failed: {{error}}"; using that
+        // same key here would print the sentence twice.
+        throw new Error(result?.error || t('modals.zReport.printNotQueued', 'the printer did not take it'));
       }
       if (statusScopeRef.current !== statusScope) return;
       setSubmitResult(t('modals.zReport.printQueued', 'Z-Report print queued'));
@@ -2892,7 +2896,13 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               const driverVariance = staff.driver && statusValue === 'closed'
                                 ? toFiniteNumberOrNull(staff.drawer?.variance)
                                 : null;
-                              const statRows = [
+                              // A driver shows the lines of their own checkout slip, each amount
+                              // once. A Z closed before it stored them keeps its figures below.
+                              const driverCheckout = zReportDriverCheckout(staff);
+                              const statRows = driverCheckout ? driverCheckoutRows(t, driverCheckout, formatMoney).map(row => ({
+                                key: row.key, label: row.label, value: row.value,
+                                tone: row.key !== 'variance' && row.cents < 0 ? moneyOutTone : strongTextClass,
+                              })) : [
                                 { key: 'activity', label: activityLabel, value: resolveShiftActivityCount(staff), tone: strongTextClass },
                                 ...(collections ? [
                                   { key: 'collections', label: t('modals.staffShift.netCollections', 'Net collections'), value: formatMoney(collections.totalCents / 100), tone: strongTextClass },
@@ -2943,13 +2953,13 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                       </div>
                                     ))}
                                   </div>
-                                  {keptTips > 0 && (
+                                  {!driverCheckout && keptTips > 0 && (
                                     <p className={'mt-3 text-sm font-semibold ' + strongTextClass}>
                                       <span>{staff.keptTips ? t('modals.staffShift.driverTipsKept', 'Tips kept') : t('modals.zReport.driverKeptTips', 'Tips kept by the driver')}:</span>{' '}
                                       {formatMoney(keptTips)}
                                     </p>
                                   )}
-                                  {drawerPayout > 0 && (
+                                  {!driverCheckout && drawerPayout > 0 && (
                                     <p className={'mt-1 text-sm font-semibold ' + strongTextClass}>
                                       <span>{t('modals.staffShift.drawerPayout', 'Drawer payout')}:</span>{' '}
                                       {formatMoney(drawerPayout)}

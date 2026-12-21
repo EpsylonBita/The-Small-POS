@@ -5461,6 +5461,14 @@
       "driverTipCard": "Karte",
       "driverTipOnline": "Online bezahlt",
       "driverTipsTotal": "Gesamt",
+      "driverLines": {
+        "deliveries_one": "{{count}} Lieferung",
+        "deliveries_other": "{{count}} Lieferungen",
+        "cancelled": "Storniert/Erstattet",
+        "opening": "Startbetrag",
+        "actualReturned": "Tatsächlich retour",
+        "variance": "Differenz"
+      },
       "tipsSeparateFromCashReturn": "Trinkgelder werden separat erfasst und sind nicht im zurückzugebenden Bargeld enthalten.",
       "tipAllocations": "Trinkgeldzuordnungen",
       "tipOrder": "Bestellung",
