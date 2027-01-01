@@ -24,6 +24,10 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import toast from 'react-hot-toast';
+import { cardProviderConnected } from '../../services/cardProviderMark';
+import { lookupCardTerminal, manualCardNoticeText, terminalLookupNotice } from '../../services/ManualCardAdmissionService';
+import { notifyPaymentNotSaved } from '../../utils/unsavedPayments';
+import { classifyOrdinaryTerminalReply, formatSetAsidePaymentMessage } from '../../../lib/payment-integrity';
 import { paymentRefusalMessage } from '../../utils/paymentRefusalMessage';
 import { isWaiterRole } from '../../utils/kept-tips';
 import { useOptionalShift } from '../../contexts/shift-context';
@@ -185,6 +189,7 @@ interface TableSessionDetails {
 }
 
 interface TableCheckManagerModalProps {
+  finishOnly?: boolean;
   isOpen: boolean;
   table: RestaurantTable | null;
   tables: RestaurantTable[];
@@ -1129,6 +1134,7 @@ const isOlderCheckRevision = (previous: TableSessionDetails | null, next: TableS
 
 export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
   isOpen,
+  finishOnly = false,
   table: selectedTable,
   tables,
   onClose,
@@ -1189,6 +1195,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
   const [isSavedSession, setIsSavedSession] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const collectingCard = useRef(false);
   const [secondaryModal, setSecondaryModal] = useState<SecondaryModal>(null);
   const secondaryModalRef = useRef(secondaryModal);
   secondaryModalRef.current = secondaryModal;
@@ -1667,8 +1674,10 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       }
       console.error('[TableCheckManagerModal] Failed to load table check:', error);
       if (isBackgroundRefresh) setIsSavedSession(true);
-      setLoadError(tr('errors.loadCheckFailed', 'Failed to load table check'));
-      toast.error(tr('errors.loadCheckFailed', 'Failed to load table check'));
+      const message = String(error).includes('MODULE_REQUIRED')
+        ? String(t('roomWorkflow.moduleRequired')) : tr('errors.loadCheckFailed', 'Failed to load table check');
+      setLoadError(message);
+      toast.error(message);
     } finally {
       if (canApply()) setIsLoading(false);
     }
@@ -2071,7 +2080,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
     const nextPaidAfterPayment = Number((paidTotal + principal).toFixed(2));
     const nextOutstandingAfterPayment = Number(Math.max(0, orderTotal - nextPaidAfterPayment).toFixed(2));
     const isFullySettledAfterPayment = Math.round(nextOutstandingAfterPayment * 100) === 0;
-    const localPaymentItems: RecordPaymentParams['items'] | undefined = itemPaymentEntries.length > 0
+    const localPaymentItems = itemPaymentEntries.length > 0
       ? itemPaymentEntries.map(entry => {
           const itemPaymentQuantity = Math.max(0, Number(entry.itemQuantity ?? 1));
           const itemAmount = entry.itemAmount !== undefined
@@ -2126,12 +2135,72 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       items: localPaymentItems,
     };
 
+    const connectedCard = method === 'card' && cardProviderConnected();
+    if (connectedCard && collectingCard.current) return false;
+    if (connectedCard) collectingCard.current = true;
     setIsSaving(true);
     try {
       const bridge = getBridge();
+      if (connectedCard) {
+        const orderId = session.active_order_id;
+        const tableAllocation = {
+          seatNumber: localPaymentPayload.seatNumber ?? null,
+          items: (localPaymentItems ?? []).map(item => ({
+            orderItemId: item.order_item_id, quantity: item.itemQuantity, amountCents: item.item_amount_cents,
+          })),
+        };
+        const sale = (await bridge.payments.getSettlementSnapshot(orderId)).unresolvedDirectSale;
+        let transactionRef: string | undefined;
+        let deviceId: string | undefined;
+        if (sale) {
+          const saved = sale.tableAllocation;
+          if (!sale.recoverable || !sale.id || !sale.deviceId || sale.tableSessionId !== session.id ||
+              sale.amountCents !== Math.round(amount * 100) || sale.tipAllocation?.tipAmount !== tipValue ||
+              !saved || saved.seatNumber !== tableAllocation.seatNumber || !Array.isArray(saved.items) ||
+              saved.items.length !== tableAllocation.items.length || tableAllocation.items.some((item, index) => {
+                const original = saved.items[index];
+                return original?.orderItemId !== item.orderItemId || original.quantity !== item.quantity ||
+                  original.amountCents !== item.amountCents;
+              })) {
+            toast.error(t('payment.checkoutOutcomeUnknown'));
+            return false;
+          }
+          transactionRef = sale.id;
+          deviceId = sale.deviceId;
+          localPaymentPayload.currency = sale.currency;
+          localPaymentPayload.tableCollectorShiftId = sale.tipAllocation.tipRecipientStaffShiftId;
+        } else {
+          const terminal = await lookupCardTerminal();
+          if (terminal.kind !== 'ready') {
+            toast.error(manualCardNoticeText(t, terminalLookupNotice(terminal) ?? 'provider_connected'));
+            return false;
+          }
+          deviceId = terminal.deviceId;
+          const charge = classifyOrdinaryTerminalReply(await bridge.ecr.processPayment(amount, {
+            deviceId, orderId, tableSessionId: session.id, tableAllocation,
+            tipAllocation: { tipAmount: tipValue, tipRecipientStaffShiftId: localPaymentPayload.tableCollectorShiftId },
+          }));
+          if (charge.verdict !== 'approved') {
+            toast.error(t(charge.verdict === 'not_sent' ? 'payment.messages.cardDeclinedNothingCharged' : 'payment.checkoutOutcomeUnknown'));
+            return false;
+          }
+          transactionRef = charge.transactionId;
+        }
+        Object.assign(localPaymentPayload, {
+          transactionRef, terminalDeviceId: deviceId, terminalApproved: true, paymentOrigin: 'terminal',
+          idempotencyKey: 'terminal-card:' + transactionRef, idempotency_key: 'terminal-card:' + transactionRef,
+        });
+      }
       const result: any = await bridge.payments.recordPayment(localPaymentPayload);
+      if (connectedCard && notifyPaymentNotSaved(result, t, formatCurrency)) return false;
+      const setAside = formatSetAsidePaymentMessage(result, t, formatCurrency);
+      if (setAside) {
+        toast.error(setAside);
+        return false;
+      }
       if (result?.success === false) {
-        throw new Error(result?.error || tr('errors.paymentFailed', 'Payment failed'));
+        toast.error(paymentRefusalMessage(result.error, t) ?? tr('errors.paymentFailed', 'Payment failed'));
+        return false;
       }
 
       setSession(current => {
@@ -2200,9 +2269,10 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
       console.error('[TableCheckManagerModal] Payment failed:', error);
       // Native payment persistence owns receipts and moved-money recovery.
       // A rejected collection must never become a raw server payment outbox.
-      toast.error(paymentRefusalMessage(error, t) ?? (error instanceof Error ? error.message : tr('errors.paymentFailed', 'Payment failed')));
+      toast.error(paymentRefusalMessage(error, t) ?? (connectedCard ? t('payment.checkoutOutcomeUnknown') : tr('errors.paymentFailed', 'Payment failed')));
       return false;
     } finally {
+      if (connectedCard) collectingCard.current = false;
       setIsSaving(false);
     }
   };
@@ -2803,10 +2873,10 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
                       {tr('actions.clearSelection', 'Clear')}
                     </button>
                   ) : null}
-                  <ActionButton onClick={() => onAddItems(table, guestCount, session)} disabled={isSavedSession} tone="card" className="min-h-10">
+                  {!finishOnly && <ActionButton onClick={() => onAddItems(table, guestCount, session)} disabled={isSavedSession} tone="card" className="min-h-10">
                     <Plus className="h-4 w-4" />
                     {tr('actions.addItems', 'Add Items')}
-                  </ActionButton>
+                  </ActionButton>}
                 </div>
               </div>
               <AnimatePresence initial={false}>
@@ -2833,10 +2903,10 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
                           <Percent className="h-4 w-4" />
                           {tr('actions.discountSelected', 'Discount')}
                         </ActionButton>
-                        <ActionButton onClick={openBatchTransferModal} disabled={batchUnpaidItemEntries.length === 0} tone="warn" className="min-h-10">
+                        {!finishOnly && <ActionButton onClick={openBatchTransferModal} disabled={batchUnpaidItemEntries.length === 0} tone="warn" className="min-h-10">
                           <MoveRight className="h-4 w-4" />
                           {tr('actions.transferSelected', 'Transfer')}
-                        </ActionButton>
+                        </ActionButton>}
                       </div>
                     </div>
                   </motion.div>
@@ -2976,6 +3046,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
                   <MetricTile label={tr('labels.tips', 'Tips')} value={money(tipTotal)} tone="tip" />
                   <button
                     type="button"
+                    disabled={finishOnly}
                     onClick={() => setSecondaryModal('covers')}
                     className="pos-raised min-h-11 rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) px-4 py-3 text-left transition-colors"
                   >
@@ -3039,6 +3110,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
                   <Users className="h-4 w-4" />
                   {tr('actions.perPerson', 'Per Person')}
                 </ActionButton>
+                {!finishOnly && <>
                 <ActionButton onClick={openMoveTableModal}>
                   <ArrowRightLeft className="h-4 w-4" />
                   {tr('actions.move', 'Move')}
@@ -3051,6 +3123,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
                   <UserCheck className="h-4 w-4" />
                   {tr('actions.assignWaiter', 'Assign')}
                 </ActionButton>
+                </>}
               </div>
 
               <div className="pt-1">
@@ -3201,7 +3274,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             </SecondarySheet>
           ) : null}
 
-          {secondaryModal === 'batch-transfer' && isBatchMode ? (
+          {!finishOnly && secondaryModal === 'batch-transfer' && isBatchMode ? (
             <SecondarySheet
               title={tr('actions.transferSelectedItems', 'Transfer Selected Items')}
               subtitle={tr('labels.batchSelectedCount', '{{count}} selected', { count: batchUnpaidItemEntries.length })}
@@ -3360,10 +3433,10 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
                       <Percent className="h-4 w-4" />
                       {tr('actions.discount', 'Discount')}
                     </ActionButton>
-                    <ActionButton onClick={() => openTransferModal(selectedItem)} disabled={selectedItemAvailable <= 0} tone="warn">
+                    {!finishOnly && <ActionButton onClick={() => openTransferModal(selectedItem)} disabled={selectedItemAvailable <= 0} tone="warn">
                       <MoveRight className="h-4 w-4" />
                       {tr('actions.transfer', 'Transfer')}
-                    </ActionButton>
+                    </ActionButton>}
                   </GlassReveal>
                 ) : null}
               </AnimatePresence>
@@ -3485,7 +3558,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             </SecondarySheet>
           ) : null}
 
-          {secondaryModal === 'transfer-item' && selectedTransferItem ? (
+          {!finishOnly && secondaryModal === 'transfer-item' && selectedTransferItem ? (
             <SecondarySheet
               title={tr('actions.transferItem', 'Transfer Item')}
               subtitle={itemDisplayName(selectedTransferItem, translatedItemFallback)}
@@ -3531,7 +3604,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             </SecondarySheet>
           ) : null}
 
-          {secondaryModal === 'move-table' ? (
+          {!finishOnly && secondaryModal === 'move-table' ? (
             <SecondarySheet
               title={tr('actions.moveTable', 'Move Table')}
               subtitle={tr('labels.fromTable', 'From table {{number}}', { number: formatTableDisplayNumber(table.tableNumber) })}
@@ -3569,7 +3642,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             </SecondarySheet>
           ) : null}
 
-          {secondaryModal === 'merge-table' ? (
+          {!finishOnly && secondaryModal === 'merge-table' ? (
             <SecondarySheet
               title={tr('actions.mergeTable', 'Merge Table')}
               subtitle={tr('labels.intoTable', 'Into table {{number}}', { number: formatTableDisplayNumber(table.tableNumber) })}
@@ -3608,7 +3681,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             </SecondarySheet>
           ) : null}
 
-          {secondaryModal === 'assign-waiter' ? (
+          {!finishOnly && secondaryModal === 'assign-waiter' ? (
             <SecondarySheet
               title={tr('actions.assignWaiter', 'Assign Waiter')}
               subtitle={tr('labels.tableNumber', 'Table {{number}}', { number: formatTableDisplayNumber(table.tableNumber) })}
@@ -3691,7 +3764,7 @@ export const TableCheckManagerModal: React.FC<TableCheckManagerModalProps> = ({
             />
           ) : null}
 
-          {secondaryModal === 'covers' ? (
+          {!finishOnly && secondaryModal === 'covers' ? (
             <SecondarySheet
               title={tr('labels.covers', 'Covers')}
               subtitle={tr('labels.tableNumber', 'Table {{number}}', { number: formatTableDisplayNumber(table.tableNumber) })}

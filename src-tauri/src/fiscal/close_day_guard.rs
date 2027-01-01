@@ -8,7 +8,7 @@
 //! a branch whose plugin is no longer active are NOT blocking — the server
 //! answers them `skipped` — so the cashier can close the till.
 //!
-//! ## Field incident 29/09/2026 (Le Petit Paris, Android POS 1.0.12)
+//! ## Field incident 29/09/2026 (a live shop, Android POS 1.0.12)
 //!
 //! A store without a fiscal plugin could not close its day over two queued
 //! fiscal rows. On the desktop the same gaps existed:

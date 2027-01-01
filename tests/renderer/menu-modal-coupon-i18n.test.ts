@@ -24,8 +24,8 @@ const NEW_KEYS = [
 const loadLocale = (locale: string): Record<string, any> =>
   JSON.parse(readFileSync(path.join(process.cwd(), 'src', 'locales', `${locale}.json`), 'utf8'));
 
-const menuModalSource = readFileSync(
-  path.join(process.cwd(), 'src', 'renderer', 'components', 'modals', 'MenuModal.tsx'),
+const cartCouponSource = readFileSync(
+  path.join(process.cwd(), 'src', 'renderer', 'hooks', 'useCartCoupon.ts'),
   'utf8',
 );
 
@@ -121,17 +121,17 @@ test('COUPON_ERROR_FALLBACKS stay in lock-step with the en.json values', () => {
   }
 });
 
-// --- Source wiring: MenuModal localizes at the source ----------------------
+// --- Source wiring: The shared cart localizes at the source ----------------------
 
-test('MenuModal localizes the coupon validation reason via resolveCouponErrorKey', () => {
+test('The shared cart localizes the coupon validation reason via resolveCouponErrorKey', () => {
   assert.match(
-    menuModalSource,
-    /import \{ [^}]*resolveCouponErrorKey, COUPON_ERROR_FALLBACKS \} from '\.\.\/\.\.\/utils\/couponErrors';/,
+    cartCouponSource,
+    /import \{ [^}]*resolveCouponErrorKey, COUPON_ERROR_FALLBACKS \} from '\.\.\/utils\/couponErrors';/,
   );
-  assert.match(menuModalSource, /const reasonKey = resolveCouponErrorKey\(couponPayload\?\.error\)/);
-  assert.match(menuModalSource, /setCouponError\(t\(reasonKey, COUPON_ERROR_FALLBACKS\[reasonKey\]\)\)/);
+  assert.match(cartCouponSource, /const reasonKey = resolveCouponErrorKey\(couponPayload\?\.error\)/);
+  assert.match(cartCouponSource, /setCouponError\(t\(reasonKey, COUPON_ERROR_FALLBACKS\[reasonKey\]\)\)/);
 
   // The raw server error / machine code must no longer be echoed straight to the UI.
-  assert.doesNotMatch(menuModalSource, /setCouponError\(couponPayload\?\.error \|\|/);
-  assert.doesNotMatch(menuModalSource, /setCouponError\(result\.error \|\|/);
+  assert.doesNotMatch(cartCouponSource, /setCouponError\(couponPayload\?\.error \|\|/);
+  assert.doesNotMatch(cartCouponSource, /setCouponError\(result\.error \|\|/);
 });

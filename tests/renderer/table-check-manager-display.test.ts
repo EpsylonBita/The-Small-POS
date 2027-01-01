@@ -362,7 +362,7 @@ test('table-account modal has labelled dialog semantics and closes on Escape (to
   assert.doesNotMatch(modalSource, /aria-label=\{tr\('aria\.tableCheck'/);
 
   const escEffect = modalSource.match(
-    // It stands down while a locked cashier day hides the portal (Tomikro 26/10/2026).
+    // It stands down while a locked cashier day hides the portal (field incident).
     /useEffect\(\(\) => \{\s*if \(!isOpen \|\| cashierPortalProps\.inert\) \{\s*return;\s*\}\s*const handleEscape = \(event: KeyboardEvent\)[\s\S]*?\}, \[isOpen, onClose, cashierPortalProps\.inert\]\);/,
   );
   assert.ok(escEffect, 'main modal isOpen-gated Escape effect must exist');

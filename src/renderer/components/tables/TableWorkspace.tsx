@@ -226,6 +226,7 @@ interface CardProps {
   id: string; number: string; status: TableStatus; statusLabel: string;
   shape?: string | null; covers: string; waiter: string;
   hasOpenCheck: boolean; needsAttention: boolean; attentionLabel: string;
+  balanceUnavailable?: boolean;
   balance: { due: number; total: number; paid: number }; paidPercent: number;
   occupiedSince: string | null; orderNumber?: string; formatCurrency: (value: number) => string;
   onPrimary: () => void;
@@ -269,7 +270,7 @@ export const RoomBedIcon = () => <GlowGlyph outline={ROOM_BED_OUTLINE} />;
 /** The compact tile opens the parent's context-aware table/check workflow. */
 export const TableWorkspaceCard = memo(({
   id, number, status, statusLabel, shape, covers, waiter, hasOpenCheck,
-  needsAttention, attentionLabel, balance, paidPercent, occupiedSince, orderNumber, formatCurrency, onPrimary,
+  needsAttention, attentionLabel, balance, balanceUnavailable, paidPercent, occupiedSince, orderNumber, formatCurrency, onPrimary,
 }: CardProps) => {
   const { t } = useI18n();
   const capacityId = useId();
@@ -290,11 +291,13 @@ export const TableWorkspaceCard = memo(({
       </span>
     </span>
     {hasOpenCheck && <span className="table-workspace-check">
+      {balanceUnavailable ? <span className="table-workspace-balance">{t('tablesDashboard.due', 'Due')} —</span> : <>
       <span className="table-workspace-balance">
         <span>{t('tablesDashboard.due', 'Due')} <strong className={balance.due > 0 ? 'table-workspace-due' : 'table-workspace-paid'}>{formatCurrency(balance.due)}</strong></span>
         <span>{t('tablesDashboard.total', 'Total')} {formatCurrency(balance.total)} · {t('tablesDashboard.paid', 'Paid')} {formatCurrency(balance.paid)}</span>
       </span>
       <span className="table-workspace-progress" role="progressbar" aria-label={t('tablesDashboard.paid', 'Paid')} aria-valuenow={paidPercent} aria-valuemin={0} aria-valuemax={100}><span style={{ width: paidPercent + '%' }} /></span>
+      </>}
       <span className="table-workspace-check-meta">
         <span><UserCheck aria-hidden="true" />{waiter}</span>
         {occupiedSince && <span><Clock3 aria-hidden="true" />{occupiedSince}</span>}

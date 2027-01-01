@@ -157,7 +157,7 @@ describe('visible table recovery state', () => {
   it('reset clears old-scope projections before loading the new binding', async () => {
     mocks.invoke.mockResolvedValueOnce({ success: true, attempts: [attempt] }).mockRejectedValue(new Error('new binding unavailable'));
     render(<TableAttemptRecoveryNotice />); await screen.findByText(/order-original/);
-    await act(async () => mocks.callbacks.get('app:reset')?.());
+    await act(async () => mocks.callbacks.get('terminal-config-updated')?.());
     expect(screen.queryByText(/order-original/)).toBeNull(); await screen.findByText('checkoutRecovery.unavailable');
   });
   it('offers original-result confirmation only for the cancellation snapshot conflict', async () => {

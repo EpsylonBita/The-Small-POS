@@ -1467,6 +1467,19 @@ where
         }
     }
 
+    // A receipt can finish between planning the wipe and the final native prompt.
+    if let Err(error) =
+        crate::startup_recovery::open_checked_reset_database(&trusted_paths.app_data_dir)
+    {
+        clear_matching_launching_ownership_with_dependencies(
+            &first_ownership,
+            &first_ownership_bytes,
+            &mut acquire_transition,
+            &mut read_ownership,
+            remove_ownership,
+        )?;
+        return Err(error);
+    }
     let _transition_guard = acquire_transition().map_err(|error| error.as_code().to_string())?;
     let preclaim_ownership_bytes = read_ownership()?
         .ok_or_else(|| "RESET_HELPER_OWNERSHIP_MISSING_BEFORE_CLAIM".to_string())?;
@@ -1515,7 +1528,14 @@ fn authorize_reset_helper(manifest_path: &Path) -> Result<AuthorizedResetManifes
         || fs::read(manifest_path).map_err(|_| "RESET_HELPER_MANIFEST_READ_FAILED".to_string()),
         read_reset_ownership_bytes,
         resolve_trusted_reset_paths_for_helper,
-        crate::startup_recovery::show_native_reset_helper_confirmation,
+        || {
+            let confirmed = crate::startup_recovery::show_native_reset_helper_confirmation()?;
+            if confirmed {
+                // Let the parent finish before inspecting its last committed receipts.
+                thread::sleep(Duration::from_millis(HELPER_STARTUP_GRACE_MS));
+            }
+            Ok(confirmed)
+        },
         acquire_reset_ownership_transition,
         || {
             fs::remove_file(reset_ownership_path())
@@ -1767,11 +1787,10 @@ fn relaunch_after_reset(manifest: &ResetManifest) -> Result<(), String> {
     spawn_app_executable(manifest)
 }
 
-fn run_reset_helper_with_dependencies<A, W, S, K, D, V, L, M>(
+fn run_reset_helper_with_dependencies<A, W, K, D, V, L, M>(
     manifest_path: &Path,
     authorize: A,
     mut write_status_dependency: W,
-    mut sleep_dependency: S,
     mut delete_key: K,
     mut delete_path: D,
     mut verify: V,
@@ -1781,7 +1800,6 @@ fn run_reset_helper_with_dependencies<A, W, S, K, D, V, L, M>(
 where
     A: FnOnce(&Path) -> Result<AuthorizedResetManifest, String>,
     W: FnMut(&ResetStatus) -> Result<(), String>,
-    S: FnMut(Duration),
     K: FnMut(Arc<ResetCredentialOwner>, String) -> Result<(), String>,
     D: FnMut(&Path) -> Result<(), String>,
     V: FnMut(&ResetManifest) -> Result<(), (String, Option<String>, Option<String>)>,
@@ -1801,8 +1819,6 @@ where
         None,
         None,
     ))?;
-    sleep_dependency(Duration::from_millis(HELPER_STARTUP_GRACE_MS));
-
     for key in &manifest.credential_keys {
         write_status_dependency(&make_status(
             &manifest,
@@ -1932,7 +1948,6 @@ pub fn run_reset_helper(manifest_path: &Path) -> Result<(), String> {
         manifest_path,
         authorize_reset_helper,
         write_status,
-        thread::sleep,
         run_keyring_delete_with_timeout,
         remove_path_with_retries,
         verify_reset,
@@ -2141,7 +2156,6 @@ mod tests {
                     Ok(())
                 }
             },
-            |_| {},
             {
                 let effects = effects.clone();
                 move |_, _| {
@@ -2243,7 +2257,6 @@ mod tests {
                     Ok(())
                 }
             },
-            |_| {},
             {
                 let effects = effects.clone();
                 move |_, _| {
@@ -2298,6 +2311,41 @@ mod tests {
     ) {
         assert!(result.is_err(), "untrusted helper input must fail closed");
         assert_eq!(effects, HelperEffectCounts::default());
+    }
+
+    #[test]
+    fn helper_rechecks_unsent_money_before_claim_or_deletion() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let database = crate::tests::harness::TestDb::open();
+        database
+            .state
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("INSERT INTO orders(id,sync_status) VALUES('late','pending')")
+            .unwrap();
+        for mode in [ResetMode::FactoryReset, ResetMode::EmergencyReset] {
+            let mut manifest = helper_test_manifest("12121212-1212-4212-8212-121212121212");
+            let mut paths = trusted_helper_reset_paths();
+            paths.app_data_dir = database.dir().to_path_buf();
+            manifest.mode = mode;
+            manifest.app_data_dir = paths.app_data_dir.clone();
+            manifest.wipe_paths[0] = paths.app_data_dir.join("pos.db");
+            let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+            let ownership =
+                serde_json::to_vec_pretty(&bound_ownership_value(&manifest, &bytes)).unwrap();
+            let (result, effects, claims, publications) = run_helper_probe(
+                manifest.manifest_path,
+                bytes,
+                Ok(Some(ownership)),
+                paths,
+                None,
+                None,
+            );
+            assert_eq!(result.unwrap_err(), "UNSYNCED_QUEUE");
+            assert_eq!(effects, HelperEffectCounts::default());
+            assert_eq!((claims, publications), (0, 0));
+        }
     }
 
     #[test]
@@ -3256,7 +3304,6 @@ mod tests {
                             Ok(())
                         }
                     },
-                    |_| {},
                     {
                         let effects = effects.clone();
                         move |_, _| {

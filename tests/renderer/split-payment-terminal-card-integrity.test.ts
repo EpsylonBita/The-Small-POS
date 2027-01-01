@@ -229,17 +229,17 @@ test('P0-02: settlement and recording use the normalized card portion, never the
   );
   assert.match(
     handlerSource,
-    /recordPayment: \(transactionId\) => \{\s*if \(!isCurrent\(\)\) throw new Error\('The split payment view changed before card recording'\);\s*return recordPortionPayment\(cardPortion, 'terminal', transactionId, terminal!\.deviceId\);\s*\}/,
-    'recordPayment must persist the card portion (method card) with its terminal device, not the stale draft (method cash), and only for the current view',
+    /recordPayment: \(transactionId\) => \{\s*if \(!isCurrent\(\)\) throw new Error\('The split payment view changed before card recording'\);\s*return recordPortionPayment\(cardPortion, 'terminal', transactionId, terminal!\.deviceId, undefined, undefined, sale\?\.tipAllocation\);\s*\}/,
+    'recordPayment must persist the card portion (method card) with its terminal device and the tip the card was charged with, not the stale draft (method cash), and only for the current view',
   );
   // Stale-view fence: a charge and its record belong only to the modal view that started them.
   assert.match(handlerSource, /const isCurrent = \(\) => isOpen && viewEpoch\.current === startedEpoch;/);
   // The terminal is charged exactly the normalized card portion's amount on the resolved device.
   // The terminal binding is the order's SALE, or the checkout's before a split's first portion creates the order.
-  assert.match(handlerSource, /bridge\.ecr\.processPayment\(cardPortion\.amount, chargeOptions\(terminal!\.deviceId, cardPortion\.id\)\)/);
+  assert.match(handlerSource, /bridge\.ecr\.processPayment\(cardPortion\.amount, chargeOptions\(terminal!\.deviceId, cardPortion\)\)/);
   assert.match(
     modalSource,
-    /const chargeOptions = useCallback\(\(deviceId: string, portionId: string\) => \(orderIdRef\.current\s*\? \{ deviceId, orderId: orderIdRef\.current, reference: `\$\{orderIdRef\.current\}:\$\{portionId\}` \}\s*: \{ deviceId, checkoutRequestId: draft\?\.reference \?\? '', reference: `\$\{draft\?\.reference \?\? ''\}:\$\{portionId\}` \}\), \[draft\]\);/,
+    /const chargeOptions = useCallback\(\(deviceId: string, portion: SplitPortion\) => \(orderIdRef\.current\s*\? \{ deviceId, tipAllocation: portionTip\(portion\), orderId: orderIdRef\.current, reference: `\$\{orderIdRef\.current\}:\$\{portion\.id\}` \}\s*: \{ deviceId, tipAllocation: portionTip\(portion\), checkoutRequestId: draft\?\.reference \?\? '', reference: `\$\{draft\?\.reference \?\? ''\}:\$\{portion\.id\}` \}\), \[draft, portionTip\]\);/,
   );
   // The existing-order (ordinary owner) path settles, charges and records the same normalized card
   // portion behind the same fence.
@@ -247,10 +247,10 @@ test('P0-02: settlement and recording use the normalized card portion, never the
     handlerSource,
     /settleOrdinaryTerminalPortion\(ordinaryOwner, cardPortion, terminal, isCurrent, sale \?\? undefined\)/,
   );
-  assert.match(modalSource, /bridge\.ecr\.processPayment\(cardPortion\.amount, chargeOptions\(terminal\.deviceId, cardPortion\.id\)\)/);
+  assert.match(modalSource, /bridge\.ecr\.processPayment\(cardPortion\.amount, chargeOptions\(terminal\.deviceId, cardPortion\)\)/);
   assert.match(
     modalSource,
-    /recordPayment: async \(transactionId: string\) => \{\s*if \(!isCurrent\(\)\) throw new Error\('The split payment view changed before card recording'\);\s*try \{ return await recordPortionPayment\(cardPortion, 'terminal', transactionId, terminal\.deviceId, noteWrite\);/,
+    /recordPayment: async \(transactionId: string\) => \{\s*if \(!isCurrent\(\)\) throw new Error\('The split payment view changed before card recording'\);\s*try \{ return await recordPortionPayment\(cardPortion, 'terminal', transactionId, terminal\.deviceId, noteWrite, undefined, directSale\?\.tipAllocation\);/,
   );
   assert.doesNotMatch(
     handlerSource,

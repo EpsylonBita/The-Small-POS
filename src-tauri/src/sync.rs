@@ -393,9 +393,11 @@ struct RemoteAuthAttemptToken {
 pub struct SyncState {
     pub is_running: Arc<AtomicBool>,
     pub last_sync: Arc<std::sync::Mutex<Option<String>>>,
+    last_periodic_pull: std::sync::Mutex<Option<std::time::Instant>>,
     remote_auth_pause: Arc<std::sync::Mutex<VersionedRemoteAuthState>>,
     pub(crate) ai_receptionist: std::sync::Mutex<Option<crate::ai_receptionist::Observation>>,
     ai_receptionist_heartbeat: std::sync::atomic::AtomicU64,
+    plugin_revision: std::sync::Mutex<Option<(String, Value)>>,
     pub(crate) ai_receptionist_pending: std::sync::Mutex<Option<uuid::Uuid>>,
 }
 
@@ -720,10 +722,12 @@ impl SyncState {
     pub fn new() -> Self {
         Self {
             is_running: Arc::new(AtomicBool::new(false)),
+            last_periodic_pull: std::sync::Mutex::new(None),
             last_sync: Arc::new(std::sync::Mutex::new(None)),
             remote_auth_pause: Arc::new(std::sync::Mutex::new(VersionedRemoteAuthState::default())),
             ai_receptionist: std::sync::Mutex::new(None),
             ai_receptionist_heartbeat: std::sync::atomic::AtomicU64::new(0),
+            plugin_revision: std::sync::Mutex::new(None),
             ai_receptionist_pending: std::sync::Mutex::new(None),
         }
     }
@@ -746,7 +750,7 @@ impl SyncState {
             .unwrap_or_default()
     }
 
-    fn remote_auth_revision(&self) -> u64 {
+    pub(crate) fn remote_auth_revision(&self) -> u64 {
         self.remote_auth_pause
             .lock()
             .map(|guard| guard.revision)
@@ -778,42 +782,72 @@ impl SyncState {
         guard.revision = guard.revision.saturating_add(1);
     }
 
-    fn invalidate_remote_auth_attempts(&self) {
-        if let Ok(mut guard) = self.remote_auth_pause.lock() {
-            Self::advance_remote_auth_revision(&mut guard);
-        }
-    }
-
     pub fn is_remote_auth_paused(&self) -> bool {
         self.remote_auth_snapshot().remote_auth_paused
     }
 
-    pub fn pause_remote_auth(
+    fn pause_remote_auth(
         &self,
+        expected_revision: u64,
         reason: impl Into<String>,
         error: impl Into<String>,
         requested_terminal_id: Option<String>,
         canonical_terminal_id: Option<String>,
         auth_code: Option<String>,
-    ) {
-        if let Ok(mut guard) = self.remote_auth_pause.lock() {
-            Self::advance_remote_auth_revision(&mut guard);
-            guard.pause = RemoteAuthPauseState {
-                remote_auth_paused: true,
-                remote_auth_code: auth_code,
-                remote_auth_reason: Some(reason.into()),
-                remote_auth_error: Some(error.into()),
-                requested_terminal_id,
-                canonical_terminal_id,
-            };
+    ) -> bool {
+        let Ok(mut guard) = self.remote_auth_pause.lock() else {
+            return false;
+        };
+        // A reply for the previous credential must not pause its replacement.
+        if guard.revision != expected_revision {
+            return false;
         }
+        Self::advance_remote_auth_revision(&mut guard);
+        guard.pause = RemoteAuthPauseState {
+            remote_auth_paused: true,
+            remote_auth_code: auth_code,
+            remote_auth_reason: Some(reason.into()),
+            remote_auth_error: Some(error.into()),
+            requested_terminal_id,
+            canonical_terminal_id,
+        };
+        true
     }
 
     pub fn clear_remote_auth_pause(&self) {
         if let Ok(mut guard) = self.remote_auth_pause.lock() {
-            Self::advance_remote_auth_revision(&mut guard);
-            guard.pause = RemoteAuthPauseState::default();
+            Self::clear_remote_auth_locked(&mut guard);
         }
+    }
+
+    pub(crate) fn clear_remote_auth_pause_at_revision(&self, revision: u64) {
+        if let Ok(mut guard) = self.remote_auth_pause.lock() {
+            if guard.revision == revision {
+                Self::clear_remote_auth_locked(&mut guard);
+            }
+        }
+    }
+
+    pub(crate) fn resume_paused_terminal(
+        &self,
+        conn: &Connection,
+        organization_id: &str,
+        revision: u64,
+    ) -> Result<Option<u64>, String> {
+        let Ok(mut auth) = self.remote_auth_pause.lock() else {
+            return Ok(None);
+        };
+        if auth.revision != revision || !auth.pause.remote_auth_paused {
+            return Ok(None);
+        }
+        sync_queue::release_terminal_auth_pending(conn, organization_id)?;
+        Self::clear_remote_auth_locked(&mut auth);
+        Ok(Some(auth.revision))
+    }
+
+    fn clear_remote_auth_locked(guard: &mut VersionedRemoteAuthState) {
+        Self::advance_remote_auth_revision(guard);
+        guard.pause = RemoteAuthPauseState::default();
     }
 }
 
@@ -1053,6 +1087,7 @@ fn pause_remote_auth_with_context(
     source: &str,
     error: &str,
     context: TerminalAuthRepairContext,
+    expected_revision: u64,
 ) {
     let auth_code = crate::terminal_auth_failure_code(error);
     let reason = remote_auth_pause_reason(error);
@@ -1073,13 +1108,16 @@ fn pause_remote_auth_with_context(
             .unwrap_or_else(|| "unknown".to_string()),
         "Pausing remote sync after terminal identity auth failure"
     );
-    sync_state.pause_remote_auth(
+    if !sync_state.pause_remote_auth(
+        expected_revision,
         reason,
         error.to_string(),
         context.requested_terminal_id.clone(),
         context.canonical_terminal_id.clone(),
         auth_code.clone(),
-    );
+    ) {
+        return;
+    }
     emit_terminal_auth_paused(
         app,
         source,
@@ -1103,12 +1141,13 @@ fn bounded_parity_terminal_auth_error(failure: ParityTerminalAuthFailure) -> Str
 /// Unlike the legacy repair-context path, this function deliberately performs
 /// no terminal-id lookup and therefore cannot copy an identifier or arbitrary
 /// provider text into state, events or logs.
-fn pause_remote_auth_for_parity(
+pub(crate) fn pause_remote_auth_for_parity(
     sync_state: &SyncState,
     app: &impl TerminalEventSink,
     source: &str,
     failure: ParityTerminalAuthFailure,
-) -> String {
+    expected_revision: u64,
+) -> bool {
     let error = bounded_parity_terminal_auth_error(failure);
     let reason = match failure.code {
         ParityTerminalAuthCode::TerminalIdentityMismatch
@@ -1121,15 +1160,18 @@ fn pause_remote_auth_for_parity(
         terminal_active = ?failure.terminal_active,
         "Pausing parity replay after bounded terminal-auth failure"
     );
-    sync_state.pause_remote_auth(
+    if !sync_state.pause_remote_auth(
+        expected_revision,
         reason,
         error.clone(),
         None,
         None,
         Some(failure.code.as_str().to_string()),
-    );
+    ) {
+        return false;
+    }
     emit_terminal_auth_paused(app, source, &error, None, None);
-    error
+    true
 }
 
 pub(crate) fn handle_soft_terminal_auth_failure(
@@ -1138,37 +1180,46 @@ pub(crate) fn handle_soft_terminal_auth_failure(
     app: &impl TerminalEventSink,
     source: &str,
     error: &str,
+    revision: u64,
 ) {
+    if sync_state.remote_auth_revision() != revision {
+        return;
+    }
     pause_remote_auth_with_context(
         sync_state,
         app,
         source,
         error,
         prepare_terminal_auth_repair_context(db, error),
+        revision,
     );
 }
 
-fn handle_terminal_auth_failure_from_sync(
-    db: &DbState,
+pub(crate) fn handle_terminal_auth_failure_from_sync(
     sync_state: &SyncState,
     app: &impl TerminalEventSink,
     source: &str,
     error: &str,
+    expected_revision: u64,
 ) {
-    sync_state.invalidate_remote_auth_attempts();
-    let reason = crate::terminal_access_reset_reason(error);
-    let auth_code = crate::terminal_auth_failure_code(error);
-    let auth_source = crate::terminal_auth_failure_source(error);
-    let terminal_active = crate::terminal_auth_failure_terminal_active(error);
-    warn!(
-        reason = %reason,
-        error = %error,
-        auth_code = auth_code.as_deref().unwrap_or("unknown"),
-        auth_source = auth_source.as_deref().unwrap_or("unknown"),
-        terminal_active = ?terminal_active,
-        "Sync loop detected terminal access revocation; preserving local data and forcing re-onboarding"
+    // Refusal stops remote work only. The binding still owns local sales.
+    let Some(code) = crate::terminal_auth_failure_code(error)
+        .as_deref()
+        .and_then(ParityTerminalAuthCode::from_wire)
+        .filter(|code| code.is_hard())
+    else {
+        return;
+    };
+    pause_remote_auth_for_parity(
+        sync_state,
+        app,
+        source,
+        ParityTerminalAuthFailure {
+            code,
+            terminal_active: crate::terminal_auth_failure_terminal_active(error),
+        },
+        expected_revision,
     );
-    crate::handle_invalid_terminal_credentials(Some(db), app, source, error);
 }
 
 async fn run_sync_cycle_with_auth_guard<H: SyncCycleHost>(
@@ -1183,7 +1234,9 @@ async fn run_sync_cycle_with_auth_guard<H: SyncCycleHost>(
         let Some(auth_attempt) = sync_state.begin_remote_auth_attempt() else {
             return RemoteAuthExecutionOutcome::Paused("REMOTE_AUTH_PAUSED".to_string());
         };
-        match run_sync_cycle(db, app).await {
+        let pull =
+            source != "sync_loop" || periodic_pull_due(db, sync_state, std::time::Instant::now());
+        match run_sync_cycle(db, app, pull).await {
             Ok(synced) => {
                 if sync_state.clear_remote_auth_pause_if_current(auth_attempt) {
                     return RemoteAuthExecutionOutcome::Success(synced, auth_attempt);
@@ -1195,13 +1248,24 @@ async fn run_sync_cycle_with_auth_guard<H: SyncCycleHost>(
                 };
             }
             Err(error) => {
+                if sync_state.remote_auth_revision() != auth_attempt.revision {
+                    return RemoteAuthExecutionOutcome::Failed(
+                        "REMOTE_AUTH_REVISION_CHANGED".into(),
+                    );
+                }
                 if !is_terminal_auth_failure(&error) {
                     return RemoteAuthExecutionOutcome::Failed(error);
                 }
 
                 if terminal_auth_failure_requires_reset(&error) {
-                    handle_terminal_auth_failure_from_sync(db, sync_state, app, source, &error);
-                    return RemoteAuthExecutionOutcome::Reset(error);
+                    handle_terminal_auth_failure_from_sync(
+                        sync_state,
+                        app,
+                        source,
+                        &error,
+                        auth_attempt.revision,
+                    );
+                    return RemoteAuthExecutionOutcome::Paused("REMOTE_AUTH_PAUSED".to_string());
                 }
 
                 if terminal_auth_failure_should_pause(&error) {
@@ -1225,7 +1289,14 @@ async fn run_sync_cycle_with_auth_guard<H: SyncCycleHost>(
                         continue;
                     }
 
-                    pause_remote_auth_with_context(sync_state, app, source, &error, context);
+                    pause_remote_auth_with_context(
+                        sync_state,
+                        app,
+                        source,
+                        &error,
+                        context,
+                        auth_attempt.revision,
+                    );
                     return RemoteAuthExecutionOutcome::Paused(error);
                 }
 
@@ -1238,13 +1309,28 @@ async fn run_sync_cycle_with_auth_guard<H: SyncCycleHost>(
 async fn send_terminal_heartbeat_with_auth_guard(
     db: &DbState,
     sync_state: &SyncState,
-    app: &AppHandle,
+    app: &impl TerminalEventSink,
     source: &str,
 ) -> RemoteAuthExecutionOutcome<bool> {
     let mut repair_attempted = false;
 
     loop {
         let Some(auth_attempt) = sync_state.begin_remote_auth_attempt() else {
+            // Only the scheduled heartbeat can probe a pause. Skip the separate health probe.
+            let revision = sync_state.remote_auth_revision();
+            if revision != u64::MAX
+                && sync_state.is_remote_auth_paused()
+                && matches!(
+                    send_terminal_heartbeat_request(db, sync_state, revision, true).await,
+                    Ok(true)
+                )
+            {
+                if let Some(current) = sync_state.begin_remote_auth_attempt() {
+                    if current.revision == revision + 1 {
+                        return RemoteAuthExecutionOutcome::Success(true, current);
+                    }
+                }
+            }
             return RemoteAuthExecutionOutcome::Paused("REMOTE_AUTH_PAUSED".to_string());
         };
         match send_terminal_heartbeat_now(db, sync_state).await {
@@ -1259,13 +1345,24 @@ async fn send_terminal_heartbeat_with_auth_guard(
                 };
             }
             Err(error) => {
+                if sync_state.remote_auth_revision() != auth_attempt.revision {
+                    return RemoteAuthExecutionOutcome::Failed(
+                        "REMOTE_AUTH_REVISION_CHANGED".into(),
+                    );
+                }
                 if !is_terminal_auth_failure(&error) {
                     return RemoteAuthExecutionOutcome::Failed(error);
                 }
 
                 if terminal_auth_failure_requires_reset(&error) {
-                    handle_terminal_auth_failure_from_sync(db, sync_state, app, source, &error);
-                    return RemoteAuthExecutionOutcome::Reset(error);
+                    handle_terminal_auth_failure_from_sync(
+                        sync_state,
+                        app,
+                        source,
+                        &error,
+                        auth_attempt.revision,
+                    );
+                    return RemoteAuthExecutionOutcome::Paused("REMOTE_AUTH_PAUSED".to_string());
                 }
 
                 if terminal_auth_failure_should_pause(&error) {
@@ -1289,7 +1386,14 @@ async fn send_terminal_heartbeat_with_auth_guard(
                         continue;
                     }
 
-                    pause_remote_auth_with_context(sync_state, app, source, &error, context);
+                    pause_remote_auth_with_context(
+                        sync_state,
+                        app,
+                        source,
+                        &error,
+                        context,
+                        auth_attempt.revision,
+                    );
                     return RemoteAuthExecutionOutcome::Paused(error);
                 }
 
@@ -1522,7 +1626,7 @@ fn normalize_fiscal_plugin_id(value: Option<&Value>) -> String {
     normalized.trim_matches('_').to_string()
 }
 
-fn is_fiscal_order_reporting_integration(row: &Map<String, Value>) -> bool {
+pub(crate) fn is_fiscal_order_reporting_integration(row: &Map<String, Value>) -> bool {
     let plugin_id = normalize_fiscal_plugin_id(
         row.get("plugin_id")
             .or_else(|| row.get("provider"))
@@ -3682,6 +3786,7 @@ pub(crate) fn read_sync_status(conn: &Connection, sync_state: &SyncState) -> Res
     let remote_auth_pause = sync_state.remote_auth_snapshot();
     let mut payload = serde_json::json!({
         "isOnline": is_online,
+        "businessAccount": api::business_account(),
         "lastSync": last_sync,
         "lastSyncAt": last_sync,
         "pendingItems": pending_total,
@@ -3771,6 +3876,17 @@ pub async fn check_network_status() -> Value {
 
     let result = api::probe_health(&admin_url, api_key.as_str()).await;
     serde_json::json!({ "isOnline": result.success })
+}
+
+pub(crate) async fn check_closeout_readiness() -> Value {
+    let Some(admin_url) = storage::get_credential("admin_dashboard_url") else {
+        return serde_json::json!({ "isOnline": false });
+    };
+    if load_zeroized_pos_api_key_optional().is_none() {
+        return serde_json::json!({ "isOnline": false });
+    }
+    let ready = api::probe_closeout_readiness(&admin_url).await;
+    serde_json::json!({ "isOnline": ready.is_some(), "ready": ready })
 }
 
 fn run_recurring_sync_recovery(db: &DbState) -> RecurringSyncRecoverySummary {
@@ -4329,7 +4445,10 @@ fn read_terminal_setting_json(conn: &rusqlite::Connection, keys: &[&str]) -> Opt
     })
 }
 
-fn read_runtime_terminal_credential(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+pub(crate) fn read_runtime_terminal_credential(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> Option<String> {
     #[cfg(test)]
     if db::get_setting(conn, "terminal", "__ignore_keyring").as_deref() == Some("1") {
         return read_terminal_setting(conn, &[key]);
@@ -4365,7 +4484,7 @@ fn build_terminal_heartbeat_payload(
     sync_state: &SyncState,
     network_is_online: bool,
 ) -> Option<Value> {
-    if !network_is_online || sync_state.is_remote_auth_paused() {
+    if !network_is_online {
         return None;
     }
 
@@ -4429,6 +4548,7 @@ fn build_terminal_heartbeat_payload(
 
     let mut payload = serde_json::json!({
         "terminal_id": terminal_id,
+        "include_branding": true,
         "status": "online",
         "version": env!("CARGO_PKG_VERSION"),
         "uptime": compute_uptime_seconds(),
@@ -4607,11 +4727,15 @@ where
     let generation = support_availability_generation()
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
-    let auth_revision = sync_state
+    let Some((revision, recovering)) = sync_state
         .remote_auth_pause
         .try_lock()
         .ok()
-        .map(|a| a.revision);
+        .map(|a| (a.revision, a.pause.remote_auth_paused))
+    else {
+        return Ok(false);
+    };
+    let mut auth_revision = Some(revision);
     let Some(payload) = build_terminal_heartbeat_payload(db, sync_state, network_is_online) else {
         return Ok(false);
     };
@@ -4626,7 +4750,101 @@ where
             && payload["branch_id"].as_str() == Some(scope.branch_id.as_str()))
         .then_some(scope)
     });
+    let plugin_scope = db
+        .conn
+        .try_lock()
+        .ok()
+        .map(|conn| crate::group_scope::SharedScope::read(&conn))
+        .filter(|scope| {
+            !scope.organization.is_empty()
+                && !scope.branch.is_empty()
+                && !scope.terminal.is_empty()
+                && payload["terminal_id"] == scope.terminal
+                && payload["branch_id"] == scope.branch
+        });
+    let had_failures = payload["sync_status"] == "failed";
     let response = sender(payload).await?;
+    let accepted_scope = receptionist_scope.as_ref().filter(|scope| {
+        let terminal = &response["terminal"];
+        response["success"] == true
+            && terminal["organization_id"] == scope.organization_id
+            && terminal["branch_id"] == scope.branch_id
+            && terminal["terminal_id"] == scope.terminal_id
+    });
+    if recovering {
+        let Some(scope) = accepted_scope else {
+            return Ok(false);
+        };
+        let Ok(conn) = db.conn.try_lock() else {
+            return Ok(false);
+        };
+        if crate::support::identity::local(&conn).ok().as_ref() != Some(scope) {
+            return Ok(false);
+        }
+        auth_revision =
+            sync_state.resume_paused_terminal(&conn, &scope.organization_id, revision)?;
+        if auth_revision.is_none() {
+            return Ok(false);
+        }
+    } else if had_failures {
+        // Bare 401s on older queued reports did not pause this terminal.
+        if let (Some(scope), Ok(conn), Ok(auth)) = (
+            accepted_scope,
+            db.conn.try_lock(),
+            sync_state.remote_auth_pause.try_lock(),
+        ) {
+            if auth.revision == revision
+                && revision != u64::MAX
+                && !auth.pause.remote_auth_paused
+                && sync_state.ai_receptionist_heartbeat.load(Ordering::Acquire)
+                    == receptionist_heartbeat
+                && crate::support::identity::local(&conn).ok().as_ref() == Some(scope)
+            {
+                sync_queue::release_z_reports_after_auth(&conn, scope, false);
+            }
+        }
+    }
+    if response["success"] == true {
+        let _ = crate::main_thread::emit("terminal_heartbeat_sent", ());
+    }
+    if let Some(scope) = accepted_scope {
+        if sync_state.ai_receptionist_heartbeat.load(Ordering::Acquire) == receptionist_heartbeat
+            && auth_revision.is_some()
+            && sync_state.receptionist_auth_revision() == Ok(auth_revision)
+        {
+            if let Ok(conn) = db.conn.try_lock() {
+                if crate::support::identity::local(&conn).ok().as_ref() == Some(scope) {
+                    let _ = crate::terminal_helpers::heartbeat_logo(&conn, &response);
+                }
+            }
+        }
+    }
+    if let (Some(scope), Some(value)) = (plugin_scope, response.get("plugin_config_revision")) {
+        if response["success"] == true
+            && (value.is_string() || value.is_null())
+            && sync_state.ai_receptionist_heartbeat.load(Ordering::Acquire)
+                == receptionist_heartbeat
+            && auth_revision.is_some()
+            && sync_state.receptionist_auth_revision() == Ok(auth_revision)
+            && scope.ensure(db).is_ok()
+        {
+            let store = format!("{}|{}|{}", scope.organization, scope.branch, scope.terminal);
+            if let Ok(mut last) = sync_state.plugin_revision.lock() {
+                if last
+                    .as_ref()
+                    .is_some_and(|(id, prior)| id == &store && prior != value)
+                {
+                    crate::fiscal::status::mark_signed_in();
+                }
+                *last = Some((store.clone(), value.clone()));
+            }
+            // The renderer also needs unchanged observations to retry a failed read.
+            let _ = crate::main_thread::emit(
+                "plugin_config_observed",
+                json!({"scope":store,"revision":value}),
+            );
+        }
+    }
     if let (Some(scope), Some(revision)) = (receptionist_scope, auth_revision) {
         if let Some(signal) = crate::ai_receptionist::signal(&response, &scope) {
             if let Ok(conn) = db.conn.try_lock() {
@@ -4666,6 +4884,7 @@ pub async fn send_terminal_heartbeat_now(
     sync_state: &SyncState,
 ) -> Result<bool, String> {
     support_availability_generation().fetch_add(1, Ordering::AcqRel);
+    let revision = sync_state.remote_auth_revision();
     if sync_state.is_remote_auth_paused() {
         return Ok(false);
     }
@@ -4676,6 +4895,15 @@ pub async fn send_terminal_heartbeat_now(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    send_terminal_heartbeat_request(db, sync_state, revision, network_is_online).await
+}
+
+async fn send_terminal_heartbeat_request(
+    db: &DbState,
+    sync_state: &SyncState,
+    revision: u64,
+    network_is_online: bool,
+) -> Result<bool, String> {
     let (admin_url, api_key) = match db.conn.lock() {
         Ok(conn) => {
             let admin_url = storage::get_credential("admin_dashboard_url")
@@ -4694,6 +4922,9 @@ pub async fn send_terminal_heartbeat_now(
 
     let sent =
         send_terminal_heartbeat_with_sender(db, sync_state, network_is_online, |payload| async {
+            if sync_state.remote_auth_revision() != revision {
+                return Err("REMOTE_AUTH_REVISION_CHANGED".into());
+            }
             api::fetch_from_admin(
                 &admin_url,
                 api_key.as_str(),
@@ -4751,11 +4982,6 @@ pub fn start_terminal_heartbeat_loop(
                 break;
             }
 
-            if sync_state.is_remote_auth_paused() {
-                trace!("Terminal heartbeat skipped while remote auth is paused");
-                continue;
-            }
-
             match send_terminal_heartbeat_with_auth_guard(
                 db.as_ref(),
                 sync_state.as_ref(),
@@ -4766,6 +4992,10 @@ pub fn start_terminal_heartbeat_loop(
             {
                 RemoteAuthExecutionOutcome::Success(true, _) => {
                     trace!("Terminal heartbeat sent");
+                    let pin_db = Arc::clone(&db);
+                    tauri::async_runtime::spawn(async move {
+                        crate::auth::upload_pending_pin(&pin_db).await;
+                    });
                     if last_admission_refresh
                         .is_none_or(|at| at.elapsed() >= crate::device_admission::REFRESH_INTERVAL)
                     {
@@ -6217,7 +6447,7 @@ fn safe_exact_item_parity_summary(result: &sync_queue::SyncResult) -> SafeParity
 }
 
 fn classify_safe_parity_summary(
-    db: &DbState,
+    expected_revision: u64,
     sync_state: &SyncState,
     app: &impl TerminalEventSink,
     source: &str,
@@ -6228,16 +6458,8 @@ fn classify_safe_parity_summary(
             sync_queue::ParityAuthOutcome::HardTerminalAuth {
                 code,
                 terminal_active,
-            } => {
-                let failure = ParityTerminalAuthFailure {
-                    code,
-                    terminal_active,
-                };
-                let error = pause_remote_auth_for_parity(sync_state, app, source, failure);
-                handle_terminal_auth_failure_from_sync(db, sync_state, app, source, &error);
-                return ParitySyncExecutionOutcome::Reset(summary);
             }
-            sync_queue::ParityAuthOutcome::SoftTerminalAuth {
+            | sync_queue::ParityAuthOutcome::SoftTerminalAuth {
                 code,
                 terminal_active,
             } => {
@@ -6245,7 +6467,15 @@ fn classify_safe_parity_summary(
                     code,
                     terminal_active,
                 };
-                let _ = pause_remote_auth_for_parity(sync_state, app, source, failure);
+                if !pause_remote_auth_for_parity(
+                    sync_state,
+                    app,
+                    source,
+                    failure,
+                    expected_revision,
+                ) {
+                    return ParitySyncExecutionOutcome::Failed("REMOTE_AUTH_REVISION_CHANGED");
+                }
                 return ParitySyncExecutionOutcome::Paused(summary);
             }
             sync_queue::ParityAuthOutcome::StaffSessionRequired => {
@@ -6324,14 +6554,40 @@ async fn force_parity_sync_once(
             )
         })
         .await;
-    let result = match result {
+    let mut result = match result {
         Ok(result) => result,
         Err(_) => return ParitySyncExecutionOutcome::Failed("PARITY_SYNC_FAILED"),
     };
+    if source == "sync_loop"
+        && !result.stopped_on_transport_failure
+        && result.auth_outcome.is_none()
+        && result.batch_block.is_none()
+    {
+        result.auth_outcome =
+            sync_queue::drain_delivery_cash(&db.conn, admin_url.as_str(), api_key.as_str(), || {
+                acquire_live_parity_claim_gate(
+                    db,
+                    sync_state,
+                    cancellation,
+                    binding_generation,
+                    expected_auth_revision,
+                )
+                .is_ok()
+            })
+            .await;
+    }
     emit_adopted_order_events(db, app);
     emit_monetary_dead_letters(app, &result.monetary_dead_letters);
     emit_shift_conflicts(app, &result.shift_conflicts);
-    classify_finished_parity_pass(db, sync_state, app, source, scope, &result)
+    classify_finished_parity_pass(
+        db,
+        sync_state,
+        app,
+        source,
+        scope,
+        &result,
+        expected_auth_revision,
+    )
 }
 
 /// Classify one finished native parity pass for `scope`: read that scope's
@@ -6344,6 +6600,7 @@ fn classify_finished_parity_pass(
     source: &str,
     scope: ParityFailureScope,
     result: &sync_queue::SyncResult,
+    expected_revision: u64,
 ) -> ParitySyncExecutionOutcome {
     // Reads are order-scoped in the renderer. A pass completion makes newly
     // parked corrections visible immediately, even when the order is synced.
@@ -6377,7 +6634,7 @@ fn classify_finished_parity_pass(
             "Parity queue finished with bounded failure state"
         );
     }
-    classify_safe_parity_summary(db, sync_state, app, source, summary)
+    classify_safe_parity_summary(expected_revision, sync_state, app, source, summary)
 }
 
 async fn process_internal_parity_queue_once<Acquire, Lease>(
@@ -6580,7 +6837,13 @@ impl<'a> RendererParityExecutionContext<'a> {
         emit_monetary_dead_letters(app, &result.monetary_dead_letters);
         emit_shift_conflicts(app, &result.shift_conflicts);
         let summary = safe_exact_item_parity_summary(&result);
-        match classify_safe_parity_summary(self.db, self.sync_state, app, source, summary) {
+        match classify_safe_parity_summary(
+            self.auth_attempt.revision,
+            self.sync_state,
+            app,
+            source,
+            summary,
+        ) {
             ParitySyncExecutionOutcome::Complete(_) => Ok(result),
             ParitySyncExecutionOutcome::Partial(_, error) => Err(error.to_string()),
             ParitySyncExecutionOutcome::Paused(_) => Err("REMOTE_AUTH_PAUSED".to_string()),
@@ -6636,7 +6899,13 @@ impl<'a> RendererParityExecutionContext<'a> {
         emit_shift_conflicts(app, &result.shift_conflicts);
         let queue_status = read_renderer_parity_queue_status(self.db)?;
         let summary = safe_parity_summary(&result, queue_status);
-        match classify_safe_parity_summary(self.db, self.sync_state, app, source, summary) {
+        match classify_safe_parity_summary(
+            self.auth_attempt.revision,
+            self.sync_state,
+            app,
+            source,
+            summary,
+        ) {
             ParitySyncExecutionOutcome::Complete(_) => {
                 if self
                     .sync_state
@@ -7147,186 +7416,13 @@ pub(crate) fn requeue_order_update_replay_blockers(db: &DbState) -> Result<usize
              retry_delay_ms = 1000,
              claim_generation = claim_generation + 1
          WHERE {}
+           AND json_valid(data)
            AND {}",
         is_order_update_replay_blocker_sql(),
         crate::sync_queue::set_aside_exclusion_sql("parity_sync_queue")
     );
     conn.execute(sql.as_str(), [])
         .map_err(|e| format!("requeue order update replay blockers: {e}"))
-}
-
-fn minimize_item_order_update_replay_blockers(conn: &Connection) -> Result<usize, String> {
-    conn.execute(
-        "UPDATE parity_sync_queue
-         SET data = json_patch(json_object(
-                 'orderId', record_id,
-                 'status', COALESCE(
-                   NULLIF(TRIM(COALESCE(json_extract(data, '$.status'), '')), ''),
-                   (SELECT NULLIF(TRIM(COALESCE(orders.status, '')), '')
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   'pending'
-                 ),
-                 'totalAmount', COALESCE(
-                   (SELECT orders.total_amount
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   json_extract(data, '$.totalAmount'),
-                   json_extract(data, '$.total_amount')
-                 ),
-                 'totalAmountCents', COALESCE(
-                   (SELECT COALESCE(
-                         NULLIF(orders.total_amount_cents, 0),
-                         CAST(ROUND(COALESCE(orders.total_amount, 0.0) * 100) AS INTEGER)
-                       )
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   json_extract(data, '$.totalAmountCents'),
-                   json_extract(data, '$.total_amount_cents')
-                 ),
-                 'subtotal', COALESCE(
-                   (SELECT COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount)
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   json_extract(data, '$.subtotal')
-                 ),
-                 'subtotalCents', COALESCE(
-                   (SELECT COALESCE(
-                         NULLIF(orders.subtotal_cents, 0),
-                         CAST(ROUND(COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) * 100) AS INTEGER)
-                       )
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   json_extract(data, '$.subtotalCents'),
-                   json_extract(data, '$.subtotal_cents')
-                 ),
-                 'discountAmount', COALESCE(
-                   (SELECT COALESCE(
-                         NULLIF(orders.discount_amount, 0.0),
-                         CASE
-                           WHEN COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) > COALESCE(orders.total_amount, 0.0)
-                           THEN ROUND((COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) - COALESCE(orders.total_amount, 0.0)) * 100.0) / 100.0
-                           ELSE NULL
-                         END
-                       )
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   json_extract(data, '$.discountAmount'),
-                   json_extract(data, '$.discount_amount'),
-                   0.0
-                 ),
-                 'discountAmountCents', COALESCE(
-                   (SELECT COALESCE(
-                         NULLIF(orders.discount_amount_cents, 0),
-                         CASE
-                           WHEN COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) > COALESCE(orders.total_amount, 0.0)
-                           THEN CAST(ROUND((COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) - COALESCE(orders.total_amount, 0.0)) * 100.0) AS INTEGER)
-                           ELSE NULL
-                         END
-                       )
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1),
-                   json_extract(data, '$.discountAmountCents'),
-                   json_extract(data, '$.discount_amount_cents'),
-                   0
-                 ),
-                 'paymentStatus', COALESCE(
-                   NULLIF(TRIM(COALESCE(json_extract(data, '$.paymentStatus'), '')), ''),
-                   NULLIF(TRIM(COALESCE(json_extract(data, '$.payment_status'), '')), ''),
-                   (SELECT NULLIF(TRIM(COALESCE(orders.payment_status, '')), '')
-                    FROM orders
-                    WHERE orders.id = parity_sync_queue.record_id
-                    LIMIT 1)
-                 )
-             ),
-             COALESCE(
-               (SELECT CASE
-                  WHEN json_valid(orders.items)
-                   AND json_array_length(json(orders.items)) > 0
-                   AND NOT EXISTS (
-                     SELECT 1
-                     FROM json_each(orders.items) AS item
-                     WHERE COALESCE(
-                       NULLIF(TRIM(COALESCE(json_extract(item.value, '$.menu_item_id'), '')), ''),
-                       NULLIF(TRIM(COALESCE(json_extract(item.value, '$.menuItemId'), '')), '')
-                     ) IS NULL
-                   )
-                   AND (
-                     COALESCE(
-                       NULLIF(orders.discount_amount, 0.0),
-                       CASE
-                         WHEN COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) > COALESCE(orders.total_amount, 0.0)
-                         THEN ROUND((COALESCE(NULLIF(orders.subtotal, 0.0), orders.total_amount, 0.0) - COALESCE(orders.total_amount, 0.0)) * 100.0) / 100.0
-                         ELSE 0.0
-                       END,
-                       0.0
-                     ) <= 0.0
-                     OR EXISTS (
-                       SELECT 1
-                       FROM json_each(orders.items) AS item
-                       WHERE CAST(COALESCE(
-                         json_extract(item.value, '$.original_unit_price'),
-                         json_extract(item.value, '$.originalUnitPrice'),
-                         0
-                       ) AS REAL) > CAST(COALESCE(
-                         json_extract(item.value, '$.unit_price'),
-                         json_extract(item.value, '$.unitPrice'),
-                         json_extract(item.value, '$.price'),
-                         0
-                       ) AS REAL)
-                     )
-                   )
-                  THEN json_object('items', json(orders.items))
-                  ELSE NULL
-               END
-                FROM orders
-                WHERE orders.id = parity_sync_queue.record_id
-                LIMIT 1),
-               '{}'
-             )),
-             status = 'pending',
-             attempts = 0,
-             last_attempt = NULL,
-             error_message = NULL,
-             next_retry_at = NULL,
-             retry_delay_ms = 1000,
-             claim_generation = claim_generation + 1
-         WHERE table_name = 'orders'
-           AND COALESCE(module_type, '') <> 'repairs'
-           AND table_name NOT IN ('repairs', 'repair_attachments')
-           AND NOT EXISTS (
-             SELECT 1 FROM orders
-             WHERE orders.id = parity_sync_queue.record_id
-               AND lower(trim(COALESCE(orders.order_context, ''))) = 'repair_settlement'
-           )
-           AND upper(operation) = 'UPDATE'
-           AND status IN ('pending', 'processing', 'failed', 'conflict')
-           AND error_message IS NOT NULL
-           AND lower(error_message) LIKE '%failed to update order%'
-           AND json_valid(data)
-           AND (
-             json_type(data, '$.items') = 'array'
-             OR NULLIF(TRIM(COALESCE(
-                  json_extract(data, '$.paymentStatus'),
-                  json_extract(data, '$.payment_status'),
-                  ''
-                )), '') IS NOT NULL
-           )
-           AND EXISTS (
-             SELECT 1
-             FROM orders
-             WHERE orders.id = parity_sync_queue.record_id
-           )",
-        [],
-    )
-    .map_err(|e| format!("minimize item order update replay blockers: {e}"))
 }
 
 fn requeue_failed_order_insert_parent_blockers(conn: &Connection) -> Result<usize, String> {
@@ -7476,7 +7572,7 @@ fn requeue_missing_parent_order_insert_rows(conn: &Connection) -> Result<usize, 
         );
         payload.insert(
             "organization_id".to_string(),
-            Value::String(organization_id.clone()),
+            Value::String(organization_id),
         );
         if let Some(branch_id) = branch_id {
             payload.insert("branch_id".to_string(), Value::String(branch_id));
@@ -7485,19 +7581,17 @@ fn requeue_missing_parent_order_insert_rows(conn: &Connection) -> Result<usize, 
             payload.insert("terminal_id".to_string(), Value::String(terminal_id));
         }
 
-        match sync_queue::enqueue(
+        // This is an existing sale, even when unrelated conflicts fill the queue.
+        match sync_queue::enqueue_payload_item(
             conn,
-            &sync_queue::EnqueueInput {
-                table_name: "orders".to_string(),
-                record_id: order_id.clone(),
-                operation: "INSERT".to_string(),
-                data: Value::Object(payload).to_string(),
-                organization_id,
-                priority: Some(10),
-                module_type: Some("orders".to_string()),
-                conflict_strategy: Some("server-wins".to_string()),
-                version: Some(1),
-            },
+            "orders",
+            &order_id,
+            "INSERT",
+            &Value::Object(payload),
+            Some(10),
+            Some("orders"),
+            Some("server-wins"),
+            Some(1),
         ) {
             Ok(queue_id) => {
                 recreated += 1;
@@ -8071,20 +8165,9 @@ pub(crate) async fn repair_order_update_replay_blockers(
     };
     let (repaired_parent_orders, requeued_parent_wait_orders, quarantined_stale_parent_wait_orders) =
         repair_order_update_parent_wait_blockers(db, &context).await?;
-    let minimized_item_update_replays = {
-        let _lease = context.acquire_step_lease()?;
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        minimize_item_order_update_replay_blockers(&conn)?
-    };
-    if minimized_item_update_replays > 0 {
-        info!(
-            count = minimized_item_update_replays,
-            "Minimized item order update replay blockers for admin compatibility"
-        );
-    }
     let requeued_orders = {
         let _lease = context.acquire_step_lease()?;
-        minimized_item_update_replays + requeue_order_update_replay_blockers(db)?
+        requeue_order_update_replay_blockers(db)?
     };
     let first_pass = context
         .process_queue(app, "repair_order_recovery:update", false)
@@ -8316,6 +8399,7 @@ struct DirectOrderFallbackOutcome {
     synced_queue_ids: HashSet<i64>,
     permanent_failures: HashMap<i64, String>,
     transient_failures: HashMap<i64, String>,
+    waiting_for_returns: HashSet<i64>,
 }
 
 impl DirectOrderFallbackOutcome {
@@ -8339,6 +8423,7 @@ impl DirectOrderFallbackOutcome {
         let mut ids = self.synced_queue_ids.clone();
         ids.extend(self.permanent_failures.keys());
         ids.extend(self.transient_failures.keys());
+        ids.extend(&self.waiting_for_returns);
         ids
     }
 }
@@ -8545,20 +8630,6 @@ enum OrderUpdateLocalResolution {
     ResolveSupersededStatus,
 }
 
-fn extract_explicit_order_update_status(payload: &str) -> Option<String> {
-    serde_json::from_str::<Value>(payload)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("status")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .map(str::to_string)
-        })
-        .filter(|value| !value.is_empty())
-        .map(|value| normalize_status_for_storage(&value))
-}
-
 fn classify_order_update_local_resolution(
     row: &OrderUpdateQueueRow,
 ) -> Option<OrderUpdateLocalResolution> {
@@ -8566,7 +8637,11 @@ fn classify_order_update_local_resolution(
         return Some(OrderUpdateLocalResolution::RestoreSyncedHistory);
     }
 
-    let queued_status = extract_explicit_order_update_status(&row.payload)?;
+    let payload: Value = serde_json::from_str(&row.payload).ok()?;
+    if !crate::sync_queue::is_status_only_order_update_payload(&payload) {
+        return None;
+    }
+    let queued_status = crate::sync_queue::order_change_status(&payload)?;
     let local_status = row
         .local_status
         .as_deref()
@@ -8584,38 +8659,44 @@ fn classify_order_update_local_resolution(
     }
 }
 
+const OUTSTANDING_LOCAL_ORDER_SQL: &str = "SELECT
+            EXISTS(
+                SELECT 1
+                FROM orders
+                WHERE id = ?1
+                  AND lower(trim(COALESCE(order_context, ''))) = 'repair_settlement'
+            )
+            OR
+            EXISTS(
+                SELECT 1
+                FROM parity_sync_queue
+                WHERE table_name = 'orders'
+                  AND record_id = ?1
+                  AND COALESCE(module_type, '') <> 'repairs'
+                  AND table_name NOT IN ('repairs', 'repair_attachments')
+                  AND status IN ('pending', 'processing', 'failed', 'conflict')
+            )
+            OR EXISTS(
+                SELECT 1
+                FROM sync_queue
+                WHERE entity_type = 'order'
+                  AND entity_id = ?1
+                  AND status IN ('pending', 'in_progress', 'queued_remote', 'deferred', 'failed')
+            )";
+
 fn refresh_order_sync_status_for_queue_cleanup(
     conn: &Connection,
     order_ids: &HashSet<String>,
     now: &str,
 ) -> Result<(), String> {
+    // Health runs this cleanup on the checkout connection. Guard the write in place.
+    let sql = format!(
+        "UPDATE orders SET sync_status = 'synced', updated_at = ?2
+         WHERE id = ?1 AND NOT ({OUTSTANDING_LOCAL_ORDER_SQL})"
+    );
     for order_id in order_ids {
-        let has_remaining_rows: bool = conn
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1
-                    FROM sync_queue
-                    WHERE entity_type = 'order'
-                      AND entity_id = ?1
-                      AND status IN ('pending', 'in_progress', 'queued_remote', 'failed')
-                )",
-                params![order_id],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("inspect remaining order queue rows: {e}"))?;
-
-        if has_remaining_rows {
-            continue;
-        }
-
-        conn.execute(
-            "UPDATE orders
-             SET sync_status = 'synced',
-                 updated_at = ?1
-             WHERE id = ?2",
-            params![now, order_id],
-        )
-        .map_err(|e| format!("refresh order sync status: {e}"))?;
+        conn.execute(&sql, params![order_id, now])
+            .map_err(|e| format!("refresh order sync status: {e}"))?;
     }
 
     Ok(())
@@ -10007,27 +10088,116 @@ pub(crate) fn stamp_remote_folio_charge(
         return Ok(());
     };
     conn.execute(
-        "UPDATE orders SET folio_charged = ?1
-         WHERE id = ?2 AND COALESCE(folio_charged, 0) <> ?1",
+        "UPDATE orders SET folio_charged = ?1,
+             payment_status=CASE WHEN ?1=1 THEN 'paid' ELSE payment_status END
+         WHERE id = ?2 AND (COALESCE(folio_charged, 0) <> ?1 OR (?1=1 AND payment_status IS NOT 'paid'))",
         params![i64::from(charged), local_order_id],
     )
     .map_err(|e| format!("stamp the folio charge of {local_order_id}: {e}"))?;
+    if charged {
+        // The guest folio itself is the payment record.
+        conn.execute(
+            "DELETE FROM local_settings WHERE setting_category='remote_payment_claim'
+            AND setting_key=?1",
+            [local_order_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
-/// Whether Admin's copy of this order was already counted and closed by a
-/// Z-report (`orders.is_closed` / `orders.z_report_id`).
-///
-/// Such an order can never be live, and materializing it is actively harmful:
-/// on a terminal that has never completed its own Z the `last_z_report_timestamp`
-/// cutoff is absent, so the pre-Z skip never fires and the ENTIRE remote history
-/// lands in the local ledger. `business_day::infer_branch_period_start` then
-/// takes MIN over it and drags the business-day anchor backwards — one terminal
-/// ended up stamping fresh shifts with a date 106 days old that way.
-///
-/// Absent fields mean "unknown", which is treated as NOT closed, so an Admin
-/// build that does not send these columns keeps exactly today's behaviour.
-fn remote_order_already_z_closed(remote_order: &Value) -> bool {
+/// An issued close already owns its frozen set even while rollover is pending.
+fn local_order_close(conn: &Connection) -> Option<String> {
+    crate::business_day::issued_z_cutoff(
+        conn,
+        &db::get_setting(conn, "terminal", "branch_id").unwrap_or_default(),
+    )
+    .or_else(|| crate::business_day::last_z_anchor_utc(conn))
+}
+
+fn order_close(conn: &Connection) -> Option<String> {
+    local_order_close(conn)
+        .or_else(|| db::get_setting(conn, "sync", "orders_closed_until").filter(|v| !v.is_empty()))
+}
+
+pub(crate) fn before_closed_day(conn: &Connection, timestamp: &str) -> bool {
+    order_close(conn)
+        .is_some_and(|cutoff| crate::business_day::instant_at_or_after(&cutoff, timestamp))
+}
+
+pub(crate) fn order_import_floor(conn: &Connection) -> Option<String> {
+    let Some(close) = local_order_close(conn) else {
+        let floor = db::get_setting(conn, "sync", "orders_open_from")
+            .filter(|stamp| DateTime::parse_from_rfc3339(stamp).is_ok())?;
+        // Earlier recoveries saved the pair after indexing only this owner's reports.
+        if db::get_setting(conn, "sync", "orders_closed_until").is_some()
+            && db::get_setting(conn, "recovered_z_order", "indexed_floor").as_ref() != Some(&floor)
+        {
+            return None;
+        }
+        return Some(floor);
+    };
+    // Only the report for this exact close can lower the boundary.
+    let seen = conn
+        .query_row(
+            "SELECT json_extract(report_json,'$.serverOrdersSeenUntil') FROM z_reports
+         WHERE julianday(window_cutoff)=julianday(?1) AND json_valid(report_json)
+           AND (?2 IS NULL OR branch_id=?2) AND (?3 IS NULL OR terminal_id=?3)
+         ORDER BY rowid DESC LIMIT 1",
+            params![
+                close,
+                db::get_setting(conn, "terminal", "branch_id"),
+                db::get_setting(conn, "terminal", "terminal_id")
+            ],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .filter(|v| DateTime::parse_from_rfc3339(v).is_ok());
+    Some(seen.unwrap_or(close))
+}
+
+fn counted_order(conn: &Connection, remote_id: &str, order: &Value) -> Result<bool, String> {
+    let client = str_any(order, &["client_order_id", "clientOrderId"]).unwrap_or_default();
+    // An offline client ID can predate the sale's first server timestamp.
+    if db::get_setting(conn, "z_order", "legacy_indexed").is_none() {
+        crate::payment_review::with_savepoint(conn, "index_retained_orders", || {
+            for (kind, list) in [
+                ("client", "CASE WHEN json_valid(z.closed_order_client_ids) THEN z.closed_order_client_ids END"),
+                (
+                    "client",
+                    "CASE WHEN json_valid(z.report_json) THEN json_extract(z.report_json,'$.closedOrderClientIds') END",
+                ),
+                (
+                    "server",
+                    "CASE WHEN json_valid(z.report_json) THEN json_extract(z.report_json,'$.closedOrderServerIds') END",
+                ),
+            ] {
+                conn.execute(&format!(
+                    "INSERT OR IGNORE INTO local_settings(setting_category,setting_key,setting_value,updated_at)
+                     SELECT 'z_order',?1||':'||j.value,z.id,datetime('now')
+                     FROM z_reports z,json_each({list}) j
+                     WHERE j.type='text' AND j.value<>'' AND NOT EXISTS(
+                       SELECT 1 FROM local_settings s WHERE s.setting_category='z_order'
+                         AND s.setting_key='report:'||z.id)"), [kind]).map_err(|e|e.to_string())?;
+            }
+            db::set_setting(conn, "z_order", "legacy_indexed", "1")
+        })?;
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM local_settings s JOIN z_reports z ON z.id=s.setting_value
+             WHERE s.setting_category='z_order'
+               AND s.setting_key IN ('server:'||?1,'client:'||?1,'client:'||?2)
+         UNION ALL SELECT 1 FROM local_settings
+         WHERE setting_category='recovered_z_order'
+           AND setting_key IN ('server:'||?1,'client:'||?1,'client:'||?2))",
+        params![remote_id, client],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn remote_order_already_z_closed(remote_order: &Value) -> bool {
     if remote_order.get("is_closed").and_then(Value::as_bool) == Some(true) {
         return true;
     }
@@ -10039,6 +10209,12 @@ fn remote_order_already_z_closed(remote_order: &Value) -> bool {
     }
 }
 
+fn created_after_floor(order: &Value, floor: DateTime<chrono::FixedOffset>) -> bool {
+    str_any(order, &["created_at", "createdAt"])
+        .and_then(|stamp| DateTime::parse_from_rfc3339(&stamp).ok())
+        .is_some_and(|created| created > floor)
+}
+
 /// Orders-page recovery reads /api/pos/orders, whose projection can omit both
 /// Z fields. Only explicit closure of this exact server order is proof here:
 /// a local cutoff in the payment-parent cache alone is not a server closure.
@@ -10047,23 +10223,55 @@ pub(crate) fn remote_order_import_z_closed(
     remote_id: &str,
     order: &Value,
 ) -> bool {
+    let floor = if order.is_null() {
+        None
+    } else {
+        parsed_order_floor(conn)
+    };
+    skip_remote_import(conn, remote_id, order, floor).unwrap_or(true)
+}
+
+fn parsed_order_floor(conn: &Connection) -> Option<DateTime<chrono::FixedOffset>> {
+    order_import_floor(conn).and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
+}
+
+fn skip_remote_import(
+    conn: &Connection,
+    remote_id: &str,
+    order: &Value,
+    floor: Option<DateTime<chrono::FixedOffset>>,
+) -> Result<bool, String> {
     if remote_order_already_z_closed(order) {
-        return true;
+        return Ok(true);
     }
+    if !order.is_null() {
+        if let Some(floor) = floor {
+            if !created_after_floor(order, floor) {
+                return Ok(true);
+            }
+            if counted_order(conn, remote_id, order)? {
+                return Ok(true);
+            }
+        } else {
+            // A cursor or an empty local order list is not evidence of an open day.
+            return Ok(true);
+        }
+    }
+    // A current server flag supersedes the cache only after the time and membership checks.
     if order.get("is_closed").and_then(Value::as_bool) == Some(false) {
-        return false;
+        return Ok(false);
     }
     let Some(proof) = db::get_setting(conn, "sync", &format!("payments_closed_parent:{remote_id}"))
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     else {
-        return false;
+        return Ok(false);
     };
-    proof.get("id").and_then(Value::as_str) == Some(remote_id)
+    Ok(proof.get("id").and_then(Value::as_str) == Some(remote_id)
         && (proof.get("is_closed").and_then(Value::as_bool) == Some(true)
             || proof
                 .get("z_report_id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| !id.trim().is_empty()))
+                .is_some_and(|id| !id.trim().is_empty())))
 }
 
 const CLOSED_PAYMENT_PARENT_CACHE_LIMIT: i64 = 256;
@@ -10086,7 +10294,85 @@ fn compact_closed_payment_parent_markers(conn: &Connection) -> Result<(), String
     ).map(|_| ()).map_err(|e| format!("compact parent closure cache: {e}"))
 }
 
-fn remember_closed_payment_parent(conn: &Connection, remote_order: &Value) -> Result<(), String> {
+fn parent_waits_for_receipts(conn: &Connection, parent: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orders o JOIN local_settings s
+        ON s.setting_category='remote_payment_claim' AND s.setting_key=o.id
+        WHERE o.supabase_id=?1 OR o.id=?1)",
+        [parent],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+// An old sale may still have a new payout from this drawer.
+fn local_payout<'a>(
+    row: &'a Value,
+    terminal: Option<&str>,
+) -> Option<(&'a str, Option<&'a str>, &'a str)> {
+    let shift = row["staff_shift_id"].as_str()?.trim();
+    let handler = row["cash_handler"].as_str();
+    let bank = matches!(row["refund_method"].as_str(), Some("card" | "other"));
+    let at = row["client_occurred_at"].as_str()?;
+    (row["terminal_id"].as_str()? == terminal?
+        && !shift.is_empty()
+        && (bank || matches!(handler, Some("cashier_drawer" | "driver_shift")))
+        && DateTime::parse_from_rfc3339(at).is_ok())
+    .then_some((shift, handler, at))
+}
+
+fn recover_closed_payouts(conn: &Connection, payment: &Value) -> Result<(), String> {
+    let Some(rows) = payment["adjustments"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+    else {
+        return Ok(());
+    };
+    let terminal = read_terminal_scope_value(conn, "terminal_id");
+    let mut payouts = Vec::new();
+    for row in rows {
+        if let Some((_, _, at)) = local_payout(row, terminal.as_deref()) {
+            if !before_closed_day(conn, at) {
+                payouts.push(row);
+            }
+        } else if terminal.is_some()
+            && row["terminal_id"].as_str() == terminal.as_deref()
+            && row["adjustment_type"] == "refund"
+        {
+            return Err("Closed payout needs local ownership evidence".into());
+        }
+    }
+    if payouts.is_empty() {
+        return Ok(());
+    }
+    let parent = str_any(payment, &["order_id", "orderId"]);
+    let remote = str_any(payment, &["id", "payment_id", "paymentId"]);
+    let original: Option<(String, String)> = conn
+        .query_row(
+            "SELECT o.id,p.id FROM orders o JOIN order_payments p ON p.order_id=o.id
+         WHERE COALESCE(NULLIF(o.supabase_id,''),o.id)=?1 AND p.remote_payment_id=?2
+           AND COALESCE(o.order_context,'')<>'repair_settlement'",
+            params![parent, remote],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (order, payment_id) = original.ok_or("Closed payout needs its original receipt")?;
+    crate::payment_review::with_savepoint(conn, "recover_closed_payouts", || {
+        import_adjustment_rows(
+            conn,
+            &order,
+            &payment_id,
+            &serde_json::json!({"adjustments":payouts}),
+            true,
+        )
+    })
+}
+
+pub(crate) fn remember_closed_payment_parent(
+    conn: &Connection,
+    remote_order: &Value,
+) -> Result<(), String> {
     let Some(id) = str_any(remote_order, &["id"]) else {
         return Ok(());
     };
@@ -10095,25 +10381,15 @@ fn remember_closed_payment_parent(conn: &Connection, remote_order: &Value) -> Re
             .get("z_report_id")
             .and_then(Value::as_str)
             .is_some_and(|id| !id.trim().is_empty());
-    let cutoff = crate::business_day::retention_cutoff_utc(conn);
-    let final_status = matches!(
-        str_any(remote_order, &["status"]).as_deref(),
-        Some("completed" | "delivered" | "cancelled" | "canceled" | "refunded")
-    );
-    let predates_closed_day: bool = if final_status {
-        conn.query_row(
-            "SELECT COALESCE(datetime(?1)<datetime(?2),0)",
-            params![str_any(remote_order, &["created_at"]), cutoff],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?
-    } else {
-        false
-    };
-    if !explicitly_closed && !predates_closed_day {
+    if !explicitly_closed {
         return Err("Canonical parent closure is not verified; payment retained".into());
     }
-    let proof = serde_json::json!({"id":id,"is_closed":remote_order.get("is_closed"),"z_report_id":remote_order.get("z_report_id"),"local_z_cutoff":cutoff});
+    let proof = serde_json::json!({
+        "id": id,
+        "is_closed": remote_order.get("is_closed"),
+        "z_report_id": remote_order.get("z_report_id"),
+        "z_report_terminal_id": remote_order.get("z_report_terminal_id"),
+    });
     db::set_setting(
         conn,
         "sync",
@@ -10121,10 +10397,46 @@ fn remember_closed_payment_parent(conn: &Connection, remote_order: &Value) -> Re
         &proof.to_string(),
     )?;
     compact_closed_payment_parent_markers(conn)?;
-    conn.execute(
-        "DELETE FROM unresolved_remote_payments WHERE json_extract(payload,'$.order_id')=?1 OR json_extract(payload,'$.orderId')=?1",
-        [&id],
-    ).map_err(|e| e.to_string())?;
+    if parent_waits_for_receipts(conn, &id)? {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,payload,retry_count FROM unresolved_remote_payments
+         WHERE json_extract(payload,'$.order_id')=?1 OR json_extract(payload,'$.orderId')=?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let pending = stmt
+        .query_map([&id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    for (key, raw, attempts) in pending {
+        let payment: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if attempts >= 6
+            && payment["adjustments"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            continue;
+        }
+        if let Err(error) = recover_closed_payouts(conn, &payment) {
+            conn.execute(
+                "UPDATE unresolved_remote_payments SET retry_count=6,last_error=?2 WHERE id=?1",
+                params![key, error],
+            )
+            .map_err(|e| e.to_string())?;
+            continue;
+        }
+        conn.execute("DELETE FROM unresolved_remote_payments WHERE id=?1", [key])
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -10144,7 +10456,9 @@ fn remote_payment_intentionally_excluded(
         return Ok(true);
     }
     if let Some(parent) = str_any(payment, &["order_id", "orderId"]) {
-        if db::get_setting(conn, "sync", &format!("payments_closed_parent:{parent}")).is_some() {
+        if remote_order_import_z_closed(conn, &parent, &Value::Null)
+            && !parent_waits_for_receipts(conn, &parent)?
+        {
             return Ok(true);
         }
         let repair: bool=conn.query_row(
@@ -10200,17 +10514,70 @@ pub(crate) fn remote_order_insert_tip(
     (amount, Cents::round_half_even(amount).as_i64())
 }
 
+pub(crate) fn remember_remote_payment_claim(
+    conn: &Connection,
+    local_id: &str,
+    claim: &str,
+) -> Result<(), String> {
+    if !matches!(claim, "paid" | "partially_paid" | "refunded") {
+        return Ok(());
+    }
+    let saved = db::get_setting(conn, "remote_payment_claim", local_id);
+    let claim = if claim == "refunded" || saved.as_deref() == Some("refunded") {
+        "refunded"
+    } else if saved.as_deref() == Some("paid") {
+        "paid"
+    } else {
+        claim
+    };
+    // New mirrors record the claim before the order insert. A return explains
+    // the original receipt without making its amount collectible again.
+    let order: Option<(i64,bool)> = conn.query_row(
+        "SELECT COALESCE(total_amount_cents,CAST(ROUND(total_amount*100) AS INTEGER),0),COALESCE(folio_charged,0)
+         FROM orders WHERE id=?1",[local_id],|r|Ok((r.get(0)?,r.get(1)?))
+    ).optional().map_err(|e|e.to_string())?;
+    if let Some((total, folio)) = order {
+        let explained = if folio || total <= 0 {
+            true
+        } else {
+            let returned: i64 = conn.query_row(
+                &format!("SELECT COALESCE(SUM(COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER))),0)
+                    FROM order_payments op WHERE op.order_id=?1 AND {}",
+                    crate::payment_integrity::RETURNED_MIRROR_SQL),
+                [local_id], |r| r.get(0)).map_err(|e| e.to_string())?;
+            let covered = if claim == "refunded" {
+                returned
+            } else {
+                payments::load_label_covered_cents(conn, local_id)? + returned
+            };
+            covered >= total || (claim == "partially_paid" && covered > 0)
+        };
+        if explained {
+            if saved.is_some() {
+                db::delete_setting(conn, "remote_payment_claim", local_id)?;
+            }
+            return Ok(());
+        }
+    }
+    if saved.as_deref() != Some(claim) {
+        db::set_setting(conn, "remote_payment_claim", local_id, claim)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn materialize_remote_order(
     conn: &rusqlite::Connection,
     remote_order: &Value,
 ) -> Result<Option<String>, String> {
-    materialize_remote_order_scoped(conn, remote_order, None)
+    materialize_remote_order_scoped(conn, remote_order, None, parsed_order_floor(conn))
 }
 
 fn materialize_remote_order_scoped(
     conn: &rusqlite::Connection,
     remote_order: &Value,
     captured: Option<&crate::terminal_helpers::TerminalScopeSnapshot>,
+    floor: Option<DateTime<chrono::FixedOffset>>,
 ) -> Result<Option<String>, String> {
     if remote_order_is_repair_settlement(remote_order) {
         return Ok(None);
@@ -10236,6 +10603,9 @@ fn materialize_remote_order_scoped(
     }
 
     if crate::hotel_folio::is_settlement(remote_order) {
+        if skip_remote_import(conn, &remote_id, remote_order, floor)? {
+            return Ok(None);
+        }
         return match captured {
             Some(captured) => crate::hotel_folio::import_with_scope(conn, remote_order, captured),
             None => crate::hotel_folio::import(conn, remote_order),
@@ -10276,53 +10646,9 @@ fn materialize_remote_order_scoped(
         return Ok(None);
     }
 
-    // A finished order older than the retention cutoff was closed by a Z and
-    // deliberately swept from this till — refuse to resurrect it. The Z
-    // submission itself bumps orders.updated_at on the server a moment AFTER
-    // the till snapshots its sync watermark, so the very next incremental pull
-    // offers the whole closed day back; materializing it recreates every
-    // order as paid-with-no-local-payment and blocks the next shift close
-    // (observed live 26/08: 57 zombies from the 24/08 Z on the production
-    // till). What a Z closed stays closed.
-    if let Some(cutoff) = crate::business_day::retention_cutoff_utc(conn) {
-        let remote_status = remote_order
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let financially_final = matches!(
-            remote_status.as_str(),
-            "completed" | "delivered" | "cancelled" | "canceled" | "refunded"
-        );
-        let remote_created_at = remote_order
-            .get("created_at")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if financially_final && !remote_created_at.is_empty() {
-            // SQLite datetime() normalizes both the server's timestamp shape
-            // and the cutoff's RFC3339 form; string comparison would not.
-            let precedes_cutoff: bool = conn
-                .query_row(
-                    "SELECT datetime(?1) < datetime(?2)",
-                    params![remote_created_at, cutoff],
-                    |row| row.get(0),
-                )
-                .unwrap_or(false);
-            if precedes_cutoff {
-                remember_closed_payment_parent(conn, remote_order)?;
-                debug!(
-                    remote_id = %remote_id,
-                    status = %remote_status,
-                    "Skipping remote order from a Z-closed day (retention cutoff)"
-                );
-                return Ok(None);
-            }
-        }
+    if skip_remote_import(conn, &remote_id, remote_order, floor)? {
+        return Ok(None);
     }
-
     match captured {
         Some(captured) => crate::table_session_cache::remember_order_history_with_snapshot(
             conn,
@@ -10401,10 +10727,24 @@ fn materialize_remote_order_scoped(
         .unwrap_or_else(|| Utc::now().to_rfc3339());
     let updated_at =
         str_any(remote_order, &["updated_at", "updatedAt"]).unwrap_or_else(|| created_at.clone());
+    let late = before_closed_day(conn, &created_at);
+    let created_at = if late {
+        db::set_setting(conn, "late_order", &local_id, &created_at)?;
+        Utc::now().to_rfc3339()
+    } else {
+        created_at
+    };
+    let updated_at = if late { created_at.clone() } else { updated_at };
     let estimated_time = i64_any(remote_order, &["estimated_time", "estimatedTime"]);
-    let payment_status = normalize_payment_status_for_sync(
+    let claim = normalize_payment_status_for_sync(
         remote_order.get("payment_status").and_then(Value::as_str),
     );
+    remember_remote_payment_claim(conn, &local_id, &claim)?;
+    let payment_status = if late || matches!(claim.as_str(), "paid" | "partially_paid") {
+        "pending".to_string()
+    } else {
+        claim
+    };
     let payment_method = str_any(remote_order, &["payment_method", "paymentMethod"]);
     let payment_tx = str_any(
         remote_order,
@@ -10554,10 +10894,25 @@ fn materialize_remote_order_scoped(
     )
     .map_err(|e| format!("materialize remote order: {e}"))?;
 
+    if order_snapshot_erased(conn, &local_id, remote_order) {
+        crate::commands::customers::erase_order_snapshot(conn, &local_id)?;
+    }
     crate::fiscal::greece_vat::adopt_server_order_vat(conn, &local_id, remote_order);
     stamp_remote_order_currency(conn, &local_id, remote_order)?;
     project_canonical_order_table_binding(conn, &local_id, remote_order)?;
     Ok(Some(local_id))
+}
+
+fn order_snapshot_erased(conn: &Connection, id: &str, remote: &Value) -> bool {
+    let metadata = remote
+        .get("ghost_metadata")
+        .or_else(|| remote.get("ghostMetadata"));
+    let parsed = metadata
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    parsed.as_ref().or(metadata).is_some_and(|value| {
+        value["privacy_erased"] == true || value["customer_snapshot_redacted"] == true
+    }) || db::get_setting(conn, "erased_order", id).is_some()
 }
 
 fn replace_local_payment_items(
@@ -10872,6 +11227,7 @@ pub(crate) fn mark_local_payment_applied(
             .map_err(|e| format!("mark local payment applied: {e}"))?;
 
             mark_payment_queue_row_synced(conn, payment_id, synced_at)?;
+            sync_queue::bind_delivery_cash(conn, payment_id);
             if let Some(order_id) = order_id {
                 recompute_local_order_payment_snapshot(conn, &order_id, synced_at)?;
             }
@@ -10899,59 +11255,41 @@ pub(crate) fn mark_local_payment_applied(
 fn find_canonical_duplicate_payment_target_with_conn(
     conn: &Connection,
     payment_id: &str,
+    repair_context: Option<&CanonicalPaymentRepairContext>,
 ) -> Result<Option<(String, Option<String>)>, String> {
+    // The latest pull can prove the link before the local mirror stores the metadata.
+    let remote_id = repair_context.and_then(|context| {
+        let mut matches = context
+            .mirrored_payments_by_order
+            .values()
+            .flatten()
+            .filter(|p| p.metadata_local_payment_id.as_deref() == Some(payment_id));
+        let first = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then_some(first.remote_payment_id.as_str())
+    });
     // Only completed money can be a stale duplicate of a sibling, and only a
     // completed sibling can be its canonical representative: a payment set
     // aside for review (`payment_review`) is neither.
-    let payment_context: Option<(String, String, f64, Option<String>)> = conn
-        .query_row(
-            "SELECT
-                 order_id,
-                 method,
-                 amount,
-                 NULLIF(TRIM(COALESCE(transaction_ref, '')), '')
-             FROM order_payments op
-             WHERE op.id = ?1
-               AND op.status = 'completed'
-             LIMIT 1",
-            params![payment_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(|e| format!("load canonical duplicate payment context: {e}"))?;
-
-    let Some((order_id, method, amount, transaction_ref)) = payment_context else {
-        return Ok(None);
-    };
-
     conn.query_row(
-        "SELECT
-             id,
-             NULLIF(TRIM(COALESCE(remote_payment_id, '')), '')
-         FROM order_payments
-         WHERE order_id = ?1
-           AND id != ?2
-           AND status = 'completed'
-           AND method = ?3
-           AND ABS(amount - ?4) < 0.01
-           AND (
-                NULLIF(TRIM(COALESCE(remote_payment_id, '')), '') IS NOT NULL
-                OR COALESCE(sync_state, '') = 'applied'
-           )
-           AND (
-                ?5 IS NULL
-                OR NULLIF(TRIM(COALESCE(transaction_ref, '')), '') = ?5
-                OR NULLIF(TRIM(COALESCE(transaction_ref, '')), '') IS NULL
-           )
-         ORDER BY
-             CASE
-                 WHEN NULLIF(TRIM(COALESCE(remote_payment_id, '')), '') IS NOT NULL THEN 0
-                 ELSE 1
-             END,
-             COALESCE(updated_at, created_at, '') ASC,
-             id ASC
-         LIMIT 1",
-        params![order_id, payment_id, method, amount, transaction_ref],
+        "SELECT sibling.id, NULLIF(TRIM(sibling.remote_payment_id),'')
+         FROM order_payments local JOIN order_payments sibling ON sibling.order_id=local.order_id
+         WHERE local.id=?1 AND local.status='completed'
+           AND sibling.id<>local.id AND sibling.status='completed'
+           AND sibling.method=local.method AND sibling.currency IS local.currency
+           AND COALESCE(sibling.amount_cents,ROUND(sibling.amount*100))
+               =COALESCE(local.amount_cents,ROUND(local.amount*100))
+           AND COALESCE(sibling.tip_amount_cents,ROUND(sibling.tip_amount*100),0)
+               =COALESCE(local.tip_amount_cents,ROUND(local.tip_amount*100),0)
+           AND NULLIF(TRIM(sibling.transaction_ref),'') IS NULLIF(TRIM(local.transaction_ref),'')
+           AND NULLIF(TRIM(sibling.remote_payment_id),'') IS NOT NULL
+           AND (sibling.remote_payment_id=?2 OR CASE WHEN json_valid(sibling.metadata) THEN
+             COALESCE(json_extract(sibling.metadata,'$.local_payment_id'),
+                      json_extract(sibling.metadata,'$.localPaymentId')) END=local.id)
+         GROUP BY local.id HAVING COUNT(*)=1",
+        params![payment_id, remote_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
@@ -11349,6 +11687,20 @@ fn rebind_waiting_adjustments_to_canonical_duplicate_payments(
             &stale_payment_id,
             repair_context,
         )?;
+        // A single sibling can still be another cashier's receipt.
+        if let AdjustmentCanonicalPaymentResolution::Unique {
+            local_payment_id, ..
+        } = &resolution
+        {
+            let identified = find_canonical_duplicate_payment_target_with_conn(
+                &conn,
+                &stale_payment_id,
+                repair_context,
+            )?;
+            if !identified.is_some_and(|(id, _)| id == *local_payment_id) {
+                continue;
+            }
+        }
         let (canonical_payment_id, canonical_remote_payment_id) = match resolution {
             AdjustmentCanonicalPaymentResolution::Unique {
                 local_payment_id,
@@ -11458,6 +11810,7 @@ fn rebind_waiting_adjustments_to_canonical_duplicate_payments(
             &conn,
             &stale_payment_id,
             &rebound_at,
+            repair_context,
         )? {
             info!(
                 stale_payment_id = %stale_payment_id,
@@ -11474,6 +11827,7 @@ fn resolve_duplicate_payment_total_conflict_with_conn(
     conn: &Connection,
     payment_id: &str,
     resolved_at: &str,
+    repair_context: Option<&CanonicalPaymentRepairContext>,
 ) -> Result<Option<String>, String> {
     let order_id: Option<String> = conn
         .query_row(
@@ -11507,7 +11861,7 @@ fn resolve_duplicate_payment_total_conflict_with_conn(
     }
 
     let Some((canonical_payment_id, _canonical_remote_payment_id)) =
-        find_canonical_duplicate_payment_target_with_conn(conn, payment_id)?
+        find_canonical_duplicate_payment_target_with_conn(conn, payment_id, repair_context)?
     else {
         return Ok(None);
     };
@@ -11551,18 +11905,19 @@ fn resolve_duplicate_payment_total_conflict(
 ) -> Result<Option<String>, String> {
     let resolved_at = Utc::now().to_rfc3339();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    resolve_duplicate_payment_total_conflict_with_conn(&conn, payment_id, &resolved_at)
+    resolve_duplicate_payment_total_conflict_with_conn(&conn, payment_id, &resolved_at, None)
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct StaleLocalPaymentConflictResolution {
     pub order_id: String,
     pub amount: f64,
-    pub outstanding_before: f64,
+    pub outstanding_before: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
 struct LocalPaymentTotalConflictContext {
+    tip_cents: i64,
     order_id: String,
     amount: f64,
     sync_status: String,
@@ -11593,7 +11948,7 @@ fn load_local_payment_total_conflict_context(
                  SELECT COUNT(*)
                  FROM payment_adjustments
                  WHERE payment_id = op.id
-             )
+             ), MAX(0,COALESCE(op.tip_amount_cents,CAST(ROUND(op.tip_amount*100) AS INTEGER),0))
          FROM order_payments op
          JOIN orders o ON o.id = op.order_id
          WHERE op.id = ?1
@@ -11609,6 +11964,7 @@ fn load_local_payment_total_conflict_context(
                 sync_state: row.get(3)?,
                 remote_payment_id: row.get(4)?,
                 adjustment_count: row.get(5)?,
+                tip_cents: row.get(6)?,
             })
         },
     )
@@ -11616,41 +11972,31 @@ fn load_local_payment_total_conflict_context(
     .map_err(|e| format!("load stale payment conflict context: {e}"))
 }
 
-fn can_auto_void_local_payment_total_conflict(context: &LocalPaymentTotalConflictContext) -> bool {
-    context.adjustment_count == 0
-        && context.remote_payment_id.is_none()
+fn is_unlinked_payment(context: &LocalPaymentTotalConflictContext) -> bool {
+    context.remote_payment_id.is_none()
         && !(context.sync_status.eq_ignore_ascii_case("synced")
             && context.sync_state.eq_ignore_ascii_case("applied"))
 }
 
-fn void_stale_local_payment_total_conflict(
-    conn: &Connection,
-    payment_id: &str,
-    order_id: &str,
-    void_reason: &str,
-    resolved_at: &str,
-) -> Result<(), String> {
-    conn.execute(
-        "UPDATE order_payments
-         SET status = 'voided',
-             voided_at = ?1,
-             void_reason = ?2,
-             sync_status = 'synced',
-             sync_state = 'applied',
-             sync_retry_count = 0,
-             sync_last_error = NULL,
-             sync_next_retry_at = NULL,
-             updated_at = ?1
-         WHERE id = ?3
-           AND status = 'completed'
-           AND NULLIF(TRIM(COALESCE(remote_payment_id, '')), '') IS NULL",
-        params![resolved_at, void_reason, payment_id],
-    )
-    .map_err(|e| format!("void stale local overpay payment row: {e}"))?;
+fn is_unlinked_payment_without_adjustments(context: &LocalPaymentTotalConflictContext) -> bool {
+    context.adjustment_count == 0 && is_unlinked_payment(context)
+}
 
-    mark_payment_queue_row_synced(conn, payment_id, resolved_at)?;
-    recompute_local_order_payment_snapshot(conn, order_id, resolved_at)?;
-    Ok(())
+fn review_excess_payment(conn: &Connection, payment_id: &str, at: &str) -> Result<(), String> {
+    use crate::payment_review::{self, SetAsideOutcome, SetAsideReason};
+    match payment_review::set_aside_payment_in_connection(
+        conn,
+        payment_id,
+        SetAsideReason::ExceedsAmountDue,
+        None,
+        at,
+    )? {
+        SetAsideOutcome::SetAside { .. } | SetAsideOutcome::AlreadySetAside { .. } => Ok(()),
+        SetAsideOutcome::StatusUnavailable { .. } => {
+            payment_review::hold_payment_unlinked(conn, payment_id, at)
+        }
+        SetAsideOutcome::NotEligible => Err("Payment changed before review".into()),
+    }
 }
 
 fn extract_payment_total_conflict_metric(error: &str, metric: &str) -> Option<f64> {
@@ -11678,6 +12024,17 @@ fn parse_payment_total_conflict_server_hint(error: &str) -> Option<PaymentTotalC
     })
 }
 
+pub(crate) fn payment_total_conflict_code(error: &str) -> String {
+    let code = "PAYMENT_EXCEEDS_AMOUNT_DUE";
+    match parse_payment_total_conflict_server_hint(error) {
+        Some(hint) => format!(
+            "{code}:order total:{},existing completed:{},payment:{}",
+            hint.order_total, hint.existing_completed, hint.payment_amount
+        ),
+        None => code.into(),
+    }
+}
+
 pub(crate) fn resolve_stale_local_payment_total_conflict_with_conn(
     conn: &Connection,
     payment_id: &str,
@@ -11687,7 +12044,7 @@ pub(crate) fn resolve_stale_local_payment_total_conflict_with_conn(
         return Ok(None);
     };
 
-    if !can_auto_void_local_payment_total_conflict(&payment_context) {
+    if !is_unlinked_payment_without_adjustments(&payment_context) {
         return Ok(None);
     }
 
@@ -11695,77 +12052,31 @@ pub(crate) fn resolve_stale_local_payment_total_conflict_with_conn(
         debug!(
             payment_id = %payment_id,
             order_id = %payment_context.order_id,
-            "Skipping stale local overpay auto-void while parent order updates are still queued"
+            "Skipping stale local overpayment review while parent order updates are still queued"
         );
         return Ok(None);
     }
 
-    let order_total: f64 = conn
-        .query_row(
-            // W4b-ii: cents-with-real-fallback shim (removed in 4e).
-            "SELECT COALESCE(total_amount_cents, CAST(ROUND(total_amount * 100) AS INTEGER), 0)
-             FROM orders
-             WHERE id = ?1",
-            params![payment_context.order_id.as_str()],
-            |row| {
-                row.get::<_, i64>(0)
-                    .map(|c| crate::money::Cents::new(c).to_f64_dp2())
-            },
-        )
-        .map_err(|e| format!("load stale payment conflict order total: {e}"))?;
-
-    let other_net_paid: f64 = conn
-        .query_row(
-            // W4b-ii: cents-with-real-fallback shim (removed in 4e).
-            "SELECT COALESCE(SUM(
-                CASE
-                    WHEN COALESCE(op.amount_cents, CAST(ROUND(op.amount * 100) AS INTEGER), 0)
-                         - COALESCE((
-                        SELECT SUM(COALESCE(pa.amount_cents, CAST(ROUND(pa.amount * 100) AS INTEGER)))
-                        FROM payment_adjustments pa
-                        WHERE pa.payment_id = op.id
-                          AND pa.adjustment_type = 'refund'
-                    ), 0) > 0
-                    THEN COALESCE(op.amount_cents, CAST(ROUND(op.amount * 100) AS INTEGER), 0)
-                         - COALESCE((
-                        SELECT SUM(COALESCE(pa.amount_cents, CAST(ROUND(pa.amount * 100) AS INTEGER)))
-                        FROM payment_adjustments pa
-                        WHERE pa.payment_id = op.id
-                          AND pa.adjustment_type = 'refund'
-                    ), 0)
-                    ELSE 0
-                END
-             ), 0)
-             FROM order_payments op
-             WHERE op.order_id = ?1
-               AND op.id != ?2
-               AND op.status = 'completed'",
-            params![payment_context.order_id.as_str(), payment_id],
-            |row| {
-                row.get::<_, i64>(0)
-                    .map(|c| crate::money::Cents::new(c).to_f64_dp2())
-            },
-        )
-        .unwrap_or(0.0);
-
-    let outstanding_before = (order_total - other_net_paid).max(0.0);
-    let exceeds_order_total = payment_context.amount > order_total + 0.01;
-    let exceeds_outstanding = payment_context.amount > outstanding_before + 0.01;
-    if !exceeds_order_total && !exceeds_outstanding {
+    // Only principal pays for the order. A return reduces principal before tip.
+    let counted = payments::counted_financial_payment_sql(conn, "op")?;
+    let (total,other_paid):(i64,i64)=conn.query_row(
+        &format!("SELECT MAX(0,COALESCE(o.total_amount_cents,CAST(ROUND(o.total_amount*100) AS INTEGER),0)
+                     - MAX(0,COALESCE(o.tip_amount_cents,CAST(ROUND(o.tip_amount*100) AS INTEGER),0))),
+            COALESCE((SELECT SUM(MAX(0,
+                COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER),0)
+                - MAX(0,COALESCE(op.tip_amount_cents,CAST(ROUND(op.tip_amount*100) AS INTEGER),0))
+                - COALESCE((SELECT SUM(COALESCE(pa.amount_cents,CAST(ROUND(pa.amount*100) AS INTEGER)))
+                    FROM payment_adjustments pa WHERE pa.payment_id=op.id AND pa.adjustment_type='refund'),0)))
+                FROM order_payments op WHERE op.order_id=o.id AND op.id<>?2 AND {counted}),0)
+         FROM orders o WHERE o.id=?1"),
+        params![payment_context.order_id,payment_id],|row|Ok((row.get(0)?,row.get(1)?))
+    ).map_err(|e|format!("read outstanding principal: {e}"))?;
+    let due = (total - other_paid).max(0);
+    if Cents::round_half_even(payment_context.amount).as_i64() - payment_context.tip_cents <= due {
         return Ok(None);
     }
-
-    let void_reason = format!(
-        "Auto-voided stale unsynced local payment after order total changed; no canonical remote payment found (order total {order_total:.2}, outstanding {outstanding_before:.2})"
-    );
-
-    void_stale_local_payment_total_conflict(
-        conn,
-        payment_id,
-        payment_context.order_id.as_str(),
-        &void_reason,
-        resolved_at,
-    )?;
+    let outstanding_before = Some(Cents::new(due).to_f64_dp2());
+    review_excess_payment(conn, payment_id, resolved_at)?;
 
     Ok(Some(StaleLocalPaymentConflictResolution {
         order_id: payment_context.order_id,
@@ -11780,7 +12091,7 @@ struct TaxInflatedOrderTotalRepair {
     payment_id: String,
     previous_total_cents: i64,
     repaired_total_cents: i64,
-    voided_payment_cents: i64,
+    review_payment_cents: i64,
 }
 
 fn order_items_gross_total_cents(items_json: &str) -> Option<i64> {
@@ -11822,7 +12133,7 @@ fn repair_tax_inflated_local_order_total_for_payment_conflict(
         return Ok(None);
     };
     if payment_context.order_id != order_id
-        || !can_auto_void_local_payment_total_conflict(&payment_context)
+        || !is_unlinked_payment_without_adjustments(&payment_context)
     {
         return Ok(None);
     }
@@ -11928,12 +12239,7 @@ fn repair_tax_inflated_local_order_total_for_payment_conflict(
     )
     .map_err(|e| format!("repair tax-inflated local order total: {e}"))?;
 
-    let void_reason = format!(
-        "Auto-voided tax-inflated edit-settlement payment; order total corrected from {:.2} to {:.2}",
-        Cents::new(current_total_cents).to_f64_dp2(),
-        repaired_total
-    );
-    void_stale_local_payment_total_conflict(conn, payment_id, order_id, &void_reason, repaired_at)?;
+    review_excess_payment(conn, payment_id, repaired_at)?;
     let _ = enqueue_local_order_update_after_lagged_snapshot(conn, order_id)?;
 
     Ok(Some(TaxInflatedOrderTotalRepair {
@@ -11941,7 +12247,7 @@ fn repair_tax_inflated_local_order_total_for_payment_conflict(
         payment_id: payment_id.to_string(),
         previous_total_cents: current_total_cents,
         repaired_total_cents,
-        voided_payment_cents: payment_amount_cents,
+        review_payment_cents: payment_amount_cents,
     }))
 }
 
@@ -11961,19 +12267,13 @@ pub(crate) fn resolve_payment_total_conflict_with_server_hint_with_conn(
         return Ok(None);
     }
 
-    let Some(server_hint) = parse_payment_total_conflict_server_hint(error_message) else {
-        return Ok(None);
-    };
-
-    if server_hint.existing_completed + 0.01 < server_hint.order_total {
-        return Ok(None);
-    }
+    let server_hint = parse_payment_total_conflict_server_hint(error_message);
 
     let Some(payment_context) = load_local_payment_total_conflict_context(conn, payment_id)? else {
         return Ok(None);
     };
 
-    if !can_auto_void_local_payment_total_conflict(&payment_context) {
+    if !is_unlinked_payment(&payment_context) {
         return Ok(None);
     }
 
@@ -11981,7 +12281,7 @@ pub(crate) fn resolve_payment_total_conflict_with_server_hint_with_conn(
         debug!(
             payment_id = %payment_id,
             order_id = %payment_context.order_id,
-            "Skipping server-hinted overpay auto-void while parent order updates are still queued"
+            "Skipping server-hinted overpayment review while parent order updates are still queued"
         );
         return Ok(None);
     }
@@ -11997,25 +12297,13 @@ pub(crate) fn resolve_payment_total_conflict_with_server_hint_with_conn(
         return Ok(None);
     }
 
-    if (payment_context.amount - server_hint.payment_amount).abs() > 0.02 {
+    if server_hint.is_some_and(|hint| (payment_context.amount - hint.payment_amount).abs() > 0.02) {
         return Ok(None);
     }
 
-    let outstanding_before = (server_hint.order_total - server_hint.existing_completed).max(0.0);
-    let void_reason = format!(
-        "Auto-voided stale unsynced local payment after admin confirmed the order was already fully paid (server total {:.2}, existing completed {:.2}, rejected payment {:.2})",
-        server_hint.order_total,
-        server_hint.existing_completed,
-        server_hint.payment_amount
-    );
-
-    void_stale_local_payment_total_conflict(
-        conn,
-        payment_id,
-        payment_context.order_id.as_str(),
-        &void_reason,
-        resolved_at,
-    )?;
+    let outstanding_before =
+        server_hint.map(|hint| (hint.order_total - hint.existing_completed).max(0.0));
+    review_excess_payment(conn, payment_id, resolved_at)?;
 
     Ok(Some(StaleLocalPaymentConflictResolution {
         order_id: payment_context.order_id,
@@ -12051,7 +12339,7 @@ fn defer_payment_total_conflict_while_parent_order_lags_with_conn(
         return Ok(None);
     };
 
-    if !can_auto_void_local_payment_total_conflict(&payment_context) {
+    if !is_unlinked_payment_without_adjustments(&payment_context) {
         return Ok(None);
     }
 
@@ -12211,13 +12499,19 @@ fn defer_payment_total_conflict_while_parent_order_lags(
     )
 }
 
-pub(crate) fn resolve_stale_local_payment_total_conflict(
+fn resolve_server_payment_total_conflict(
     db: &DbState,
     payment_id: &str,
+    error: &str,
 ) -> Result<Option<StaleLocalPaymentConflictResolution>, String> {
     let resolved_at = Utc::now().to_rfc3339();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    resolve_stale_local_payment_total_conflict_with_conn(&conn, payment_id, &resolved_at)
+    resolve_payment_total_conflict_with_server_hint_with_conn(
+        &conn,
+        payment_id,
+        error,
+        &resolved_at,
+    )
 }
 
 pub(crate) fn recompute_local_order_payment_snapshot(
@@ -12390,6 +12684,23 @@ fn hydrate_local_payment_from_remote(
     remote_payment: &Value,
 ) -> Result<bool, String> {
     ensure_generic_order_recovery_allowed(conn, local_order_id)?;
+    // A pull may still describe the tender from before a queued correction.
+    let tender_differs: bool = conn.query_row(
+        "SELECT method <> ?2
+             OR (?3 IS NOT NULL AND COALESCE(cash_received_cents, CAST(ROUND(cash_received * 100) AS INTEGER), 0) <> ?3)
+             OR (?4 IS NOT NULL AND COALESCE(change_given_cents, CAST(ROUND(change_given * 100) AS INTEGER), 0) <> ?4)
+         FROM order_payments WHERE id = ?1",
+        params![
+            local_payment_id,
+            method,
+            json_money_cents_any(remote_payment, &["cash_received_cents", "cashReceivedCents"], &["cashReceived", "cash_received"]),
+            json_money_cents_any(remote_payment, &["change_given_cents", "changeGivenCents"], &["changeGiven", "change_given"]),
+        ],
+        |row| row.get(0),
+    ).map_err(|e| format!("compare pulled payment tender: {e}"))?;
+    if tender_differs && payment_has_local_changes_in_flight(conn, local_payment_id)? {
+        return Ok(false);
+    }
     // W4c dual-write: the remote-payment-mirror UPDATE writes a new
     // `amount` from the remote snapshot — its `amount_cents` sibling
     // must follow, otherwise the COALESCE-with-real read shim shadows
@@ -12703,7 +13014,7 @@ fn new_canonical_payment_provenance(
     local_order_id: &str,
     remote: &Value,
 ) -> Result<payments::AppliedCanonicalPaymentProvenance, String> {
-    let metadata = match remote.get("metadata") {
+    let mut metadata = match remote.get("metadata") {
         None | Some(Value::Null) => None,
         Some(value @ Value::Object(_)) => Some(value.clone()),
         Some(Value::String(raw)) => Some(
@@ -12714,6 +13025,11 @@ fn new_canonical_payment_provenance(
         ),
         _ => return Err("REMOTE_PAYMENT_COLLECTOR_METADATA_INVALID".into()),
     };
+    // Only a handback on this till can change its drawer window or net a payout.
+    if let Some(fields) = metadata.as_mut().and_then(Value::as_object_mut) {
+        fields.remove("delivery_cash_returned_at");
+        fields.remove("delivery_driver_refund_cents");
+    }
     let empty = Value::Null;
     let sources = [metadata.as_ref().unwrap_or(&empty), remote];
     let staff_id = canonical_payment_collector_alias(&sources, &["staff_id", "staffId"])?;
@@ -12852,6 +13168,7 @@ fn sync_remote_payment_into_local_with_context(
     remote_payment: &Value,
 ) -> Result<Option<SyncedRemotePaymentMirror>, String> {
     if remote_payment_intentionally_excluded(conn, remote_payment)? {
+        recover_closed_payouts(conn, remote_payment)?;
         if let Some(id) = str_any(remote_payment, &["id", "payment_id", "paymentId"]) {
             conn.execute("DELETE FROM unresolved_remote_payments WHERE id=?1", [id])
                 .map_err(|e| e.to_string())?;
@@ -12867,14 +13184,18 @@ fn sync_remote_payment_into_local_with_context(
         let result = (|| {
             let mirror = sync_remote_payment_row_into_local(conn, remote_payment)?;
             if let Some(mirror) = &mirror {
+                if let Some(terminal) = str_any(remote_payment, &["terminal_id", "terminalId"]) {
+                    conn.execute("UPDATE order_payments SET metadata=json_set(
+                         CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.server_terminal_id',?1)
+                         WHERE id=?2 AND payment_origin='sync_reconstructed'",
+                         params![terminal,mirror.local_payment_id]).map_err(|e|e.to_string())?;
+                }
                 import_canonical_payment_adjustments(
                     conn,
                     &mirror.local_order_id,
                     &mirror.local_payment_id,
                     remote_payment,
                 )?;
-                // A mirror never held this till's original money. Returned mirrors
-                // are history only; locally collected originals retain custody.
                 conn.execute(
                 "UPDATE order_payments SET status=json_extract(metadata,'$.canonical_return_status')
                  WHERE id=?1 AND payment_origin='sync_reconstructed'
@@ -12889,6 +13210,11 @@ fn sync_remote_payment_into_local_with_context(
                     &mirror.updated_at,
                     &mirror.local_payment_id,
                 )?;
+                if let Some(claim) =
+                    db::get_setting(conn, "remote_payment_claim", &mirror.local_order_id)
+                {
+                    remember_remote_payment_claim(conn, &mirror.local_order_id, &claim)?;
+                }
                 // Targeted admission/repair also retires a previously retained
                 // snapshot so an older failed pull cannot overwrite fresh proof.
                 conn.execute(
@@ -12930,11 +13256,21 @@ fn canonical_adjustment_context(row: &Value) -> Result<&str, String> {
     }
 }
 
-fn import_canonical_payment_adjustments(
+pub(crate) fn import_canonical_payment_adjustments(
     conn: &Connection,
     order_id: &str,
     payment_id: &str,
     payment: &Value,
+) -> Result<(), String> {
+    import_adjustment_rows(conn, order_id, payment_id, payment, false)
+}
+
+fn import_adjustment_rows(
+    conn: &Connection,
+    order_id: &str,
+    payment_id: &str,
+    payment: &Value,
+    closed_parent: bool,
 ) -> Result<(), String> {
     let method: String = conn
         .query_row(
@@ -12949,6 +13285,7 @@ fn import_canonical_payment_adjustments(
     let Some(rows) = payment.get("adjustments").and_then(Value::as_array) else {
         return Ok(());
     };
+    let mut drawers = HashSet::new();
     for row in rows {
         let kind = row
             .get("adjustment_type")
@@ -12982,20 +13319,53 @@ fn import_canonical_payment_adjustments(
         if !local_currency.eq_ignore_ascii_case(currency) {
             return Err("Canonical adjustment currency mismatch".into());
         }
-        let existing: Option<(String, String, i64, String, i64)> = conn.query_row(
-            "SELECT payment_id, adjustment_type, COALESCE(amount_cents, CAST(ROUND(amount*100) AS INTEGER)),adjustment_context,imported_remote FROM payment_adjustments WHERE id=?1",
-            [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        let refund_method = str_any(row, &["refund_method", "refundMethod"]);
+        let custody = row["terminal_id"].as_str().and_then(|_| {
+            local_payout(
+                row,
+                read_terminal_scope_value(conn, "terminal_id").as_deref(),
+            )
+        });
+        let drawer = custody.and_then(|(shift, handler, at)| {
+            (handler == Some("cashier_drawer")
+                && refund_method.as_deref().unwrap_or(&method) == "cash"
+                && !before_closed_day(conn, at))
+            .then_some(shift)
+        });
+        let existing: Option<(String, String, i64, String, i64,bool)> = conn.query_row(
+            "SELECT payment_id, adjustment_type, COALESCE(amount_cents, CAST(ROUND(amount*100) AS INTEGER)),adjustment_context,imported_remote,
+                    staff_shift_id IS NOT NULL AND cash_handler IS 'cashier_drawer' AND COALESCE(refund_method,?2)='cash'
+             FROM payment_adjustments WHERE id=?1",
+            params![id,method], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,r.get(5)?)),
         ).optional().map_err(|e| e.to_string())?;
-        if let Some((existing_payment, existing_kind, existing_cents, existing_context, imported)) =
-            existing
+        if let Some((
+            existing_payment,
+            existing_kind,
+            existing_cents,
+            existing_context,
+            imported,
+            was_cash,
+        )) = existing
         {
             if existing_payment != payment_id || existing_kind != kind || existing_cents != cents {
                 return Err("Canonical adjustment conflicts with local original".into());
             }
             if imported == 1 {
-                // Upgrade copies pulled before the API exposed context. This
-                // changes classification only, never cash or outgoing queues.
-                conn.execute("UPDATE payment_adjustments SET adjustment_context=?1 WHERE id=?2 AND imported_remote=1", params![context,id])
+                if !was_cash {
+                    drawers.extend(drawer);
+                }
+                if let Some((shift, handler, at)) = custody {
+                    let matched = conn.execute(
+                        "UPDATE payment_adjustments SET staff_shift_id=?2,cash_handler=?3,created_at=?4
+                         WHERE id=?1 AND imported_remote=1 AND (staff_shift_id IS NULL OR staff_shift_id=?2)
+                           AND (cash_handler IS NULL OR cash_handler=?3)",
+                        params![id,shift,handler,at],
+                    ).map_err(|e| e.to_string())?;
+                    if matched != 1 {
+                        return Err("Canonical payout conflicts with recorded custody".into());
+                    }
+                }
+                conn.execute("UPDATE payment_adjustments SET adjustment_context=?1, refund_method=COALESCE(?3,refund_method) WHERE id=?2 AND imported_remote=1", params![context,id,refund_method])
                     .map_err(|e| format!("refresh canonical adjustment context: {e}"))?;
             } else if row.get("adjustment_context").is_some_and(|v| !v.is_null())
                 && existing_context != context
@@ -13008,12 +13378,32 @@ fn import_canonical_payment_adjustments(
             .get("created_at")
             .and_then(Value::as_str)
             .ok_or("Canonical adjustment has no timestamp")?;
+        let late_receipt: Option<String> = if before_closed_day(conn, created) {
+            conn.query_row(
+                "SELECT created_at FROM order_payments WHERE id=?1 AND payment_origin='sync_reconstructed'
+                   AND json_valid(metadata) AND json_extract(metadata,'$.server_created_at') IS NOT NULL",
+                [payment_id], |r| r.get(0)
+            ).optional().map_err(|e|e.to_string())?
+        } else {
+            None
+        };
+        let created = custody
+            .map(|(_, _, at)| at)
+            .or(late_receipt.as_deref())
+            .unwrap_or(created);
         conn.execute(
-            "INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,sync_state,imported_remote,created_at,updated_at,adjustment_context)
-             VALUES(?1,?2,?3,?4,?5,?6,'', 'applied',1,?7,?7,?8)",
+            "INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,sync_state,imported_remote,created_at,updated_at,adjustment_context,refund_method,staff_shift_id,cash_handler)
+             VALUES(?1,?2,?3,?4,?5,?6,'', 'applied',1,?7,?7,?8,?9,?10,?11)",
             params![id,payment_id,order_id,kind,Cents::new(cents).to_f64_dp2(),cents,created,
-                context],
+                context,refund_method,custody.map(|c| c.0),custody.and_then(|c| c.1)],
         ).map_err(|e| format!("import canonical adjustment: {e}"))?;
+        drawers.extend(drawer);
+    }
+    for shift in drawers {
+        crate::shifts::refresh_drawer_after_receipt(conn, shift, &Utc::now().to_rfc3339())?;
+    }
+    if closed_parent {
+        return Ok(());
     }
     // Local void/full-refund transitions leave coverage and fingerprints.
     // Preserve an original's physical status for custody, but give financial
@@ -13048,6 +13438,156 @@ fn import_canonical_payment_adjustments(
         ).map_err(|e| format!("preserve canonical return status: {e}"))?;
     }
     Ok(())
+}
+
+/// A platform names the same settlement with the server's order id.
+fn link_platform_settlement(
+    conn: &Connection,
+    local_payment: Option<&str>,
+    remote: &Value,
+    server_id: &str,
+    at: &str,
+) -> Result<bool, String> {
+    let Some(order) = str_any(remote, &["order_id", "orderId"]) else {
+        return Ok(false);
+    };
+    let reference = str_any(
+        remote,
+        &[
+            "external_transaction_id",
+            "externalTransactionId",
+            "transaction_ref",
+            "transactionRef",
+        ],
+    );
+    let kind = reference
+        .as_deref()
+        .and_then(|r| r.strip_prefix("platform_settlement:"))
+        .and_then(|r| r.split_once(':'))
+        .map(|(kind, _)| kind)
+        .or_else(|| {
+            remote
+                .pointer("/metadata/platform_settlement")
+                .and_then(Value::as_str)
+        });
+    let Some(kind @ ("online" | "cod")) = kind else {
+        return Ok(false);
+    };
+    if matches!(
+        remote["payment_method"].as_str(),
+        Some("cash" | "card" | "twint")
+    ) {
+        return Ok(false);
+    }
+    let currency = remote["currency"].as_str().filter(|s| !s.trim().is_empty());
+    let amount = if local_payment.is_some() {
+        // Only the paired settlement fields prove the amount on an already-paid reply.
+        currency.and_then(|_| remote["amount_cents"].as_i64())
+    } else {
+        json_money_cents_any(remote, &["amount_cents"], &["amount"])
+    };
+    let candidate:Option<(String,i64,String,Option<String>)>=conn.query_row(&format!(
+        "SELECT op.id,COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER)),op.currency,op.remote_payment_id
+         FROM order_payments op JOIN orders o ON o.id=op.order_id
+         WHERE (o.supabase_id=?1 OR o.id=?1) AND (?2 IS NULL OR op.id=?2)
+           AND {} AND (instr(op.transaction_ref,'platform_settlement:'||?3||':')=1
+             OR (CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.platform_settlement') END)=?3)
+           AND COALESCE(op.payment_origin,'')<>'sync_reconstructed'
+           AND COALESCE(CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.verify_platform_payment') END,?4)=?4
+           AND (NULLIF(TRIM(op.remote_payment_id),'') IS NULL OR op.remote_payment_id=?4)
+           AND (op.status='completed' OR (op.status='duplicate_review' AND json_valid(op.metadata)
+             AND json_extract(op.metadata,'$.duplicate_review.reason')='already_paid'
+             AND COALESCE(json_extract(op.metadata,'$.duplicate_review.server_payment_id'),?4)=?4))
+         GROUP BY op.order_id HAVING COUNT(*)=1",payments::platform_settlement_row_sql("op")),
+        params![order,local_payment,kind,server_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+    ).optional().map_err(|e|e.to_string())?;
+    let Some((id, local_amount, unit, linked)) = candidate else {
+        return Ok(false);
+    };
+    let already_linked = linked.as_deref() == Some(server_id);
+    let matches = amount == Some(local_amount) && currency.is_none_or(|v| v == unit);
+    if already_linked && (local_payment.is_some() || matches) {
+        // A replayed acknowledgement cannot displace a verified link.
+        return Ok(true);
+    }
+    crate::payment_review::with_savepoint(conn, "link_settlement", || {
+        if amount.is_none() {
+            // Retire the send, but keep a durable read on the existing restore queue.
+            conn.execute(
+                "UPDATE order_payments SET metadata=json_set(CASE WHEN json_valid(metadata)
+                THEN metadata ELSE '{}' END,'$.verify_platform_payment',?1) WHERE id=?2",
+                params![server_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+            mark_local_payment_applied(conn, &id, at, None)?;
+            return Ok(true);
+        }
+        if !matches {
+            crate::payment_review::set_aside_already_paid_payment(conn, &id, Some(server_id), at)?;
+            if already_linked {
+                // Keep the original amount and its server reference in the review evidence.
+                conn.execute(
+                    "UPDATE order_payments SET remote_payment_id=NULL
+                    WHERE id=?1 AND remote_payment_id=?2 AND status='duplicate_review'",
+                    params![id, server_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            return Ok(true);
+        }
+        let mirror:Option<String>=conn.query_row(&format!(
+            "SELECT p.id FROM order_payments p JOIN order_payments l ON p.order_id=l.order_id
+             WHERE l.id=?1 AND p.remote_payment_id=?2 AND p.payment_origin='sync_reconstructed'
+               AND p.status='completed' AND p.currency=?3 AND COALESCE(p.amount_cents,ROUND(p.amount*100))=?4
+               AND {} AND (instr(p.transaction_ref,'platform_settlement:'||?5||':')=1
+                 OR (CASE WHEN json_valid(p.metadata) THEN json_extract(p.metadata,'$.platform_settlement') END)=?5)",
+             payments::platform_settlement_row_sql("p")),params![id,server_id,unit,local_amount,kind],|r|r.get(0)
+        ).optional().map_err(|e|e.to_string())?;
+        if let Some(mirror) = mirror {
+            // Preserve both records and history. Only the original represents the settlement.
+            conn.execute(
+                "UPDATE order_payments SET status='duplicate_review',remote_payment_id=NULL,
+                metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,
+                    '$.linked_platform_original',?1,'$.linked_platform_server',?2) WHERE id=?3",
+                params![id, server_id, mirror],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE payment_adjustments SET payment_id=?1 WHERE payment_id=?2",
+                params![id, mirror],
+            )
+            .map_err(|e| e.to_string())?;
+        } else if conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM order_payments WHERE remote_payment_id=?1)",
+                [server_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(false);
+        }
+        conn.execute("UPDATE order_payments SET status='completed',
+            metadata=CASE WHEN json_valid(metadata) THEN json_remove(metadata,'$.verify_platform_payment') ELSE metadata END
+            WHERE id=?1",[&id]).map_err(|e|e.to_string())?;
+        mark_local_payment_applied(conn, &id, at, Some(server_id))?;
+        Ok(true)
+    })
+}
+
+pub(crate) fn acknowledge_already_paid(
+    conn: &Connection,
+    id: &str,
+    server_id: Option<&str>,
+    at: &str,
+    response: &Value,
+) -> Result<crate::payment_review::SetAsideOutcome, String> {
+    if let Some(server_id) = server_id {
+        if link_platform_settlement(conn, Some(id), response, server_id, at)? {
+            return Ok(crate::payment_review::SetAsideOutcome::NotEligible);
+        }
+    }
+    crate::payment_review::set_aside_already_paid_payment(conn, id, server_id, at)
 }
 
 fn sync_remote_payment_row_into_local(
@@ -13147,6 +13687,9 @@ fn sync_remote_payment_row_into_local(
         .filter(|value| !value.is_empty())
         .map(ToString::to_string);
 
+    if completed_money && method == "other" {
+        link_platform_settlement(conn, None, remote_payment, &remote_payment_id, &updated_at)?;
+    }
     // A payment set aside for review (`payment_review`) is never the local
     // representative of a server payment: the server refused it as a
     // duplicate, so whatever server row names it or its id is other money.
@@ -13464,7 +14007,34 @@ fn sync_remote_payment_row_into_local(
     });
     let input = payments::build_applied_canonical_payment_record_input(&payload)
         .map_err(|e| format!("prepare remote payment mirror: {e}"))?;
-    let provenance = new_canonical_payment_provenance(conn, &local_order_id, remote_payment)?;
+    let mut provenance = new_canonical_payment_provenance(conn, &local_order_id, remote_payment)?;
+    let mut created_at = created_at;
+    // All legs of a split belong to the same order, even across a close.
+    let late = db::get_setting(conn, "late_order", &local_order_id).is_some();
+    if let Some(metadata) = provenance.metadata.as_mut().and_then(Value::as_object_mut) {
+        metadata.remove("server_terminal_id");
+        metadata.remove("late_order");
+        metadata.remove("server_created_at");
+    }
+    if late || before_closed_day(conn, &created_at) {
+        let parent_time: String = conn
+            .query_row(
+                "SELECT created_at FROM orders WHERE id=?1",
+                [&local_order_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if late || !before_closed_day(conn, &parent_time) {
+            let metadata = provenance
+                .metadata
+                .get_or_insert_with(|| serde_json::json!({}));
+            metadata["server_created_at"] = Value::String(created_at);
+            if late {
+                metadata["late_order"] = Value::Bool(true);
+            }
+            created_at = Utc::now().to_rfc3339();
+        }
+    }
     let mut options =
         payments::PaymentInsertOptions::applied_canonical(remote_payment_id.clone(), provenance);
     options.created_at = Some(created_at);
@@ -13679,6 +14249,7 @@ mod lan_canonical_response_tests {
         ] {
             db::set_setting(&conn, "terminal", key, value).unwrap();
         }
+        db::set_setting(&conn, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
         conn
     }
     fn parent() -> Value {
@@ -14266,8 +14837,6 @@ fn apply_lan_canonical_response_inner(
             }
         }
     }
-    let returned_elsewhere =
-        crate::table_manual_cancellation::mirror_scoped(conn, response, captured)?;
     let mut local_parents = std::collections::BTreeMap::new();
     for (remote_id, (order, version)) in &parents {
         let existing = resolve_local_order_id(conn, order);
@@ -14294,8 +14863,13 @@ fn apply_lan_canonical_response_inner(
         }
         let local_id = match existing {
             Some(id) => id,
-            None => materialize_remote_order_scoped(conn, order, Some(captured))?
-                .ok_or("Canonical LAN order could not be materialized")?,
+            None => materialize_remote_order_scoped(
+                conn,
+                order,
+                Some(captured),
+                parsed_order_floor(conn),
+            )?
+            .ok_or("Canonical LAN order could not be materialized")?,
         };
         let mut apply_order = order.clone();
         // The full canonical relation wins over any legacy display list.
@@ -14336,6 +14910,8 @@ fn apply_lan_canonical_response_inner(
         crate::table_session_cache::remember_order_history_with_snapshot(conn, captured, order)?;
         local_parents.insert(remote_id.clone(), local_id);
     }
+    let returned_elsewhere =
+        crate::table_manual_cancellation::mirror_scoped(conn, response, captured)?;
     let mut payments = lan_snapshot_rows(response, "payments");
     if let Some(rows) = response
         .pointer("/workflow/manual_cancellation/payments")
@@ -14676,34 +15252,9 @@ fn remote_order_changed_at(remote_order: &Value) -> String {
 /// reverting fields the operator just changed (e.g. an in-flight
 /// pickup→delivery conversion).
 pub(crate) fn has_outstanding_local_order_queue(conn: &Connection, local_id: &str) -> bool {
-    conn.query_row(
-        "SELECT
-            EXISTS(
-                SELECT 1
-                FROM orders
-                WHERE id = ?1
-                  AND lower(trim(COALESCE(order_context, ''))) = 'repair_settlement'
-            )
-            OR
-            EXISTS(
-                SELECT 1
-                FROM parity_sync_queue
-                WHERE table_name = 'orders'
-                  AND record_id = ?1
-                  AND COALESCE(module_type, '') <> 'repairs'
-                  AND table_name NOT IN ('repairs', 'repair_attachments')
-                  AND status IN ('pending', 'processing', 'failed', 'conflict')
-            )
-            OR EXISTS(
-                SELECT 1
-                FROM sync_queue
-                WHERE entity_type = 'order'
-                  AND entity_id = ?1
-                  AND status IN ('pending', 'in_progress', 'queued_remote', 'deferred', 'failed')
-            )",
-        params![local_id],
-        |row| row.get(0),
-    )
+    conn.query_row(OUTSTANDING_LOCAL_ORDER_SQL, params![local_id], |row| {
+        row.get(0)
+    })
     .unwrap_or(false)
 }
 
@@ -14765,6 +15316,32 @@ pub(crate) fn apply_authoritative_order_state(
     Ok(())
 }
 
+fn carried_table(conn: &Connection, local: &str, remote: &str, order: &Value) -> bool {
+    let Some(stamp) = str_any(order, &["created_at", "createdAt"]) else {
+        return false;
+    };
+    if DateTime::parse_from_rfc3339(&stamp).is_err()
+        || counted_order(conn, remote, order).unwrap_or(true)
+    {
+        return false;
+    }
+    let open = crate::business_day::open_unsettled_table_tab_expr("o");
+    conn.query_row(&format!(
+        "SELECT EXISTS(SELECT 1 FROM orders o
+         WHERE o.id=?1 AND (o.supabase_id=?2 OR (o.supabase_id IS NULL AND ?3 IN (o.id,o.client_request_id)))
+           AND ({open} OR (o.order_type IN ('dine-in','dine_in','table')
+             AND COALESCE(NULLIF(o.table_id,''),NULLIF(o.table_number,''),NULLIF(o.table_session_id,'')) IS NOT NULL
+             AND EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id=o.id
+                 AND p.status IN ('completed','partially_refunded','refunded','voided')
+              AND (julianday(p.created_at)>julianday(?4) OR EXISTS (
+                SELECT 1 FROM payment_adjustments a WHERE a.payment_id=p.id AND a.order_id=o.id
+                  AND a.adjustment_type IN ('refund','void')
+                  AND julianday(a.created_at)>julianday(?4)))))))"),
+        params![local,remote,str_any(order,&["client_order_id","clientOrderId"]),order_close(conn)],
+        |r| r.get::<_,bool>(0),
+    ).unwrap_or(false)
+}
+
 fn apply_remote_orders_page_inner(
     conn: &Connection,
     orders: Vec<Value>,
@@ -14776,6 +15353,7 @@ fn apply_remote_orders_page_inner(
     let mut reconciled_order_events: Vec<(String, Option<String>)> = Vec::new();
     let mut confirmed_box_approval_order_ids: Vec<String> = Vec::new();
     let mut page_error: Option<String> = None;
+    let import_floor = parsed_order_floor(conn);
 
     for remote_order in orders {
         if remote_order_already_z_closed(&remote_order) {
@@ -14783,8 +15361,22 @@ fn apply_remote_orders_page_inner(
                 page_error = Some(error);
                 break;
             }
+            if force.is_none() {
+                continue;
+            }
         }
         if crate::hotel_folio::is_settlement(&remote_order) {
+            let Some(id) = remote_order["id"].as_str() else {
+                continue;
+            };
+            match skip_remote_import(conn, id, &remote_order, import_floor) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    page_error = Some(error);
+                    break;
+                }
+            }
             if remote_order_visible_to_current_terminal(conn, &remote_order).unwrap_or(false)
                 && remote_order
                     .get("items")
@@ -14808,7 +15400,19 @@ fn apply_remote_orders_page_inner(
             Some(v) if !v.trim().is_empty() => v.to_string(),
             _ => continue,
         };
-        let local_id = match resolve_local_order_id(conn, &remote_order) {
+        let existing = resolve_local_order_id(conn, &remote_order);
+        if force.is_none()
+            && import_floor.is_some_and(|floor| !created_after_floor(&remote_order, floor))
+        {
+            let Some(local) = existing.as_ref() else {
+                continue;
+            };
+            // A carried table can move after settlement, until a Z counts it.
+            if !carried_table(conn, local, &remote_id, &remote_order) {
+                continue;
+            }
+        }
+        let local_id = match existing {
             Some(v) => match local_order_is_repair_settlement(conn, &v) {
                 Ok(true) => continue,
                 Ok(false) => v,
@@ -14818,15 +15422,7 @@ fn apply_remote_orders_page_inner(
                 }
             },
             None => {
-                // Pre-Z-report filtering happens inside
-                // materialize_remote_order: it is status-aware (a still
-                // -open order is never hidden by a Z) and normalizes
-                // timestamp shapes via SQLite datetime(). The raw
-                // string comparison that used to live here treated
-                // every 'T'-format created_at as newer than a space-
-                // format cutoff, so a whole closed day could slip
-                // through — or an open one be wrongly hidden.
-                match materialize_remote_order(conn, &remote_order) {
+                match materialize_remote_order_scoped(conn, &remote_order, None, import_floor) {
                     Ok(Some(inserted_id)) => {
                         info!(
                             local_id = %inserted_id,
@@ -14877,7 +15473,14 @@ fn apply_remote_orders_page_inner(
         let payment_status_label = normalize_payment_status_for_sync(
             remote_order.get("payment_status").and_then(Value::as_str),
         );
+        // A late order's local ledger decides when it is paid.
+        let late = str_any(&remote_order, &["created_at", "createdAt"])
+            .is_some_and(|stamp| before_closed_day(conn, &stamp));
         let payment_status = payment_status_label.as_str();
+        if let Err(error) = remember_remote_payment_claim(conn, &local_id, payment_status) {
+            page_error = Some(error);
+            break;
+        }
         let payment_method = normalize_payment_method_for_sync(
             str_any(&remote_order, &["payment_method", "paymentMethod"]).as_deref(),
         );
@@ -15046,6 +15649,16 @@ fn apply_remote_orders_page_inner(
                 let remote_total = num_any(&remote_order, &["total_amount", "totalAmount"]);
                 let remote_subtotal = num_any(&remote_order, &["subtotal"]);
                 let remote_tax = num_any(&remote_order, &["tax_amount", "taxAmount"]);
+                let discount = json_money_cents_any(
+                    &remote_order,
+                    &["discount_amount_cents", "discountAmountCents"],
+                    &["discount_amount", "discountAmount"],
+                );
+                let tip_cents = json_money_cents_any(
+                    &remote_order,
+                    &["tip_amount_cents", "tipAmountCents"],
+                    &["tip_amount", "tipAmount"],
+                );
                 // W4c dual-write contract: each REAL money column written here
                 // refreshes its `*_cents` sibling, the value every reader and
                 // a later paid-order edit's `original_total_cents` prefer
@@ -15072,7 +15685,7 @@ fn apply_remote_orders_page_inner(
                     "UPDATE orders
                          SET supabase_id = ?1,
                              status = ?2,
-                             payment_status = ?3,
+                             payment_status = CASE WHEN ?3 IS NULL THEN payment_status ELSE ?3 END,
                              payment_transaction_id = COALESCE(?5, payment_transaction_id),
                              sync_status = 'synced',
                              last_synced_at = datetime('now'),
@@ -15087,12 +15700,19 @@ fn apply_remote_orders_page_inner(
                              subtotal = COALESCE(?10, subtotal),
                              subtotal_cents = COALESCE(?13, subtotal_cents),
                              tax_amount = COALESCE(?11, tax_amount),
-                             tax_amount_cents = COALESCE(?14, tax_amount_cents)
+                             tax_amount_cents = COALESCE(?14, tax_amount_cents),
+                             tip_amount = COALESCE(?19 / 100.0, tip_amount),
+                             tip_amount_cents = COALESCE(?19, tip_amount_cents),
+                             table_number = COALESCE(?20, table_number),
+                             table_id = COALESCE(?21, table_id),
+                             discount_amount = COALESCE(?22 / 100.0, discount_amount),
+                             discount_amount_cents = COALESCE(?22, discount_amount_cents),
+                             discount_percentage = COALESCE(?23, discount_percentage)
                          WHERE id = ?7
                            AND (
                              COALESCE(supabase_id, '') != COALESCE(?1, '')
                              OR COALESCE(status, '') != COALESCE(?2, '')
-                             OR COALESCE(payment_status, '') != COALESCE(?3, '')
+                             OR (?3 IS NOT NULL AND COALESCE(payment_status, '') != ?3)
                              OR COALESCE(payment_transaction_id, '') != COALESCE(?5, '')
                              OR COALESCE(sync_status, '') != 'synced'
                              OR COALESCE(updated_at, '') != COALESCE(?6, '')
@@ -15104,13 +15724,16 @@ fn apply_remote_orders_page_inner(
                              OR (?12 IS NOT NULL AND COALESCE(total_amount_cents, -1) != ?12)
                              OR (?13 IS NOT NULL AND COALESCE(subtotal_cents, -1) != ?13)
                              OR (?14 IS NOT NULL AND COALESCE(tax_amount_cents, -1) != ?14)
+                             OR (?19 IS NOT NULL AND tip_amount_cents IS NOT ?19)
+                               OR (?22 IS NOT NULL AND discount_amount_cents IS NOT ?22)
+                               OR (?23 IS NOT NULL AND discount_percentage IS NOT ?23)
                              OR (?18 AND COALESCE(cancelled_at,'') != COALESCE(?15,''))
                              OR (?16 IS NOT NULL AND COALESCE(remote_version,-1) != ?16)
                            )",
                     params![
                         remote_id,
                         status,
-                        payment_status,
+                        (!late && !matches!(payment_status,"paid"|"partially_paid")).then_some(payment_status),
                         cancellation_reason.as_deref(),
                         payment_transaction_id,
                         updated_at,
@@ -15126,6 +15749,11 @@ fn apply_remote_orders_page_inner(
                         remote_order.get("version").and_then(Value::as_i64),
                         force == Some(local_id.as_str()),
                         has_cancelled_at,
+                        tip_cents,
+                        str_any(&remote_order, &["table_number", "tableNumber"]),
+                        str_any(&remote_order, &["table_id", "tableId"]),
+                            discount,
+                            num_any(&remote_order, &["discount_percentage", "discountPercentage"]),
                     ],
                 ) {
                     Ok(v) => v,
@@ -15135,6 +15763,13 @@ fn apply_remote_orders_page_inner(
                     }
                 };
                 if updated > 0 {
+                    if let Err(error) = conn.execute(
+                        "DELETE FROM local_settings WHERE setting_category='sync' AND setting_key=?1",
+                        [format!("order_refresh:{local_id}")],
+                    ) {
+                        page_error = Some(error.to_string());
+                        break;
+                    }
                     if remote_items_json
                         .as_deref()
                         .is_some_and(crate::print::has_usable_food_order_items)
@@ -15283,6 +15918,400 @@ fn enqueue_materialized_remote_order_prints(
     }
 }
 
+// Restore only an authenticated ordinary drawer. A gift opening needs its original journal.
+fn restore_active_repair_drawers(
+    conn: &Connection,
+    response: &Value,
+    branch: &str,
+    terminal: &str,
+    owner: &str,
+) -> Result<(), String> {
+    let unit = &response["terminal_unit"];
+    let (Some(org), Some(owner_db), Some(shifts), Some(drawers)) = (
+        read_terminal_scope_value(conn, "organization_id"),
+        unit["owner_terminal_db_id"].as_str(),
+        response["shifts"].as_array(),
+        response["cash_drawer_sessions"].as_array(),
+    ) else {
+        return Ok(());
+    };
+    if response["success"] != true
+        || unit["source_terminal_id"] != terminal
+        || unit["owner_terminal_id"] != owner
+        || owner_db.is_empty()
+    {
+        return Ok(());
+    }
+    let scoped = |row: &Value| {
+        row["organization_id"] == org
+            && row["branch_id"] == branch
+            && row["terminal_id"] == terminal
+            && row["owner_terminal_id"] == owner_db
+    };
+    for shift in shifts {
+        let (Some(id), Some(staff), Some(start), Some(projected)) = (
+            shift["id"].as_str(),
+            shift["staff_id"].as_str(),
+            shift["check_in_time"].as_str(),
+            shift["repair_projection_updated_at"].as_str(),
+        ) else {
+            continue;
+        };
+        if !scoped(shift)
+            || shift["status"] != "active"
+            || !shift["check_out_time"].is_null()
+            || !matches!(shift["role_type"].as_str(), Some("cashier" | "manager"))
+            || DateTime::parse_from_rfc3339(start).is_err()
+            || before_closed_day(conn, start)
+            || DateTime::parse_from_rfc3339(projected).is_err()
+            || shift["repair_projection_version"]
+                .as_i64()
+                .unwrap_or_default()
+                <= 0
+            || shift["repair_orders_count"].as_i64().unwrap_or(-1) < 0
+            || ![
+                "opening_cash_amount",
+                "repair_cash_sales",
+                "repair_card_sales",
+                "repair_tender_sales",
+            ]
+            .iter()
+            .all(|key| shift[*key].is_number())
+        {
+            continue;
+        }
+        let Some(drawer) = drawers.iter().find(|d| {
+            scoped(d)
+                && d["staff_shift_id"] == id
+                && d["cashier_id"] == staff
+                && d["id"].is_string()
+                && d["closed_at"].is_null()
+                && d["opening_amount"].as_f64() == shift["opening_cash_amount"].as_f64()
+                && d["currency"] == shift["currency"]
+                && d["gift_funding_currency"].is_null()
+                && d["gift_opening_context"].is_null()
+        }) else {
+            continue;
+        };
+        crate::payment_review::with_savepoint(conn, "recover_repair_drawer", || {
+            let inserted = conn.execute(
+                "INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,
+                    check_in_time,opening_cash_amount,opening_cash_amount_cents,currency,
+                    repair_projection_version,repair_projection_synced_at,repair_orders_count,
+                    repair_tender_sales,repair_cash_sales,repair_card_sales,total_orders_count,
+                    total_sales_amount,total_sales_amount_cents,total_cash_sales,total_cash_sales_cents,
+                    total_card_sales,total_card_sales_cents,calculation_version,is_day_start,
+                    sync_status,created_at,updated_at)
+                 SELECT ?1,?2,?3->>'staff_name',?4,?5,?3->>'role_type',?6,?3->>'opening_cash_amount',
+                    ROUND((?3->>'opening_cash_amount')*100),?3->>'currency',
+                    ?3->>'repair_projection_version',?7,?3->>'repair_orders_count',?3->>'repair_tender_sales',
+                    ?3->>'repair_cash_sales',?3->>'repair_card_sales',?3->>'total_orders_count',
+                    ?3->>'total_sales_amount',ROUND((?3->>'total_sales_amount')*100),
+                    ?3->>'total_cash_sales',ROUND((?3->>'total_cash_sales')*100),
+                    ?3->>'total_card_sales',ROUND((?3->>'total_card_sales')*100),
+                    COALESCE(?3->>'calculation_version',2),COALESCE(?3->>'is_day_start',0),
+                    'synced',?6,?7
+                 WHERE NOT EXISTS(SELECT 1 FROM staff_shifts WHERE id=?1 OR staff_id=?2 AND status='active')
+                   AND NOT EXISTS(SELECT 1 FROM cash_drawer_sessions WHERE id=?8)",
+                params![id,staff,shift.to_string(),branch,terminal,start,projected,drawer["id"].as_str()],
+            ).map_err(|e| e.to_string())?;
+            if inserted == 0 {
+                return Ok(());
+            }
+            conn.execute(
+                "INSERT INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,
+                    currency,opening_amount,opening_amount_cents,opened_at,created_at,updated_at,
+                    total_cash_sales,total_cash_sales_cents,
+                    total_card_sales,total_card_sales_cents,
+                    total_refunds,total_refunds_cents,
+                    total_expenses,total_expenses_cents,
+                    cash_drops,cash_drops_cents,
+                    driver_cash_given,driver_cash_given_cents,
+                    driver_cash_returned,driver_cash_returned_cents,
+                    total_staff_payments,total_staff_payments_cents)
+                 VALUES(?1->>'id',?2,?3,?4,?5,?1->>'currency',?1->>'opening_amount',
+                    ROUND((?1->>'opening_amount')*100),?6,?6,?7,
+                    COALESCE(?1->>'total_cash_sales',0),ROUND(COALESCE(?1->>'total_cash_sales',0)*100),
+                    COALESCE(?1->>'total_card_sales',0),ROUND(COALESCE(?1->>'total_card_sales',0)*100),
+                    COALESCE(?1->>'total_refunds',0),ROUND(COALESCE(?1->>'total_refunds',0)*100),
+                    COALESCE(?1->>'total_expenses',0),ROUND(COALESCE(?1->>'total_expenses',0)*100),
+                    COALESCE(?1->>'cash_drops',0),ROUND(COALESCE(?1->>'cash_drops',0)*100),
+                    COALESCE(?1->>'driver_cash_given',0),ROUND(COALESCE(?1->>'driver_cash_given',0)*100),
+                    COALESCE(?1->>'driver_cash_returned',0),ROUND(COALESCE(?1->>'driver_cash_returned',0)*100),
+                    COALESCE(?1->>'total_staff_payments',0),ROUND(COALESCE(?1->>'total_staff_payments',0)*100))",
+                params![drawer.to_string(),id,staff,branch,terminal,start,projected],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+async fn recover_active_drawers(
+    db: &DbState,
+    admin_url: &str,
+    api_key: &str,
+    branch: &str,
+    terminal: &str,
+    owner: &str,
+) -> Result<(), String> {
+    let response = api::fetch_from_admin(
+        admin_url,
+        api_key,
+        "/api/pos/terminal-recovery?order_limit=1",
+        "GET",
+        None,
+    )
+    .await;
+    let c = db.conn.lock().map_err(|e| e.to_string())?;
+    if read_terminal_scope_value(&c, "branch_id").as_deref() != Some(branch)
+        || read_terminal_scope_value(&c, "terminal_id").as_deref() != Some(terminal)
+        || read_terminal_scope_value(&c, "owner_terminal_id")
+            .as_deref()
+            .unwrap_or(terminal)
+            != owner
+        || local_order_close(&c).is_some()
+    {
+        return Ok(());
+    }
+    match response {
+        Ok(active) if active["success"] == true => {
+            restore_active_repair_drawers(&c, &active, branch, terminal, owner)?;
+            db::delete_setting(&c, "sync", "repair_drawers_pending")?;
+        }
+        _ => db::set_setting(&c, "sync", "repair_drawers_pending", "1")?,
+    }
+    Ok(())
+}
+
+// Bootstrap once after a reset. This boundary never advances local retention.
+async fn recover_order_close(db: &DbState, admin_url: &str, api_key: &str) -> Result<(), String> {
+    let (branch, terminal, owner, organization, mode, retry_drawers) = {
+        let c = db.conn.lock().map_err(|e| e.to_string())?;
+        let retry_drawers = db::get_setting(&c, "sync", "repair_drawers_pending").is_some();
+        if local_order_close(&c).is_some() || (!retry_drawers && order_import_floor(&c).is_some()) {
+            return Ok(());
+        }
+        let branch =
+            read_terminal_scope_value(&c, "branch_id").ok_or("Missing order history branch")?;
+        let terminal =
+            read_terminal_scope_value(&c, "terminal_id").ok_or("Missing order history terminal")?;
+        let owner =
+            read_terminal_scope_value(&c, "owner_terminal_id").unwrap_or_else(|| terminal.clone());
+        let organization = read_terminal_scope_value(&c, "organization_id");
+        let mode = read_terminal_scope_value(&c, "pos_operating_mode");
+        (branch, terminal, owner, organization, mode, retry_drawers)
+    };
+    if retry_drawers {
+        recover_active_drawers(db, admin_url, api_key, &branch, &terminal, &owner).await?;
+        let c = db.conn.lock().map_err(|e| e.to_string())?;
+        if order_import_floor(&c).is_some() {
+            return Ok(());
+        }
+    }
+    let history = api::fetch_from_admin(
+        admin_url,
+        api_key,
+        "/api/pos/z-report/history?limit=100&page=1&counted_offset=0",
+        "GET",
+        None,
+    )
+    .await?;
+    if history["success"] != true {
+        return Err("Unverified order history".into());
+    }
+    let valid = |stamp: &str| DateTime::parse_from_rfc3339(stamp).is_ok();
+    let (floor, close) = if let Some(position) = history.get("open_day_from") {
+        // The owner's page can be empty or older than the last shared report.
+        let floor = position
+            .as_str()
+            .filter(|s| valid(s))
+            .ok_or("Invalid order position")?;
+        let close = match history["open_day_closed_at"].as_str() {
+            Some(end) if valid(end) => end,
+            _ if !history["open_day_closed_at"].is_null() => {
+                return Err("Invalid order history cutoff".into())
+            }
+            _ if history["open_day_basis"] == "registration" => "",
+            _ => floor,
+        };
+        (floor, close)
+    } else {
+        let rows = history["reports"]
+            .as_array()
+            .ok_or("Missing order history")?;
+        // The legacy endpoint lists only this owner, even on a shared branch.
+        let row = rows
+            .first()
+            .filter(|row| row["branch_id"] == branch && row["terminal_id"] == owner)
+            .ok_or("Unverified order history")?;
+        let end = row["period_end_at"]
+            .as_str()
+            .filter(|s| valid(s))
+            .ok_or("Invalid order history cutoff")?;
+        let seen = row["report_data"]["serverOrdersSeenUntil"]
+            .as_str()
+            .filter(|s| valid(s));
+        (seen.unwrap_or(end), end)
+    };
+    // An offline upload can belong to any earlier close, even without a server mark.
+    let mut keys = HashSet::new();
+    let mut reports = HashSet::new();
+    let mut page = 1;
+    let counted_total = history
+        .get("counted_total")
+        .map(|total| total.as_u64().ok_or("Invalid counted order total"))
+        .transpose()?;
+    if counted_total.is_some()
+        && (history["total"].as_u64().is_none() || history.get("open_day_from").is_none())
+    {
+        return Err("Incomplete counted order history".into());
+    }
+    let mut batch = history.clone();
+    let mut seen = 0;
+    loop {
+        if batch["success"] != true
+            || batch.get("counted_total") != history.get("counted_total")
+            || batch["open_day_basis"] != history["open_day_basis"]
+            || batch["total"] != history["total"]
+            || batch["open_day_from"] != history["open_day_from"]
+            || batch["open_day_closed_at"] != history["open_day_closed_at"]
+        {
+            return Err("Order history changed while paging".into());
+        }
+        let rows = batch["reports"].as_array().ok_or("Missing order history")?;
+        for report in rows {
+            if report["branch_id"] != branch || report["terminal_id"] != owner {
+                return Err("Unverified order history owner".into());
+            }
+            if let Some(id) = report["id"].as_str() {
+                if !reports.insert(id.to_owned()) {
+                    return Err("Repeated order history page".into());
+                }
+            }
+        }
+        let counted = batch.get("counted_orders");
+        if counted.is_some() != counted_total.is_some()
+            || counted.is_some_and(|data| {
+                !data["closedOrderClientIds"].is_array() || !data["closedOrderServerIds"].is_array()
+            })
+        {
+            return Err("Incomplete counted order history".into());
+        }
+        for data in rows.iter().map(|row| &row["report_data"]).chain(counted) {
+            for (kind, field) in [
+                ("client", "closedOrderClientIds"),
+                ("server", "closedOrderServerIds"),
+            ] {
+                let ids = &data[field];
+                if ids.is_null() {
+                    continue;
+                }
+                for id in ids.as_array().ok_or("Invalid order history identities")? {
+                    let id = id
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or("Missing order identity")?;
+                    keys.insert(format!("{kind}:{id}"));
+                }
+            }
+        }
+        seen += rows.len() as u64;
+        let total = history["total"].as_u64().unwrap_or(seen);
+        if (seen < total && rows.is_empty()) || seen > total {
+            return Err("Incomplete order history".into());
+        }
+        // Membership advances by ten closes independently of the owner's history.
+        let offset = page * 10;
+        if seen == total && offset >= counted_total.unwrap_or(0) {
+            break;
+        }
+        page += 1;
+        let mut path = format!("/api/pos/z-report/history?limit=100&page={page}");
+        if counted_total.is_some() {
+            path.push_str(&format!("&counted_offset={offset}"));
+        }
+        batch = api::fetch_from_admin(admin_url, api_key, &path, "GET", None).await?;
+    }
+    if !retry_drawers && history.get("open_day_from").is_some() {
+        recover_active_drawers(db, admin_url, api_key, &branch, &terminal, &owner).await?;
+    }
+    let same_scope = |c: &Connection| {
+        read_terminal_scope_value(c, "organization_id") == organization
+            && read_terminal_scope_value(c, "pos_operating_mode") == mode
+            && read_terminal_scope_value(c, "branch_id").as_ref() == Some(&branch)
+            && read_terminal_scope_value(c, "owner_terminal_id")
+                .as_ref()
+                .unwrap_or(&terminal)
+                == &owner
+            && read_terminal_scope_value(c, "terminal_id").as_ref() == Some(&terminal)
+    };
+    // Publish the floor last. No order above it enters on a partially indexed history.
+    let keys: Vec<_> = keys.into_iter().collect();
+    for chunk in keys.chunks(500) {
+        let page = serde_json::to_string(chunk).map_err(|e| e.to_string())?;
+        let c = db.conn.lock().map_err(|e| e.to_string())?;
+        if !same_scope(&c) {
+            return Err("Order history scope changed".into());
+        }
+        c.execute(
+            "INSERT OR IGNORE INTO local_settings(setting_category,setting_key,setting_value)
+                   SELECT 'recovered_z_order', value, ?2 FROM json_each(?1)",
+            params![page, floor],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let c = db.conn.lock().map_err(|e| e.to_string())?;
+    if !same_scope(&c) {
+        return Err("Order history scope changed".into());
+    }
+    if local_order_close(&c).is_some() {
+        return Ok(());
+    }
+    crate::payment_review::with_savepoint(&c, "order_history", || {
+        db::set_setting(&c, "recovered_z_order", "indexed_floor", floor)?;
+        db::set_setting(&c, "sync", "orders_closed_until", close)?;
+        db::set_setting(&c, "sync", "orders_open_from", floor)
+    })
+}
+
+fn validated_order_page(resp: &Value) -> Result<(Vec<Value>, bool), String> {
+    let orders = resp
+        .get("orders")
+        .and_then(Value::as_array)
+        .filter(|rows| {
+            rows.iter().all(|o| {
+                str_any(o, &["id"]).is_some()
+                    && (remote_order_is_repair_settlement(o)
+                        || remote_order_already_z_closed(o)
+                        || str_any(o, &["created_at", "createdAt"])
+                            .is_some_and(|v| DateTime::parse_from_rfc3339(&v).is_ok()))
+            })
+        })
+        .ok_or("Invalid orders page")?
+        .clone();
+    let has_more = resp
+        .get("has_more")
+        .and_then(Value::as_bool)
+        .ok_or("Missing order pagination state")?;
+    Ok((orders, has_more))
+}
+
+#[test]
+fn incomplete_order_page_cannot_advance_the_position() {
+    for page in [
+        serde_json::json!({"sync_timestamp":"2026-02-16T20:00:00Z"}),
+        serde_json::json!({"orders":[], "has_more":null}),
+        serde_json::json!({"orders":[{}],"has_more":false}),
+        serde_json::json!({"orders":[{"id":"sale","created_at":"bad"}],"has_more":false}),
+        serde_json::json!({"orders":[{"id":"sale"}],"has_more":false}),
+        serde_json::json!({"orders":"invalid","has_more":false}),
+    ] {
+        assert!(validated_order_page(&page).is_err());
+    }
+    assert!(validated_order_page(&serde_json::json!({"orders":[],"has_more":false})).is_ok());
+}
+
 async fn reconcile_remote_orders<H: SyncCycleHost>(
     db: &DbState,
     admin_url: &str,
@@ -15290,9 +16319,34 @@ async fn reconcile_remote_orders<H: SyncCycleHost>(
     app: &H,
 ) -> Result<RemoteOrderReconcileOutcome, String> {
     emit_adopted_order_events(db, app);
+    recover_order_close(db, admin_url, api_key).await?;
     let mut since_cursor =
         sanitize_orders_since_cursor(local_setting_get(db, "sync", "orders_since"));
-    let _ = local_setting_set(db, "sync", "orders_since", &since_cursor);
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        let mut pending = conn
+            .prepare(
+                "SELECT o.id,s.setting_value FROM local_settings s
+            JOIN orders o ON o.id=substr(s.setting_key,15)
+            WHERE s.setting_category='sync' AND s.setting_key GLOB 'order_refresh:*'
+            AND julianday(s.setting_value)<julianday(?1) ORDER BY s.setting_value",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = pending
+            .query_map([&since_cursor], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, before) = row.map_err(|e| e.to_string())?;
+            if !has_outstanding_local_order_queue(&conn, &id) {
+                since_cursor = before;
+                crate::db::set_setting(&conn, "sync", "orders_page_cursor", "null")?;
+                crate::db::set_setting(&conn, "sync", "orders_since", &since_cursor)?;
+                break;
+            }
+        }
+    }
     let stored_page = local_setting_get(db, "sync", "orders_page_cursor")
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
     let mut page_cursor = parse_order_pull_cursor(stored_page.as_ref())
@@ -15336,20 +16390,12 @@ async fn reconcile_remote_orders<H: SyncCycleHost>(
             }
         };
 
-        let orders = resp
-            .get("orders")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let has_more = resp
-            .get("has_more")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let (orders, has_more) = validated_order_page(&resp)?;
         let sync_timestamp = resp
             .get("sync_timestamp")
             .and_then(Value::as_str)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| Utc::now().to_rfc3339());
+            .filter(|s| DateTime::parse_from_rfc3339(s).is_ok())
+            .map(str::to_owned);
 
         // Process deleted orders from admin dashboard
         let deleted_ids = resp
@@ -15575,15 +16621,26 @@ async fn reconcile_remote_orders<H: SyncCycleHost>(
             .as_ref()
             .map(|cursor| cursor.timestamp.clone())
             .unwrap_or_else(|| {
-                sanitize_orders_since_cursor(newest_updated_at.or(Some(sync_timestamp)))
+                sanitize_orders_since_cursor(
+                    newest_updated_at
+                        .or(sync_timestamp.clone())
+                        .or_else(|| Some(since_cursor.clone())),
+                )
             });
-        // Only advance cursor forward — never regress.  This protects against
-        // a Z-report updating the cursor to "now" while we hold a stale
-        // response whose newest_updated_at predates the cleanup.
+        let completed_position = next_page
+            .as_ref()
+            .map(|page| page.timestamp.clone())
+            .or(sync_timestamp);
         {
             let conn = db.conn.lock().map_err(|e| e.to_string())?;
             let current_stored =
                 sanitize_orders_since_cursor(crate::db::get_setting(&conn, "sync", "orders_since"));
+            // An ignored status replay requested an earlier page while this one was in flight.
+            if DateTime::parse_from_rfc3339(&current_stored).ok()
+                < DateTime::parse_from_rfc3339(&since_cursor).ok()
+            {
+                break;
+            }
             if DateTime::parse_from_rfc3339(&next_cursor).ok()
                 >= DateTime::parse_from_rfc3339(&current_stored).ok()
             {
@@ -15598,7 +16655,7 @@ async fn reconcile_remote_orders<H: SyncCycleHost>(
                 )?;
                 crate::db::set_setting(&conn, "sync", "orders_since", &next_cursor)?;
             } else if since_cursor != current_stored {
-                // Another path (e.g. Z-report) advanced the cursor past us — adopt it
+                // A concurrent pull advanced the cursor past us.
                 since_cursor = current_stored;
                 page_cursor = None;
             }
@@ -15610,6 +16667,11 @@ async fn reconcile_remote_orders<H: SyncCycleHost>(
                     &serde_json::to_string(&next_deleted).map_err(|e| e.to_string())?,
                 )?;
                 deleted_cursor = Some(next_deleted);
+            }
+            if !has_more {
+                if let Some(position) = completed_position {
+                    crate::db::set_setting(&conn, "sync", "orders_seen_until", &position)?;
+                }
             }
         }
 
@@ -15648,6 +16710,24 @@ fn remote_payment_empty_mirror_is_intentional(
             .is_none()))
 }
 
+fn retain_remote_payment(
+    conn: &Connection,
+    id: &str,
+    payment: &Value,
+    error: &str,
+) -> Result<(), String> {
+    conn.execute(
+                "INSERT INTO unresolved_remote_payments(id,payload,last_error,retry_count,updated_at,next_retry_at)
+                 VALUES(?1,?2,?3,1,datetime('now'),datetime('now','+5 minutes'))
+                 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,
+                    retry_count=MIN(unresolved_remote_payments.retry_count+1,1000000),
+                    last_error=excluded.last_error,updated_at=excluded.updated_at,next_retry_at=excluded.next_retry_at",
+                params![id,serde_json::to_string(payment).map_err(|e| e.to_string())?,error],
+            ).map_err(|e| format!("retain unresolved canonical payment: {e}"))?;
+    warn!(remote_payment_id=%id,error=%error,"Canonical payment retained for bounded local mirror retry");
+    Ok(())
+}
+
 fn apply_or_retain_remote_payment(conn: &Connection, payment: &Value) -> Result<usize, String> {
     let id = str_any(payment, &["id", "payment_id", "paymentId"]).unwrap_or_else(|| {
         use sha2::Digest;
@@ -15672,15 +16752,7 @@ fn apply_or_retain_remote_payment(conn: &Connection, payment: &Value) -> Result<
                 Err(error) => error,
                 _ => "Canonical payment cannot yet be matched to a local receipt/parent".into(),
             };
-            conn.execute(
-                "INSERT INTO unresolved_remote_payments(id,payload,last_error,retry_count,updated_at,next_retry_at)
-                 VALUES(?1,?2,?3,1,datetime('now'),datetime('now','+5 minutes'))
-                 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,
-                    retry_count=MIN(unresolved_remote_payments.retry_count+1,1000000),
-                    last_error=excluded.last_error,updated_at=excluded.updated_at,next_retry_at=excluded.next_retry_at",
-                params![id,serde_json::to_string(payment).map_err(|e| e.to_string())?,error],
-            ).map_err(|e| format!("retain unresolved canonical payment: {e}"))?;
-            warn!(remote_payment_id=%id,error=%error,"Canonical payment retained for bounded local mirror retry");
+            retain_remote_payment(conn, &id, payment, &error)?;
             Ok(0)
         }
     }
@@ -15715,7 +16787,7 @@ fn retry_unresolved_remote_payments(conn: &Connection) -> Result<usize, String> 
     Ok(changed)
 }
 
-/// Tomikro 21/10/2026: a page and its cursor commit in one write transaction
+/// field incident: a page and its cursor commit in one write transaction
 /// on the sync connection; 50 rows bound how long it holds the file's write
 /// lock while the checkout may be waiting (200 took seconds on a catch-up).
 fn payment_pull_path(cursor: Option<&str>, since: &str) -> String {
@@ -15806,6 +16878,23 @@ async fn retire_verified_closed_payment_parents(
         {
             let conn = db.conn.lock().map_err(|e| e.to_string())?;
             if remote_payment_intentionally_excluded(&conn, &payment)? {
+                if attempts >= 6
+                    && payment["adjustments"]
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                {
+                    drop(conn);
+                    defer_retained_remote_payment(db, &id)?;
+                    continue;
+                }
+                if recover_closed_payouts(&conn, &payment).is_err() {
+                    conn.execute(
+                        "UPDATE unresolved_remote_payments SET retry_count=6 WHERE id=?1",
+                        [&id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    continue;
+                }
                 conn.execute("DELETE FROM unresolved_remote_payments WHERE id=?1", [&id])
                     .map_err(|e| e.to_string())?;
                 continue;
@@ -15944,9 +17033,10 @@ async fn reconcile_remote_payments(
     Ok(reconciled)
 }
 
-fn is_payment_total_conflict_error(error: &str) -> bool {
+pub(crate) fn is_payment_total_conflict_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("payment exceeds order total")
+    lower.starts_with("payment_exceeds_amount_due")
+        || lower.contains("payment exceeds order total")
         || (lower.contains("http 422") && lower.contains("existing completed"))
 }
 
@@ -16618,6 +17708,7 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
         Value::String(raw) => serde_json::from_str::<Value>(raw).ok(),
         other => Some(other.clone()),
     });
+    let erased = order_snapshot_erased(conn, local_order_id, remote_order);
     let remote_redacted = parsed_privacy.as_ref().is_some_and(|metadata| {
         matches!(
             metadata
@@ -16643,6 +17734,8 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
     };
     if remote_redacted || local_redacted {
         redact_personal_data()?;
+    } else if erased {
+        crate::commands::customers::erase_order_snapshot(conn, local_order_id)?;
     }
     stamp_remote_folio_charge(conn, local_order_id, remote_order)?;
     let order_number = str_any(remote_order, &["order_number", "orderNumber"]);
@@ -16741,10 +17834,18 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
         return Ok(0);
     }
     let estimated_time = i64_any(remote_order, &["estimated_time", "estimatedTime"]);
+    remember_remote_payment_claim(
+        conn,
+        local_order_id,
+        &normalize_payment_status_for_sync(
+            remote_order.get("payment_status").and_then(Value::as_str),
+        ),
+    )?;
     let payment_status = remote_order
         .get("payment_status")
         .and_then(Value::as_str)
-        .map(|value| normalize_payment_status_for_sync(Some(value)));
+        .map(|value| normalize_payment_status_for_sync(Some(value)))
+        .filter(|label| !matches!(label.as_str(), "paid" | "partially_paid"));
     let payment_method = normalize_payment_method_for_sync(
         str_any(remote_order, &["payment_method", "paymentMethod"]).as_deref(),
     );
@@ -16758,7 +17859,12 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
     let driver_name = str_any(remote_order, &["driver_name", "driverName"]);
     let discount_percentage = num_any(remote_order, &["discount_percentage", "discountPercentage"]);
     let discount_amount = num_any(remote_order, &["discount_amount", "discountAmount"]);
-    let tip_amount = num_any(remote_order, &["tip_amount", "tipAmount"]);
+    let tip_amount = json_money_cents_any(
+        remote_order,
+        &["tip_amount_cents", "tipAmountCents"],
+        &["tip_amount", "tipAmount"],
+    )
+    .map(|cents| Cents::new(cents).to_f64_dp2());
     let version = remote_order
         .get("version")
         .and_then(Value::as_i64)
@@ -16934,6 +18040,8 @@ pub(crate) fn sync_remote_order_snapshot_into_local_scoped(
 
     if remote_redacted || local_redacted {
         redact_personal_data()?;
+    } else if erased {
+        crate::commands::customers::erase_order_snapshot(conn, local_order_id)?;
     }
 
     if items_json
@@ -17304,76 +18412,30 @@ async fn reconcile_remote_payments_for_local_order_with_context(
         Vec::new()
     };
 
+    let snapshot;
     if !payments.is_empty() {
-        match resolve_remote_order_for_local_order(db, admin_url, api_key, local_order_id).await {
-            Ok(Some((_resolved_remote_order_id, resolved_remote_order_context))) => {
-                if let Some(remote_order) = resolved_remote_order_context.as_ref() {
-                    let synced_at = Utc::now().to_rfc3339();
-                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-                    // Skip the wholesale local-row snapshot apply if there
-                    // are unsynced local edits queued for this order.
-                    // Without this guard, the COALESCE-based UPDATE inside
-                    // sync_remote_order_snapshot_into_local would overwrite
-                    // a freshly-converted order_type/customer/delivery
-                    // shape with whatever Supabase still has — i.e. the
-                    // pre-conversion state — silently reverting the
-                    // operator's edit without any user action. Reproduced
-                    // 2026-04-22 with order #00001 (pickup→delivery
-                    // converted then auto-reverted to pickup).
-                    if has_outstanding_local_order_queue(&conn, local_order_id) {
-                        debug!(
-                            order_id = %local_order_id,
-                            "Skipping remote order snapshot apply (post-payments path): local has unsynced queue items"
-                        );
-                    } else {
-                        sync_remote_order_snapshot_into_local(
-                            &conn,
-                            local_order_id,
-                            remote_order,
-                            &synced_at,
-                        )?;
-                    }
-                }
-            }
-            Ok(None) => {}
+        snapshot = match resolve_remote_order_for_local_order(
+            db,
+            admin_url,
+            api_key,
+            local_order_id,
+        )
+        .await
+        {
+            Ok(Some((_, context))) => context,
+            Ok(None) => None,
             Err(error) => {
-                warn!(
-                    order_id = %local_order_id,
-                    error = %error,
-                    "Remote order snapshot refresh failed after direct payment recovery"
-                );
+                warn!(order_id=%local_order_id,error=%error,"Remote order snapshot refresh failed after direct payment recovery");
+                None
             }
-        }
-    }
-
-    if payments.is_empty() {
+        };
+    } else {
         let Some((resolved_remote_order_id, resolved_remote_order_context)) =
             resolve_remote_order_for_local_order(db, admin_url, api_key, local_order_id).await?
         else {
             return Ok(RemotePaymentReconciliationOutcome::default());
         };
-
-        if let Some(remote_order) = resolved_remote_order_context.as_ref() {
-            let synced_at = Utc::now().to_rfc3339();
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            // Same guard as the post-payments branch above: never let the
-            // remote snapshot overwrite a row whose local edits are still
-            // queued for sync. See companion comment for context.
-            if has_outstanding_local_order_queue(&conn, local_order_id) {
-                debug!(
-                    order_id = %local_order_id,
-                    "Skipping remote order snapshot apply (no-payments path): local has unsynced queue items"
-                );
-            } else {
-                sync_remote_order_snapshot_into_local(
-                    &conn,
-                    local_order_id,
-                    remote_order,
-                    &synced_at,
-                )?;
-            }
-        }
-
+        snapshot = resolved_remote_order_context;
         let path = format!(
             "/api/pos/payments?limit=200&order_id={}",
             percent_encode(&resolved_remote_order_id)
@@ -17404,7 +18466,41 @@ async fn reconcile_remote_payments_for_local_order_with_context(
     }
 
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let fetched = payments.len();
     let mut outcome = RemotePaymentReconciliationOutcome::default();
+    if let Some(order) = snapshot.as_ref() {
+        if let Some(id) = str_any(order, &["id"]) {
+            if remote_order_already_z_closed(order) {
+                remember_closed_payment_parent(&conn, order)?;
+            }
+            if !parent_waits_for_receipts(&conn, &id)? {
+                if remote_order_import_z_closed(&conn, &id, order) {
+                    for payment in &payments {
+                        if let Err(error) = recover_closed_payouts(&conn, payment) {
+                            let payment_id = str_any(payment, &["id", "payment_id", "paymentId"])
+                                .ok_or(error.clone())?;
+                            retain_remote_payment(&conn, &payment_id, payment, &error)?;
+                        }
+                    }
+                    return Ok(outcome);
+                }
+                // Older order lists omit closure. Let the ordinary page establish foreign mirrors.
+                if order["is_closed"].as_bool().is_none() {
+                    if let (Some(origin), Some(here)) = (
+                        str_any(order, &["terminal_id", "terminalId"]),
+                        read_terminal_scope_value(&conn, "terminal_id"),
+                    ) {
+                        if origin != here {
+                            payments.retain(|p| {
+                                str_any(p, &["terminal_id", "terminalId"]).as_deref()
+                                    == Some(here.as_str())
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
     for remote_payment in payments {
         match sync_remote_payment_into_local_with_context(&conn, &remote_payment) {
             Ok(Some(mirrored_payment)) => {
@@ -17426,6 +18522,19 @@ async fn reconcile_remote_payments_for_local_order_with_context(
         }
     }
 
+    // The snapshot can auto-settle a platform order. Give it the complete ledger first.
+    if let Some(remote_order) = snapshot.filter(|order| {
+        outcome.changed == fetched
+            && !has_outstanding_local_order_queue(&conn, local_order_id)
+            && !remote_order_already_z_closed(order)
+    }) {
+        sync_remote_order_snapshot_into_local(
+            &conn,
+            local_order_id,
+            &remote_order,
+            &Utc::now().to_rfc3339(),
+        )?;
+    }
     Ok(outcome)
 }
 
@@ -17610,7 +18719,7 @@ async fn auto_heal_waiting_adjustments_missing_canonical_remote_payment_ids(
 /// those orders are history rather than repair candidates; chasing them
 /// re-applied their remote snapshot every pass (bumping `updated_at`) and
 /// kept dragging a closed day into the open shift's checkout gate.
-fn paid_orders_missing_local_mirror_candidates(
+pub(crate) fn paid_orders_missing_local_mirror_candidates(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<String>, String> {
     let swept_by_last_z_expr = crate::business_day::paid_order_swept_by_last_z_expr("o", "?1");
@@ -17626,17 +18735,19 @@ fn paid_orders_missing_local_mirror_candidates(
           WHERE COALESCE(o.is_ghost, 0) = 0
             AND COALESCE(o.folio_charged, 0) = 0
             AND (
-                (LOWER(TRIM(COALESCE(o.payment_status, ''))) IN ('paid', 'completed', 'partially_paid', 'partial')
+                EXISTS(SELECT 1 FROM local_settings s WHERE s.setting_category='remote_payment_claim' AND s.setting_key=o.id)
+                OR (LOWER(TRIM(COALESCE(o.payment_status, ''))) IN ('paid', 'completed', 'partially_paid', 'partial')
                  AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'canceled', 'refunded'))
                 OR (LOWER(TRIM(COALESCE(o.payment_status, '')))
                         IN ('paid', 'completed', 'partially_paid', 'partial')
                     AND LOWER(COALESCE(o.status, '')) IN ('cancelled', 'canceled')
                     AND (?1 IS NULL OR datetime(o.created_at) >= datetime(?1)))
             )
-            AND NOT EXISTS (
+            AND (EXISTS(SELECT 1 FROM local_settings s WHERE s.setting_category='remote_payment_claim' AND s.setting_key=o.id)
+              OR NOT EXISTS (
                 SELECT 1 FROM order_payments op
                  WHERE op.order_id = o.id AND {counted_completed}
-            )
+            ))
             AND NOT {swept_by_last_z_expr}
           ORDER BY o.created_at DESC
           LIMIT 25"
@@ -17708,6 +18819,11 @@ async fn restore_ledger_after_set_aside(
             .await?;
     let now = Utc::now().to_rfc3339();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM order_payments WHERE order_id=?1
+        AND status='completed' AND json_valid(metadata) AND json_extract(metadata,'$.verify_platform_payment') IS NOT NULL)",
+        [order_id], |r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
+        return Err("Platform receipt has no matching ledger entry".into());
+    }
     crate::payment_review::mark_ledger_restored(&conn, order_id, &now)?;
     if outcome.changed > 0 {
         info!(
@@ -17971,7 +19087,7 @@ pub(crate) async fn fetch_order_payment_ledger(
         .map(|(rows, _)| rows)
 }
 
-async fn fetch_order_payment_ledger_with_scope(
+pub(crate) async fn fetch_order_payment_ledger_with_scope(
     admin_url: &str,
     api_key: &str,
     remote_order_id: &str,
@@ -18347,7 +19463,7 @@ async fn recover_payment_total_conflicts(
                 order_id = %repair.order_id,
                 previous_total_cents = repair.previous_total_cents,
                 repaired_total_cents = repair.repaired_total_cents,
-                voided_payment_cents = repair.voided_payment_cents,
+                review_payment_cents = repair.review_payment_cents,
                 "Corrected tax-inflated local order total after payment total conflict"
             );
             continue;
@@ -18368,14 +19484,16 @@ async fn recover_payment_total_conflicts(
             continue;
         }
 
-        if let Some(resolution) = resolve_stale_local_payment_total_conflict(db, &payment_id)? {
+        if let Some(resolution) =
+            resolve_server_payment_total_conflict(db, &payment_id, &last_error)?
+        {
             stale_overpay_resolved += 1;
             info!(
                 payment_id = %payment_id,
                 order_id = %resolution.order_id,
                 amount = resolution.amount,
                 outstanding_before = resolution.outstanding_before,
-                "Resolved stale unsynced local overpay after payment total conflict"
+                "Set payment aside after payment total conflict"
             );
         }
     }
@@ -18514,6 +19632,27 @@ impl PreClaimPullFailures {
     }
 }
 
+fn periodic_pull_due(db: &DbState, state: &SyncState, now: std::time::Instant) -> bool {
+    let Ok(mut last) = state.last_periodic_pull.lock() else {
+        return true;
+    };
+    if last.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
+        let idle = db.conn.lock().ok().is_some_and(|conn| {
+            conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM staff_shifts WHERE status='active')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        });
+        if idle && get_sync_bootstrap_mode(db) == SYNC_BOOTSTRAP_MODE_LIVE {
+            return false;
+        }
+    }
+    *last = Some(now);
+    true
+}
+
 /// Execute one sync cycle: read pending queue items and POST to admin.
 ///
 /// Orders and shifts are synced to separate endpoints so a failure in one
@@ -18521,6 +19660,7 @@ impl PreClaimPullFailures {
 async fn run_sync_cycle<H: SyncCycleHost>(
     db: &DbState,
     app: &H,
+    pull: bool,
 ) -> Result<SyncCycleReport, String> {
     let admin_url = match storage::get_credential("admin_dashboard_url") {
         Some(url) => url,
@@ -18532,6 +19672,21 @@ async fn run_sync_cycle<H: SyncCycleHost>(
     };
     let terminal_id = storage::get_credential("terminal_id").unwrap_or_default();
     let branch_id = storage::get_credential("branch_id").unwrap_or_default();
+
+    // Recovery runs independently of order and payment pulls.
+    if db
+        .conn
+        .lock()
+        .ok()
+        .is_some_and(|c| crate::repairs::has_pending_money(&c).unwrap_or(false))
+    {
+        tauri::async_runtime::spawn(async {
+            let db = crate::main_thread::state::<DbState>();
+            if let Err(error) = crate::repair_transport::recover_money(&db).await {
+                warn!(%error,"Repair recovery remains pending");
+            }
+        });
+    }
 
     // Resume a captured satellite close after restart or a lost HTTP response.
     // Its original claim is idempotent remotely; drawer credit is atomic locally.
@@ -18658,6 +19813,11 @@ async fn run_sync_cycle<H: SyncCycleHost>(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
         .is_ok()
     {
+        if let Ok(conn) = db.conn.lock() {
+            if let Err(error) = crate::gift_financial_closing::recover_legacy_handbacks(&conn) {
+                warn!(%error, "Could not recover confirmed drawer handbacks");
+            }
+        }
         if let Ok(requeued) = requeue_falsely_synced_shifts(db) {
             if requeued > 0 {
                 info!(
@@ -18708,11 +19868,15 @@ async fn run_sync_cycle<H: SyncCycleHost>(
         total_progress += receipt_updates;
     }
 
-    let reconciled_orders = pull_failures.absorb(
-        db,
-        PreClaimPull::Orders,
-        reconcile_remote_orders(db, &admin_url, &api_key, app).await,
-    )?;
+    let reconciled_orders = if pull {
+        pull_failures.absorb(
+            db,
+            PreClaimPull::Orders,
+            reconcile_remote_orders(db, &admin_url, &api_key, app).await,
+        )?
+    } else {
+        None
+    };
     let orders_pull_incomplete = reconciled_orders
         .as_ref()
         .is_some_and(|outcome| !outcome.history_complete);
@@ -18731,12 +19895,14 @@ async fn run_sync_cycle<H: SyncCycleHost>(
             warn!(error = %error, "Failed to clear sync bootstrap mode after remote catch-up");
         }
     }
-    if let Some(reconciled_payments) = pull_failures.absorb(
-        db,
-        PreClaimPull::Payments,
-        reconcile_remote_payments(db, &admin_url, &api_key).await,
-    )? {
-        total_progress += reconciled_payments;
+    if pull {
+        if let Some(reconciled_payments) = pull_failures.absorb(
+            db,
+            PreClaimPull::Payments,
+            reconcile_remote_payments(db, &admin_url, &api_key).await,
+        )? {
+            total_progress += reconciled_payments;
+        }
     }
     match sweep_paid_orders_missing_payment_mirrors(db, &admin_url, &api_key).await {
         Ok(repaired) => total_progress += repaired,
@@ -19073,8 +20239,6 @@ fn is_shift_conflict_error(error: &str) -> bool {
 }
 
 fn claim_pending_sync_items(conn: &Connection, limit: usize) -> Result<Vec<SyncItem>, String> {
-    let limit = i64::try_from(limit).map_err(|_| "sync item limit overflow".to_string())?;
-
     // Claim atomically: SELECT candidate ids and UPDATE their status to
     // `in_progress` inside a single BEGIN IMMEDIATE transaction. The
     // previous implementation ran the SELECT and then per-row UPDATE as
@@ -19091,7 +20255,7 @@ fn claim_pending_sync_items(conn: &Connection, limit: usize) -> Result<Vec<SyncI
             .prepare(
                 "SELECT id, entity_type, entity_id, operation, payload, idempotency_key,
                         retry_count, max_retries, next_retry_at,
-                        COALESCE(retry_delay_ms, 5000), remote_receipt_id
+                        COALESCE(retry_delay_ms, 5000), remote_receipt_id, created_at
                  FROM sync_queue
                  WHERE status = 'pending'
                    AND retry_count < max_retries
@@ -19125,30 +20289,68 @@ fn claim_pending_sync_items(conn: &Connection, limit: usize) -> Result<Vec<SyncI
                         next_retry_at IS NULL
                         OR julianday(next_retry_at) <= julianday('now')
                    )
-                 ORDER BY COALESCE(next_retry_at, created_at) ASC, created_at ASC
-                 LIMIT ?1",
+                 ORDER BY COALESCE(next_retry_at, created_at) ASC, created_at ASC",
             )
             .map_err(|e| e.to_string())?;
 
-        let items: Vec<SyncItem> = stmt
-            .query_map(params![limit], |row| {
+        let rows = stmt
+            .query_map([], |row| {
                 Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
+                    (
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                        row.get(10)?,
+                    ),
+                    row.get::<_, Option<String>>(11)?,
                 ))
             })
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .filter_map(|r| r.ok());
+        // Skip these before the claim so a blocked cancellation cannot spend an
+        // attempt or fill the batch ahead of the refund it needs.
+        let mut items: Vec<SyncItem> = Vec::new();
+        for (item, queued_at) in rows {
+            let mut item: SyncItem = item;
+            if items.len() == limit {
+                break;
+            }
+            if item.1 == "order"
+                && item.3.eq_ignore_ascii_case("update")
+                && serde_json::from_str::<Value>(&item.4)
+                    .ok()
+                    .as_ref()
+                    .and_then(crate::sync_queue::order_change_status)
+                    .as_deref()
+                    == Some("cancelled")
+                && crate::sync_queue::cancellation_waits_for_adjustment(conn, &item.2)?
+            {
+                continue;
+            }
+            // The queue clock is a last resort, never the time of this attempt.
+            if item.1 == "order" && item.3.eq_ignore_ascii_case("insert") {
+                if let (Some(at), Ok(mut body)) = (
+                    queued_at
+                        .as_deref()
+                        .and_then(sync_queue::parse_queue_timestamp),
+                    serde_json::from_str::<Value>(&item.4),
+                ) {
+                    if body.is_object() {
+                        body["queued_at"] =
+                            Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                        item.4 = body.to_string();
+                    }
+                }
+            }
+            items.push(item);
+        }
 
         // Drop the prepared statement before issuing the bulk UPDATE so its
         // resources are released on the connection first.
@@ -19905,6 +21107,15 @@ fn build_normalized_order_operation(
         warn!(order_id = %entity_id, "get_order_by_id fallback: {e}");
         Value::Null
     });
+    let opened = str_any(&payload_data, &["createdAt", "created_at"])
+        .or_else(|| str_any(payload, &["createdAt", "created_at"]))
+        .or_else(|| {
+            let branch = str_any(&local_order, &["branchId", "branch_id"])?;
+            (branch == fallback_branch_id)
+                .then(|| str_any(&local_order, &["createdAt", "created_at"]))
+                .flatten()
+        })
+        .or_else(|| str_any(payload, &["queued_at"]));
     // A captured room intent replays its original request, even if kitchen
     // status or a confirmed fallback payment changed the local order later.
     let frozen_room_insert = op == "insert"
@@ -20157,7 +21368,7 @@ fn build_normalized_order_operation(
         "currency": if !local_order.is_null() { str_any(source, &["currency"]) } else { str_any(&payload_data, &["currency"]) },
         "estimated_ready_time": estimated_ready_time,
         "driver_id": driver_id,
-        "created_at": str_any(source, &["createdAt", "created_at"]).or_else(|| str_any(&payload_data, &["createdAt", "created_at"])),
+        "created_at": opened,
         "updated_at": str_any(source, &["updatedAt", "updated_at"]).or_else(|| str_any(&payload_data, &["updatedAt", "updated_at"])),
         "is_ghost": is_ghost,
         "ghost_source": ghost_source,
@@ -20215,7 +21426,7 @@ fn copy_order_update_payload_fields(payload_value: &Value, body: &mut Value) {
             .get(camel)
             .or_else(|| payload_value.get(snake));
         if let Some(value) = value {
-            if !value.is_null() {
+            if !value.is_null() || matches!(snake, "cancellation_reason" | "cancelled_at") {
                 body.as_object_mut()
                     .unwrap()
                     .insert(snake.to_string(), value.clone());
@@ -20294,6 +21505,7 @@ fn mark_order_synced_via_direct_fallback(
         )
         .map_err(|e| format!("update orders.supabase_id: {e}"))?;
 
+        crate::db::delete_setting(&conn, "order_create_500", &format!("legacy:{queue_id}"))?;
         crate::sync_queue::acknowledge_created_order_version(&conn, entity_id, response)?;
 
         // The created row's VAT is the order's canonical VAT (07/10/2026).
@@ -20336,10 +21548,10 @@ pub(crate) fn build_legacy_order_update_patch_body(
     status: &str,
     payload_value: &Value,
 ) -> Value {
-    let mut body = serde_json::json!({
-        "id": remote_id,
-        "status": status,
-    });
+    let mut body = serde_json::json!({"id":remote_id});
+    if crate::sync_queue::order_change_status(payload_value).is_some() {
+        body["status"] = Value::String(status.to_string());
+    }
 
     // Include optional fields if present
     if let Some(estimated_time) = payload_value.get("estimatedTime") {
@@ -20361,6 +21573,10 @@ pub(crate) fn build_legacy_order_update_patch_body(
         }
     }
 
+    if payload_value["resetToActive"] == true || payload_value["reset_to_active"] == true {
+        body["driver_id"] = Value::Null;
+        body["driver_name"] = Value::Null;
+    }
     copy_order_update_payload_fields(payload_value, &mut body);
 
     // Forward financial fields when present (from order_update_financials)
@@ -20666,11 +21882,25 @@ async fn sync_order_batch_via_direct_api(
             "ghost_metadata": data.get("ghost_metadata").or_else(|| data.pointer("/data/ghost_metadata")),
         });
 
+        if let Some(opened) = data["created_at"]
+            .as_str()
+            .and_then(sync_queue::parse_queue_timestamp)
+        {
+            body["created_at"] =
+                Value::String(opened.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        }
         if body.get("currency").is_some_and(Value::is_null) {
             body.as_object_mut().unwrap().remove("currency");
         }
 
-        match api::fetch_from_admin(admin_url, api_key, "/api/pos/orders", "POST", Some(body)).await
+        match api::fetch_from_admin_detailed(
+            admin_url,
+            api_key,
+            "/api/pos/orders",
+            "POST",
+            Some(body),
+        )
+        .await
         {
             Ok(resp) => {
                 let remote_id = resp
@@ -20725,6 +21955,11 @@ async fn sync_order_batch_via_direct_api(
                 );
             }
             Err(error) => {
+                if error.status() == Some(500) && operation_name == "insert" {
+                    outcome.record_transient_failure(*queue_id, "HTTP_500_SERVER_ERROR".into());
+                    continue;
+                }
+                let error = error.to_string();
                 let order_preview = build_order_preview(db, entity_id);
                 if is_permanent_order_sync_error(&error) {
                     outcome.record_permanent_failure(
@@ -20813,32 +22048,18 @@ async fn sync_order_batch_via_direct_api(
         let payload_value: Value =
             serde_json::from_str(payload).unwrap_or_else(|_| serde_json::json!({}));
 
-        let mut status = payload_value
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-
-        // If payload has no status (e.g. item or financial updates), read
-        // the current order status from the local DB so the PATCH still works.
-        if status.is_empty() {
-            let local_order = get_order_by_id(db, entity_id).unwrap_or(Value::Null);
-            status = local_order
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-        }
-
-        if status.is_empty() {
-            outcome.record_permanent_failure(
-                *queue_id,
-                "Permanent failure: update payload missing status field and order not found locally"
-                    .to_string(),
-            );
-            continue;
+        let status = crate::sync_queue::order_change_status(&payload_value).unwrap_or_default();
+        if status == "cancelled" {
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            if crate::sync_queue::cancellation_waits_for_adjustment(&conn, entity_id)? {
+                conn.execute(
+                    "UPDATE sync_queue SET status='pending' WHERE id=?1 AND status='in_progress'",
+                    [queue_id],
+                )
+                .map_err(|e| e.to_string())?;
+                outcome.waiting_for_returns.insert(*queue_id);
+                continue;
+            }
         }
 
         let body = {
@@ -20855,8 +22076,11 @@ async fn sync_order_batch_via_direct_api(
         match api::fetch_from_admin(admin_url, api_key, "/api/pos/orders", "PATCH", Some(body))
             .await
         {
-            Ok(_resp) => {
+            Ok(response) => {
                 let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                crate::sync_queue::adopt_ignored_order_status(
+                    &conn, entity_id, &status, &response,
+                )?;
                 let now = Utc::now().to_rfc3339();
                 let _ = conn.execute(
                     "UPDATE sync_queue
@@ -20974,7 +22198,13 @@ async fn sync_shift_batch(
     let mut event_shift_ids: Vec<String> = Vec::new();
     for item in items {
         let (_id, etype, entity_id, operation, payload, idem_key, _ret, _max, _, _, _) = item;
-        let data: Value = serde_json::from_str(payload).unwrap_or(serde_json::json!({}));
+        let mut data: Value = serde_json::from_str(payload).unwrap_or(serde_json::json!({}));
+        // A reconstructed parent carries no cashier revision, even from an older queue.
+        if idem_key.starts_with("shift:requeue:") {
+            if let Some(fields) = data.as_object_mut() {
+                fields.remove("updatedAt");
+            }
+        }
         let is_transfer_update = data.get("isTransferPending").is_some()
             || data.get("is_transfer_pending").is_some()
             || data.get("transferredToCashierShiftId").is_some()
@@ -21696,6 +22926,20 @@ fn enqueue_reconstructed_shift_sync_row(
     };
 
     let operation = if status_str == "closed" {
+        // The latest local drawer can be ahead of an unconfirmed correction.
+        let pending: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM parity_sync_queue
+              WHERE table_name='staff_shifts' AND operation='UPDATE' AND record_id=?1
+                AND status IN ('pending','processing','failed','conflict')
+                AND json_type(CASE WHEN json_valid(data) THEN data END,'$.cashDrawer')='object')",
+                [shift_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("read queued drawer close: {e}"))?;
+        if pending {
+            return Ok(None);
+        }
         "update"
     } else {
         "insert"
@@ -22811,11 +24055,12 @@ async fn sync_payment_items(
                     // the order's server payments so the money the server
                     // holds is counted once.
                     let set_aside = match db.conn.lock() {
-                        Ok(conn) => crate::payment_review::set_aside_already_paid_payment(
+                        Ok(conn) => acknowledge_already_paid(
                             &conn,
                             entity_id,
                             remote_payment_id.as_deref(),
                             &now,
+                            &resp,
                         )
                         .and_then(|outcome| {
                             match &outcome {
@@ -23182,7 +24427,7 @@ async fn sync_payment_items(
                                 order_id = %repair.order_id,
                                 previous_total_cents = repair.previous_total_cents,
                                 repaired_total_cents = repair.repaired_total_cents,
-                                voided_payment_cents = repair.voided_payment_cents,
+                                review_payment_cents = repair.review_payment_cents,
                                 "Payment sync conflict resolved by correcting tax-inflated local order total"
                             );
                             synced += 1;
@@ -23223,14 +24468,14 @@ async fn sync_payment_items(
                         }
                     }
 
-                    match resolve_stale_local_payment_total_conflict(db, entity_id) {
+                    match resolve_server_payment_total_conflict(db, entity_id, &e) {
                         Ok(Some(resolution)) => {
                             info!(
                                 payment_id = %entity_id,
                                 order_id = %resolution.order_id,
                                 amount = resolution.amount,
                                 outstanding_before = resolution.outstanding_before,
-                                "Payment sync conflict resolved by voiding stale unsynced local overpay"
+                                "Payment set aside after a total conflict"
                             );
                             synced += 1;
                             continue;
@@ -24159,6 +25404,9 @@ fn mark_order_batch_failures(
     let mut original_error_items: Vec<&SyncItem> = Vec::new();
 
     for &item in &failed_items {
+        if fallback_outcome.waiting_for_returns.contains(&item.0) {
+            continue;
+        }
         if let Some(error) = fallback_outcome.permanent_failures.get(&item.0) {
             // A permanent direct-fallback failure is recorded against the
             // queue item, but we still honour the item's retry budget before
@@ -24303,7 +25551,36 @@ fn mark_batch_failed(
             _ => is_permanent_order_sync_error(error),
         };
         let new_count = retry_count + 1;
-        let exhausted = is_permanent || new_count >= *max_retries;
+        let window = if entity_type == "order" && item.3.eq_ignore_ascii_case("insert") {
+            let previous: Option<String> = conn
+                .query_row("SELECT last_error FROM sync_queue WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .map_err(|e| e.to_string())?;
+            crate::sync_queue::order_create_500_window(
+                &conn,
+                &format!("legacy:{id}"),
+                previous.as_deref(),
+                error == "HTTP_500_SERVER_ERROR",
+            )?
+        } else {
+            None
+        };
+        let exhausted = match &window {
+            Some((_, within)) if error == "HTTP_500_SERVER_ERROR" => !within,
+            Some((_, true)) => is_permanent,
+            _ => is_permanent || new_count >= *max_retries,
+        };
+        let error = window
+            .as_ref()
+            .filter(|_| error == "HTTP_500_SERVER_ERROR")
+            .map_or(error, |(code, _)| code.as_str());
+        // Legacy claims and lease recovery both require a remaining attempt.
+        let new_count = if exhausted {
+            new_count
+        } else {
+            new_count.min((*max_retries - 1).max(0))
+        };
         let new_status = if exhausted { "failed" } else { "pending" };
         let next_delay =
             ((*retry_delay_ms).max(DEFAULT_RETRY_DELAY_MS) * 2).min(MAX_RETRY_DELAY_MS);
@@ -24572,6 +25849,7 @@ fn get_sync_status_for_event(db: &DbState, sync_state: &SyncState, is_online: bo
     let remote_auth_pause = sync_state.remote_auth_snapshot();
     let mut payload = serde_json::json!({
         "isOnline": is_online,
+        "businessAccount": api::business_account(),
         "lastSync": last,
         "lastSyncAt": last,
         "pendingItems": pending_total,

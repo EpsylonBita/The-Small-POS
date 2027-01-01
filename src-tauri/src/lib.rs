@@ -211,8 +211,7 @@ pub(crate) fn value_i64(v: &serde_json::Value, keys: &[&str]) -> Option<i64> {
 }
 
 pub(crate) use core_helpers::{
-    build_admin_query, can_transition_locally, clear_operational_data_after_repair_purge,
-    clear_operational_data_inner, clear_operational_data_while_repair_blocked, fetch_supabase_rows,
+    build_admin_query, can_transition_locally, clear_operational_data_inner, fetch_supabase_rows,
     normalize_status_for_storage, payload_arg0_as_string, prepare_operational_clear,
     read_module_cache, read_update_state, stats_for_modules, update_info_from_release,
     validate_admin_api_path, write_module_cache, write_update_state,
@@ -231,15 +230,48 @@ pub(crate) use terminal_helpers::{
     hydrate_terminal_credentials_from_local_settings, is_module_required_error,
     is_sensitive_setting_path, is_terminal_auth_failure, mask_terminal_id, read_local_setting,
     scrub_sensitive_local_settings, scrub_sensitive_local_settings_checked,
-    terminal_access_reset_reason, terminal_auth_failure_code, terminal_auth_failure_source,
-    terminal_auth_failure_terminal_active,
+    terminal_auth_failure_code, terminal_auth_failure_terminal_active,
 };
+
+fn handle_lazy_menu_failure(
+    sync_state: &sync::SyncState,
+    app: &impl terminal_helpers::TerminalEventSink,
+    source: &str,
+    failure: &menu::MenuSyncFailure,
+    expected_revision: u64,
+) {
+    let Some(code) = failure
+        .code
+        .as_deref()
+        .and_then(repair_transport::ParityTerminalAuthCode::from_wire)
+        .filter(|code| code.is_hard())
+    else {
+        warn!(source = %source, "Lazy menu warm-up failed; keeping cached menu");
+        return;
+    };
+    sync::pause_remote_auth_for_parity(
+        sync_state,
+        app,
+        source,
+        repair_transport::ParityTerminalAuthFailure {
+            code,
+            terminal_active: None,
+        },
+        expected_revision,
+    );
+}
 
 pub(crate) async fn maybe_lazy_warm_menu_cache(
     db: &db::DbState,
     app: &tauri::AppHandle,
     source: &str,
 ) {
+    use tauri::Manager;
+    let sync_state = app.state::<std::sync::Arc<sync::SyncState>>();
+    let revision = sync_state.remote_auth_revision();
+    if sync_state.is_remote_auth_paused() {
+        return;
+    }
     let has_api_key = storage::get_credential("pos_api_key")
         .or_else(|| read_local_setting(db, "terminal", "pos_api_key"))
         .map(|v| !v.trim().is_empty())
@@ -269,7 +301,7 @@ pub(crate) async fn maybe_lazy_warm_menu_cache(
         "Menu cache empty, attempting lazy warm-up sync"
     );
 
-    match menu::sync_menu(db).await {
+    match menu::sync_menu_detailed(db).await {
         Ok(result) => {
             let version = result
                 .get("version")
@@ -300,12 +332,8 @@ pub(crate) async fn maybe_lazy_warm_menu_cache(
                 "Lazy menu warm-up sync completed"
             );
         }
-        Err(error) => {
-            if is_terminal_auth_failure(&error) {
-                handle_invalid_terminal_credentials(Some(db), app, source, &error);
-                return;
-            }
-            warn!(source = %source, error = %error, "Lazy menu warm-up sync failed");
+        Err(failure) => {
+            handle_lazy_menu_failure(sync_state.inner(), app, source, &failure, revision)
         }
     }
 }
@@ -895,7 +923,11 @@ pub(crate) async fn reconcile_native_startup(
     db: &db::DbState,
     restore_transport: impl FnOnce(),
 ) -> Result<Result<repairs::RepairStagingJanitorReport, String>, String> {
-    commands::settings::reconcile_startup_terminal_binding_before_access(db).await?;
+    let binding = commands::settings::reconcile_startup_terminal_binding_before_access(db).await?;
+    if binding.is_none() && commands::settings::terminal_connection_rebind_pending(db)? {
+        // An interrupted clear needs the original till's code before maintenance or LAN.
+        return Ok(Ok(repairs::RepairStagingJanitorReport::default()));
+    }
     let janitor = {
         let connection = db
             .lock_traced("repairs_startup_janitor")
@@ -1085,6 +1117,12 @@ pub fn run() {
     ) {
         eprintln!("Invalid setup preview profile. Start the preview with Start-POS-Preview.cmd.");
         std::process::exit(2);
+    }
+    if startup_mode == startup_recovery::StartupMode::UninstallSummary {
+        if startup_recovery::show_uninstall_summary(&compiled_identifier).is_err() {
+            std::process::exit(1);
+        }
+        return;
     }
     let emergency_mode = matches!(
         startup_mode,
@@ -1309,7 +1347,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             let caller_id_manager = Arc::new(callerid::CallerIdManager::new());
             app.manage(db_state);
             // Names a long hold of the main connection in the support bundle
-            // (db_lock_held_long); it only ever try-locks (Tomikro 20/10/2026).
+            // (db_lock_held_long); it only ever try-locks (field incident).
             database_lock::start_watchdog();
 
             // Auth state
@@ -1623,9 +1661,10 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                         return;
                     };
 
+                    let revision = startup_sync_state.remote_auth_revision();
                     match commands::settings::refresh_terminal_context_from_admin(startup_db.as_ref()).await {
                         Ok(()) => {
-                            startup_sync_state.clear_remote_auth_pause();
+                            startup_sync_state.clear_remote_auth_pause_at_revision(revision);
                             if let Err(error) = sync::send_terminal_heartbeat_now(
                                 startup_db.as_ref(),
                                 startup_sync_state.as_ref(),
@@ -1638,22 +1677,14 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
                         Err(error) => {
                             warn!("Startup: failed to fetch terminal config: {error}");
                             if is_terminal_auth_failure(&error) {
-                                if sync::terminal_auth_failure_requires_reset(&error) {
-                                    handle_invalid_terminal_credentials(
-                                        Some(startup_db.as_ref()),
-                                        startup_app,
-                                        "startup_terminal_config_fetch",
-                                        &error,
-                                    );
-                                } else {
-                                    sync::handle_soft_terminal_auth_failure(
-                                        startup_db.as_ref(),
-                                        startup_sync_state.as_ref(),
-                                        startup_app,
-                                        "startup_terminal_config_fetch",
-                                        &error,
-                                    );
-                                }
+                                handle_invalid_terminal_credentials(
+                                    startup_db.as_ref(),
+                                    startup_sync_state.as_ref(),
+                                    startup_app,
+                                    "startup_terminal_config_fetch",
+                                    &error,
+                                    revision,
+                                );
                             }
                         }
                     }
@@ -1969,6 +2000,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::gift_card_returns::gift_return_status,
             // Payments
             commands::payments::payment_record,
+            commands::payments::payment_register_card_reminders,
             commands::payments::payment_void,
             commands::payments::payment_resolve_set_aside,
             commands::payments::payment_list_unsaved,
@@ -2004,7 +2036,6 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::print::label_print,
             commands::print::label_print_batch,
             // Geolocation
-            commands::runtime::geo_ip,
             // Legacy printer manager channels
             commands::print::printer_scan_network,
             commands::print::printer_scan_bluetooth,
@@ -2179,6 +2210,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::modules::modules_fetch_from_admin,
             commands::modules::modules_get_cached,
             commands::modules::modules_save_cache,
+            commands::branch_data::product_catalog_snapshot_read,
+            commands::branch_data::product_catalog_snapshot_save,
             commands::branch_data::branch_data_get_bundle_status,
             commands::branch_data::branch_data_get_catalog_offers,
             commands::branch_data::branch_data_get_delivery_zones,

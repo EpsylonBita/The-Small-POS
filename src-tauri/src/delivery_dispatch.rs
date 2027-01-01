@@ -360,15 +360,7 @@ fn apply_driver_return(
     if earning_in_flight {
         return Err("DRIVER_EARNING_SYNC_IN_PROGRESS".into());
     }
-    reset_order_to_active_in_transaction(
-        &tx,
-        &order,
-        &kind,
-        &target,
-        Some(&scope.terminal),
-        now,
-        true,
-    )?;
+    reset_order_to_active_in_transaction(&tx, &order, &kind, &target, Some(&scope.terminal), now)?;
     let display_name = if !request.driver_name.trim().is_empty() {
         request.driver_name
     } else if !local_driver_name.trim().is_empty() {
@@ -418,7 +410,14 @@ fn ready(db: &DbState, scope: &Scope) -> bool {
         && has_dispatch_module(db, scope)
 }
 
-fn dispatch_module(db: &DbState, scope: &Scope) -> Option<bool> {
+// A stored pickup, return or hand-in can still be sent. Never resume discovery.
+fn settlement_ready(db: &DbState, scope: &Scope) -> bool {
+    !critical_op::global().active()
+        && crate::commands::settings::try_terminal_connection_stable(db)
+        && dispatch_module(db, scope, true) == Some(true)
+}
+
+fn dispatch_module(db: &DbState, scope: &Scope, settling: bool) -> Option<bool> {
     if scope.organization.is_empty()
         || scope.branch.is_empty()
         || scope.terminal.is_empty()
@@ -428,15 +427,22 @@ fn dispatch_module(db: &DbState, scope: &Scope) -> Option<bool> {
     }
     let cache = crate::read_module_cache(db).ok()?;
     let modules = cache["apiModules"].as_array()?;
-    Some(
-        modules
+    let enabled = modules
+        .iter()
+        .any(|module| module["module_id"] == "delivery_dispatch");
+    if let Some(ids) = cache["finish_only"].as_array() {
+        if ids
             .iter()
-            .any(|module| module["module_id"] == "delivery_dispatch"),
-    )
+            .any(|id| id == "delivery_dispatch" || (enabled && id == "delivery"))
+        {
+            return Some(settling);
+        }
+    }
+    Some(enabled)
 }
 
 pub(crate) fn has_dispatch_module(db: &DbState, scope: &Scope) -> bool {
-    dispatch_module(db, scope) == Some(true)
+    dispatch_module(db, scope, false) == Some(true)
 }
 
 fn is_dispatch_denial(error: &crate::api::AdminFetchError) -> bool {
@@ -512,8 +518,42 @@ fn read_plan(response: &Value) -> Option<DispatchPlan> {
     serde_json::from_value(response["dispatch"].clone()).ok()
 }
 
+fn finish_dispatch(cache: &Value) -> Option<&Value> {
+    cache["finish_only"]
+        .as_array()?
+        .iter()
+        .any(|id| id == "delivery_dispatch")
+        .then(|| &cache["finish_dispatch"])
+        .filter(|events| events.is_object())
+}
+
 fn read_pickups(response: &Value) -> Vec<OpenPickup> {
-    serde_json::from_value(response["dispatch"]["pickups"].clone()).unwrap_or_default()
+    let Some(events) = finish_dispatch(response) else {
+        return serde_json::from_value(response["dispatch"]["pickups"].clone()).unwrap_or_default();
+    };
+    events["pickups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| OpenPickup::deserialize(item).ok())
+        .collect()
+}
+
+fn finish_returns(cache: &Value) -> Vec<OpenReturn> {
+    let Some(events) = finish_dispatch(cache) else {
+        return Vec::new();
+    };
+    events["returns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let item = OpenReturn::deserialize(row).ok()?;
+            DateTime::parse_from_rfc3339(&item.returned_at).ok()?;
+            DateTime::parse_from_rfc3339(row["received_at"].as_str()?).ok()?;
+            Some(item)
+        })
+        .collect()
 }
 
 fn filter_plan(conn: &Connection, scope: &Scope, plan: &mut DispatchPlan) {
@@ -760,6 +800,7 @@ pub(crate) struct DispatchTick {
     acknowledged: HashMap<String, DriverHandin>,
     refused_pickups: HashMap<Uuid, (&'static str, PickupNotice)>,
     pickup_failures: HashMap<Uuid, Instant>,
+    finished_events: HashSet<Uuid>,
     forget_ready_mode: bool,
 }
 
@@ -773,13 +814,16 @@ impl DispatchTick {
                 ..Self::default()
             };
         }
-        if dispatch_module(db, &scope) == Some(false) {
+        if dispatch_module(db, &scope, false) == Some(false) {
             self.forget_ready_mode = true;
             dispatch_ready::deny_mode(&scope);
             clear_reads(app);
         }
         self.clear_denied_mode(app, db, &scope);
         if !ready(db, &scope) {
+            if settlement_ready(db, &scope) && !self.returns_blocked() {
+                self.settle_pending(app, db, &scope).await;
+            }
             return;
         }
         if let Ok(conn) = db.conn.try_lock() {
@@ -943,7 +987,8 @@ impl DispatchTick {
         app: &AppHandle,
         db: &DbState,
         scope: &Scope,
-        response: &Value,
+        pickups: Option<Vec<OpenPickup>>,
+        finishing: bool,
     ) {
         let mut pending = {
             let Ok(conn) = db.conn.try_lock() else { return };
@@ -952,20 +997,21 @@ impl DispatchTick {
             };
             receipts
         };
-        let pickups = read_pickups(response);
-        if response["dispatch"]["pickups"].is_array() {
+        let can_apply = if finishing { settlement_ready } else { ready };
+        if let Some(ref pickups) = pickups {
             let open: HashSet<_> = pickups.iter().map(|pickup| pickup.pickup_id).collect();
             self.pickup_failures.retain(|id, _| open.contains(id));
         }
         let mut deferred_orders = HashSet::new();
-        for item in pickups {
-            if pending.contains_key(&item.pickup_id)
+        for item in pickups.unwrap_or_default() {
+            if (finishing && self.finished_events.contains(&item.pickup_id))
+                || pending.contains_key(&item.pickup_id)
                 || self.refused_pickups.contains_key(&item.pickup_id)
                 || deferred_orders.contains(&item.order_id)
             {
                 continue;
             }
-            if !ready(db, scope) {
+            if !can_apply(db, scope) {
                 return;
             }
             let order = item.order_id.to_string();
@@ -1053,7 +1099,7 @@ impl DispatchTick {
                 .map(|(&id, &(reason, _))| (id, Settlement::refused(reason))),
         );
         for (id, settlement) in pending {
-            if !ready(db, scope) {
+            if !settlement_ready(db, scope) {
                 break;
             }
             let path = format!("{PICKUPS}/{id}/settle");
@@ -1071,6 +1117,9 @@ impl DispatchTick {
             .await
             {
                 Ok(response) if response["success"] == true => {
+                    if finishing {
+                        self.finished_events.insert(id);
+                    }
                     if let Some((reason, notice)) = self.refused_pickups.remove(&id) {
                         // The in-flight entry delivers the notice once, even
                         // if the successful settle reply was lost and retried.
@@ -1089,7 +1138,7 @@ impl DispatchTick {
                             );
                         }
                     }
-                    if settlement.outcome == "applied" && ready(db, scope) {
+                    if settlement.outcome == "applied" && settlement_ready(db, scope) {
                         if let Ok(conn) = db.conn.try_lock() {
                             let _ = acknowledge_dispatch_receipt(&conn, scope, PICKUP_RECEIPTS, id);
                         }
@@ -1105,6 +1154,22 @@ impl DispatchTick {
                 _ => {}
             }
         }
+    }
+
+    async fn settle_pending(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
+        let cache = crate::read_module_cache(db).unwrap_or_default();
+        let returns = finish_returns(&cache);
+        // A cached reply can outlive a successful settlement.
+        let pickups = read_pickups(&cache);
+        self.finished_events.retain(|id| {
+            returns.iter().any(|r| r.return_id == *id) || pickups.iter().any(|p| p.pickup_id == *id)
+        });
+        self.process_pickups(app, db, scope, Some(pickups), true)
+            .await;
+        if !self.returns_blocked() {
+            self.process_returns(app, db, scope, returns, true).await;
+        }
+        self.publish_handins(db, scope).await;
     }
 
     async fn poll_returns(&mut self, app: &AppHandle, db: &DbState, scope: &Scope) {
@@ -1137,7 +1202,10 @@ impl DispatchTick {
         }
         self.emit_reads(app, db, scope, &response, received_at_ms);
         if response["success"] == true {
-            self.process_pickups(app, db, scope, &response).await;
+            let pickups = response["dispatch"]["pickups"]
+                .is_array()
+                .then(|| read_pickups(&response));
+            self.process_pickups(app, db, scope, pickups, false).await;
         }
         if self.returns_blocked() {
             return;
@@ -1146,6 +1214,18 @@ impl DispatchTick {
         else {
             return;
         };
+        self.process_returns(app, db, scope, returns, false).await;
+    }
+
+    async fn process_returns(
+        &mut self,
+        app: &AppHandle,
+        db: &DbState,
+        scope: &Scope,
+        returns: Vec<OpenReturn>,
+        finishing: bool,
+    ) {
+        let can_apply = if finishing { settlement_ready } else { ready };
         let mut pending = {
             let Ok(conn) = db.conn.try_lock() else { return };
             match pending_applied_returns(&conn, scope) {
@@ -1155,7 +1235,9 @@ impl DispatchTick {
         };
         pending.extend(self.refused.clone());
         for item in returns {
-            if pending.contains_key(&item.return_id) {
+            if pending.contains_key(&item.return_id)
+                || (finishing && self.finished_events.contains(&item.return_id))
+            {
                 continue;
             }
             let (Some(staff_shift_id), Some(earning_id)) = (item.staff_shift_id, item.earning_id)
@@ -1166,7 +1248,7 @@ impl DispatchTick {
                 }
                 continue;
             };
-            if !ready(db, scope) {
+            if !can_apply(db, scope) {
                 return;
             }
             let applied = {
@@ -1205,8 +1287,20 @@ impl DispatchTick {
                 }
             }
         }
+        self.settle_returns(app, db, scope, pending, finishing)
+            .await;
+    }
+
+    async fn settle_returns(
+        &mut self,
+        app: &AppHandle,
+        db: &DbState,
+        scope: &Scope,
+        pending: HashMap<Uuid, Settlement>,
+        finishing: bool,
+    ) {
         for (id, settlement) in pending {
-            if !ready(db, scope) {
+            if !settlement_ready(db, scope) {
                 break;
             }
             let mut body = json!(settlement);
@@ -1222,8 +1316,11 @@ impl DispatchTick {
             .await
             {
                 Ok(response) if response["success"] == true => {
+                    if finishing {
+                        self.finished_events.insert(id);
+                    }
                     self.refused.remove(&id);
-                    if settlement.outcome == "applied" && ready(db, scope) {
+                    if settlement.outcome == "applied" && settlement_ready(db, scope) {
                         if let Ok(conn) = db.conn.try_lock() {
                             let _ = acknowledge_receipt(&conn, scope, id);
                         }
@@ -1261,7 +1358,7 @@ impl DispatchTick {
             if !publication_changed(&self.acknowledged, &shift) || !before.contains(&shift) {
                 continue;
             }
-            if !ready(db, scope) {
+            if !settlement_ready(db, scope) {
                 break;
             }
             let mut body = json!(shift);
@@ -1279,6 +1376,14 @@ impl DispatchTick {
                     self.acknowledged
                         .insert(shift.staff_shift_id.clone(), shift);
                 }
+                Err(error)
+                    if refused_handin(&error)
+                        && dispatch_module(db, scope, false) == Some(false) =>
+                {
+                    // Reconsider only a changed settlement, not the same refusal every tick.
+                    self.acknowledged
+                        .insert(shift.staff_shift_id.clone(), shift);
+                }
                 Err(error) if error.is_transport_failure() => break,
                 _ => {}
             }
@@ -1286,12 +1391,50 @@ impl DispatchTick {
     }
 }
 
+fn refused_handin(error: &crate::api::AdminFetchError) -> bool {
+    error.status() == Some(409)
+        && error.app_error_field("error").and_then(Value::as_str) == Some("SHIFT_NOT_OPEN_HERE")
+}
+
 fn publication_changed(last: &HashMap<String, DriverHandin>, shift: &DriverHandin) -> bool {
     last.get(&shift.staff_shift_id) != Some(shift)
 }
 
+fn handins_for_publication(
+    conn: &Connection,
+    scope: &Scope,
+    now: &str,
+    finishing: bool,
+) -> Result<Vec<DriverHandin>, String> {
+    let mut handins = open_driver_handins(conn, &scope.branch, &scope.terminal, now)?;
+    if finishing {
+        // Card-only deliveries also need a hand-in.
+        let mut eligible = conn
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM driver_earnings de
+             JOIN orders o ON o.id=de.order_id
+             JOIN staff_shifts s ON s.id=de.staff_shift_id AND s.staff_id=de.driver_id
+             WHERE de.staff_shift_id=?1 AND o.organization_id=?2 AND o.branch_id=?3
+               AND o.order_type='delivery'
+               AND o.status NOT IN ('cancelled','canceled') AND COALESCE(o.is_test,0)=0
+               AND COALESCE(de.settled,0)=0 AND COALESCE(de.is_transferred,0)=0)",
+            )
+            .map_err(|error| error.to_string())?;
+        handins.retain(|shift| {
+            eligible
+                .query_row(
+                    params![shift.staff_shift_id, scope.organization, scope.branch],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
+        });
+    }
+    Ok(handins)
+}
+
 fn handin_snapshot(db: &DbState, scope: &Scope) -> Option<(String, Vec<DriverHandin>)> {
-    if !ready(db, scope) {
+    let finishing = !dispatch_module(db, scope, false)?;
+    if !settlement_ready(db, scope) {
         return None;
     }
     let conn = db.conn.try_lock().ok()?;
@@ -1299,7 +1442,7 @@ fn handin_snapshot(db: &DbState, scope: &Scope) -> Option<(String, Vec<DriverHan
     let deadline = Instant::now() + Duration::from_millis(250);
     permit.guard_connection(&conn, deadline).ok()?;
     let now = Utc::now().to_rfc3339();
-    let snapshot = open_driver_handins(&conn, &scope.branch, &scope.terminal, &now);
+    let snapshot = handins_for_publication(&conn, scope, &now, finishing);
     crate::sqlite_progress::clear(&conn);
     if permit.is_cancelled() || Instant::now() >= deadline {
         None
@@ -1536,6 +1679,85 @@ mod tests {
             driver_id: "driver-1",
             shift_id: "driver-shift",
         }
+    }
+
+    #[test]
+    fn finish_dispatch_replays_one_pickup_and_one_return_of_25() {
+        let _gate = critical_op::install_test_gate();
+        let conn = setup_order("preparing", None);
+        let driver = Uuid::new_v4();
+        let shift = Uuid::new_v4();
+        conn.execute(
+            "UPDATE staff_shifts SET id=?1, staff_id=?2 WHERE role_type='driver'",
+            params![shift.to_string(), driver.to_string()],
+        )
+        .unwrap();
+        conn.execute_batch("UPDATE orders SET total_amount=25,total_amount_cents=2500,subtotal=24.25,subtotal_cents=2425;
+            UPDATE order_payments SET amount=25,amount_cents=2500;
+            UPDATE cash_drawer_sessions SET total_card_sales=25,total_card_sales_cents=2500;").unwrap();
+        let cache = json!({"finish_only":["delivery_dispatch"],"finish_dispatch":{
+            "pickups":[null,{"pickup_id":Uuid::new_v4(),"order_id":fixture::REMOTE_ORDER,
+                "driver_staff_id":driver,"staff_shift_id":shift,"picked_up_at":NOW}],
+            "returns":[{},{"return_id":Uuid::new_v4(),"order_id":fixture::REMOTE_ORDER,
+                "driver_staff_id":driver,"staff_shift_id":shift,"earning_id":EARNING,
+                "driver_name":"Nikos","reason":"wrong_assignment","returned_at":NOW,"received_at":NOW}]
+        }});
+        for first in [true, false] {
+            let pickups = read_pickups(&cache);
+            assert_eq!(pickups.len(), 1);
+            let item = &pickups[0];
+            let attempt = apply_pickup(
+                &conn,
+                &scope(),
+                &PickupAssignment {
+                    id: item.pickup_id,
+                    order_server_id: &item.order_id.to_string(),
+                    driver_id: &item.driver_staff_id.to_string(),
+                    shift_id: &item.staff_shift_id.to_string(),
+                },
+                NOW,
+                |_| None,
+            )
+            .unwrap();
+            assert!(matches!(attempt, PickupAttempt::Applied(Some(_))) == first);
+            if first {
+                assert_eq!(
+                    conn.execute("UPDATE driver_earnings SET supabase_id=?1", [EARNING])
+                        .unwrap(),
+                    1
+                );
+            }
+            let mut returns = finish_returns(&cache);
+            assert_eq!(returns.len(), 1);
+            let item = returns.pop().unwrap();
+            let (result, notice) = apply_driver_return(
+                &conn,
+                &scope(),
+                &ReturnAssignment {
+                    return_id: item.return_id,
+                    order_server_id: &item.order_id.to_string(),
+                    driver_staff_id: &item.driver_staff_id.to_string(),
+                    staff_shift_id: &item.staff_shift_id.unwrap().to_string(),
+                    earning_server_id: &item.earning_id.unwrap().to_string(),
+                    driver_name: &item.driver_name,
+                    reason: item.reason,
+                    returned_at: &item.returned_at,
+                },
+                NOW,
+            )
+            .unwrap();
+            assert_eq!(result.outcome, "applied");
+            assert_eq!(notice.is_some(), first);
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT total_card_sales_cents FROM cash_drawer_sessions",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2500
+        );
     }
 
     #[test]
@@ -1983,6 +2205,30 @@ mod tests {
     }
 
     #[test]
+    fn finish_work_handin_refusal_uses_dispatch_error_envelope() {
+        let response = crate::api::AdminFetchError::from_http_response_for_test;
+        let body = r#"{"success":false,"error":"SHIFT_NOT_OPEN_HERE"}"#;
+        assert!(refused_handin(&response(409, body)));
+        assert!(!refused_handin(&response(503, body)));
+        assert!(!refused_handin(&response(409, r#"{"error":"OTHER"}"#)));
+    }
+
+    #[test]
+    fn finish_work_handins_require_delivery_evidence_even_when_cash_is_zero() {
+        let conn = assigned("preparing", None);
+        let read = |finishing| handins_for_publication(&conn, &scope(), NOW, finishing).unwrap();
+        conn.execute(
+            "UPDATE driver_earnings SET cash_collected=0, cash_collected_cents=0",
+            [],
+        )
+        .unwrap();
+        assert_eq!(read(true).len(), 1);
+        conn.execute("DELETE FROM driver_earnings", []).unwrap();
+        assert_eq!(read(false).len(), 1);
+        assert!(read(true).is_empty());
+    }
+
+    #[test]
     fn handin_publication_compares_each_term_and_currency_with_the_last_ack() {
         let conn = assigned("preparing", None);
         let read = || {
@@ -2068,6 +2314,19 @@ mod tests {
 
         modules(&["delivery"]);
         assert!(!ready(db, &scope), "the module mark still gates it");
+        assert!(!settlement_ready(db, &scope));
+        let mut cache = crate::read_module_cache(db).unwrap();
+        cache["finish_only"] = json!(["delivery_dispatch"]);
+        crate::core_helpers::write_module_cache(db, &cache).unwrap();
+        assert!(!ready(db, &scope));
+        assert!(settlement_ready(db, &scope));
+
+        modules(&["delivery_dispatch"]);
+        let mut cache = crate::read_module_cache(db).unwrap();
+        cache["finish_only"] = json!(["delivery"]);
+        crate::core_helpers::write_module_cache(db, &cache).unwrap();
+        assert!(!ready(db, &scope));
+        assert!(settlement_ready(db, &scope));
 
         modules(&["delivery", "delivery_dispatch"]);
         let other_branch = Scope {

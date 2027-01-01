@@ -32,6 +32,8 @@ import './customer-windows.css';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { formatDate } from '../../utils/format';
+import { storeLacksCustomers } from '../../services/store-acquisitions';
+import { CustomerMessagingAction } from '../../features/customer-messaging/CustomerMessagingAction';
 import { getResolvedTerminalCredentials } from '../../services/terminal-credentials';
 import {
   resolveSelectedCustomerAddress,
@@ -486,6 +488,18 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
         }
       }
 
+      // A store without the customers module asks the server nothing: only the
+      // customers this till already holds can answer.
+      if (storeLacksCustomers()) {
+        const saved = await getBridge().customers.search(query.trim(), { cacheOnly: true });
+        if (isSearchRequestStale(requestId)) return;
+        const held = Array.isArray(saved) ? saved.map((c: any) => toCustomerRecord(c)) : [];
+        if (held.length === 1) setCustomer(held[0]);
+        else if (held.length > 1) setCustomers(held);
+        else setError(t('modals.customerSearch.customerNotFound'));
+        return;
+      }
+
       const { posKey, termId } = await resolvePosCredentials();
       if (isSearchRequestStale(requestId)) return;
 
@@ -772,6 +786,11 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
   // Helper to select a customer from the list - fetch fresh data with addresses
   const handleSelectFromList = async (selectedCustomer: Customer) => {
     const requestId = nextSearchRequestId();
+    if (storeLacksCustomers()) {
+      setCustomer(selectedCustomer);
+      setCustomers([]);
+      return;
+    }
     setIsSearching(true);
     try {
       // Fetch fresh customer data with addresses using the customer's phone
@@ -1056,6 +1075,9 @@ export const CustomerSearchModal: React.FC<CustomerSearchModalProps> = ({
               </p>
             </div>
           </div>
+          {isOpen && customer.id && (
+            <CustomerMessagingAction key={customer.id} customerId={customer.id} />
+          )}
 
           {customer.addresses && customer.addresses.length > 0 ? (
             // Multiple addresses - show a card for EACH address

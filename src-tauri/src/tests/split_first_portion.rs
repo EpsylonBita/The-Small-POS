@@ -376,6 +376,31 @@ async fn anything_but_a_pending_counter_splits_cash_or_card_portion_is_refused_b
 async fn without_the_marker_the_same_cart_still_reaches_the_register() {
     let (td, _keyring) = open(true, true);
     let answer = press(&td, split_order(cash_portion(), false)).await;
+    assert_eq!(answer["success"], true, "{answer}");
+    assert_eq!(answer["fiscalCheckout"]["approved"], false);
+    assert_eq!(answer["fiscalCheckout"]["skipped"], true);
+    assert_eq!(
+        answer["fiscalCheckout"]["errorKey"],
+        "orderDashboard.registerManualIssue"
+    );
+    let conn = td.state.conn.lock().unwrap();
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM orders"), 1);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM order_payments WHERE method='cash' AND amount_cents=1300"
+        ),
+        1
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn without_the_marker_the_paired_register_must_approve_the_card() {
+    let (td, _keyring) = open(true, true);
+    let card = json!({"method":"card","payment_method":"card","amount":13.0,
+        "currency":"EUR","paymentOrigin":"manual","terminalApproved":false});
+    let answer = press(&td, split_order(card, false)).await;
     assert_eq!(
         answer["errorCode"], "FISCAL_CHECKOUT_NOT_APPROVED",
         "{answer}"
@@ -383,6 +408,7 @@ async fn without_the_marker_the_same_cart_still_reaches_the_register() {
     assert_eq!(answer["orderPersisted"], false);
     let conn = td.state.conn.lock().unwrap();
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM orders"), 0);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM order_payments"), 0);
 }
 
 #[tokio::test(flavor = "current_thread")]

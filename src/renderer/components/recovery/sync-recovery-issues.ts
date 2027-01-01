@@ -767,7 +767,7 @@ const preferredCheckoutBlockerMethod = (
   return null;
 };
 
-/// Tomikro 21/10/2026: a manager parked a frozen checkout so the till could
+/// field incident: a manager parked a frozen checkout so the till could
 /// take orders again. Nothing was recorded for it: each one is checked against
 /// the bank POS (or TWINT app) for its amount and time, and money already
 /// taken is settled by a manager, never charged again.
@@ -1433,7 +1433,7 @@ const buildCatalogAvailabilityIssues = (
 /// `customers`, exactly the rows the native closeout drain leaves out of the Z
 /// gate (`sync_queue::is_closeout_exempt_row`).
 ///
-/// Incident 2026-09-28 (Tomikro, desktop 1.4.118): symptom — «Cannot close
+/// Incident 2026-09-28 (field incident, desktop 1.4.118): symptom — «Cannot close
 /// day: pre-Z-report sync failed: PARITY_SYNC_PARTIAL» while Sync health
 /// showed a red «some updates could not be sent» card offering only retry.
 /// Root cause — the office refused a customer's 11-digit phone

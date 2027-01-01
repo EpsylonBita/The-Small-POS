@@ -531,7 +531,7 @@ fn cashier(
     scope: &guards::Scope,
     currency: &str,
     tender: Option<&str>,
-    refund: bool,
+    refund_cents: i64,
     order: &str,
 ) -> Result<Option<Cashier>, String> {
     let Some(tender) = tender else {
@@ -557,8 +557,9 @@ fn cashier(
         return Err(APPROVER.into());
     }
     if tender == "cash"
-        && refund
-        && refunds::courier_still_holds_order_cash(conn, order).map_err(|_| NOT_PROVEN)?
+        && refund_cents > 0
+        && refunds::courier_still_holds_order_cash(conn, order, refund_cents)
+            .map_err(|_| NOT_PROVEN)?
     {
         return Err(APPROVER.into());
     }
@@ -795,7 +796,7 @@ async fn prepare(
         scope,
         &currency,
         tender,
-        next < total,
+        total - next,
         &initial.order.id,
     )?;
     let mut body = json!({"id":remote,"status":order["status"],"expected_version":order["version"],
@@ -969,7 +970,12 @@ fn begin(
             scope,
             &proof.currency,
             proof.tender.as_deref(),
-            proof.body["settlement_context"]["action"] == "refund",
+            proof.body["settlement_context"]["original_total_cents"]
+                .as_i64()
+                .unwrap_or_default()
+                - proof.body["settlement_context"]["next_total_cents"]
+                    .as_i64()
+                    .unwrap_or_default(),
             &current.order.id,
         )? != proof.cashier
     {
@@ -1337,6 +1343,7 @@ fn mirror(conn: &Connection, entry: &Journal, snapshot: &Value) -> Result<(), St
     }
     let at = chrono::Utc::now().to_rfc3339();
     let settlement = &body["settlement_context"];
+    let mut affected = std::collections::BTreeSet::new();
     for (name, id_field) in [("payments", "payment_id"), ("refunds", "adjustment_id")] {
         if let Some(entries) = settlement[name].as_array() {
             let server = rows(
@@ -1354,8 +1361,14 @@ fn mirror(conn: &Connection, entry: &Journal, snapshot: &Value) -> Result<(), St
                     .ok_or(NOT_PROVEN)?;
                 if name == "payments" {
                     mirror_collection(conn, entry, expected, received, &at)?;
+                    affected.insert(
+                        expected["metadata"]["staff_shift_id"]
+                            .as_str()
+                            .ok_or(NOT_PROVEN)?,
+                    );
                 } else {
                     mirror_refund(conn, entry, expected, received, &at)?;
+                    affected.insert(expected["staff_shift_id"].as_str().ok_or(NOT_PROVEN)?);
                 }
             }
         }
@@ -1368,6 +1381,9 @@ fn mirror(conn: &Connection, entry: &Journal, snapshot: &Value) -> Result<(), St
         edits::AdoptMode::Full,
         Some(&captured),
     )?;
+    for shift in affected {
+        crate::shifts::refresh_drawer_after_receipt(conn, shift, &at)?;
+    }
     let retained = cents(&json!(payments::load_principal_paid_for_order(
         conn,
         &entry.order

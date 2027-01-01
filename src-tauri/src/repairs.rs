@@ -30,7 +30,7 @@ const IDENTITY_KEYS: &[&str] = &["organization_id", "branch_id", "terminal_id"];
 /// One mutex and Condvar, two gates. The terminal-binding side is what every
 /// identity-bound POS write admits through; the repair side only gates
 /// Repairs. A Repairs access decision never touches the binding side, so it
-/// can never refuse an ordinary sale (Tomikro 18–20/10/2026, PR #372 audit).
+/// can never refuse an ordinary sale (field incident, PR #372 audit).
 /// Lock order stays: transition mutex -> this lifecycle -> SQLite.
 #[derive(Default)]
 struct LifecycleState {
@@ -61,6 +61,7 @@ impl LifecycleState {
     /// binding generation, so a lease captured before it can never pass a
     /// later per-item generation check.
     fn close_binding(&mut self) {
+        crate::device_admission::forget_register();
         self.blocked = true;
         self.binding_epoch = self.binding_epoch.wrapping_add(1);
     }
@@ -99,6 +100,7 @@ pub(crate) async fn acquire_renderer_producer_guard() -> tokio::sync::MutexGuard
 pub(crate) struct RepairTransitionGuard {
     _guard: MutexGuard<'static, ()>,
     unconfigured: bool,
+    prior_scope: Option<RepairScopeState>,
 }
 
 pub(crate) struct OperationalClearPublication {
@@ -468,9 +470,8 @@ fn reject_conflicting_repair_transition() -> Result<(), String> {
         .0
         .lock()
         .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
-    // The rollback snapshot carries the repair scope and its key, so a repair
-    // maintenance latch refuses it as well; refusing closes nothing.
-    if state.reset_latched || state.any_maintenance_failed() {
+    // Recovery must be able to restore the binding while Repairs stays closed.
+    if state.reset_latched || state.maintenance_failed {
         return Err("REPAIR_TERMINAL_ROLLBACK_CONFLICT".to_string());
     }
     Ok(())
@@ -818,7 +819,7 @@ pub(crate) fn restore_terminal_identity_scope_while_blocked(
     let mut state = mutex
         .lock()
         .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
-    if state.reset_latched || state.any_maintenance_failed() {
+    if state.reset_latched || state.maintenance_failed {
         return Err("REPAIR_TERMINAL_ROLLBACK_CONFLICT".to_string());
     }
     state.close_binding();
@@ -854,7 +855,7 @@ pub(crate) fn restore_terminal_identity_scope_while_blocked(
     let mut state = mutex
         .lock()
         .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
-    if state.reset_latched || state.any_maintenance_failed() || !state.blocked {
+    if state.reset_latched || state.maintenance_failed || !state.blocked {
         return Err("REPAIR_TERMINAL_ROLLBACK_CONFLICT".to_string());
     }
     state.epoch = old.scope_epoch;
@@ -891,7 +892,7 @@ pub(crate) fn prepare_legacy_terminal_identity_rollback(
     let mut state = mutex
         .lock()
         .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
-    if state.reset_latched || state.any_maintenance_failed() {
+    if state.reset_latched || state.maintenance_failed {
         return Err("REPAIR_TERMINAL_ROLLBACK_CONFLICT".to_string());
     }
     state.close_binding();
@@ -936,7 +937,7 @@ pub(crate) fn finish_terminal_identity_rollback(
     let mut state = mutex
         .lock()
         .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
-    if state.reset_latched || state.any_maintenance_failed() {
+    if state.reset_latched || state.maintenance_failed {
         return Err("REPAIR_TERMINAL_ROLLBACK_CONFLICT".to_string());
     }
     state.terminal_identity_rollback_publication_pending = false;
@@ -978,12 +979,14 @@ fn decode_key(raw: &str) -> Result<Zeroizing<Vec<u8>>, String> {
 }
 
 fn load_or_create_key_tracked() -> Result<(Zeroizing<Vec<u8>>, bool), String> {
+    load_or_create_aes_key(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1)
+}
+
+fn load_or_create_aes_key(slot: &str) -> Result<(Zeroizing<Vec<u8>>, bool), String> {
     let _guard = key_init_mutex()
         .lock()
         .map_err(|_| "REPAIR_AES_KEY_UNAVAILABLE".to_string())?;
-    if let Some(raw) =
-        crate::storage::get_credential_strict(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1)?
-    {
+    if let Some(raw) = crate::storage::get_credential_strict(slot)? {
         return decode_key(&raw).map(|key| (key, false));
     }
 
@@ -993,11 +996,10 @@ fn load_or_create_key_tracked() -> Result<(Zeroizing<Vec<u8>>, bool), String> {
         .fill(&mut generated)
         .map_err(|_| "REPAIR_AES_KEY_GENERATION_FAILED".to_string())?;
     let encoded = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&generated));
-    crate::storage::set_credential(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1, &encoded)
+    crate::storage::set_credential(slot, &encoded)
         .map_err(|_| "REPAIR_AES_KEY_WRITE_FAILED".to_string())?;
-    let readback =
-        crate::storage::get_credential_strict(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1)?
-            .ok_or_else(|| "REPAIR_AES_KEY_READBACK_FAILED".to_string())?;
+    let readback = crate::storage::get_credential_strict(slot)?
+        .ok_or_else(|| "REPAIR_AES_KEY_READBACK_FAILED".to_string())?;
     let decoded = decode_key(&readback)?;
     if decoded.as_slice() != generated.as_slice() {
         return Err("REPAIR_AES_KEY_READBACK_FAILED".to_string());
@@ -1007,6 +1009,396 @@ fn load_or_create_key_tracked() -> Result<(Zeroizing<Vec<u8>>, bool), String> {
 
 fn load_or_create_key() -> Result<Zeroizing<Vec<u8>>, String> {
     load_or_create_key_tracked().map(|(key, _created)| key)
+}
+
+// The Windows credential store keeps this wrapping key across a connection clear.
+// A point never contains a staff grant, terminal credential or plaintext Repairs key.
+const RECOVERY_SECRET: &str = "repair_recovery_v1_secret";
+pub(crate) const RECOVERY_MATERIAL_FILE: &str = "repairs.v1";
+const RECOVERY_INVALID: &str = "REPAIR_RECOVERY_MATERIAL_INVALID";
+
+pub(crate) struct RepairRecoveryMaterial {
+    scope: RepairScopeState,
+    key: Zeroizing<Vec<u8>>,
+    database: [u8; 32],
+    files: BTreeMap<String, [u8; 32]>,
+}
+
+fn recovery_scope_matches_till(scope: &RepairScopeState) -> Result<bool, String> {
+    let (org, branch, terminal) = runtime_scope_identity_from_keyring()?;
+    Ok(!scope.transition_pending
+        && !scope.reset_pending
+        && scope_matches_identity(scope, &org, &branch, &terminal))
+}
+
+pub(crate) fn recovery_material_available() -> Result<bool, String> {
+    let Some(scope) = load_scope_raw()? else {
+        return Ok(false);
+    };
+    if scope.transition_pending
+        || scope.reset_pending
+        || crate::storage::read_repair_transition_journal()?.is_some()
+    {
+        return Ok(false);
+    }
+    let Some(key) =
+        crate::storage::get_credential_strict(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1)?
+    else {
+        return Ok(false);
+    };
+    if let Some(secret) = crate::storage::get_credential_strict(RECOVERY_SECRET)? {
+        if decode_key(&secret).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(recovery_scope_matches_till(&scope)? && decode_key(&key).is_ok())
+}
+
+fn recovery_file(path: &Path) -> Result<File, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| RECOVERY_INVALID)?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata_is_reparse_point(&metadata)
+    {
+        return Err(RECOVERY_INVALID.into());
+    }
+    File::open(path).map_err(|_| RECOVERY_INVALID.into())
+}
+
+fn recovery_database_digest(path: &Path) -> Result<[u8; 32], String> {
+    // VACUUM INTO writes a complete image. A later WAL is not part of that image.
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    match fs::symlink_metadata(wal) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(meta) if meta.is_file() && !metadata_is_reparse_point(&meta) && meta.len() == 0 => {}
+        _ => return Err(RECOVERY_INVALID.into()),
+    }
+    let mut file = recovery_file(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 32 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|_| RECOVERY_INVALID)?;
+        if count == 0 {
+            return Ok(digest.finalize().into());
+        }
+        digest.update(&buffer[..count]);
+    }
+}
+
+fn read_recovery_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = recovery_file(path)?;
+    let len = file.metadata().map_err(|_| RECOVERY_INVALID)?.len();
+    if !(28..=MAX_ATTACHMENT_BYTES as u64 + 28).contains(&len) {
+        return Err(RECOVERY_INVALID.into());
+    }
+    let mut bytes = vec![0; len as usize];
+    file.read_exact(&mut bytes).map_err(|_| RECOVERY_INVALID)?;
+    Ok(bytes)
+}
+
+fn write_recovery_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if !(28..=MAX_ATTACHMENT_BYTES + 28).contains(&bytes.len()) {
+        return Err(RECOVERY_INVALID.into());
+    }
+    let temp = path.with_file_name(format!("{}.part", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|_| RECOVERY_INVALID)?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| RECOVERY_INVALID)?;
+    drop(file);
+    atomic_rename_no_replace(&temp, path)
+}
+
+pub(crate) fn save_recovery_material(
+    conn: &Connection,
+    db_path: &Path,
+    snapshot_path: &Path,
+    point_id: &str,
+) -> Result<(), String> {
+    let scope = active_scope()?;
+    if !recovery_scope_matches_till(&scope)? {
+        return Err(RECOVERY_INVALID.into());
+    }
+    for (key, expected) in [
+        ("organization_id", &scope.organization_id),
+        ("branch_id", &scope.branch_id),
+        ("terminal_id", &scope.terminal_id),
+    ] {
+        if crate::db::read_setting_strict(conn, "terminal", key)?
+            .is_some_and(|value| value.trim() != expected.as_str())
+        {
+            return Err(RECOVERY_INVALID.into());
+        }
+    }
+    let key = load_existing_repair_key()?;
+    let has_cache: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_cache')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| RECOVERY_INVALID)?;
+    if has_cache
+        && conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM repair_cache
+                        WHERE organization_id<>?1 OR branch_id<>?2 OR terminal_id<>?3
+                           OR scope_generation<>?4)",
+                params![
+                    scope.organization_id,
+                    scope.branch_id,
+                    scope.terminal_id,
+                    scope.scope_epoch
+                ],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| RECOVERY_INVALID)?
+    {
+        return Err(RECOVERY_INVALID.into());
+    }
+    let directory = snapshot_path.parent().ok_or(RECOVERY_INVALID)?;
+    let files = save_recovery_attachments(conn, db_path, directory, &scope)?;
+    let database = recovery_database_digest(snapshot_path)?;
+    let aad = serde_json::to_vec(&(RECOVERY_MATERIAL_FILE, point_id, database))
+        .map_err(|_| RECOVERY_INVALID)?;
+    let mut payload = Zeroizing::new(
+        serde_json::to_vec(&(&scope, key.as_slice(), &files)).map_err(|_| RECOVERY_INVALID)?,
+    );
+    let (secret, _) = load_or_create_aes_key(RECOVERY_SECRET)?;
+    let cipher = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, &secret).map_err(|_| RECOVERY_INVALID)?,
+    );
+    let mut nonce = [0; 12];
+    ring_rand::SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| RECOVERY_INVALID)?;
+    cipher
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad.as_slice()),
+            &mut *payload,
+        )
+        .map_err(|_| RECOVERY_INVALID)?;
+    let envelope = [nonce.as_slice(), payload.as_slice()].concat();
+    // Scheduled copies use a separate reader. Do not seal an image across a scope rotation.
+    let live = active_scope()?;
+    if live.scope_token != scope.scope_token
+        || live.scope_epoch != scope.scope_epoch
+        || !recovery_scope_matches_till(&live)?
+        || load_existing_repair_key()?.as_slice() != key.as_slice()
+    {
+        return Err(RECOVERY_INVALID.into());
+    }
+    write_recovery_bytes(&directory.join(RECOVERY_MATERIAL_FILE), &envelope)
+}
+
+fn save_recovery_attachments(
+    conn: &Connection,
+    db_path: &Path,
+    directory: &Path,
+    scope: &RepairScopeState,
+) -> Result<BTreeMap<String, [u8; 32]>, String> {
+    let mut files = BTreeMap::new();
+    let has_staging: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_attachment_staging')",
+        [], |row| row.get(0),
+    ).map_err(|_| RECOVERY_INVALID)?;
+    if !has_staging {
+        return Ok(files);
+    }
+    let root = db_path
+        .parent()
+        .ok_or(RECOVERY_INVALID)?
+        .join("repair-staging-v1");
+    let source = root.join(&scope.scope_token);
+    let mut stmt = conn
+        .prepare(
+            "SELECT file_key, size_bytes, organization_id, branch_id, terminal_id, scope_generation
+           FROM repair_attachment_staging s
+          WHERE state IN ('queued','conflict')
+             OR EXISTS (SELECT 1 FROM parity_sync_queue q WHERE q.id=s.queue_id)",
+        )
+        .map_err(|_| RECOVERY_INVALID)?;
+    let mut rows = stmt.query([]).map_err(|_| RECOVERY_INVALID)?;
+    while let Some(row) = rows.next().map_err(|_| RECOVERY_INVALID)? {
+        let file_key: String = row.get(0).map_err(|_| RECOVERY_INVALID)?;
+        let size: u64 = row.get(1).map_err(|_| RECOVERY_INVALID)?;
+        if canonical_uuid(&file_key).as_deref() != Some(file_key.as_str())
+            || row.get::<_, String>(2).map_err(|_| RECOVERY_INVALID)? != scope.organization_id
+            || row.get::<_, String>(3).map_err(|_| RECOVERY_INVALID)? != scope.branch_id
+            || row.get::<_, String>(4).map_err(|_| RECOVERY_INVALID)? != scope.terminal_id
+            || row.get::<_, u64>(5).map_err(|_| RECOVERY_INVALID)? != scope.scope_epoch
+            || !safe_staging_directory_state(&root)?
+            || !safe_staging_directory_state(&source)?
+        {
+            return Err(RECOVERY_INVALID.into());
+        }
+        let name = format!("{file_key}.bin");
+        let bytes = read_recovery_bytes(&source.join(&name))?;
+        if size != (bytes.len() - 28) as u64 {
+            return Err(RECOVERY_INVALID.into());
+        }
+        write_recovery_bytes(&directory.join(&name), &bytes)?;
+        files.insert(name, Sha256::digest(&bytes).into());
+    }
+    Ok(files)
+}
+
+pub(crate) fn verify_recovery_material(
+    snapshot_path: &Path,
+    point_id: &str,
+) -> Result<RepairRecoveryMaterial, String> {
+    let directory = snapshot_path.parent().ok_or(RECOVERY_INVALID)?;
+    let database = recovery_database_digest(snapshot_path)?;
+    let aad = serde_json::to_vec(&(RECOVERY_MATERIAL_FILE, point_id, database))
+        .map_err(|_| RECOVERY_INVALID)?;
+    let secret = crate::storage::get_credential_strict(RECOVERY_SECRET)?.ok_or(RECOVERY_INVALID)?;
+    let cipher = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, &decode_key(&secret)?)
+            .map_err(|_| RECOVERY_INVALID)?,
+    );
+    let mut envelope = Zeroizing::new(read_recovery_bytes(
+        &directory.join(RECOVERY_MATERIAL_FILE),
+    )?);
+    let (nonce, ciphertext) = envelope.split_at_mut(12);
+    let plaintext = cipher
+        .open_in_place(
+            aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| RECOVERY_INVALID)?,
+            aead::Aad::from(aad.as_slice()),
+            ciphertext,
+        )
+        .map_err(|_| RECOVERY_INVALID)?;
+    let (scope, key, files): (RepairScopeState, Vec<u8>, BTreeMap<String, [u8; 32]>) =
+        serde_json::from_slice(plaintext).map_err(|_| RECOVERY_INVALID)?;
+    let key = Zeroizing::new(key);
+    validate_scope(&scope)?;
+    if key.len() != 32
+        || !recovery_scope_matches_till(&scope)?
+        || crate::storage::read_repair_transition_journal()?.is_some()
+    {
+        return Err(RECOVERY_INVALID.into());
+    }
+    if let Some(live) = load_scope_raw()? {
+        if !recovery_scope_matches_till(&live)? {
+            return Err(RECOVERY_INVALID.into());
+        }
+    }
+    let material = RepairRecoveryMaterial {
+        scope,
+        key,
+        database,
+        files,
+    };
+    material.check_attachments(directory, None)?;
+    Ok(material)
+}
+
+impl RepairRecoveryMaterial {
+    pub(crate) fn verify_database(&self, path: &Path) -> Result<(), String> {
+        if recovery_database_digest(path)? != self.database {
+            return Err(RECOVERY_INVALID.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn matches_live_scope(&self) -> Result<bool, String> {
+        let Some(live) = load_scope_raw()? else {
+            return Ok(false);
+        };
+        let Some(raw) =
+            crate::storage::get_credential_strict(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1)?
+        else {
+            return Ok(false);
+        };
+        Ok(recovery_scope_matches_till(&live)?
+            && live.scope_token == self.scope.scope_token
+            && live.scope_epoch == self.scope.scope_epoch
+            && decode_key(&raw)?.as_slice() == self.key.as_slice())
+    }
+
+    fn check_attachments(&self, source: &Path, destination: Option<&Path>) -> Result<(), String> {
+        for (name, digest) in &self.files {
+            let stem = name.strip_suffix(".bin").ok_or(RECOVERY_INVALID)?;
+            if canonical_uuid(stem).as_deref() != Some(stem) {
+                return Err(RECOVERY_INVALID.into());
+            }
+            let bytes = read_recovery_bytes(&source.join(name))?;
+            let actual: [u8; 32] = Sha256::digest(&bytes).into();
+            if &actual != digest {
+                return Err(RECOVERY_INVALID.into());
+            }
+            if let Some(destination) = destination {
+                let path = destination.join(name);
+                if path.try_exists().map_err(|_| RECOVERY_INVALID)? {
+                    if read_recovery_bytes(&path)? != bytes {
+                        return Err(RECOVERY_INVALID.into());
+                    }
+                } else {
+                    write_recovery_bytes(&path, &bytes)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stage(&self, source_dir: &Path, pending_dir: &Path) -> Result<(), String> {
+        self.check_attachments(source_dir, Some(pending_dir))?;
+        write_recovery_bytes(
+            &pending_dir.join(RECOVERY_MATERIAL_FILE),
+            &read_recovery_bytes(&source_dir.join(RECOVERY_MATERIAL_FILE))?,
+        )
+    }
+
+    pub(crate) fn install(&self, source_dir: &Path, app_data_dir: &Path) -> Result<(), String> {
+        if !recovery_scope_matches_till(&self.scope)?
+            || crate::storage::read_repair_transition_journal()?.is_some()
+        {
+            return Err(RECOVERY_INVALID.into());
+        }
+        let live = load_scope_raw()?;
+        if let Some(scope) = live.as_ref() {
+            if !recovery_scope_matches_till(scope)? {
+                return Err(RECOVERY_INVALID.into());
+            }
+        }
+        if !self.files.is_empty() {
+            let root = app_data_dir.join("repair-staging-v1");
+            let directory = root.join(&self.scope.scope_token);
+            for path in [&root, &directory] {
+                if !safe_staging_directory_state(path)? {
+                    fs::create_dir(path).map_err(|_| RECOVERY_INVALID)?;
+                }
+            }
+            self.check_attachments(source_dir, Some(&directory))?;
+        }
+        if live.is_some() && self.matches_live_scope()? {
+            return Ok(());
+        }
+        // The restored scope must earn fresh access through the normal module owner.
+        crate::storage::delete_credential(crate::storage::KEY_REPAIR_ENTITLEMENT_V1)?;
+        crate::storage::delete_repair_actor_attestation()?;
+        if crate::storage::get_credential_strict(crate::storage::KEY_REPAIR_ENTITLEMENT_V1)?
+            .is_some()
+            || crate::storage::get_credential_strict(
+                crate::storage::KEY_REPAIR_ACTOR_ATTESTATION_V1,
+            )?
+            .is_some()
+        {
+            return Err(RECOVERY_INVALID.into());
+        }
+        let encoded = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&*self.key));
+        crate::storage::set_credential(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1, &encoded)?;
+        if load_existing_repair_key()?.as_slice() != self.key.as_slice() {
+            return Err(RECOVERY_INVALID.into());
+        }
+        let raw = Zeroizing::new(serde_json::to_string(&self.scope).map_err(|_| RECOVERY_INVALID)?);
+        persist_raw_scope_checked(&raw)
+    }
 }
 
 fn aad(
@@ -1093,7 +1485,16 @@ fn decrypt(
     let nonce: [u8; 12] = nonce
         .try_into()
         .map_err(|_| "REPAIR_CIPHERTEXT_INVALID".to_string())?;
-    let key_bytes = load_or_create_key()?;
+    let key_bytes = if entity_type == MONEY_PENDING {
+        // Reading evidence must never create a replacement for a missing key.
+        let raw =
+            crate::storage::get_credential_strict(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1)
+                .map_err(|_| "REPAIR_AES_KEY_UNAVAILABLE")?
+                .ok_or("REPAIR_AES_KEY_MISSING")?;
+        decode_key(&raw)?
+    } else {
+        load_or_create_key()?
+    };
     let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, key_bytes.as_slice())
         .map_err(|_| "REPAIR_AES_KEY_CORRUPT".to_string())?;
     let key = aead::LessSafeKey::new(unbound);
@@ -1301,6 +1702,10 @@ impl Drop for TerminalBindingLease {
     fn drop(&mut self) {
         let (mutex, condition) = lifecycle();
         if let Ok(mut state) = mutex.lock() {
+            // A snapshot may have published after the writer closed the gate.
+            if state.blocked && self.generation != state.binding_epoch {
+                crate::device_admission::forget_register();
+            }
             state.active_readers = state.active_readers.saturating_sub(1);
             condition.notify_all();
         }
@@ -1694,7 +2099,7 @@ fn note_access_barrier_closure() {
 /// A terminal without Repairs whose last authoritative decision already purged
 /// repair state and published a settled disabled scope. Repeating the same
 /// "disabled" answer changes nothing, so it must not close the barrier that
-/// every identity-bound POS write takes first. Tomikro 18–19/10/2026: routine
+/// every identity-bound POS write takes first. field incident: routine
 /// modules syncs re-ran the full revoke, and checkout drafts were refused for
 /// seconds at a time until a restart. Any doubt takes the full path.
 fn settled_disabled_scope_unchanged(
@@ -1747,7 +2152,7 @@ fn settled_disabled_scope_unchanged(
     // A process starts at epoch 0, and every transition publishes a non-zero
     // epoch, so 0 means nothing has run since start. Requiring the scope's
     // epoch there made the first modules sync after every restart re-run the
-    // full revoke (TERMINAL_REBIND_PENDING in Tomikro's bundle after a
+    // full revoke (TERMINAL_REBIND_PENDING in the shop's bundle after a
     // restart). Only the repair side is consulted: a binding latch is not
     // something a modules answer can settle or clear.
     require_current_access_decision(&state, decision).is_ok()
@@ -1862,9 +2267,8 @@ fn decision_rewrites_binding(
         || !matches!(sqlite_runtime_identity(connection), Ok(sqlite) if sqlite == answer)
 }
 
-/// Reopen the binding gate that a binding-rewriting access decision closed,
-/// once the new identity is written and verified.
-fn reopen_binding_after_access_rewrite() -> Result<(), String> {
+/// Restoring the binding does not grant access to Repairs.
+fn reopen_terminal_binding(restored_epoch: Option<u64>) -> Result<(), String> {
     let (mutex, condition) = lifecycle();
     let mut state = mutex
         .lock()
@@ -1874,6 +2278,9 @@ fn reopen_binding_after_access_rewrite() -> Result<(), String> {
     }
     if state.maintenance_failed {
         return Err("REPAIR_STAGING_MAINTENANCE_FAILED".to_string());
+    }
+    if let Some(epoch) = restored_epoch {
+        state.epoch = epoch;
     }
     state.blocked = false;
     condition.notify_all();
@@ -3288,6 +3695,9 @@ fn begin_authoritative_access_reconciliation_inner(
         let connection = db
             .lock_traced("repairs_access_reconciliation")
             .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
+        if identity_changed && has_any_pending_money(&connection)? {
+            return Err("UNSYNCED_QUEUE".into());
+        }
         decision_rewrites_binding(&connection, organization_id, branch_id, terminal_id)
     };
     if rewrites_binding {
@@ -3563,7 +3973,7 @@ fn begin_authoritative_access_reconciliation_inner(
     if rewrites_binding {
         // The new identity is written and read back: the binding this
         // decision closed may admit ordinary POS writes again.
-        reopen_binding_after_access_rewrite()?;
+        reopen_terminal_binding(None)?;
     }
 
     let outcome = RepairAccessReconciliation {
@@ -3907,13 +4317,14 @@ fn scope_staging_dir(connection: &Connection, scope: &RepairScopeState) -> Resul
 
 // A queue row exists until its acknowledgement deletes it. Keep all statuses,
 // including conflicts and failed rows, with their encrypted replay dependencies.
-fn has_quarantined_repair_work(connection: &Connection) -> Result<bool, String> {
+pub(crate) fn has_quarantined_repair_work(connection: &Connection) -> Result<bool, String> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM parity_sync_queue
           WHERE module_type = 'repairs' OR table_name IN ('repairs','repair_attachments'))
           OR EXISTS(SELECT 1 FROM repair_cache WHERE dirty = 1 OR has_conflict = 1)
           OR EXISTS(SELECT 1 FROM repair_attachment_staging WHERE state IN ('queued','conflict'))
+          OR EXISTS(SELECT 1 FROM local_settings WHERE setting_category='repair_money_pending')
           OR EXISTS(SELECT 1 FROM repair_conflicts WHERE state = 'open')",
             [],
             |row| row.get(0),
@@ -3969,7 +4380,9 @@ fn purge_repair_rows_in_transaction(
          DELETE FROM repair_attachment_staging;
          DELETE FROM repair_alias_cache;
          DELETE FROM repair_cache;
-         DELETE FROM local_settings WHERE setting_category = 'repairs' AND setting_key = 'settings_cache_v1';",
+         DELETE FROM local_settings WHERE setting_category = 'repairs'
+           AND (setting_key IN ('settings_cache_v1', 'intake_categories_v1')
+                OR setting_key GLOB 'board_closed_v1:*');",
         )
         .map_err(|_| "REPAIR_SCOPE_PURGE_FAILED".to_string())
 }
@@ -3979,6 +4392,7 @@ fn purge_repair_rows(connection: &Connection) -> Result<(), String> {
     purge_repair_rows_inner(connection, false)
 }
 
+#[cfg(test)]
 fn purge_repair_operational_rows(connection: &Connection) -> Result<(), String> {
     purge_repair_rows_inner(connection, true)
 }
@@ -4219,6 +4633,7 @@ pub(crate) fn arm_scope_transition() -> Result<RepairTransitionGuard, String> {
     Ok(RepairTransitionGuard {
         _guard: guard,
         unconfigured: false,
+        prior_scope: None,
     })
 }
 
@@ -4240,17 +4655,46 @@ pub(crate) fn arm_operational_clear() -> Result<RepairTransitionGuard, String> {
         return Ok(RepairTransitionGuard {
             _guard: guard,
             unconfigured: true,
+            prior_scope: None,
         });
     }
+    let prior_scope = scope.clone();
     block_and_wait(scope.as_mut(), false)?;
     Ok(RepairTransitionGuard {
         _guard: guard,
         unconfigured: false,
+        prior_scope,
     })
 }
 
+pub(crate) fn cancel_operational_clear(guard: &RepairTransitionGuard) -> Result<(), String> {
+    if guard.unconfigured {
+        return Ok(());
+    }
+    let Some(prior) = guard.prior_scope.as_ref() else {
+        return reopen_terminal_binding(None);
+    };
+    // A pending identity change still owns its barrier.
+    if scope_blocks_terminal_binding(prior) {
+        return Ok(());
+    }
+    persist_scope(prior)?;
+    reopen_terminal_binding(Some(prior.scope_epoch))
+}
+
+#[cfg(test)]
 pub(crate) fn complete_operational_clear(
     connection: &Connection,
+    guard: &RepairTransitionGuard,
+) -> Result<(), String> {
+    let tx = crate::db::immediate_transaction(connection).map_err(|e| e.to_string())?;
+    complete_operational_clear_in_transaction(&tx, guard)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    cleanup_operational_clear_after_commit(connection, guard)
+}
+
+pub(crate) fn complete_operational_clear_in_transaction(
+    transaction: &Transaction<'_>,
     guard: &RepairTransitionGuard,
 ) -> Result<(), String> {
     if guard.unconfigured {
@@ -4266,8 +4710,17 @@ pub(crate) fn complete_operational_clear(
     {
         return Err("REPAIR_SCOPE_TRANSITION_NOT_ARMED".to_string());
     }
-    purge_repair_operational_rows(connection)?;
-    if let Some(scope) = scope.as_ref() {
+    purge_repair_rows_in_transaction(transaction, true)
+}
+
+pub(crate) fn cleanup_operational_clear_after_commit(
+    connection: &Connection,
+    guard: &RepairTransitionGuard,
+) -> Result<(), String> {
+    if guard.unconfigured {
+        return Ok(());
+    }
+    if let Some(scope) = guard.prior_scope.as_ref() {
         delete_scope_files(connection, scope)?;
     }
     verified_delete_repair_credentials()?;
@@ -4556,19 +5009,47 @@ pub(crate) fn check_access_recovery_snapshot(
     validate_access_recovery_snapshot(snapshot, decision)
 }
 
-/// Factory/emergency-reset preflight. On success the barrier deliberately
-/// remains both durable and process-global until the asynchronous reset helper
-/// terminates the process.
-pub(crate) fn arm_process_reset() -> Result<RepairTransitionGuard, String> {
+/// Keep the transition mutex through the final money check and promotion.
+/// No durable scope or reset latch changes until the last reader has finished.
+pub(crate) fn arm_process_reset_after_drain(
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<RepairTransitionGuard, String> {
     let guard = transition_mutex()
         .lock()
         .map_err(|_| "REPAIR_SCOPE_TRANSITION_UNAVAILABLE".to_string())?;
     let mut scope = load_scope_raw()?;
+    let (mutex, condition) = lifecycle();
+    let mut state = mutex
+        .lock()
+        .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
+    let reopen = !state.blocked
+        && !state.reset_latched
+        && !scope.as_ref().is_some_and(scope_blocks_terminal_binding);
+    // Only a committed transition invalidates the binding and its device snapshot.
+    state.blocked = true;
+    while state.active_readers > 0 {
+        state = condition
+            .wait(state)
+            .map_err(|_| "REPAIR_LIFECYCLE_UNAVAILABLE".to_string())?;
+    }
+    drop(state);
+    if let Err(error) = check() {
+        if reopen && reopen_terminal_binding(None).is_err() {
+            tracing::warn!("Could not reopen the binding after a refused reset");
+        }
+        return Err(error);
+    }
     block_and_wait(scope.as_mut(), true)?;
     Ok(RepairTransitionGuard {
         _guard: guard,
         unconfigured: false,
+        prior_scope: None,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn arm_process_reset() -> Result<RepairTransitionGuard, String> {
+    arm_process_reset_after_drain(|| Ok(()))
 }
 
 #[cfg(test)]
@@ -4976,6 +5457,7 @@ pub(crate) fn validate_renderer_staff_session(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RepairCachedListRow {
     pub(crate) repair_id: String,
+    pub(crate) closed_at: Option<String>,
     pub(crate) display_number: String,
     pub(crate) aliases: Vec<String>,
     pub(crate) status: String,
@@ -5595,6 +6077,7 @@ fn cached_list_row(
 ) -> Result<RepairCachedListRow, String> {
     Ok(RepairCachedListRow {
         aliases: load_cached_aliases(connection, scope, &repair_id)?,
+        closed_at: None,
         repair_id,
         display_number,
         status,
@@ -5613,6 +6096,29 @@ fn cached_list_row(
     })
 }
 
+// A terminal may close its day offline. Keep just the authoritative closing
+// instant alongside the cache, not a second copy of the repair or a customer
+// identifier. A later note may change updated_at without changing closed_at.
+fn board_close_key(scope: &RepairScopeState, repair_id: &str, status: &str) -> Option<String> {
+    if !matches!(status, "delivered" | "cancelled" | "unrepairable") {
+        return None;
+    }
+    let scope_key = format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        scope.organization_id,
+        scope.branch_id,
+        scope.terminal_id,
+        scope.scope_token,
+        scope.scope_epoch,
+        repair_id,
+        status
+    );
+    Some(format!(
+        "board_closed_v1:{}",
+        crate::core_helpers::lower_hex(&Sha256::digest(scope_key.as_bytes()))
+    ))
+}
+
 pub(crate) fn read_cached_list(
     connection: &Connection,
     access: &RepairRendererAccess,
@@ -5620,6 +6126,7 @@ pub(crate) fn read_cached_list(
     search: Option<&str>,
     limit: u16,
     offset: u32,
+    board: bool,
 ) -> Result<(Vec<RepairCachedListRow>, u64), String> {
     let scope = renderer_scope(connection, access)?;
     if limit == 0
@@ -5699,7 +6206,9 @@ pub(crate) fn read_cached_list(
                             AND a.repair_id = c.repair_id
                             AND a.alias LIKE ?5 ESCAPE '\'
                      ))
-              ORDER BY c.updated_at DESC, c.repair_id ASC
+              ORDER BY CASE WHEN ?8 = 1 AND c.status IN ('delivered','cancelled','unrepairable')
+                            THEN 1 ELSE 0 END,
+                       c.updated_at DESC, c.repair_id ASC
               LIMIT ?6 OFFSET ?7",
         )
         .map_err(|_| "REPAIR_CACHE_READ_FAILED".to_string())?;
@@ -5713,6 +6222,7 @@ pub(crate) fn read_cached_list(
                 pattern,
                 i64::from(limit),
                 i64::from(offset),
+                i64::from(board),
             ],
             |row| {
                 Ok((
@@ -5739,10 +6249,16 @@ pub(crate) fn read_cached_list(
         .map_err(|_| "REPAIR_CACHE_READ_FAILED".to_string())?;
     let mut rows = Vec::with_capacity(raw_rows.len());
     for row in raw_rows {
-        rows.push(cached_list_row(
+        let mut item = cached_list_row(
             connection, &scope, row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8,
             row.9, row.10, row.11, row.12, row.13, row.14,
-        )?);
+        )?;
+        if board {
+            item.closed_at = board_close_key(&scope, &item.repair_id, &item.status)
+                .and_then(|key| crate::db::get_setting(connection, SETTINGS_CACHE_CATEGORY, &key))
+                .filter(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok());
+        }
+        rows.push(item);
     }
     Ok((rows, u64::try_from(count).unwrap_or(0)))
 }
@@ -5833,6 +6349,374 @@ pub(crate) fn read_cached_workspace(
 /// (keyring) and bound to the scope token and epoch, so it may rest outside the keyring.
 const SETTINGS_CACHE_CATEGORY: &str = "repairs";
 const SETTINGS_CACHE_KEY: &str = "settings_cache_v1";
+const INTAKE_CATEGORIES_KEY: &str = "intake_categories_v1";
+
+// The ordinary settings cache is used by other flows. Only intake opens this
+// separately sealed catalog, under the same terminal identity and scope epoch.
+pub(crate) fn cache_intake_categories(
+    connection: &Connection,
+    access: &RepairRendererAccess,
+    categories: &serde_json::Value,
+) -> Result<(), String> {
+    let scope = renderer_scope(connection, access)?;
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec(categories)
+            .map_err(|_| "REPAIR_AUTHORITATIVE_SETTINGS_INVALID".to_string())?,
+    );
+    let encrypted = encrypt(
+        &scope,
+        CryptoDomain::Cache,
+        INTAKE_CATEGORIES_KEY,
+        &scope.scope_token,
+        None,
+        scope.scope_epoch,
+        &plaintext,
+    )?;
+    let stored = Zeroizing::new(store_ciphertext(&scope, &encrypted)?);
+    crate::db::set_setting(
+        connection,
+        SETTINGS_CACHE_CATEGORY,
+        INTAKE_CATEGORIES_KEY,
+        &stored,
+    )
+    .map_err(|_| "REPAIR_SETTINGS_CACHE_WRITE_FAILED".to_string())
+}
+
+pub(crate) fn read_intake_categories(
+    connection: &Connection,
+    access: &RepairRendererAccess,
+) -> Result<serde_json::Value, String> {
+    let scope = renderer_scope(connection, access)?;
+    let Some(stored) =
+        crate::db::get_setting(connection, SETTINGS_CACHE_CATEGORY, INTAKE_CATEGORIES_KEY)
+    else {
+        return Ok(serde_json::json!([]));
+    };
+    let plaintext = open_stored_ciphertext(
+        &scope,
+        CryptoDomain::Cache,
+        INTAKE_CATEGORIES_KEY,
+        &scope.scope_token,
+        None,
+        scope.scope_epoch,
+        &stored,
+    )?;
+    serde_json::from_slice(&plaintext).map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())
+}
+
+const MONEY_PENDING: &str = "repair_money_pending";
+
+pub(crate) fn verify_money_scope(
+    native: &crate::repair_transport::NativeRepairScope,
+) -> Result<(), String> {
+    if !scope_matches_identity(
+        &active_scope()?,
+        &native.organization_id,
+        &native.branch_id,
+        &native.terminal_id,
+    ) {
+        return Err("REPAIR_SCOPE_REQUIRED".into());
+    }
+    Ok(())
+}
+
+fn open_money_request(
+    scope: &RepairScopeState,
+    id: &str,
+    stored: &str,
+) -> Result<(String, Option<String>), String> {
+    let bytes = open_stored_ciphertext(
+        scope,
+        CryptoDomain::Cache,
+        MONEY_PENDING,
+        id,
+        None,
+        scope.scope_epoch,
+        stored,
+    )?;
+    // The previous till sealed the JSON object itself, with no shift.
+    if bytes.first() == Some(&b'[') {
+        serde_json::from_slice(&bytes).map_err(|_| "REPAIR_CIPHERTEXT_INVALID".into())
+    } else {
+        let body = std::str::from_utf8(&bytes).map_err(|_| "REPAIR_CIPHERTEXT_INVALID")?;
+        Ok((body.to_owned(), None))
+    }
+}
+
+pub(crate) fn remember_money_request(
+    conn: &Connection,
+    staff: &str,
+    operation: &str,
+    body: &str,
+) -> Result<(), String> {
+    let scope = active_scope()?;
+    if let Some(stored) = crate::db::get_setting(conn, MONEY_PENDING, operation) {
+        let (prior, _) = open_money_request(&scope, operation, &stored)?;
+        if prior != body {
+            return Err("REPAIR_ONLINE_INPUT_INVALID".into());
+        }
+        return Ok(());
+    }
+    let request: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "REPAIR_ONLINE_INPUT_INVALID")?;
+    let payload = &request["payload"];
+    let repair = request["repair_id"].as_str();
+    let number: Option<String> = conn.query_row(
+        "SELECT display_number FROM repair_cache WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND repair_id=?4",
+        params![scope.organization_id,scope.branch_id,scope.terminal_id,repair], |r|r.get::<_, Option<String>>(0)
+    ).optional().map_err(|e|e.to_string())?.flatten();
+    let (shift, name): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT id, staff_name FROM staff_shifts
+         WHERE branch_id=?1 AND terminal_id=?2 AND status='active' AND check_out_time IS NULL AND staff_id=?3
+         ORDER BY check_in_time DESC, id LIMIT 1",
+        params![scope.branch_id,scope.terminal_id,staff], |r| Ok((r.get(0)?,r.get(1)?))
+    ).optional().map_err(|e|e.to_string())?.unwrap_or_default();
+    let refund = payload.get("payment_id").is_some();
+    let details = serde_json::json!({
+        "repairId":repair, "repairNumber":number, "amountMinor":payload["amount_minor"].as_u64(),
+        "method":payload[if refund {"refund_method"} else {"payment_method"}].as_str(),
+        "direction":if refund {"refund"} else {"payment"}, "shiftId":shift, "staffName":name
+    });
+    let envelope = Zeroizing::new(
+        serde_json::to_vec(&(body, &shift)).map_err(|_| "REPAIR_ONLINE_INPUT_INVALID")?,
+    );
+    let encrypted = encrypt(
+        &scope,
+        CryptoDomain::Cache,
+        MONEY_PENDING,
+        operation,
+        None,
+        scope.scope_epoch,
+        &envelope,
+    )?;
+    let stored = store_ciphertext(&scope, &encrypted)?;
+    conn.execute(
+        "INSERT INTO local_settings(setting_category,setting_key,setting_value,updated_at)
+                  VALUES(?1,?2,?3,datetime('now')),('repair_money_owner',?2,?4,datetime('now')),
+                  ('repair_money_details',?2,?5,datetime('now')),
+                  ('repair_money_shift',?2,?6,datetime('now'))",
+        rusqlite::params![
+            MONEY_PENDING,
+            operation,
+            stored,
+            money_owner(&scope),
+            details.to_string(),
+            shift.as_deref().unwrap_or_default()
+        ],
+    )
+    .map_err(|_| "REPAIR_REPORTING_EVIDENCE_REQUIRED".to_string())?;
+    Ok(())
+}
+
+fn money_owner(scope: &RepairScopeState) -> String {
+    serde_json::json!([
+        scope.organization_id,
+        scope.branch_id,
+        scope.terminal_id,
+        scope.scope_epoch
+    ])
+    .to_string()
+}
+
+pub(crate) fn has_pending_money(conn: &Connection) -> Result<bool, String> {
+    if !has_any_pending_money(conn)? {
+        return Ok(false);
+    }
+    let Ok(scope) = active_scope() else {
+        return Ok(true);
+    };
+    // The sync loop usually needs only the flag. A label can hold the day, never clear it.
+    let local: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_settings m LEFT JOIN local_settings s
+        ON s.setting_category='repair_money_owner' AND s.setting_key=m.setting_key
+        WHERE m.setting_category=?1 AND (s.setting_value IS NULL OR s.setting_value=?2))",
+            params![MONEY_PENDING, money_owner(&scope)],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(local || !inspect_money(conn)?.is_empty())
+}
+
+pub(crate) fn has_any_pending_money(conn: &Connection) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM local_settings WHERE setting_category=?1)",
+        [MONEY_PENDING],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+enum PendingMoney {
+    Replay(String, String, Option<String>),
+    Check(serde_json::Value),
+    Waiting(Option<String>),
+}
+
+fn matches_money_owner(raw: &str, scope: &RepairScopeState) -> Option<bool> {
+    let (org, branch, terminal, epoch): (String, String, String, u64) =
+        serde_json::from_str(raw).ok()?;
+    canonical_uuid(&org)?;
+    canonical_uuid(&branch)?;
+    if !validate_terminal_id(&terminal) || !(1..=MAX_SAFE_INTEGER).contains(&epoch) {
+        return None;
+    }
+    Some(scope_matches_identity(scope, &org, &branch, &terminal) && scope.scope_epoch == epoch)
+}
+
+fn inspect_money(conn: &Connection) -> Result<Vec<PendingMoney>, String> {
+    if !has_any_pending_money(conn)? {
+        return Ok(vec![]);
+    }
+    let scope = active_scope().ok();
+    let mut stmt = conn.prepare(
+        "SELECT m.setting_key, m.setting_value, s.setting_value, d.setting_value,
+                strftime('%Y-%m-%dT%H:%M:%SZ',m.updated_at), h.setting_value
+         FROM local_settings m
+         LEFT JOIN local_settings s ON s.setting_key=m.setting_key AND s.setting_category='repair_money_owner'
+         LEFT JOIN local_settings d ON d.setting_key=m.setting_key AND d.setting_category='repair_money_details'
+         LEFT JOIN local_settings h ON h.setting_key=m.setting_key AND h.setting_category='repair_money_shift'
+         WHERE m.setting_category=?1 ORDER BY m.rowid",
+    ).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([MONEY_PENDING]).map_err(|e| e.to_string())?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let id = row.get::<_, String>(0).map_err(|e| e.to_string())?;
+        let text = |index: usize| row.get_ref(index).ok().and_then(|v| v.as_str().ok());
+        let stored = text(1).unwrap_or_default();
+        // The clear label can be damaged. Authentication binds the exact terminal and epoch.
+        let opened = scope
+            .as_ref()
+            .ok_or_else(|| "REPAIR_SCOPE_REQUIRED".to_owned())
+            .and_then(|s| open_money_request(s, &id, stored));
+        let error = match opened {
+            Ok((body, shift)) => {
+                result.push(PendingMoney::Replay(id, body, shift));
+                continue;
+            }
+            Err(error) => error,
+        };
+        if !matches!(
+            error.as_str(),
+            "REPAIR_CIPHERTEXT_INVALID"
+                | "REPAIR_AES_KEY_MISSING"
+                | "REPAIR_AES_KEY_CORRUPT"
+                | "REPAIR_DECRYPTION_FAILED"
+                | "REPAIR_SCOPE_EPOCH_MISMATCH"
+        ) {
+            // Only the original shift waits through a temporary credential outage.
+            result.push(PendingMoney::Waiting(
+                text(5).filter(|s| !s.is_empty()).map(str::to_owned),
+            ));
+            continue;
+        }
+        let owner = scope
+            .as_ref()
+            .and_then(|s| text(2).and_then(|raw| matches_money_owner(raw, s)));
+        if owner == Some(false) {
+            continue;
+        }
+        if owner.is_none()
+            && matches!(
+                error.as_str(),
+                "REPAIR_DECRYPTION_FAILED" | "REPAIR_SCOPE_EPOCH_MISMATCH"
+            )
+        {
+            // An unverified scope could still open these bytes on a different terminal.
+            result.push(PendingMoney::Waiting(None));
+            continue;
+        }
+        let info = text(3)
+            .filter(|_| owner == Some(true))
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .unwrap_or_default();
+        let field = |key: &str| info[key].as_str().filter(|s| !s.trim().is_empty());
+        result.push(PendingMoney::Check(serde_json::json!({
+            "operationId":id, "takenAt":text(4), "repairId":field("repairId"),
+            "repairNumber":field("repairNumber"), "staffName":field("staffName"),
+            "method":field("method").filter(|m| matches!(*m, "cash" | "card" | "digital_wallet" | "other")),
+            "direction":field("direction").filter(|d| matches!(*d, "payment" | "refund")),
+            "amountMinor":info["amountMinor"].as_u64().filter(|a| (1..=999_999_999_999).contains(a))
+        })));
+    }
+    Ok(result)
+}
+
+pub(crate) fn pending_money_requests(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    Ok(inspect_money(conn)?
+        .into_iter()
+        .filter_map(|entry| match entry {
+            PendingMoney::Replay(id, body, _) => Some((id, body)),
+            _ => None,
+        })
+        .collect())
+}
+
+pub(crate) fn shift_has_pending_money(conn: &Connection, shift: &str) -> Result<bool, String> {
+    Ok(inspect_money(conn)?.iter().any(|entry| match entry {
+        PendingMoney::Replay(_, _, held) | PendingMoney::Waiting(held) => {
+            held.as_deref() == Some(shift)
+        }
+        PendingMoney::Check(_) => false,
+    }))
+}
+
+// A missing operation in a repair's balance is not proof of a failed payment.
+pub(crate) fn money_review(conn: &Connection) -> Result<(Vec<serde_json::Value>, bool), String> {
+    let mut checks = vec![];
+    let mut pending = false;
+    for entry in inspect_money(conn)? {
+        match entry {
+            PendingMoney::Check(row) => checks.push(row),
+            _ => pending = true,
+        }
+    }
+    Ok((checks, pending))
+}
+
+pub(crate) fn check_money_by_hand(
+    conn: &Connection,
+    id: &str,
+    actor: &str,
+    now: &str,
+) -> Result<bool, String> {
+    crate::payment_review::with_savepoint(conn, "repair_money_check", || {
+        let scope = active_scope()?;
+        let owner = money_owner(&scope);
+        if let Some(raw) = crate::db::get_setting(conn, "repair_money_checked", id) {
+            let old: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            if old["owner"] == owner {
+                return Ok(true);
+            }
+        }
+        let (checks, _) = money_review(conn)?;
+        if !checks.iter().any(|entry| entry["operationId"] == id) || actor.trim().is_empty() {
+            return Err("REPAIR_REPORTING_EVIDENCE_REQUIRED".into());
+        }
+        let evidence = serde_json::json!({"owner":owner,"branchId":scope.branch_id,"terminalId":scope.terminal_id,
+            "checkedBy":actor,"checkedAt":now});
+        conn.execute(
+            "INSERT INTO local_settings(setting_category,setting_key,setting_value,updated_at)
+            VALUES('repair_money_checked',?1,?2,?3)",
+            params![id, evidence.to_string(), now],
+        )
+        .map_err(|e| e.to_string())?;
+        // Move the original bytes, including damaged values, without reserialising.
+        conn.execute("UPDATE local_settings SET setting_category=setting_category || '_archive'
+            WHERE setting_key=?1 AND setting_category IN ('repair_money_pending','repair_money_details','repair_money_owner','repair_money_shift','repair_money_retry')",
+            [id]).map_err(|e|e.to_string())?;
+        Ok(false)
+    })
+}
+
+pub(crate) fn finish_money_request(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM local_settings WHERE setting_category IN (?1,'repair_money_owner','repair_money_shift','repair_money_retry','repair_money_details') AND setting_key=?2",
+        [MONEY_PENDING, id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
 
 fn stored_settings_cache(
     connection: &Connection,
@@ -6075,7 +6959,7 @@ fn upsert_authoritative_list_row(
         }
         return Ok(true);
     }
-    transaction
+    let changed = transaction
         .execute(
             "INSERT INTO repair_cache (
                  organization_id, branch_id, terminal_id, repair_id,
@@ -6137,6 +7021,19 @@ fn upsert_authoritative_list_row(
             ],
         )
         .map_err(|_| "REPAIR_CACHE_WRITE_FAILED".to_string())?;
+    if changed == 1 {
+        if let (Some(key), Some(closed_at)) = (
+            board_close_key(scope, repair_id, status),
+            object.get("closed_at").and_then(serde_json::Value::as_str),
+        ) {
+            if crate::db::get_setting(transaction, SETTINGS_CACHE_CATEGORY, &key).as_deref()
+                != Some(closed_at)
+            {
+                crate::db::set_setting(transaction, SETTINGS_CACHE_CATEGORY, &key, closed_at)
+                    .map_err(|_| "REPAIR_CACHE_WRITE_FAILED".to_string())?;
+            }
+        }
+    }
     transaction
         .execute(
             "INSERT OR IGNORE INTO repair_alias_cache (
@@ -10303,6 +11200,438 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn repair_money_temporary_key_failure_cannot_be_checked_by_hand() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        let body = r#"{"operation_id":"44444444-4444-4444-8444-444444444444","repair_id":"repair-19","payload":{"amount_minor":1200,"payment_method":"digital_wallet"}}"#;
+        remember_money_request(&conn, "staff", id, body).unwrap();
+        let key = crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1;
+        crate::tests::fake_keyring::fail_reads_for(key, "KEYRING_TEMPORARILY_UNAVAILABLE");
+        let review = money_review(&conn).unwrap();
+        let result = check_money_by_hand(&conn, id, "manager", "now");
+        crate::tests::fake_keyring::clear_failures_for(key);
+        assert!(review.0.is_empty() && review.1);
+        assert!(result.is_err());
+        assert!(has_pending_money(&conn).unwrap());
+        assert_eq!(pending_money_requests(&conn).unwrap()[0].1, body);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repair_money_authenticated_request_survives_owner_damage() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        let body = r#"{"operation_id":"44444444-4444-4444-8444-444444444444","repair_id":"repair-19","payload":{"amount_minor":1200,"payment_method":"digital_wallet"}}"#;
+        remember_money_request(&conn, "staff", id, body).unwrap();
+        let mut other = original.clone();
+        other.terminal_id = "terminal-two".into();
+        for label in ["damaged".to_owned(), money_owner(&other)] {
+            crate::db::set_setting(&conn, "repair_money_owner", id, &label).unwrap();
+            assert!(has_pending_money(&conn).unwrap());
+            assert_eq!(pending_money_requests(&conn).unwrap()[0].1, body);
+            assert!(check_money_by_hand(&conn, id, "manager", "now").is_err());
+        }
+        crate::db::set_setting(&conn, "repair_money_owner", id, "broken").unwrap();
+        persist_scope(&other).unwrap();
+        let (checks, pending) = money_review(&conn).unwrap();
+        assert!(pending && checks.is_empty());
+        assert!(pending_money_requests(&conn).unwrap().is_empty());
+        assert!(check_money_by_hand(&conn, id, "manager", "now").is_err());
+        crate::db::set_setting(&conn, MONEY_PENDING, id, "broken").unwrap();
+        let checks = money_review(&conn).unwrap().0;
+        assert!(checks[0]["takenAt"].is_string());
+        assert!(checks[0]["repairId"].is_null() && checks[0]["amountMinor"].is_null());
+        assert!(!check_money_by_hand(&conn, id, "manager", "now").unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repair_money_server_shift_survives_damaged_hint_and_scope_outage() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        let body = r#"{"operation_id":"44444444-4444-4444-8444-444444444444","repair_id":"repair-19","payload":{"amount_minor":1200,"payment_method":"digital_wallet"}}"#;
+        conn.execute(
+            "INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,
+             check_in_time,status,created_at,updated_at)
+             VALUES('mine','staff','Jo',?1,?2,'server','now','active','now','now')",
+            params![original.branch_id, original.terminal_id],
+        )
+        .unwrap();
+        remember_money_request(&conn, "staff", id, body).unwrap();
+        assert!(shift_has_pending_money(&conn, "mine").unwrap());
+        let details = crate::db::get_setting(&conn, "repair_money_details", id).unwrap();
+        assert!(details.contains("Jo"));
+        crate::db::set_setting(&conn, "repair_money_details", id, r#"{"shiftId":"other"}"#)
+            .unwrap();
+        assert!(shift_has_pending_money(&conn, "mine").unwrap());
+        assert!(!shift_has_pending_money(&conn, "other").unwrap());
+        let key = crate::storage::KEY_REPAIR_SCOPE_V1;
+        crate::tests::fake_keyring::fail_reads_for(key, "KEYRING_TEMPORARILY_UNAVAILABLE");
+        assert!(shift_has_pending_money(&conn, "mine").unwrap());
+        assert!(!shift_has_pending_money(&conn, "other").unwrap());
+        crate::tests::fake_keyring::clear_failures_for(key);
+        assert_eq!(pending_money_requests(&conn).unwrap()[0].1, body);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repair_money_damaged_details_keep_the_time_and_valid_identifiers() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        let body = r#"{"operation_id":"44444444-4444-4444-8444-444444444444","repair_id":"repair-19","payload":{"amount_minor":1200,"payment_method":"digital_wallet"}}"#;
+        remember_money_request(&conn, "staff", id, body).unwrap();
+        crate::db::set_setting(&conn, MONEY_PENDING, id, "broken").unwrap();
+        conn.execute("UPDATE local_settings SET setting_value=x'ff' WHERE setting_category='repair_money_details'", []).unwrap();
+        assert!(money_review(&conn).unwrap().0[0]["takenAt"].is_string());
+        crate::db::set_setting(&conn, "repair_money_details", id,
+            r#"{"repairId":"repair-19","repairNumber":[],"staffName":{},"method":"digital_wallet","amountMinor":"bad","direction":42}"#).unwrap();
+        let checks = money_review(&conn).unwrap().0;
+        assert_eq!(checks[0]["repairId"], "repair-19");
+        assert_eq!(checks[0]["method"], "digital_wallet");
+        for field in ["repairNumber", "staffName", "amountMinor", "direction"] {
+            assert!(checks[0][field].is_null());
+        }
+        assert!(!check_money_by_hand(&conn, id, "manager", "now").unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repair_money_legacy_body_has_no_shift_and_missing_key_is_not_replaced() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let id = TEST_OPERATION_ID;
+        let body = r#"{ "payload": { "amount_minor": 1200 } }"#;
+        let encrypted = encrypt(
+            &original,
+            CryptoDomain::Cache,
+            MONEY_PENDING,
+            id,
+            None,
+            original.scope_epoch,
+            body.as_bytes(),
+        )
+        .unwrap();
+        let sealed = store_ciphertext(&original, &encrypted).unwrap();
+        crate::db::set_setting(&conn, MONEY_PENDING, id, &sealed).unwrap();
+        crate::db::set_setting(&conn, "repair_money_owner", id, &money_owner(&original)).unwrap();
+        assert_eq!(pending_money_requests(&conn).unwrap()[0].1, body);
+        assert!(!shift_has_pending_money(&conn, "mine").unwrap());
+        remember_money_request(&conn, "staff", id, body).unwrap();
+
+        let key = crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1;
+        crate::storage::delete_credential(key).unwrap();
+        assert!(money_review(&conn).unwrap().0[0]["takenAt"].is_string());
+        assert!(!check_money_by_hand(&conn, id, "manager", "now").unwrap());
+        assert!(crate::storage::get_credential_strict(key)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            crate::db::get_setting(&conn, "repair_money_pending_archive", id).unwrap(),
+            sealed
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repair_money_recognition_survives_damage_without_private_fields() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        let body = serde_json::json!({"operation_id": id, "repair_id": "22222222-2222-4222-8222-222222222222",
+            "staff_session_id":"secret", "expected_version":1, "payload":{"amount_minor":740,
+            "refund_method":"card","payment_id":"original","reason":"private"}}).to_string();
+        remember_money_request(&conn, "staff", id, &body).unwrap();
+        crate::db::set_setting(&conn, MONEY_PENDING, id, "damaged").unwrap();
+        assert!(has_pending_money(&conn).unwrap());
+        assert!(pending_money_requests(&conn).unwrap().is_empty());
+        let raw = crate::db::get_setting(&conn, "repair_money_details", id)
+            .expect("recognisable after key loss");
+        assert!(!raw.contains("private") && !raw.contains("secret"));
+        let details: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(details["amountMinor"], 740);
+        assert_eq!(details["method"], "card");
+        assert_eq!(details["direction"], "refund");
+        assert_eq!(details["repairId"], "22222222-2222-4222-8222-222222222222");
+        assert_eq!(money_review(&conn).unwrap().0.len(), 1);
+        assert!(!check_money_by_hand(&conn, id, "manager", "first").unwrap());
+        assert!(check_money_by_hand(&conn, id, "other", "next").unwrap());
+        assert!(!has_pending_money(&conn).unwrap());
+        assert_eq!(
+            crate::db::get_setting(&conn, "repair_money_pending_archive", id).unwrap(),
+            "damaged"
+        );
+        let audit = crate::db::get_setting(&conn, "repair_money_checked", id).unwrap();
+        assert!(audit.contains("manager") && audit.contains("first"));
+        crate::db::set_setting(&conn, MONEY_PENDING, "legacy", "broken").unwrap();
+        conn.execute("UPDATE local_settings SET setting_value=x'ff' WHERE setting_category=?1 AND setting_key='legacy'", [MONEY_PENDING]).unwrap();
+        let legacy = money_review(&conn).unwrap().0;
+        assert!(legacy[0]["takenAt"].is_string());
+        assert!(!shift_has_pending_money(&conn, "any").unwrap());
+        assert!(!check_money_by_hand(&conn, "legacy", "manager", "now").unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repair_money_survives_a_lost_reply_with_the_original_body() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let operation = "44444444-4444-4444-8444-444444444444";
+        let body = r#"{"operation_id":"44444444-4444-4444-8444-444444444444","payload":{"amount_minor":1200}}"#;
+        conn.execute(
+            "INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at)
+             VALUES('mine','staff',?1,?2,'cashier','now','active','now','now')",
+            params![original.branch_id, original.terminal_id],
+        ).unwrap();
+        remember_money_request(&conn, "staff", operation, body).unwrap();
+        remember_money_request(&conn, "staff", operation, body).unwrap();
+        assert!(
+            remember_money_request(&conn, "staff", operation, &body.replace("1200", "1100"))
+                .is_err()
+        );
+        let stored = crate::db::get_setting(&conn, "repair_money_pending", operation).unwrap();
+        assert!(check_money_by_hand(&conn, operation, "manager", "now").is_err());
+        assert!(!shift_has_pending_money(&conn, "other").unwrap());
+        crate::db::set_setting(
+            &conn,
+            "repair_money_details",
+            operation,
+            r#"{"shiftId":"mine"}"#,
+        )
+        .unwrap();
+        assert!(shift_has_pending_money(&conn, "mine").unwrap());
+        assert!(!shift_has_pending_money(&conn, "other").unwrap());
+        assert!(!stored.contains("amount_minor"));
+        assert!(has_quarantined_repair_work(&conn).unwrap());
+        assert!(crate::core_helpers::ensure_no_unsent_money(&conn).is_err());
+        drop(conn);
+        let conn = db.state.conn.lock().unwrap();
+        assert_eq!(
+            pending_money_requests(&conn).unwrap(),
+            vec![(operation.to_owned(), body.to_owned())]
+        );
+        let mut other = original.clone();
+        other.scope_epoch += 1;
+        persist_scope(&other).unwrap();
+        assert!(!has_pending_money(&conn).unwrap());
+        assert!(pending_money_requests(&conn).unwrap().is_empty());
+        assert!(has_any_pending_money(&conn).unwrap());
+        persist_scope(&original).unwrap();
+        assert_eq!(pending_money_requests(&conn).unwrap()[0].1, body);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn pre_upgrade_private_copy_handles_a_legacy_queue_without_attachment_tables() {
+        let _lifecycle = isolate_lifecycle_for_test();
+        let _keys = install_native_state(&scope());
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        conn.execute_batch("DROP TABLE repair_attachment_staging")
+            .unwrap();
+        remember_money_request(&conn, "staff", TEST_OPERATION_ID, "{}").unwrap();
+        let point = crate::recovery::create_pre_migration_snapshot(db.db_path(), &conn)
+            .unwrap()
+            .unwrap();
+        let path = Path::new(&point.snapshot_path);
+        assert!(verify_recovery_material(path, &point.id).is_ok());
+        let mut changed = fs::read(path).unwrap();
+        changed[0] ^= 1;
+        fs::write(path, changed).unwrap();
+        assert!(verify_recovery_material(path, &point.id).is_err());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn private_repair_copy_rejects_changed_files_and_retries_publication() {
+        use crate::{recovery, storage, tests::fake_keyring};
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let db = crate::tests::harness::TestDb::open();
+        let attachment = stage_attachment_fixture(&db.state.conn.lock().unwrap(), &original);
+        let point = recovery::create_manual_snapshot(&db.state).unwrap();
+        let path = Path::new(&point.snapshot_path);
+        let source = path.parent().unwrap();
+        let saved_attachment = source.join(attachment.file_name().unwrap());
+        let saved_bytes = fs::read(&saved_attachment).unwrap();
+        let mut changed = saved_bytes.clone();
+        changed[0] ^= 1;
+        fs::write(&saved_attachment, &changed).unwrap();
+        assert!(verify_recovery_material(path, &point.id).is_err());
+        fs::write(&saved_attachment, &saved_bytes).unwrap();
+        let material = verify_recovery_material(path, &point.id).unwrap();
+        verified_delete_repair_credentials().unwrap();
+        fake_keyring::delete(storage::KEY_REPAIR_SCOPE_V1);
+        fs::write(&attachment, &changed).unwrap();
+        assert!(material.install(source, db.dir()).is_err());
+        assert!(fs::read(&attachment).unwrap() == changed);
+        fs::remove_file(&attachment).unwrap();
+        fake_keyring::fail_writes_for(storage::KEY_REPAIR_SCOPE_V1, "test write failure");
+        assert!(material.install(source, db.dir()).is_err());
+        fake_keyring::clear_failures_for(storage::KEY_REPAIR_SCOPE_V1);
+        material.install(source, db.dir()).unwrap();
+        material.install(source, db.dir()).unwrap();
+        assert!(material.matches_live_scope().unwrap());
+        assert!(fs::read(&attachment).unwrap() == saved_bytes);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn scheduled_repair_point_restores_same_till_money_and_rejects_other_scope() {
+        use crate::{db, recovery, storage, tests::fake_keyring};
+        let _lifecycle = isolate_lifecycle_for_test();
+        let original = scope();
+        let _keys = install_native_state(&original);
+        let dir = crate::tests::harness::TempDir::new();
+        let db = db::init(dir.path()).unwrap();
+        let bind = |conn: &Connection| {
+            for (key, value) in [
+                ("organization_id", original.organization_id.as_str()),
+                ("branch_id", original.branch_id.as_str()),
+                ("terminal_id", original.terminal_id.as_str()),
+                ("admin_dashboard_url", "https://test.example.com"),
+            ] {
+                fake_keyring::set(key, value);
+                db::set_setting(conn, "terminal", key, value).unwrap();
+            }
+            fake_keyring::set("pos_api_key", "test-only");
+        };
+        let body = r#"{"payload":{"amount_minor":1200}}"#;
+        let attachment = {
+            let conn = db.conn.lock().unwrap();
+            bind(&conn);
+            let access = acquire_renderer_access(&conn).unwrap();
+            cache_clean_authoritative_repair(&conn, &access, TEST_OTHER_REPAIR_ID, 1);
+            drop(access);
+            remember_money_request(&conn, "staff", TEST_SESSION_ID, body).unwrap();
+            stage_attachment_fixture(&conn, &original)
+        };
+        let scheduled = recovery::maybe_create_scheduled_snapshot(&db)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crate::diagnostics::get_system_health(&db).unwrap()["recoveryBackupsPaused"],
+            false
+        );
+        let manual = recovery::create_manual_snapshot(&db).unwrap();
+        let upgrade =
+            recovery::create_pre_migration_snapshot(&db.db_path, &db.conn.lock().unwrap())
+                .unwrap()
+                .unwrap();
+        for point in [&scheduled, &manual, &upgrade] {
+            let path = Path::new(&point.snapshot_path);
+            assert!(verify_recovery_material(path, &point.id)
+                .unwrap()
+                .matches_live_scope()
+                .unwrap());
+            assert!(verify_recovery_material(path, "different-point").is_err());
+            assert!(recovery::export_recovery_point(&db, &point.id).is_err());
+        }
+        assert!(recovery::export_current_bundle(&db).is_err());
+        assert!(storage::get_setting(None, Some(RECOVERY_SECRET)).is_null());
+        let entitlement = fake_keyring::get(storage::KEY_REPAIR_ENTITLEMENT_V1).unwrap();
+        drop(db);
+        // Simulate a cleared till that has since reconnected with the same identity.
+        fs::rename(dir.path().join("pos.db"), dir.path().join("previous.db")).unwrap();
+        fs::remove_file(&attachment).unwrap();
+        verified_delete_repair_credentials().unwrap();
+        fake_keyring::delete(storage::KEY_REPAIR_SCOPE_V1);
+        let live = db::init(dir.path()).unwrap();
+        bind(&live.conn.lock().unwrap());
+        // Reconnecting can already have repopulated the clean settings cache.
+        let fresh = new_scope(
+            original.organization_id.clone(),
+            original.branch_id.clone(),
+            original.terminal_id.clone(),
+            1,
+        );
+        persist_scope(&fresh).unwrap();
+        let encrypted = encrypt(
+            &fresh,
+            CryptoDomain::Cache,
+            "settings",
+            &fresh.scope_token,
+            None,
+            fresh.scope_epoch,
+            b"{}",
+        )
+        .unwrap();
+        db::set_setting(
+            &live.conn.lock().unwrap(),
+            SETTINGS_CACHE_CATEGORY,
+            SETTINGS_CACHE_KEY,
+            &store_ciphertext(&fresh, &encrypted).unwrap(),
+        )
+        .unwrap();
+        fake_keyring::set("branch_id", TEST_OTHER_REPAIR_ID);
+        assert!(recovery::stage_restore_from_point(&live, &scheduled.id).is_err());
+        fake_keyring::set("branch_id", &original.branch_id);
+        recovery::stage_restore_from_point(&live, &scheduled.id).unwrap();
+        let prior = recovery::list_recovery_points(&live)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.kind == recovery::RecoveryPointKind::PreRestore)
+            .unwrap();
+        assert!(
+            verify_recovery_material(Path::new(&prior.snapshot_path), &prior.id)
+                .unwrap()
+                .matches_live_scope()
+                .unwrap()
+        );
+        drop(live);
+        recovery::maybe_apply_pending_restore(dir.path())
+            .unwrap()
+            .unwrap();
+        assert!(recovery::maybe_apply_pending_restore(dir.path())
+            .unwrap()
+            .is_none());
+        assert!(fake_keyring::get(storage::KEY_REPAIR_ENTITLEMENT_V1).is_none());
+        assert!(fake_keyring::get(storage::KEY_REPAIR_ACTOR_ATTESTATION_V1).is_none());
+        let restored = db::init(dir.path()).unwrap();
+        let conn = restored.conn.lock().unwrap();
+        let scope = active_scope().unwrap();
+        assert!(scope.scope_token == original.scope_token);
+        assert_eq!(scope.scope_epoch, original.scope_epoch);
+        assert!(
+            pending_money_requests(&conn).unwrap()
+                == vec![(TEST_SESSION_ID.to_owned(), body.to_owned())]
+        );
+        let command = decrypt_queued_envelope(&conn, &scope, TEST_OPERATION_ID, TEST_REPAIR_ID, 0);
+        assert_eq!(command["operation_id"], TEST_OPERATION_ID);
+        fake_keyring::set(storage::KEY_REPAIR_ENTITLEMENT_V1, &entitlement);
+        let upload = NATIVE_REPAIR_QUEUE_HOOKS
+            .decode_attachment_upload(&conn, &queue_item(&conn, TEST_ATTACHMENT_OPERATION_ID))
+            .unwrap();
+        assert!(upload.bytes.as_slice() == attachment_input().bytes.as_slice());
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn main_startup_access_clear_drain_preserves_authenticated_rollback_shape() {
         let _lifecycle = isolate_lifecycle_for_test();
         let original = scope();
@@ -12303,9 +13632,79 @@ mod tests {
         let settings =
             read_authoritative_settings(&connection, &access).expect("cached settings read");
         assert_eq!(settings["settings"]["quick_service_enabled"], true);
+        let categories = serde_json::json!([{"name": "Camera repair"}]);
+        cache_intake_categories(&connection, &access, &categories)
+            .expect("cache intake categories");
+        cache_test_settings(&connection, false);
+        let settings = read_authoritative_settings(&connection, &access).unwrap();
+        assert!(settings["settings"].get("intake_categories").is_none());
+        assert_eq!(
+            read_intake_categories(&connection, &access).unwrap(),
+            categories
+        );
+        let stored = crate::db::get_setting(&connection, "repairs", INTAKE_CATEGORIES_KEY).unwrap();
+        assert!(!stored.contains("Camera repair"));
         // A repair purge removes it with the other repair rows.
         purge_repair_rows(&connection).expect("purge repair rows");
         assert!(crate::db::get_setting(&connection, "repairs", "settings_cache_v1").is_none());
+        assert!(crate::db::get_setting(&connection, "repairs", INTAKE_CATEGORIES_KEY).is_none());
+    }
+
+    #[test]
+    fn repair_board_preserves_open_work_and_scoped_closing_times_across_a_local_z() {
+        let _serial = test_state_lock();
+        reset_test_lifecycle();
+        let scope = scope();
+        let _keyring = install_native_state(&scope);
+        let database = crate::tests::harness::TestDb::open();
+        let connection = database.state.conn.lock().unwrap();
+        let access = acquire_renderer_access(&connection).unwrap();
+        let delivered_id = "34343434-3434-4434-8434-343434343434";
+        let closed = "2026-08-26T10:00:00Z";
+        cache_authoritative_list(
+            &connection,
+            &access,
+            &serde_json::json!({
+                "repairs": [{
+                    "id": TEST_REPAIR_ID, "display_number": "R-ATH-26-001027", "status": "ready",
+                    "priority": "normal", "intake_mode": "standard", "version": 3, "due_at": null,
+                    "created_at": "2026-08-19T09:00:00Z", "updated_at": "2026-08-19T11:00:00Z",
+                    "completed_at": "2026-08-19T11:00:00Z", "closed_at": null
+                }, {
+                    "id": delivered_id, "display_number": "R-ATH-26-001028", "status": "delivered",
+                    "priority": "normal", "intake_mode": "standard", "version": 5, "due_at": null,
+                    "created_at": "2026-08-19T10:00:00Z", "updated_at": "2026-08-27T15:00:00Z",
+                    "closed_at": closed
+                }]
+            }),
+        )
+        .unwrap();
+        crate::db::set_setting(&connection, "system", "last_z_report_timestamp", closed).unwrap();
+        let access = acquire_renderer_access(&connection).unwrap();
+        let (board, count) =
+            read_cached_list(&connection, &access, None, None, 50, 0, true).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(board[0].repair_id, TEST_REPAIR_ID);
+        assert!(board[0].closed_at.is_none());
+        assert_eq!(
+            board[1].closed_at,
+            crate::business_day::last_z_anchor_utc(&connection)
+        );
+        let (archive, _) =
+            read_cached_list(&connection, &access, None, None, 50, 0, false).unwrap();
+        assert_eq!(archive[0].repair_id, delivered_id);
+        assert_eq!(archive[0].updated_at, "2026-08-27T15:00:00Z");
+        let key = board_close_key(&scope, delivered_id, "delivered").unwrap();
+        assert_ne!(
+            board_close_key(&scope, delivered_id, "cancelled").unwrap(),
+            key
+        );
+        assert_eq!(
+            crate::db::get_setting(&connection, "repairs", &key).as_deref(),
+            Some(closed)
+        );
+        purge_repair_rows(&connection).unwrap();
+        assert!(crate::db::get_setting(&connection, "repairs", &key).is_none());
     }
 
     #[test]
@@ -12920,7 +14319,7 @@ mod tests {
         seed_probe_repair_row(&database, &settled);
         let closures = access_barrier_closures_for_test();
 
-        // Tomikro 18–19/10/2026: every routine modules sync repeated this answer.
+        // field incident: every routine modules sync repeated this answer.
         let decision = start_authoritative_access_decision().expect("start repeated answer");
         let repeated = begin_authoritative_access_reconciliation(
             &database.state,
@@ -17869,7 +19268,7 @@ mod tests {
         );
     }
 
-    // Tomikro, 06/10/2026: a store without the Repairs module kept the
+    // field incident: a store without the Repairs module kept the
     // lifecycle blocked after every failed modules fetch, so identity-bound
     // writes and the table recovery status failed until the next good fetch.
     #[test]
@@ -18265,6 +19664,71 @@ mod tests {
         assert_eq!(initial.scope_epoch, 8);
         assert_eq!(lifecycle().0.lock().unwrap().epoch, 8);
         assert_eq!(load_scope_raw().unwrap().unwrap().scope_epoch, 8);
+        reset_test_lifecycle();
+    }
+
+    #[test]
+    fn refused_reset_preserves_repairs_and_does_not_reopen_another_writers_binding() {
+        let _serial = test_state_lock();
+        let initial = scope();
+        let _keyring = install_native_state(&initial);
+        let refuse = || {
+            assert!(transition_mutex().try_lock().is_err());
+            let state = lifecycle_snapshot_for_test();
+            assert!(state.binding_blocked && !state.reset_latched);
+            assert!(!operational_clear_transition_pending().unwrap());
+            Err("UNSYNCED_QUEUE".to_string())
+        };
+
+        assert_eq!(
+            arm_process_reset_after_drain(refuse).err().as_deref(),
+            Some("UNSYNCED_QUEUE")
+        );
+        drop(acquire_lifecycle_lease(&initial).unwrap());
+        drop(acquire_terminal_binding_lease().unwrap());
+
+        close_terminal_binding_for_test();
+        assert_eq!(
+            arm_process_reset_after_drain(refuse).err().as_deref(),
+            Some("UNSYNCED_QUEUE")
+        );
+        assert!(acquire_terminal_binding_lease().is_err());
+        assert!(!lifecycle_snapshot_for_test().reset_latched);
+    }
+
+    #[test]
+    fn cancelled_clear_without_repair_scope_reopens_only_the_binding() {
+        let _serial = test_state_lock();
+        reset_test_lifecycle();
+        let _keyring = install_native_state(&scope());
+        crate::storage::delete_credential(crate::storage::KEY_REPAIR_SCOPE_V1).unwrap();
+        latch_startup_repair_maintenance_failure();
+        let guard = arm_operational_clear().unwrap();
+        assert!(acquire_terminal_binding_lease().is_err());
+        cancel_operational_clear(&guard).unwrap();
+        drop(acquire_terminal_binding_lease().unwrap());
+        assert!(lifecycle().0.lock().unwrap().repair_maintenance_failed);
+        drop(guard);
+        reset_test_lifecycle();
+    }
+
+    #[test]
+    fn legacy_identity_rollback_reopens_only_the_binding_after_repair_failure() {
+        let _serial = test_state_lock();
+        reset_test_lifecycle();
+        let initial = scope();
+        let _keyring = install_native_state(&initial);
+        latch_startup_repair_maintenance_failure();
+        let publication = prepare_legacy_terminal_identity_rollback(
+            &initial.organization_id,
+            &initial.branch_id,
+            &initial.terminal_id,
+        )
+        .unwrap();
+        assert!(acquire_terminal_binding_lease().is_err());
+        finish_terminal_identity_rollback(publication).unwrap();
+        drop(acquire_terminal_binding_lease().unwrap());
+        assert!(lifecycle().0.lock().unwrap().repair_maintenance_failed);
         reset_test_lifecycle();
     }
 

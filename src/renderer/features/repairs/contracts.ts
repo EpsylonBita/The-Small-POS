@@ -86,6 +86,7 @@ export interface RepairCustomerSnapshot {
 
 export interface RepairListItemSnapshot {
   id: string
+  closedAt?: string | null
   displayNumber: string
   aliases: string[]
   assignedStaffId?: string | null
@@ -104,6 +105,8 @@ export interface RepairListItemSnapshot {
 
 export interface RepairListInput {
   staffSessionId: string
+  board?: boolean
+  cacheOnly?: boolean
   status: RepairStatus | null
   search: string | null
   limit: number
@@ -112,6 +115,9 @@ export interface RepairListInput {
 
 export interface RepairListSnapshot {
   scopeToken: string
+  lastClosedAt?: string | null
+  boardServerCount?: number
+  boardServerIds?: string[]
   source: 'authoritative_cache' | 'local_cache'
   repairs: RepairListItemSnapshot[]
   pagination: RepairPaginationSnapshot
@@ -124,6 +130,7 @@ export interface RepairWorkspaceInput {
 
 export interface RepairSettingsInput {
   staffSessionId: string
+  includeIntakeCategories?: boolean
 }
 
 export interface RepairCustomerSearchInput {
@@ -186,6 +193,7 @@ export interface RepairAttachmentPolicySnapshot {
 }
 
 export interface RepairSettingsProjection {
+  intakeCategories?: import('../../../../../shared/types/repair-catalog').RepairIntakeCategory[]
   source: string
   numberPrefix: string
   currency: string

@@ -1,5 +1,5 @@
 //! A kiosk order paid at the counter completes as paid with the tender the
-//! customer chose on the kiosk (founder, Le Petit Paris, 09/11/2026: «όταν το
+//! customer chose on the kiosk (founder, a live shop, 09/11/2026: «όταν το
 //! κατάστημα την στέλνει στις ολοκληρωμένες σημαίνει πως έχει πληρωθεί χωρίς
 //! να χρειάζεται έξτρα κουμπιά»).
 //!

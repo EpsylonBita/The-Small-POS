@@ -183,7 +183,7 @@ impl Executor {
         tx.commit().map_err(db_error)
     }
     pub fn finish(&mut self, c: &Command, data: Value, now: i64) -> Result<(), String> {
-        let result = make_result(&self.db.conn, c, Some(data), None, now)?;
+        let mut result = make_result(&self.db.conn, c, Some(data), None, now)?;
         let used: i64 = self
             .db
             .conn
@@ -196,7 +196,25 @@ impl Executor {
         if used as u64 + result.to_string().len() as u64
             > contracts::cap("accountability", "sessionResultBytes")
         {
-            return Err("RESULT_BUDGET_EXHAUSTED".into());
+            if !super::app_commands::committed_money_run(c, &result["data"]) {
+                return Err("RESULT_BUDGET_EXHAUSTED".into());
+            }
+            // The owner has already committed. Preserve the effect and any required proof.
+            let mut short = result["data"].take();
+            if let Some(fields) = short.as_object_mut() {
+                fields.remove("snapshot_ref");
+                let verification = fields.remove("verification");
+                if !super::delivery::valid_schema(
+                    super::app_commands::schema("AppCommandResultSchema"),
+                    &short,
+                    0,
+                ) {
+                    if let Some(proof) = verification {
+                        short["verification"] = proof;
+                    }
+                }
+            }
+            result = make_result(&self.db.conn, c, Some(short), None, now)?;
         }
         if serde_json::to_vec(&result)
             .map_err(|_| "INTERNAL_ERROR")?

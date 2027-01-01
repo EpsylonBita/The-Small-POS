@@ -93,6 +93,81 @@ fn payment_status(conn: &Connection) -> String {
 }
 
 #[test]
+fn platform_settlement_links_the_local_receipt_once() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    for kind in ["online", "cod"] {
+        for path in ["pull", "already_paid", "review", "older_reply"] {
+            let td = TestDb::open();
+            let conn = td.state.conn.lock().unwrap();
+            seed_order(&conn, "delivery");
+            conn.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,
+                status,transaction_ref,idempotency_key,sync_status,sync_state,created_at,updated_at)
+                VALUES('platform',?1,'other',13,1300,'EUR','completed',?2,?3,'pending','pending',?4,?4)",
+                params![LOCAL_ORDER,format!("platform_settlement:{kind}:{LOCAL_ORDER}"),
+                    format!("platform-settle-{LOCAL_ORDER}"),"2026-09-30T10:05:00Z"]).unwrap();
+            let reference = format!("platform_settlement:{kind}:{REMOTE_ORDER}");
+            let mut payment = server_payment("completed", "2026-09-30T10:05:00Z");
+            payment["payment_method"] = json!("other");
+            payment["external_transaction_id"] = json!(reference);
+            if path == "review" {
+                crate::payment_review::set_aside_already_paid_payment(
+                    &conn,
+                    "platform",
+                    Some(REMOTE_PAYMENT),
+                    "2026-09-30T10:06:00Z",
+                )
+                .unwrap();
+            }
+            if path == "already_paid" || path == "older_reply" {
+                let mut answer = json!({"success":true,"already_paid":true,"order_id":REMOTE_ORDER,
+                        "payment_id":REMOTE_PAYMENT,"external_transaction_id":reference});
+                if path == "already_paid" {
+                    answer["amount_cents"] = json!(1300);
+                    answer["currency"] = json!("EUR");
+                }
+                crate::sync::acknowledge_already_paid(
+                    &conn,
+                    "platform",
+                    Some(REMOTE_PAYMENT),
+                    "2026-09-30T10:06:00Z",
+                    &answer,
+                )
+                .unwrap();
+                if path == "already_paid" {
+                    assert_eq!(
+                        conn.query_row(
+                            "SELECT remote_payment_id FROM order_payments WHERE id='platform'",
+                            [],
+                            |r| r.get::<_, String>(0)
+                        )
+                        .unwrap(),
+                        REMOTE_PAYMENT
+                    );
+                }
+            } else {
+                mirror(&conn, &payment);
+            }
+            assert_eq!(
+                local_rows(&conn),
+                vec![("platform".into(), "completed".into())],
+                "{kind} {path}"
+            );
+            mirror(&conn, &payment);
+            assert_eq!(local_rows(&conn).len(), 1);
+            let link: String = conn
+                .query_row(
+                    "SELECT remote_payment_id FROM order_payments WHERE id='platform'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(link, REMOTE_PAYMENT);
+            assert!(!crate::payment_review::payment_is_set_aside(&conn, "platform").unwrap());
+        }
+    }
+}
+
+#[test]
 fn a_payment_voided_on_the_server_stops_counting_on_a_till_that_mirrored_it() {
     let td = TestDb::open();
     let conn = td.state.conn.lock().unwrap();
@@ -627,4 +702,173 @@ mod canonical_collector {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn w6_platform_ack_needs_both_cents_and_currency() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    for (amount, currency, linked) in [
+        (Some(1200), Some("EUR"), true),
+        (Some(1200), None, false),
+        (None, Some("EUR"), false),
+    ] {
+        let td = TestDb::open();
+        let c = td.state.conn.lock().unwrap();
+        seed_order(&c, "delivery");
+        c.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,transaction_ref,idempotency_key,sync_status,sync_state,created_at,updated_at)
+            VALUES('platform',?1,'other',12,1200,'EUR','completed',?2,?3,'pending','pending',?4,?4)",
+            params![LOCAL_ORDER,format!("platform_settlement:online:{LOCAL_ORDER}"),format!("platform-settle-{LOCAL_ORDER}"),"2026-09-30T10:05:00Z"]).unwrap();
+        let reply = json!({"already_paid":true,"order_id":REMOTE_ORDER,"payment_id":REMOTE_PAYMENT,
+            "external_transaction_id":format!("platform_settlement:online:{REMOTE_ORDER}"),
+            "amount_cents":amount,"amount":12,"currency":currency});
+        crate::sync::acknowledge_already_paid(
+            &c,
+            "platform",
+            Some(REMOTE_PAYMENT),
+            "2026-09-30T10:06:00Z",
+            &reply,
+        )
+        .unwrap();
+        let proof = c
+            .query_row(
+                "SELECT remote_payment_id,amount_cents FROM order_payments WHERE id='platform'",
+                [],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(proof, (linked.then(|| REMOTE_PAYMENT.to_string()), 1200));
+        assert_eq!(
+            crate::payment_review::orders_awaiting_ledger_restore(&c, 25)
+                .unwrap()
+                .len(),
+            usize::from(!linked)
+        );
+    }
+}
+
+#[test]
+fn amountless_platform_reply_requires_a_verified_ledger() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let td = TestDb::open();
+    let c = td.state.conn.lock().unwrap();
+    seed_order(&c, "delivery");
+    c.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,transaction_ref,idempotency_key,sync_status,sync_state,created_at,updated_at)
+        VALUES('platform',?1,'other',13,1300,'EUR','completed',?2,?3,'pending','pending',?4,?4)",
+        params![LOCAL_ORDER,format!("platform_settlement:online:{LOCAL_ORDER}"),format!("platform-settle-{LOCAL_ORDER}"),"2026-09-30T10:05:00Z"]).unwrap();
+    let mut p = server_payment("completed", "2026-09-30T10:05:00Z");
+    p["payment_method"] = json!("other");
+    p["external_transaction_id"] = json!(format!("platform_settlement:online:{REMOTE_ORDER}"));
+    let reply = json!({"success":true,"already_paid":true,"order_id":REMOTE_ORDER,
+        "payment_id":REMOTE_PAYMENT,"external_transaction_id":p["external_transaction_id"]});
+    crate::sync::acknowledge_already_paid(
+        &c,
+        "platform",
+        Some(REMOTE_PAYMENT),
+        "2026-09-30T10:06:00Z",
+        &reply,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::payment_review::orders_awaiting_ledger_restore(&c, 25).unwrap(),
+        vec![LOCAL_ORDER.to_owned()]
+    );
+    p["amount"] = json!(10.0);
+    mirror(&c, &p);
+    assert_eq!(
+        local_rows(&c)
+            .iter()
+            .filter(|(_, s)| s == "completed")
+            .count(),
+        1
+    );
+    assert!(crate::payment_review::payment_is_set_aside(&c, "platform").unwrap());
+}
+
+#[test]
+fn existing_platform_mirror_resolves_old_review_without_two_receipts() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let td = TestDb::open();
+    let c = td.state.conn.lock().unwrap();
+    seed_order(&c, "delivery");
+    let mut p = server_payment("completed", "2026-09-30T10:05:00Z");
+    p["payment_method"] = json!("other");
+    p["external_transaction_id"] = json!(format!("platform_settlement:online:{REMOTE_ORDER}"));
+    mirror(&c, &p);
+    c.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,transaction_ref,idempotency_key,sync_status,sync_state,created_at,updated_at)
+        VALUES('platform',?1,'other',13,1300,'EUR','completed',?2,?3,'pending','pending',?4,?4)",
+        params![LOCAL_ORDER,format!("platform_settlement:online:{LOCAL_ORDER}"),format!("platform-settle-{LOCAL_ORDER}"),"2026-09-30T10:05:00Z"]).unwrap();
+    crate::payment_review::set_aside_already_paid_payment(
+        &c,
+        "platform",
+        Some(REMOTE_PAYMENT),
+        "2026-09-30T10:06:00Z",
+    )
+    .unwrap();
+    mirror(&c, &p);
+    assert_eq!(
+        local_rows(&c)
+            .iter()
+            .filter(|(_, s)| s == "completed")
+            .count(),
+        1
+    );
+    assert!(!crate::payment_review::payment_is_set_aside(&c, "platform").unwrap());
+}
+
+#[test]
+fn ack_after_pull_preserves_link() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let td = TestDb::open();
+    let c = td.state.conn.lock().unwrap();
+    seed_order(&c, "delivery");
+    c.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,transaction_ref,idempotency_key,sync_status,sync_state,created_at,updated_at)
+       VALUES('platform',?1,'other',13,1300,'EUR','completed',?2,?3,'pending','pending',?4,?4)",
+       params![LOCAL_ORDER,format!("platform_settlement:online:{LOCAL_ORDER}"),format!("platform-settle-{LOCAL_ORDER}"),"2026-09-30T10:05:00Z"]).unwrap();
+    let mut p = server_payment("completed", "2026-09-30T10:05:00Z");
+    p["payment_method"] = json!("other");
+    p["external_transaction_id"] = json!(format!("platform_settlement:online:{REMOTE_ORDER}"));
+    mirror(&c, &p);
+    let reply = json!({"success":true,"already_paid":true,"order_id":REMOTE_ORDER,
+        "payment_id":REMOTE_PAYMENT,"external_transaction_id":p["external_transaction_id"],"amount":13.0});
+    crate::sync::acknowledge_already_paid(
+        &c,
+        "platform",
+        Some(REMOTE_PAYMENT),
+        "2026-09-30T10:06:00Z",
+        &reply,
+    )
+    .unwrap();
+    assert_eq!(
+        local_rows(&c),
+        vec![("platform".into(), "completed".into())]
+    );
+    mirror(&c, &p);
+    assert_eq!(
+        local_rows(&c),
+        vec![("platform".into(), "completed".into())]
+    );
+
+    // A changed ledger amount is a discrepancy, never an edit to the original.
+    p["amount"] = json!(10.0);
+    p["updated_at"] = json!("2026-09-30T10:07:00Z");
+    mirror(&c, &p);
+    assert_eq!(
+        c.query_row(
+            "SELECT amount_cents FROM order_payments WHERE id='platform'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1300
+    );
+    assert!(crate::payment_review::payment_is_set_aside(&c, "platform").unwrap());
+    assert_eq!(
+        c.query_row(
+            "SELECT SUM(amount_cents) FROM order_payments WHERE status='completed'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1000
+    );
 }

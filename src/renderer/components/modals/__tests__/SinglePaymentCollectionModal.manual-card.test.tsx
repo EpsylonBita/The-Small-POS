@@ -4,13 +4,8 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// 06/10/2026 money review, D. With no ready terminal the collect modal booked
-// a manual card at once: also for a configured terminal that was only busy or
-// disconnected, and without the fresh server admission Android requires
-// (POSSystemMobile requireNoConnectedPaymentProvider). A manual card is now
-// offered only with no terminal on this till and a fresh, exact-scope "no
-// provider connected" answer, the cashier confirms it explicitly, and the
-// admission is asked again on that confirm before anything is recorded.
+// A provider marked connected keeps the terminal and manual approval flow.
+// With an empty mark the first press records the card locally.
 
 const NOT_READY_TEXT = 'The card terminal is busy or not connected.';
 const PROVIDER_TEXT = 'A card payment provider is connected for this store';
@@ -317,9 +312,7 @@ describe('SinglePaymentCollectionModal manual card admission', () => {
     vi.useFakeTimers();
     try {
       await act(async () => { fireEvent.click(collectButton()); });
-      expect(screen.getByText(CONFIRM_TITLE)).toBeInTheDocument();
-      expect(bridge.payments.recordPayment).not.toHaveBeenCalled();
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirm manual card' })); });
+      expect(screen.queryByText(CONFIRM_TITLE)).toBeNull();
       expect(bridge.payments.recordPayment).toHaveBeenCalledOnce();
       expect(bridge.payments.recordPayment).toHaveBeenCalledWith(expect.objectContaining({
         method: 'card', amount: 12.5, paymentOrigin: 'manual', terminalApproved: false,

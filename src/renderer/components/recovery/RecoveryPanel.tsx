@@ -63,6 +63,16 @@ const ACTION_BTN_NEUTRAL = `${solidButton('secondary', 'md')} pos-solid-btn--wra
 const ACTION_BTN_GREEN = ACTION_BTN_NEUTRAL;
 const ACTION_BTN_AMBER = ACTION_BTN_NEUTRAL;
 
+const hasSales = (point: RecoveryPoint) =>
+  (point.tableCounts.orders ?? 0) > 0 || (point.tableCounts.order_payments ?? 0) > 0;
+
+const hasUnsentWork = (point: RecoveryPoint) =>
+  Object.values(point.syncBacklog ?? {}).some((statuses) =>
+    Object.entries(statuses).some(([status, count]) =>
+      count > 0 && !['synced', 'applied', 'superseded', 'printed'].includes(status),
+    ),
+  );
+
 export function RecoveryPanel({ className = '', compact = false }: RecoveryPanelProps) {
   const { t } = useTranslation();
   const bridge = getBridge();
@@ -97,11 +107,14 @@ export function RecoveryPanel({ className = '', compact = false }: RecoveryPanel
       const result = await bridge.recovery.listPoints();
       const nextPoints = result?.points ?? [];
       setPoints(nextPoints);
-      setSelectedPointId((current) =>
-        current && nextPoints.some((point) => point.id === current)
-          ? current
-          : nextPoints[0]?.id ?? null,
-      );
+      const preferred = nextPoints.find((point) => hasSales(point) && hasUnsentWork(point))
+        ?? nextPoints.find(hasSales)
+        ?? nextPoints.find(hasUnsentWork)
+        ?? nextPoints[0];
+      setSelectedPointId((current) => {
+        const previous = nextPoints.find((point) => point.id === current);
+        return previous && hasSales(previous) ? previous.id : preferred?.id ?? null;
+      });
     } catch (error) {
       console.error('Failed to load recovery points:', error);
       toast.error(
@@ -213,6 +226,15 @@ export function RecoveryPanel({ className = '', compact = false }: RecoveryPanel
     } catch (error) {
       if (isPrivilegedConfirmationCancelled(error)) return;
       console.error('Failed to stage recovery restore:', error);
+      const reason = error instanceof Error ? error.message : String(error);
+      if (reason.includes('RESTORE_WOULD_LOSE_SALES')) {
+        toast.error(t('settings.recovery.keepNewerSales'));
+        return;
+      }
+      if (reason.includes('TERMINAL_MANAGED_TUPLE_MISSING') || reason.includes('TERMINAL_TRANSITION_CONFLICT')) {
+        toast.error(t('settings.recovery.originalTill'));
+        return;
+      }
       toast.error(
         privilegedActionFeedback(error, t) ?? t('settings.recovery.restoreFailed', 'Failed to stage recovery restore'),
       );
@@ -350,6 +372,12 @@ export function RecoveryPanel({ className = '', compact = false }: RecoveryPanel
                             defaultValue: '{{orders}} orders • {{shifts}} shifts • {{drawers}} drawers',
                           })}
                         </div>
+                        <div className="mt-1 text-sm liquid-glass-modal-text">
+                          <span>{t('settings.recovery.paymentCounts', { payments: point.tableCounts.order_payments ?? 0 })}</span>
+                          {hasUnsentWork(point) && (
+                            <span className="block font-semibold">{t('settings.recovery.unsentWork')}</span>
+                          )}
+                        </div>
                       </button>
                     );
                   })
@@ -394,7 +422,7 @@ export function RecoveryPanel({ className = '', compact = false }: RecoveryPanel
 
                     {selectedPoint.error ? (
                       <div role="status" className="pos-notice pos-notice--warn text-sm">
-                        {selectedPoint.error}
+                        {t('settings.recovery.restoreFailed', 'Failed to stage recovery restore')}
                       </div>
                     ) : null}
 

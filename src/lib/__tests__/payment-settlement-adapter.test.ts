@@ -15,6 +15,23 @@ describe("payment settlement Tauri adapter", () => {
     mocks.invoke.mockReset();
   });
 
+  it("announces a skipped register charge through either successful write", async () => {
+    const bridge = new TauriBridge();
+    const listener = vi.fn();
+    window.addEventListener("register-card-pending", listener);
+    try {
+      const fiscalCheckout = { skipped: true, approved: false, errorKey: "orderDashboard.registerCardTip" };
+      mocks.invoke.mockResolvedValue({ success: true, fiscalCheckout });
+      await bridge.payments.recordPayment({ orderId: "o", method: "card", amount: 14.65 });
+      await bridge.orders.createWithInitialPayment({ initialPayment: { method: "card", amount: 24.65 } } as any);
+      mocks.invoke.mockResolvedValue({ success: false, fiscalCheckout });
+      await bridge.payments.recordPayment({ orderId: "o", method: "card", amount: 14.65 });
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener("register-card-pending", listener);
+    }
+  });
+
   it("loads one native settlement snapshot for an order", async () => {
     const nativeSnapshot = {
       success: true,

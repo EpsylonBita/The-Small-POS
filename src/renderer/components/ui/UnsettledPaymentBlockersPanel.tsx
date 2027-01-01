@@ -32,7 +32,7 @@ interface UnsettledPaymentBlockersPanelProps {
    * "Money given back to the customer" for a payment set aside as a possible
    * duplicate (`payments_need_review`). The caller confirms and authorizes.
    */
-  onResolveSetAsidePayment?: (blocker: UnsettledPaymentBlocker) => void;
+  onResolveSetAsidePayment?: (blocker: UnsettledPaymentBlocker, confirmedDueCents?: number) => void;
   /**
    * "Save payment again" for a card charged on this till whose payment is
    * not saved yet (`payments_not_saved`): the same write, no new charge.
@@ -229,6 +229,11 @@ export function UnsettledPaymentBlockersPanel({
           const reviewPayment = isPaymentsNeedReviewBlocker(blocker)
             ? blocker.reviewPayment
             : undefined;
+          const due = blocker.reasonAmounts?.amountDue;
+          const difference = reviewPayment?.reason === "exceeds_amount_due" &&
+            (reviewPayment.method === "cash" || reviewPayment.method === "card") &&
+            due != null && due > 0 && due < reviewPayment.amountCents
+            ? reviewPayment.amountCents - due : 0;
           const unsavedPayment = isPaymentsNotSavedBlocker(blocker)
             ? blocker.unsavedPayment
             : undefined;
@@ -292,7 +297,13 @@ export function UnsettledPaymentBlockersPanel({
                     })}
                   </div>
                   <div className="mt-1 text-sm font-medium text-slate-100">
-                    {reason || (orderNumber
+                    {difference && reviewPayment && due ? (
+                    <span className="flex flex-wrap gap-3 font-bold tabular-nums">
+                      <span>{t("paymentReview.difference.received")} {formatBlockerAmount(reviewPayment.amountCents / 100)}</span>
+                      <span>{t("paymentReview.difference.forOrder")} {formatBlockerAmount(due / 100)}</span>
+                      <span>{t("paymentReview.difference.giveBack")} {formatBlockerAmount(difference / 100)}</span>
+                    </span>
+                  ) : reason || (orderNumber
                       ? t("paymentIntegrity.blockerReasonFallback", { orderNumber })
                       : t("paymentIntegrity.blockerReasonFallbackWithoutNumber"))}
                   </div>
@@ -439,7 +450,8 @@ export function UnsettledPaymentBlockersPanel({
                       defaultValue: "What to do",
                     })}
                   </span>
-                  {fix || t("paymentIntegrity.blockerFixFallback")}
+                  {difference && reviewPayment ? t("paymentReview.difference.quote",
+                    { amount: formatBlockerAmount(difference / 100) }) : fix || t("paymentIntegrity.blockerFixFallback")}
                 </div>
               </div>
 
@@ -463,6 +475,13 @@ export function UnsettledPaymentBlockersPanel({
                           defaultValue: "Money given back to the customer",
                         })}
                   </button>
+                  {difference > 0 && (
+                    <button type="button" data-testid="return-difference" disabled={Boolean(resolvingKey)}
+                      onClick={() => onResolveSetAsidePayment(blocker, due)}
+                      className="min-h-touch rounded-2xl bg-(--pos-s-yellow) px-3 py-2 text-sm font-semibold text-black active:scale-[0.98]">
+                      {t("paymentReview.difference.action")}
+                    </button>
+                  )}
                 </div>
               )}
 

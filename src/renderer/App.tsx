@@ -7,7 +7,6 @@ import { listen } from '@tauri-apps/api/event';
 import { observeLiquidSurfaces } from "./components/ui/liquid-resize";
 import { MotionConfig, motion } from "framer-motion";
 import { Toaster, toast } from "react-hot-toast";
-import { AlertTriangle } from "lucide-react";
 import { ThemeProvider } from "./contexts/theme-context";
 import { ShiftProvider, useShift } from "./contexts/shift-context";
 import { I18nProvider, useI18n } from "./contexts/i18n-context";
@@ -89,6 +88,7 @@ import {
   currentSupabasePublicCredentials,
 } from "./services/supabase-runtime-key";
 import { setSupabaseContext } from "../shared/supabase-config";
+import { couponRedemptionService } from "./services/CouponRedemptionService";
 import { emitCompatEvent, getBridge, isBrowser, offEvent, onEvent } from "../lib";
 import {
   getCachedTerminalCredentials,
@@ -97,6 +97,8 @@ import {
   updateTerminalCredentialCache,
 } from "./services/terminal-credentials";
 import { clearStoredAppointmentClaims } from "./services/appointment-checkout-claims";
+import { RegisterCardNotice } from './components/notices/RegisterCardNotice';
+import { TillClockNotice } from './components/notices/TillClockNotice';
 import { startCardProviderMark } from './services/cardProviderMark';
 import { DesktopRealtimeManager } from "./services/RealtimeManager";
 import { RealtimeAuthService } from "./services/RealtimeAuthService";
@@ -120,7 +122,6 @@ import { MissedPlatformOrdersNoticeManager } from "./components/notices/MissedPl
 import { useOrderStore } from "./hooks/useOrderStore";
 import {
   resolveTerminalAuthPausePresentation,
-  resolveTerminalResetPresentation,
 } from "./utils/terminal-lifecycle";
 import { loginPinSlotForRole, rememberLoginPinLength } from "./utils/loginPinLength";
 
@@ -420,44 +421,6 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
     checkConfiguration();
   }, [bridge.settings, bridge.terminalConfig, updateConfiguredState]);
 
-  // Listen for app:reset event (remote wipe / terminal deleted)
-  useEffect(() => {
-    const handleReset = (data: any) => {
-      invalidateFinancialOpening();
-      const reason = data?.reason || 'unknown';
-      console.log('App reset triggered:', reason);
-
-      const presentation = resolveTerminalResetPresentation(reason, t as never);
-
-      // Clear all local storage
-      void clearSecureSession();
-      localStorage.removeItem("staff");
-      localStorage.removeItem("activeShift");
-      localStorage.removeItem("last_known_terminal_id");
-      localStorage.removeItem("terminal_id");
-      localStorage.removeItem("branch_id");
-      localStorage.removeItem("organization_id");
-      localStorage.removeItem("admin_dashboard_url");
-      clearTerminalCredentialCache();
-      // A stored appointment claim belongs to the identity just reset.
-      clearStoredAppointmentClaims();
-      setConfiguredTerminalHint(false);
-
-      updateConfiguredState(false);
-
-      toast.error(presentation.message, {
-        duration: 8000,
-        icon: <AlertTriangle className="w-4 h-4 text-yellow-500" />,
-      });
-    };
-
-    onEvent('app:reset', handleReset);
-
-    return () => {
-      offEvent('app:reset', handleReset);
-    };
-  }, [t, updateConfiguredState]);
-
   useEffect(() => {
     const handleTerminalAuthPaused = (data: any) => {
       // Paused terminal auth always ends dedicated financial authority.
@@ -501,6 +464,8 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
   // This stores terminal identity in in-memory cache for immediate renderer access
   useEffect(() => {
     const handleCredentialsUpdated = (data: {
+      success?: boolean;
+      recoveredInterruptedClear?: boolean;
       terminalId?: string;
       terminal_id?: string;
       branchId?: string;
@@ -528,6 +493,11 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
       if (organizationId) {
         updateTerminalCredentialCache({ organizationId });
       }
+      // Only a verified recovery restores an existing till before settings refresh.
+      if (data?.success === true && data.recoveredInterruptedClear === true &&
+          terminalId && branchId && organizationId) {
+        updateConfiguredState(true);
+      }
       if (configuredState.current === true) setConfiguredTerminalHint(true);
       const cached = getCachedTerminalCredentials();
       setSupabaseContext({
@@ -543,7 +513,7 @@ export function ConfigGuard({ children }: { children: React.ReactNode }) {
     return () => {
       offEvent('terminal-credentials-updated', handleCredentialsUpdated);
     };
-  }, []);
+  }, [updateConfiguredState]);
 
   // Listen for terminal-config-updated event (from heartbeat)
   // This updates in-memory terminal identity from server heartbeat
@@ -705,6 +675,23 @@ function CallerIdNotifications(props: {
 }
 
 function AppContent() {
+  useEffect(() => {
+    const retry = () => {
+      void couponRedemptionService.processQueue().catch(error =>
+        console.warn('[App] Coupon redemption retry failed:', error));
+    };
+    const afterSync = (status?: { inProgress?: boolean }) => {
+      if (!status?.inProgress) retry();
+    };
+    retry();
+    window.addEventListener('online', retry);
+    onEvent('sync:status', afterSync);
+    return () => {
+      window.removeEventListener('online', retry);
+      offEvent('sync:status', afterSync);
+    };
+  }, []);
+
   // Hydrates country-derived formatting and rerenders when the native snapshot changes.
   useTerminalSettings(true);
   const { t } = useI18n();
@@ -845,6 +832,8 @@ function AppContent() {
   });
   const paritySyncSnapshotRef = useRef<ParitySyncSnapshot | null>(null);
   const stopRealtimeAuthRef = useRef<() => void>(() => {});
+  const realtimeCoordinator = useRef<DesktopRealtimeLifecycleCoordinator | null>(null);
+  const realtimePaused = useRef(false);
 
   const connectionAfterLogin = useRef(false);
   const [connectionRequest, setConnectionRequest] = useState(0);
@@ -1123,6 +1112,39 @@ function AppContent() {
     };
   }, []);
 
+  // A pause survives sign-in and replacement of the live client.
+  useEffect(() => {
+    const pause = () => {
+      if (realtimePaused.current) return;
+      realtimePaused.current = true;
+      if (realtimeCoordinator.current) {
+        realtimeCoordinator.current.pauseForTerminalAuth();
+        emitCompatEvent(REALTIME_STATUS_EVENT, { status: 'disconnected' });
+      }
+    };
+    const handleSyncStatus = (status: { remoteAuthPaused?: boolean }) => {
+      if (status?.remoteAuthPaused === true) pause();
+      if (status?.remoteAuthPaused === false) {
+        realtimePaused.current = false;
+        void realtimeCoordinator.current?.resumeAfterTerminalAuth();
+      }
+    };
+    const credentialsChanged = () => {
+      realtimePaused.current = false;
+      void realtimeCoordinator.current?.credentialsChanged();
+    };
+    onEvent('terminal-credentials-updated', credentialsChanged);
+    onEvent('terminal-auth-paused', pause);
+    onEvent('terminal-auth-resumed', handleSyncStatus);
+    onEvent('sync:status', handleSyncStatus);
+    return () => {
+      offEvent('terminal-credentials-updated', credentialsChanged);
+      offEvent('terminal-auth-paused', pause);
+      offEvent('terminal-auth-resumed', handleSyncStatus);
+      offEvent('sync:status', handleSyncStatus);
+    };
+  }, []);
+
   useEffect(() => {
     if (!user || isBrowser()) {
       setRealtimeReady(false);
@@ -1265,27 +1287,18 @@ function AppContent() {
     };
     stopRealtimeAuthRef.current = stopRealtime;
 
-    const handleTerminalCredentialsChanged = () => {
-      void coordinator.credentialsChanged();
-    };
     const handleTerminalConfigChanged = () => {
       void refreshTerminalCredentialCache().then(() => coordinator.refreshIdentity());
     };
-    const handleTerminalAuthPaused = () => {
-      stopRealtime();
-    };
 
-    onEvent('terminal-credentials-updated', handleTerminalCredentialsChanged);
     onEvent('terminal-config-updated', handleTerminalConfigChanged);
-    onEvent('terminal-auth-paused', handleTerminalAuthPaused);
-    onEvent('app:reset', handleTerminalAuthPaused);
+    realtimeCoordinator.current = coordinator;
     void coordinator.start();
+    if (realtimePaused.current) coordinator.pauseForTerminalAuth();
 
     return () => {
-      offEvent('terminal-credentials-updated', handleTerminalCredentialsChanged);
       offEvent('terminal-config-updated', handleTerminalConfigChanged);
-      offEvent('terminal-auth-paused', handleTerminalAuthPaused);
-      offEvent('app:reset', handleTerminalAuthPaused);
+      realtimeCoordinator.current = null;
       coordinator.dispose();
       disposed = true;
       setTerminalRealtimeSession((current) =>
@@ -1694,10 +1707,12 @@ function AppContent() {
     {user ? (
     <ErrorBoundary key="main-layer">
       <ThemeProvider>
+        <RegisterCardNotice />
         <HashRouter>
           <FullscreenAwareLayout update={frameUpdate} windowState={windowState}>
             {/* Shutdown/Restart Overlay */}
             <SupportBanner />
+            <TillClockNotice />
             {isShuttingDown && (
               <div className="fixed inset-0 pos-glass-scrim z-50 flex items-center justify-center">
                 <div className="pos-dialog-glass p-8 border text-center text-(--pos-s-fg)">

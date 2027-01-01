@@ -699,6 +699,19 @@ fn no_waiter_baseline() {
         ],
     });
     let report = &mut z["report"]["reportJson"];
+    // Check the new identities separately so every released figure stays pinned.
+    let server_ids = report
+        .as_object_mut()
+        .unwrap()
+        .remove("closedOrderServerIds");
+    let expected: Vec<_> = SALES
+        .iter()
+        .map(|sale| format!("server-order-{}", sale.number))
+        .collect();
+    assert_eq!(server_ids, Some(json!(expected)));
+    assert!(report.get("serverOrdersSeenUntil").is_none());
+    let role = report["drawers"][0].as_object_mut().unwrap().remove("role");
+    assert_eq!(role, Some(json!("cashier")));
     let stored: Vec<_> = report["staffReports"]
         .as_array_mut()
         .unwrap()

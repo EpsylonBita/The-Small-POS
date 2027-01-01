@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   orders: [] as Record<string, unknown>[],
   hasTablesModule: true,
+  finishing: false,
   resolvedTheme: 'light',
   searchTerm: '',
 }));
@@ -60,7 +61,7 @@ vi.mock('../../hooks/useOrderStore', () => ({
 // the module list is loading or a refresh failed, which is exactly the state the
 // last test exercises.
 vi.mock('../../hooks/useAcquiredModules', () => ({
-  useAcquiredModules: () => ({ hasTablesModule: mocks.hasTablesModule }),
+  useAcquiredModules: () => ({ hasTablesModule: mocks.hasTablesModule, isFinishOnly: () => mocks.finishing }),
 }));
 
 import OrderGrid from '../OrderGrid';
@@ -68,6 +69,7 @@ import OrderGrid from '../OrderGrid';
 afterEach(() => cleanup());
 beforeEach(() => {
   mocks.hasTablesModule = true;
+  mocks.finishing = false;
   mocks.resolvedTheme = 'light';
   mocks.searchTerm = '';
 });
@@ -199,6 +201,15 @@ describe('Orders tab and the tables module', () => {
     mocks.hasTablesModule = false;
     renderTab('orders');
     expect(screen.getByText(/#00070/)).toBeInTheDocument();
+  });
+
+  it('keeps a finishing check reachable in Orders without a saved table directory', () => {
+    mocks.hasTablesModule = false;
+    mocks.finishing = true;
+    mocks.orders = [seatedCheck, deliveryWithTableNote];
+    renderTab('orders');
+    expect(screen.getByText(/#00070/)).toBeInTheDocument();
+    expect(screen.getByText(/#00071/)).toBeInTheDocument();
   });
 
   it('moves the check between the lanes when the module changes, with no restart', () => {

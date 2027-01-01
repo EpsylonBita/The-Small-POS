@@ -11,9 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const toast = Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() });
-  const t = (key: string, fallback?: string | { defaultValue?: string }) => (
+  const t = vi.fn((key: string, fallback?: string | { defaultValue?: string }) => (
     typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key
-  );
+  ));
   return {
     t,
     toast,
@@ -122,13 +122,14 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
     clearTerminalCredentialCache();
   });
 
-  const renderDraft = (onSplitComplete = vi.fn()) => render(
+  const renderDraft = (onSplitComplete = vi.fn(), tipped = false) => render(
     <SplitPaymentModal
       isOpen
       onClose={vi.fn()}
       orderId=""
       orderTotal={50}
-      items={[{ name: 'Menu', quantity: 1, totalPrice: 50 }]}
+      items={[{ name: 'Menu', quantity: 1, totalPrice: tipped ? 49 : 50 }]}
+      tip={tipped ? { amount: 1, recipientRole: 'staff', recipientStaffId: 'staff-1' } : undefined}
       onSplitComplete={onSplitComplete}
       draft={{ reference: CHECKOUT, createOrder }}
     />,
@@ -161,6 +162,32 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
     expect(onSplitComplete).toHaveBeenCalledWith(expect.objectContaining({ paymentIds: ['pay-first', 'pay-1'], paymentStatus: 'paid' }));
   });
 
+  it.each([
+    ['an already recorded card', { success:false, errorKey:'orderDashboard.registerCardAlreadyTaken' }, 0],
+    ['an unreadable VAT table', { success:false, errorKey:'orderDashboard.registerVatUnreadable' }, 0],
+    ['a missing VAT rate', { success:false, errorKey:'orderDashboard.registerVatMissing', rate:'17' }, 0],
+    ['an unclear cash register answer is shown to the cashier', { success: false, error: 'FISCAL_RECONCILIATION_REQUIRED' }, 1],
+    ['a store without a cash register sees nothing', { success: true, skipped: true }, 0],
+  ])('%s, and the payments stay recorded', async (_label, answer, toasts) => {
+    mocks.askForPaymentPrint.mockResolvedValue(true);
+    mocks.bridge.settings.get.mockResolvedValue(true);
+    mocks.bridge.ecr.fiscalPrint.mockResolvedValue(answer);
+    const onSplitComplete = vi.fn();
+    renderDraft(onSplitComplete);
+    await screen.findByRole('textbox', { name: 'Person 1' });
+    await waitFor(() => expect(confirmButton()).not.toBeDisabled());
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(mocks.bridge.ecr.fiscalPrint).toHaveBeenCalledWith(NEW_ORDER));
+    await waitFor(() => expect(onSplitComplete).toHaveBeenCalledTimes(1));
+    if ('errorKey' in answer) {
+      expect(mocks.toast.error).toHaveBeenCalledWith(answer.errorKey);
+      if ('rate' in answer) expect(mocks.t).toHaveBeenCalledWith(answer.errorKey, { rate: '17' });
+    }
+    expect(mocks.toast.error.mock.calls.filter(([text]) => text === 'Cash register print failed')).toHaveLength(toasts);
+    expect(onSplitComplete).toHaveBeenCalledWith(expect.objectContaining({ paymentStatus: 'paid' }));
+  });
+
   it('charges a first card portion against the checkout, then creates the order with that card', async () => {
     mocks.bridge.ecr.getDefaultTerminal.mockResolvedValue({ success: true, device: { id: 'eft-1', name: 'EFT' } });
     mocks.bridge.ecr.getDeviceStatus.mockResolvedValue({ connected: true, ready: true, busy: false });
@@ -189,7 +216,7 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
 
   // Founder 01/11/2026: without a connected card plugin (every store today) Card is a plain record, like cash. The
   // till never calls a terminal or waits for one, and the first card portion creates the order with that card.
-  it.each(['online', 'offline', 'no snapshot', 'stale payment_terminal row', 'held lock', 'cached no provider'])('without a connected card plugin, the first portion records with no reads: %s', async fixture => {
+  it.each(['online', 'offline', 'no snapshot', 'stale payment_terminal row', 'held lock', 'cached no provider', 'with a tip'])('without a connected card plugin, the first portion records with no reads: %s', async fixture => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(fixture !== 'offline');
     mocks.bridge.ecr.getDefaultTerminal.mockResolvedValue({ success: true, device: null });
     updateTerminalCredentialCache({ organizationId: 'org-split', branchId: 'branch-split', terminalId: 'term-split' });
@@ -205,7 +232,7 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
     const reads = [mocks.bridge.ecr.getDeviceAdmission, mocks.bridge.ecr.getDevices, mocks.bridge.ecr.getDefaultTerminal, mocks.bridge.ecr.getDeviceStatus, mocks.bridge.ecr.processPayment, mocks.bridge.adminApi.fetchFromAdmin];
     reads.forEach(read => read.mockImplementation(() => new Promise(() => {})));
     const onSplitComplete = vi.fn();
-    renderDraft(onSplitComplete);
+    renderDraft(onSplitComplete, fixture === 'with a tip');
     await screen.findByRole('textbox', { name: 'Person 1' });
     await waitFor(() => expect(confirmButton()).not.toBeDisabled());
     vi.useFakeTimers();
@@ -222,6 +249,7 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
     expect(createOrder).toHaveBeenCalledTimes(1);
     expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
       method: 'card', amount: 25, paymentOrigin: 'manual',
+      ...(fixture === 'with a tip' ? { tipAmount: 1 } : {}),
       // The admission travels with the card for the admin's review (founder 01/11/2026).
     }));
     expect(createOrder.mock.calls[0][0].metadata).toEqual(fixture === 'cached no provider'
@@ -289,6 +317,7 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
   // the create) is read back and recorded with the order; it is never charged a second time.
   it('a card already charged for the checkout is shown and saved with the order, never charged again', async () => {
     mocks.bridge.ecr.checkoutDirectSale.mockResolvedValue({ success: true, directSale: {
+      tipAllocation: { tipAmount: 1, tipRecipientRole: 'staff', tipRecipientStaffId: 'Jo' },
       recoverable: true, id: 'sale-held', deviceId: 'eft-1', amount: 25, amountCents: 2500, currency: 'EUR', status: 'approved',
     } });
     mocks.bridge.ecr.getDefaultTerminal.mockResolvedValue({ success: true, device: { id: 'eft-1', name: 'EFT' } });
@@ -301,6 +330,7 @@ describe('SplitPaymentModal on a cart with no order yet', () => {
 
     await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(1));
     expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
+      tipAmount: 1, tipRecipientRole: 'staff', tipRecipientStaffId: 'Jo',
       method: 'card', amount: 25, transactionRef: 'sale-held', paymentOrigin: 'terminal', terminalApproved: true, terminalDeviceId: 'eft-1',
     }));
     expect(mocks.bridge.ecr.processPayment).not.toHaveBeenCalled();

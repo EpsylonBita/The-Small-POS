@@ -2268,7 +2268,7 @@ fn capacity_enqueue_input(record_id: &str) -> EnqueueInput {
 
 /// Bulk-insert rows directly so capacity tests do not pay the
 /// per-`enqueue` capacity COUNT + info! log 5,000 times.
-fn insert_raw_queue_rows(conn: &Connection, count: i64, status: &str) {
+pub(crate) fn insert_raw_queue_rows(conn: &Connection, count: i64, status: &str) {
     let now = Utc::now().to_rfc3339();
     let mut stmt = conn
         .prepare(
@@ -4967,7 +4967,7 @@ const UNIT_SHIFTS_OPEN_REFUSAL: &str = r#"{"success":false,"code":"Z_REPORT_UNIT
 
 /// A stored Z queued for the server, as `ensure_z_report_sync_queue_row`
 /// queues it.
-fn seed_queued_z_report(conn: &Connection, z_report_id: &str) -> String {
+pub(crate) fn seed_queued_z_report(conn: &Connection, z_report_id: &str) -> String {
     seed_terminal_context(conn);
     conn.execute(
         "INSERT INTO staff_shifts (
@@ -6416,6 +6416,34 @@ fn order_line_replay_vat_uses_the_same_fractional_reduced_rate_lines_as_insert()
 }
 
 #[test]
+fn finish_only_missing_order_opening_uses_durable_queue_time() {
+    let conn = test_connection();
+    let payload = json!({"branch_id":TEST_BRANCH_ID,
+        "items":[{"menu_item_id":TEST_MENU_ITEM_ID,"quantity":1,"unit_price":10.0,"total_price":10.0,"name":"Coffee"}]});
+    let mut item = queue_item("orders", "INSERT", "offline-order", payload.clone());
+    item.created_at = "2026-06-12T18:22:33+02:00".into();
+    let RequestPreparation::Ready(spec) =
+        prepare_order_request(&conn, &item, &payload, "terminal").unwrap()
+    else {
+        panic!("expected order replay")
+    };
+    let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+    assert_eq!(body["created_at"], "2026-06-12T16:22:33.000Z");
+}
+
+#[test]
+fn order_insert_preserves_the_queued_opening_in_utc() {
+    let conn = test_connection();
+    let payload = json!({"branch_id":TEST_BRANCH_ID, "createdAt":"2026-06-12T18:22:33+02:00",
+        "items":[{"menu_item_id":TEST_MENU_ITEM_ID,"quantity":1,"unit_price":10.0,"total_price":10.0,"name":"Coffee"}]});
+    for _ in 0..2 {
+        let body = build_order_insert_body(&conn, "offline-order", &payload).unwrap();
+        assert_eq!(body["created_at"], "2026-06-12T16:22:33.000Z");
+        assert!(body.get("createdAt").is_none());
+    }
+}
+
+#[test]
 fn order_insert_body_names_the_branch_vat_country_and_its_vat() {
     let conn = test_connection();
     // The renderer used to hard-code GR; the branch's profile decides.
@@ -7154,7 +7182,7 @@ fn order_writes_never_claim_money_the_local_ledger_does_not_hold() {
     assert_eq!(create["payment_status"], "pending", "{create}");
 }
 
-/// Tomikro 7c2f75dd (30/09/2026 22:08, desktop 1.4.119): an edit raised a
+/// field incident 7c2f75dd (30/09/2026 22:08, desktop 1.4.119): an edit raised a
 /// paid order from 10.20 to 15.20 and recorded the 5.00 difference. The
 /// order update went first (payments wait for their parent order update)
 /// and said `paid`, because this till's rows covered 15.20; the server
@@ -7425,7 +7453,7 @@ fn order_insert_sends_a_backed_partial_claim_as_partially_paid() {
 }
 
 #[test]
-fn prepare_order_update_omits_manual_items_for_legacy_admin_patch() {
+fn prepare_order_update_preserves_untyped_manual_lines() {
     let conn = test_connection();
     conn.execute(
         "INSERT INTO orders (
@@ -7438,12 +7466,20 @@ fn prepare_order_update_omits_manual_items_for_legacy_admin_patch() {
         [],
     )
     .expect("seed synced table order");
+    conn.execute(
+        "UPDATE orders SET total_amount=33,total_amount_cents=3300,subtotal=33,subtotal_cents=3300,
+        discount_amount=1,discount_amount_cents=100 WHERE id='order-table-manual-update'",
+        [],
+    )
+    .unwrap();
     let item = queue_item(
         "orders",
         "UPDATE",
         "order-table-manual-update",
         json!({
             "orderId": "order-table-manual-update",
+            "discountAmount": 0,
+            "discount_amount_cents": 0,
             "status": "pending",
             "orderType": "dine-in",
             "paymentStatus": "pending",
@@ -7473,8 +7509,10 @@ fn prepare_order_update_omits_manual_items_for_legacy_admin_patch() {
 
     let body = serde_json::from_str::<Value>(request.body.as_deref().expect("request body"))
         .expect("parse request body");
-    assert_eq!(body.get("items"), None);
+    assert_eq!(body["items"][0]["name"], "Manual item");
     assert_eq!(body.get("total_amount").and_then(Value::as_f64), Some(22.0));
+    assert_eq!(body["discount_amount"].as_f64(), Some(0.0));
+    assert_eq!(body["discount_amount_cents"], 0);
     assert_eq!(
         body.get("total_amount_cents").and_then(Value::as_i64),
         Some(2200)
@@ -7488,7 +7526,7 @@ fn prepare_order_update_omits_manual_items_for_legacy_admin_patch() {
         body.get("payment_status").and_then(Value::as_str),
         Some("pending")
     );
-    assert_eq!(body.get("status").and_then(Value::as_str), Some("pending"));
+    assert!(body.get("status").is_none());
 }
 
 #[test]
@@ -7860,7 +7898,7 @@ fn prepare_order_request_forwards_delivery_conversion_update_fields() {
         body.get("id").and_then(Value::as_str),
         Some("remote-order-convert-1")
     );
-    assert_eq!(body.get("status").and_then(Value::as_str), Some("pending"));
+    assert!(body.get("status").is_none());
     assert_eq!(
         body.get("order_type").and_then(Value::as_str),
         Some("delivery")
@@ -7964,7 +8002,7 @@ fn prepare_order_request_omits_driver_id_on_delivery_status_replay() {
     );
 }
 
-/// Founder request (Tomikro 26/10/2026): a driver change sends the driver
+/// Founder request (field incident): a driver change sends the driver
 /// who carried the order, id and name, so the server's order follows its
 /// earning. Only the change does; a plain status replay still omits it.
 #[test]
@@ -8181,10 +8219,7 @@ fn prepare_order_request_uses_repaired_remote_order_id_when_local_order_rolled_o
         body.get("id").and_then(Value::as_str),
         Some("remote-order-rolled-over")
     );
-    assert_eq!(
-        body.get("status").and_then(Value::as_str),
-        Some("completed")
-    );
+    assert!(body.get("status").is_none());
     assert_eq!(body.get("total_amount").and_then(Value::as_f64), Some(7.7));
     assert_eq!(
         body.get("items").and_then(Value::as_array).map(Vec::len),
@@ -8351,7 +8386,7 @@ fn prepare_order_request_identified_edit_replays_frozen_body_after_local_mutatio
 }
 
 #[test]
-fn prepare_order_request_identified_edit_refuses_missing_frozen_status() {
+fn identified_edit_without_status_keeps_the_server_status() {
     let conn = test_connection();
     conn.execute(
         "INSERT INTO orders (id, supabase_id, items, total_amount, status)
@@ -8370,7 +8405,12 @@ fn prepare_order_request_identified_edit_refuses_missing_frozen_status() {
     );
     let payload = serde_json::from_str(&item.data).expect("parse payload");
     match prepare_order_request(&conn, &item, &payload, TEST_TERMINAL_ID).expect("prepare") {
-        RequestPreparation::Failed { reason } => assert!(reason.contains("missing status")),
+        RequestPreparation::Ready(spec) => {
+            assert!(serde_json::from_str::<Value>(&spec.body.unwrap())
+                .unwrap()
+                .get("status")
+                .is_none())
+        }
         other => panic!("must not hydrate changing parent status: {other:?}"),
     }
 }
@@ -8511,7 +8551,7 @@ fn prepare_order_request_prefers_current_local_order_over_stale_payload() {
 }
 
 #[test]
-fn prepare_order_request_rebases_stale_metadata_update_to_newer_queued_cancellation() {
+fn stale_assignment_leaves_cancellation_to_its_own_row() {
     let conn = test_connection();
     conn.execute(
         "INSERT INTO orders (
@@ -8575,10 +8615,7 @@ fn prepare_order_request_rebases_stale_metadata_update_to_newer_queued_cancellat
     let body = serde_json::from_str::<Value>(request.body.as_deref().expect("request body"))
         .expect("parse request body");
 
-    assert_eq!(
-        body.get("status").and_then(Value::as_str),
-        Some("cancelled")
-    );
+    assert!(body.get("status").is_none());
     assert_eq!(
         body.get("driver_name").and_then(Value::as_str),
         Some("WOLT WOLT")
@@ -9170,6 +9207,47 @@ fn poison_inserted_after_outer_quarantine_is_counted_only_at_atomic_claim() {
         )
         .expect("read recovery-gap quarantine"),
         ("failed".to_string(), 7)
+    );
+}
+
+#[test]
+fn verified_rekey_only_releases_pending_terminal_refusals_for_that_store() {
+    let conn = test_connection();
+    for (id, org, state, reason) in [
+        ("sale", "store", "pending", "invalid_terminal_api_key"),
+        ("payment", "store", "pending", "terminal_inactive"),
+        ("organization", "store", "pending", "organization_inactive"),
+        ("rate", "store", "pending", "HTTP 429"),
+        ("module", "store", "pending", "MODULE_REQUIRED"),
+        ("failed", "store", "failed", "terminal_inactive"),
+        ("foreign", "other", "pending", "terminal_inactive"),
+    ] {
+        conn.execute(
+            "INSERT INTO parity_sync_queue(id, table_name, record_id, operation, data, organization_id,
+                 status, error_message, next_retry_at, attempts, claim_generation)
+             VALUES (?1, 'payments', ?1, 'INSERT', '{}', ?2, ?3, ?4, '2099-01-01T00:00:00Z', 3, 7)",
+            params![id, org, state, reason],
+        ).unwrap();
+    }
+    release_terminal_auth_pending(&conn, "store").unwrap();
+    let ready: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM parity_sync_queue WHERE next_retry_at IS NULL
+         AND id IN ('sale', 'payment', 'organization')
+         AND attempts=3 AND claim_generation=7 AND status='pending'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ready, 3);
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM parity_sync_queue WHERE next_retry_at IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        4
     );
 }
 
@@ -10089,7 +10167,7 @@ fn seed_aged_queue_row(
     .expect("seed aged queue row");
 }
 
-/// Regression, Το Μικρό Παρίσι, desktop 1.4.156, 22/11/2026. Symptom: the
+/// Regression, a live shop, desktop 1.4.156, 22/11/2026. Symptom: the
 /// till logged "Sync queue items exceed the age threshold total=4" about
 /// every 16 s while sync was healthy. Root cause: `check_age_warnings`
 /// counted the order status rows `order_state::adopt` keeps as terminal
@@ -13044,8 +13122,8 @@ fn retry_failed_invalid_fiscal_issued_at_items_rewrites_payload_and_requeues() {
 }
 
 #[test]
-fn resolve_failed_payment_total_conflict_items_limited_voids_stale_overpay_rows_using_server_hint()
-{
+fn resolve_failed_payment_total_conflict_items_limited_reviews_stale_overpay_rows_using_server_hint(
+) {
     let conn = test_connection();
     seed_terminal_context(&conn);
 
@@ -13120,7 +13198,7 @@ fn resolve_failed_payment_total_conflict_items_limited_voids_stale_overpay_rows_
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .expect("read stale payment row");
-    assert_eq!(status, "voided");
+    assert_eq!(status, "duplicate_review");
     assert_eq!(sync_status, "synced");
     assert_eq!(sync_state, "applied");
 
@@ -14826,6 +14904,92 @@ async fn process_queue_retries_failed_missing_terminal_context_items_after_fix()
 
 #[tokio::test]
 #[serial_test::serial]
+async fn truncated_201_retains_order_create_until_id() {
+    let conn = test_connection();
+    seed_terminal_context(&conn);
+    seed_vat_ack_order(&conn, "local-sale");
+    conn.execute(
+        "UPDATE orders SET client_request_id='stored-request' WHERE id='local-sale'",
+        [],
+    )
+    .unwrap();
+    let queue_id = enqueue_test_item(
+        &conn,
+        "orders",
+        "INSERT",
+        "local-sale",
+        json!({
+            "clientOrderId": "original-checkout", "orderType": "pickup", "total": 13.0,
+            "items": [{"menuItemId": TEST_MENU_ITEM_ID, "quantity": 1, "price": 13.0, "name": "Lunch"}]
+        }),
+    );
+    let conn = std::sync::Mutex::new(conn);
+    let (base_url, mut requests, server) = spawn_mock_http_server(vec![
+        MockResponse::json(201, r#"{"data":{"id":"cut"#),
+        MockResponse::json(201, r#"{"success":true,"data":{"id":"  ","version":7}}"#),
+        MockResponse::json(200, r#"{"success":true,"data":{"id":"server-sale"}}"#),
+    ])
+    .await;
+    for _ in 0..2 {
+        let result = process_queue(&conn, &base_url, "api-key").await.unwrap();
+        assert_eq!(result.processed, 0);
+        let db = conn.lock().unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM orders WHERE id='local-sale' AND supabase_id IS NULL
+             AND remote_version IS NULL AND sync_status='pending'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.execute(
+                "UPDATE parity_sync_queue SET next_retry_at=NULL
+             WHERE id=?1 AND status='pending' AND next_retry_at IS NOT NULL",
+                [&queue_id],
+            )
+            .unwrap(),
+            1
+        );
+    }
+    assert_eq!(
+        process_queue(&conn, &base_url, "api-key")
+            .await
+            .unwrap()
+            .processed,
+        1
+    );
+    server.await.unwrap();
+    for _ in 0..3 {
+        let request = requests.recv().await.unwrap();
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["client_order_id"], "original-checkout");
+    }
+    let db = conn.lock().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT supabase_id FROM orders WHERE id='local-sale'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "server-sale"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM parity_sync_queue WHERE id=?1",
+            [&queue_id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn process_queue_normalizes_legacy_order_insert_payloads_for_pos_orders() {
     clear_terminal_identity();
     let conn = test_connection();
@@ -15347,7 +15511,8 @@ fn table_open_parent_wait_classifier_does_not_weaken_other_refusals() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn process_queue_retries_legacy_order_update_without_items_after_generic_admin_500() {
+async fn order_edit_keeps_every_line_after_a_bare_500() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
     clear_terminal_identity();
     let conn = test_connection();
     seed_terminal_context(&conn);
@@ -15398,6 +15563,13 @@ async fn process_queue_retries_legacy_order_update_without_items_after_generic_a
         }),
     );
 
+    let original: String = conn
+        .query_row(
+            "SELECT data FROM parity_sync_queue WHERE id=?1",
+            [&queue_id],
+            |r| r.get(0),
+        )
+        .unwrap();
     let conn = std::sync::Mutex::new(conn);
     let (base_url, mut requests, server) = spawn_mock_http_server(vec![
         MockResponse::json(500, r#"{"success":false,"error":"Failed to update order"}"#),
@@ -15412,8 +15584,7 @@ async fn process_queue_retries_legacy_order_update_without_items_after_generic_a
         .await
         .expect("process queue");
 
-    assert_eq!(result.processed, 1);
-    assert_eq!(result.failed, 0);
+    assert_eq!((result.processed, result.failed), (0, 1));
     assert_eq!(result.conflicts, 0);
 
     let first_request = requests.recv().await.expect("captured first request");
@@ -15424,167 +15595,74 @@ async fn process_queue_retries_legacy_order_update_without_items_after_generic_a
         "first request should preserve item replacement payload"
     );
 
-    let second_request = requests.recv().await.expect("captured fallback request");
-    assert_eq!(
-        second_request.request_line,
-        "PATCH /api/pos/orders HTTP/1.1"
-    );
-    let second_body: Value =
-        serde_json::from_str(&second_request.body).expect("parse fallback body");
-    assert_eq!(second_body["id"], json!("remote-discounted-order"));
-    assert_eq!(second_body["total_amount"], json!(29.4));
-    assert_eq!(second_body["discount_amount"], json!(2.1));
-    assert!(
-        second_body.get("items").is_none(),
-        "fallback request must omit item replacement for legacy admin"
-    );
-
-    let remaining: i64 = conn
-        .lock()
-        .expect("lock db")
-        .query_row(
-            "SELECT COUNT(*)
-                 FROM parity_sync_queue
-                 WHERE id = ?1",
-            params![queue_id],
-            |row| row.get(0),
+    assert!(requests.try_recv().is_err());
+    {
+        let db = conn.lock().unwrap();
+        let stored: (String, String, i64, String) = db
+            .query_row(
+                "SELECT data,status,attempts,next_retry_at FROM parity_sync_queue WHERE id=?1",
+                [&queue_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(stored.0, original);
+        db.execute("UPDATE orders SET tax_amount=3,tax_amount_cents=300,total_amount=33,total_amount_cents=3300 WHERE id='local-discounted-order'",[]).unwrap();
+        assert_eq!((stored.1.as_str(), stored.2), ("pending", 1));
+        assert!(!stored.3.is_empty());
+        db.execute(
+            "UPDATE parity_sync_queue SET next_retry_at=NULL WHERE id=?1",
+            [&queue_id],
         )
-        .expect("read fallback row count");
-    assert_eq!(remaining, 0);
-
+        .unwrap();
+    }
+    assert_eq!(
+        process_queue(&conn, &base_url, "api-key")
+            .await
+            .unwrap()
+            .processed,
+        1
+    );
+    let retry = requests.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&retry.body).unwrap(),
+        first_body
+    );
     clear_terminal_identity();
-    server.await.expect("mock server task");
+    server.await.unwrap();
 }
 
-#[tokio::test]
-#[serial_test::serial]
-async fn process_queue_retries_legacy_order_update_with_minimal_body_after_itemless_retry_fails() {
-    clear_terminal_identity();
+#[test]
+fn order_create_500_retries_for_one_day() {
     let conn = test_connection();
-    seed_terminal_context(&conn);
-
-    conn.execute(
-        "INSERT INTO orders (
-                 id, supabase_id, items, total_amount, total_amount_cents, status, sync_status,
-                 created_at, updated_at
-             )
-             VALUES (
-                 'local-discounted-order-minimal', 'remote-discounted-order-minimal',
-                 '[]', 29.4, 2940, 'pending', 'pending',
-                 datetime('now'), datetime('now')
-             )",
-        [],
-    )
-    .expect("seed discounted order");
-    conn.execute(
-        "INSERT INTO order_payments (
-                 id, order_id, method, amount, amount_cents, status,
-                 sync_status, sync_state, created_at, updated_at
-             ) VALUES ('pay-discounted-order-minimal', 'local-discounted-order-minimal',
-                       'cash', 29.4, 2940, 'completed', 'synced', 'applied',
-                       datetime('now'), datetime('now'))",
-        [],
-    )
-    .expect("seed the payment behind the paid label");
-
-    let queue_id = enqueue_test_item(
+    let id = enqueue_test_item(
         &conn,
         "orders",
-        "UPDATE",
-        "local-discounted-order-minimal",
-        json!({
-            "orderId": "local-discounted-order-minimal",
-            "status": "pending",
-            "totalAmount": 29.4,
-            "subtotal": 31.5,
-            "discountAmount": 2.1,
-            "paymentStatus": "paid",
-            "items": [
-                {
-                    "menu_item_id": TEST_MENU_ITEM_ID,
-                    "name": "Prosciutto Pizza",
-                    "quantity": 1,
-                    "unit_price": 18.9,
-                    "original_unit_price": 21,
-                    "is_price_overridden": true
-                },
-                {
-                    "menu_item_id": "33333333-3333-4333-9333-333333333333",
-                    "name": "Chocolate Fondant",
-                    "quantity": 1,
-                    "unit_price": 10.5,
-                    "total_price": 10.5
-                }
-            ]
-        }),
+        "INSERT",
+        "order-500",
+        json!({"id":"order-500"}),
     );
-
-    let conn = std::sync::Mutex::new(conn);
-    let (base_url, mut requests, server) = spawn_mock_http_server(vec![
-        MockResponse::json(500, r#"{"success":false,"error":"Failed to update order"}"#),
-        MockResponse::json(500, r#"{"success":false,"error":"Failed to update order"}"#),
-        MockResponse::json(
-            200,
-            r#"{"success":true,"data":{"id":"remote-discounted-order-minimal"}}"#,
-        ),
-    ])
-    .await;
-
-    let result = process_queue(&conn, &base_url, "api-key")
-        .await
-        .expect("process queue");
-
-    assert_eq!(result.processed, 1);
-    assert_eq!(result.failed, 0);
-    assert_eq!(result.conflicts, 0);
-
-    let first_request = requests.recv().await.expect("captured first request");
-    let first_body: Value = serde_json::from_str(&first_request.body).expect("parse first body");
+    conn.execute("UPDATE parity_sync_queue SET status='processing',attempts=9,claim_generation=7 WHERE id=?1",[&id]).unwrap();
     assert!(
-        first_body.get("items").is_some(),
-        "first request should preserve item replacement payload"
+        !mark_failure(&conn, &id, HTTP_500_SERVER_ERROR, 7)
+            .unwrap()
+            .transitioned_to_dead_letter
     );
-
-    let second_request = requests.recv().await.expect("captured itemless request");
-    let second_body: Value =
-        serde_json::from_str(&second_request.body).expect("parse itemless body");
-    assert!(second_body.get("items").is_none());
-    assert_eq!(second_body["discount_amount"], json!(2.1));
-
-    let third_request = requests.recv().await.expect("captured minimal request");
-    assert_eq!(third_request.request_line, "PATCH /api/pos/orders HTTP/1.1");
-    let third_body: Value = serde_json::from_str(&third_request.body).expect("parse minimal body");
-    assert_eq!(third_body["id"], json!("remote-discounted-order-minimal"));
-    assert_eq!(third_body["status"], json!("pending"));
-    assert_eq!(third_body["payment_status"], json!("paid"));
+    let code:String=conn.query_row("SELECT error_message FROM parity_sync_queue WHERE id=?1 AND status='pending' AND next_retry_at IS NOT NULL",[&id],|r|r.get(0)).unwrap();
+    assert!(monetary_500_since(&code).is_some());
+    let old = (Utc::now() - ChronoDuration::hours(25)).format(MONETARY_500_SINCE_FORMAT);
+    conn.execute(
+        "UPDATE parity_sync_queue SET status='processing',error_message=?2 WHERE id=?1",
+        params![
+            id,
+            format!("{HTTP_500_SERVER_ERROR}{MONETARY_500_SINCE_MARKER}{old}")
+        ],
+    )
+    .unwrap();
     assert!(
-        third_body.get("items").is_none(),
-        "minimal fallback must omit item replacement"
+        mark_failure(&conn, &id, HTTP_500_SERVER_ERROR, 7)
+            .unwrap()
+            .transitioned_to_dead_letter
     );
-    assert!(
-        third_body.get("total_amount").is_none(),
-        "minimal fallback must omit financial fields rejected by legacy admin"
-    );
-    assert!(
-        third_body.get("discount_amount").is_none(),
-        "minimal fallback must omit discount fields rejected by legacy admin"
-    );
-
-    let remaining: i64 = conn
-        .lock()
-        .expect("lock db")
-        .query_row(
-            "SELECT COUNT(*)
-                 FROM parity_sync_queue
-                 WHERE id = ?1",
-            params![queue_id],
-            |row| row.get(0),
-        )
-        .expect("read minimal fallback row count");
-    assert_eq!(remaining, 0);
-
-    clear_terminal_identity();
-    server.await.expect("mock server task");
 }
 
 #[tokio::test]
@@ -15742,8 +15820,7 @@ async fn process_queue_marks_non_409_version_conflicts_for_operator_review() {
 }
 
 #[test]
-fn resolve_payment_total_conflict_parity_row_with_conn_marks_success_when_local_payment_row_is_missing(
-) {
+fn missing_local_receipt_is_not_proven_by_a_fully_paid_order() {
     let conn = test_connection();
     conn.execute(
             "INSERT INTO parity_sync_queue (
@@ -15770,21 +15847,12 @@ fn resolve_payment_total_conflict_parity_row_with_conn_marks_success_when_local_
             &conn,
             "queue-payment-missing-local",
             "pay-missing-local",
-            &json!({
-                "amount": 0.55,
-                "method": "cash",
-                "orderId": "ord-paid-remote"
-            })
-            .to_string(),
             "HTTP 422: {\"success\":false,\"error\":\"Payment exceeds order total\",\"details\":\"Order total: 4.79, tip: 0, existing completed: 4.79, payment: 0.55\"}",
             "2026-04-18T09:00:00Z",
         )
         .expect("resolve missing-local parity payment row");
 
-    assert!(
-        resolved,
-        "server-confirmed stale parity payment should resolve"
-    );
+    assert!(!resolved, "totals cannot identify a receipt");
 
     let remaining: i64 = conn
         .query_row(
@@ -15794,8 +15862,8 @@ fn resolve_payment_total_conflict_parity_row_with_conn_marks_success_when_local_
         )
         .expect("count parity rows");
     assert_eq!(
-        remaining, 0,
-        "resolved row should be deleted from parity queue"
+        remaining, 1,
+        "keep the only evidence until a receipt is identified"
     );
 }
 
@@ -15899,7 +15967,7 @@ fn prepare_financial_request_falls_back_to_synthetic_when_entity_missing() {
     assert_eq!(idem, "entity:order_payments:pay-w5-c17-missing");
 }
 
-// Tomikro, 07/10/2026: 14 driver earnings went up with the till's local
+// field incident: 14 driver earnings went up with the till's local
 // order id, the server never found the order, and the 06/10 Z waited.
 fn seed_earning_order(conn: &Connection, id: &str, supabase_id: Option<&str>) {
     conn.execute(
@@ -17371,6 +17439,74 @@ fn enqueue_room_checkin_test_item(conn: &Connection) -> String {
 }
 
 #[test]
+fn legacy_room_and_table_openings_use_capture_or_saved_order_on_replay() {
+    let conn = test_connection();
+    seed_terminal_context(&conn);
+    conn.execute(
+        "INSERT INTO orders(id,organization_id,items,total_amount,status,sync_status,created_at,updated_at)
+         VALUES('stay-order','org-1','[]',20,'pending','pending','2026-06-12 19:59:58','2026-06-12 20:00:01')",
+        [],
+    ).unwrap();
+    let room = queue_item(
+        "room_checkins",
+        "INSERT",
+        ROOM_CHECKIN_REPLAY_KEY,
+        room_checkin_capture_payload(),
+    );
+    let table = |data| queue_item("restaurant_table_sessions", "INSERT", "event", data);
+    for (mut item, field, expected) in [
+        (room, "createdAt", "2026-06-12T19:59:59.000Z"),
+        (
+            table(json!({"action":"open"})),
+            "created_at",
+            "2026-06-12T19:59:59.000Z",
+        ),
+        (
+            table(json!({"active_order_client_id":"stay-order"})),
+            "created_at",
+            "2026-06-12T19:59:58.000Z",
+        ),
+        (
+            table(json!({"created_at":"2026-06-12T19:59:57Z"})),
+            "created_at",
+            "2026-06-12T19:59:57Z",
+        ),
+    ] {
+        item.created_at = "2026-06-12 19:59:59".into();
+        item.id = enqueue_test_item(
+            &conn,
+            &item.table_name,
+            "INSERT",
+            &item.record_id,
+            serde_json::from_str(&item.data).unwrap(),
+        );
+        conn.execute(
+            "UPDATE parity_sync_queue SET created_at=?1 WHERE id=?2",
+            params![item.created_at, item.id],
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let RequestPreparation::Ready(spec) = prepare_request(&conn, &item).unwrap() else {
+                panic!("expected queued opening");
+            };
+            let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+            assert_eq!(body[field], expected);
+            item.data = conn
+                .query_row(
+                    "SELECT data FROM parity_sync_queue WHERE id=?1",
+                    [&item.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&item.data).unwrap()["created_at"],
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn prepare_room_checkin_request_maps_capture_payload_to_server_contract() {
     let conn = test_connection();
     seed_terminal_context(&conn);
@@ -17381,6 +17517,7 @@ fn prepare_room_checkin_request_maps_capture_payload_to_server_contract() {
         ROOM_CHECKIN_REPLAY_KEY,
         json!({
             "room_id": "room-1",
+            "created_at": "2026-06-12T16:22:33Z",
             "guest_name": "Maria Papadopoulou",
             "guest_phone": "+30 694 000 0000",
             "guest_email": "maria@example.com",
@@ -17404,6 +17541,7 @@ fn prepare_room_checkin_request_maps_capture_payload_to_server_contract() {
     assert_eq!(spec.terminal_id, TEST_TERMINAL_ID);
 
     let body: Value = serde_json::from_str(spec.body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["createdAt"], "2026-06-12T16:22:33Z");
     assert_eq!(body["guestName"], "Maria Papadopoulou");
     assert_eq!(body["checkInDate"], "2026-06-12");
     assert_eq!(body["checkOutDate"], "2026-06-14");
@@ -20409,7 +20547,7 @@ fn closeout_blocking_status_leaves_out_only_customer_directory_rows() {
     assert_eq!(everything.conflicts, 2);
 }
 
-/// 29/09/2026 (Le Petit Paris): a store without a fiscal plugin could not
+/// 29/09/2026 (a live shop): a store without a fiscal plugin could not
 /// close its day over queued fiscal rows. Once the server says the branch
 /// is fiscally inactive, its fiscal rows leave the closeout drain's
 /// failure accounting; an unknown or active verdict keeps them blocking,
@@ -20786,6 +20924,7 @@ mod gift_close_dispatch {
             "checkOutTime": CLOSED_AT,
             "closingCashAmount": 140,
             "closingCashAmountCents": COUNTED,
+            "cashDrawer":{"id":DRAWER,"total_cash_sales_cents":0,"total_refunds_cents":0,"driver_cash_returned_cents":0},
             "idempotencyKey": CLOSING_KEY,
             "efoodDayStartEligible": false
         })
@@ -21079,6 +21218,348 @@ mod gift_close_dispatch {
         .await
         .expect("dispatch");
         (outcome, sent.into_inner())
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gift_correction_rebases_a_handback_with_a_posted_repair() {
+        let _auth = opening::hosted_auth_test_serial();
+        opening::clear_authorizations();
+        let conn = captured_connection();
+        install_session(&conn);
+        let db = Mutex::new(conn);
+        let original = claim(&db);
+        assert!(dispatch(&db, &original, ok(proven())).await.0.consumed);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE cash_drawer_sessions SET total_cash_sales_cents=0,total_refunds_cents=1050,
+                driver_cash_returned_cents=450 WHERE id=?1",
+                [DRAWER],
+            )
+            .unwrap();
+            let close = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+            let body = closing::correction_body(&conn, &close, "2026-09-29T19:00:00.000Z").unwrap();
+            queue_gift_close_correction(&conn, &close, &body).unwrap();
+        }
+        let stale = json!({"results":[{"shift_id":SHIFT,"status":"error","code":"GIFT_CARD_CLOSING_MISMATCH",
+            "close_correction":{"close_state_at":CLOSED_AT,"close_drawer_state_at":CLOSED_AT,
+            "total_cash_sales_cents":1200,"total_refunds_cents":0,"driver_cash_returned_cents":0,
+            "repair_projection_version":2,"repair_cash_sales_cents":1200,"expected_cents":15545}}]});
+        let first = claim(&db);
+        assert!(!dispatch(&db, &first, ok(stale)).await.0.consumed);
+        make_due(&db);
+        let next = claim(&db);
+        let (_, sent) = dispatch(&db, &next, ok(proven())).await;
+        let data = &sent.unwrap().body["events"][0]["data"];
+        assert_eq!(data["cashDrawer"]["driverCashReturned"].as_f64(), Some(4.5));
+        assert_eq!(data["expected_cash_cents"], 14945);
+        assert_eq!(data["closing_cash_cents"], COUNTED);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn w6_gift_rebases_posted_repair_and_requires_both_proofs() {
+        let _auth = opening::hosted_auth_test_serial();
+        opening::clear_authorizations();
+        let conn = captured_connection();
+        install_session(&conn);
+        let db = Mutex::new(conn);
+        let original = claim(&db);
+        assert!(dispatch(&db, &original, ok(proven())).await.0.consumed);
+        let revision = "2026-09-29T19:00:00.000Z";
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("UPDATE cash_drawer_sessions SET total_cash_sales_cents=0,total_refunds_cents=500 WHERE id=?1",[DRAWER]).unwrap();
+            let close = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+            let body = closing::correction_body(&conn, &close, revision).unwrap();
+            queue_gift_close_correction(&conn, &close, &body).unwrap();
+        }
+        let stale = json!({"results":[{"shift_id":SHIFT,"status":"error","code":"GIFT_CARD_CLOSING_MISMATCH",
+            "close_correction":{"close_state_at":CLOSED_AT,"close_drawer_state_at":CLOSED_AT,
+            "total_cash_sales_cents":1200,"total_refunds_cents":0,"repair_projection_version":2,
+            "repair_cash_sales_cents":1200,"expected_cents":15545}}]});
+        let first = claim(&db);
+        assert!(!dispatch(&db, &first, ok(stale)).await.0.consumed);
+        {
+            let conn = db.lock().unwrap();
+            assert_eq!(get_closeout_blocking_status(&conn).unwrap().total, 0);
+            assert!(!window_money_in_flight(&conn, "2099-01-01T00:00:00Z").unwrap());
+            let original = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+            assert_eq!(
+                closing::pending_close(&conn, original)
+                    .unwrap()
+                    .queue_item_id,
+                first.id
+            );
+        }
+        make_due(&db);
+        let next = claim(&db);
+        let mut corrected = proven();
+        let result = &mut corrected["results"][0];
+        result["status"] = json!("skipped");
+        let proof = &mut result["financial_closing"];
+        proof["drawer"]["ordinary_expected_cents"] = json!(13045);
+        proof["drawer"]["expected_cents"] = json!(15045);
+        proof["variance_cents"] = json!(-1045);
+        let (unproven, sent) = dispatch(&db, &next, ok(corrected.clone())).await;
+        let sent = sent.unwrap();
+        let data = &sent.body["events"][0]["data"];
+        assert_eq!(data["expected_cash_cents"], 15045);
+        assert_eq!(data["closing_cash_cents"], COUNTED);
+        assert_eq!(data["repair_cash_sales_cents"], 1200);
+        assert_eq!(data["cashDrawer"]["totalCashSales"].as_f64(), Some(12.0));
+        assert!(!unproven.consumed);
+        make_due(&db);
+        corrected["results"][0]["close_correction"] = json!({
+            "close_state_at":data["updatedAt"],"close_drawer_state_at":data["updatedAt"],
+            "total_cash_sales_cents":1200,"total_refunds_cents":500,
+            "repair_projection_version":2,"repair_cash_sales_cents":1200,"expected_cents":15045});
+        let again = claim(&db);
+        let (accepted, retry) = dispatch(&db, &again, ok(corrected)).await;
+        assert_eq!(retry.unwrap().body, sent.body);
+        assert!(accepted.consumed, "{:?}", accepted.code);
+        let conn = db.lock().unwrap();
+        assert_eq!(
+            closing::load_adopted(&conn, CLOSING_KEY)
+                .unwrap()
+                .unwrap()
+                .expected_cents(),
+            15045
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT expected_amount_cents,variance_amount_cents,closing_amount_cents
+            FROM cash_drawer_sessions WHERE id=?1",
+                [DRAWER],
+                |r| Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            )
+            .unwrap(),
+            (15045, -1045, COUNTED)
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn w6_gift_equal_net_revisions_reach_the_server_in_order() {
+        let _auth = opening::hosted_auth_test_serial();
+        opening::clear_authorizations();
+        let conn = captured_connection();
+        install_session(&conn);
+        let db = Mutex::new(conn);
+        let original = claim(&db);
+        assert!(dispatch(&db, &original, ok(proven())).await.0.consumed);
+        let revisions = [
+            ("2026-09-29T19:00:00.000Z", 500),
+            ("2026-09-29T19:01:00.000Z", 700),
+        ];
+        {
+            let conn = db.lock().unwrap();
+            let close = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+            for (at, amount) in revisions {
+                conn.execute("UPDATE cash_drawer_sessions SET total_cash_sales_cents=?1,total_refunds_cents=?1 WHERE id=?2",
+                    params![amount,DRAWER]).unwrap();
+                let body = closing::correction_body(&conn, &close, at).unwrap();
+                queue_gift_close_correction(&conn, &close, &body).unwrap();
+            }
+        }
+        for (at, amount) in revisions {
+            let next = claim(&db);
+            let (outcome, sent) = dispatch(&db, &next, ok(proven())).await;
+            let sent = sent.unwrap();
+            assert_eq!(sent.body["events"][0]["data"]["updatedAt"], at);
+            assert!(!outcome.consumed);
+            assert!(dequeue(&db.lock().unwrap()).unwrap().is_none());
+            make_due(&db);
+            let mut corrected = proven();
+            corrected["results"][0]["close_correction"] = json!({
+                "close_state_at":at,"close_drawer_state_at":at,
+                "total_cash_sales_cents":amount,"total_refunds_cents":amount});
+            let again = claim(&db);
+            let (accepted, retry) = dispatch(&db, &again, ok(corrected)).await;
+            assert_eq!(retry.unwrap().body, sent.body);
+            assert!(accepted.consumed, "{:?}", accepted.code);
+        }
+        let conn = db.lock().unwrap();
+        // An older server omitted the counter in both replies. Neither needs another send.
+        assert_eq!(closing::recover_legacy_handbacks(&conn).unwrap(), 0);
+        crate::db::delete_setting(&conn, "gift_close_handback_sent", CLOSING_KEY).unwrap();
+        assert_eq!(closing::recover_legacy_handbacks(&conn).unwrap(), 1);
+        assert_eq!(closing::recover_legacy_handbacks(&conn).unwrap(), 0);
+        let raw: String = conn
+            .query_row(
+                "SELECT data FROM parity_sync_queue WHERE id LIKE 'gift-close-correction:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let upgraded: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            upgraded["cashDrawer"]["driverCashReturned"].as_f64(),
+            Some(0.0)
+        );
+        assert!(upgraded["updatedAt"].as_str().unwrap() > revisions[1].0);
+    }
+
+    #[test]
+    fn gift_correction_freezes_the_repair_share_of_drawer_sales() {
+        let conn = captured_connection();
+        let original = crate::gift_financial_closing::load_original(&conn, CLOSING_KEY)
+            .unwrap()
+            .unwrap();
+        conn.execute(
+            "UPDATE staff_shifts SET repair_projection_version=1,repair_cash_sales=20 WHERE id=?1",
+            [SHIFT],
+        )
+        .unwrap();
+        conn.execute("UPDATE cash_drawer_sessions SET total_cash_sales_cents=10000,total_refunds_cents=500 WHERE id=?1",[DRAWER]).unwrap();
+        let body =
+            crate::gift_financial_closing::correction_body(&conn, &original, CLOSED_AT).unwrap();
+        assert_eq!(body["repair_projection_version"], 1);
+        assert_eq!(body["repair_cash_sales_cents"], 2000);
+        assert_eq!(body["cashDrawer"]["totalCashSales"].as_f64(), Some(100.0));
+    }
+
+    #[test]
+    fn gift_correction_counts_only_late_handback_with_refund() {
+        let conn = captured_connection();
+        let mut original = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+        let mut frozen = frozen_payload();
+        frozen["cashDrawer"]["driver_cash_returned_cents"] = json!(300);
+        original.request_body_json = frozen.to_string();
+        original.drawer.expected_cents = 2000;
+        original.counted_cents = 2000;
+        conn.execute(
+            "UPDATE cash_drawer_sessions SET closing_amount_cents=2000,total_cash_sales_cents=0,
+            total_refunds_cents=1050,driver_cash_returned_cents=750 WHERE id=?1",
+            [DRAWER],
+        )
+        .unwrap();
+        let body = closing::correction_body(&conn, &original, CLOSED_AT).unwrap();
+        assert_eq!(body["cashDrawer"]["driverCashReturned"].as_f64(), Some(7.5));
+        assert_eq!(body["expected_cash_cents"], 1400);
+        assert_eq!(body["cash_variance_cents"], 600);
+        assert_eq!(body["closing_cash_cents"], 2000);
+    }
+
+    #[test]
+    fn gift_correction_upgrades_a_queued_legacy_revision_once() {
+        let conn = captured_connection();
+        let original = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+        conn.execute("UPDATE cash_drawer_sessions SET total_cash_sales_cents=0,total_refunds_cents=0 WHERE id=?1",[DRAWER]).unwrap();
+        let mut body = closing::correction_body(&conn, &original, CLOSED_AT).unwrap();
+        body["cashDrawer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("driverCashReturned");
+        queue_gift_close_correction(&conn, &original, &body).unwrap();
+        closing::upgrade_queued_handbacks(&conn, &original).unwrap();
+        let read = || -> Value {
+            let raw: String = conn
+                .query_row(
+                    "SELECT data FROM parity_sync_queue WHERE id LIKE 'gift-close-correction:%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let upgraded = read();
+        assert_eq!(
+            upgraded["cashDrawer"]["driverCashReturned"].as_f64(),
+            Some(0.0)
+        );
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(upgraded["updatedAt"].as_str().unwrap()).unwrap()
+                > chrono::DateTime::parse_from_rfc3339(CLOSED_AT).unwrap()
+        );
+        closing::upgrade_queued_handbacks(&conn, &original).unwrap();
+        assert_eq!(read(), upgraded);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gift_correction_freezes_refreshed_repair_proof_without_changing_count() {
+        let _auth = opening::hosted_auth_test_serial();
+        opening::clear_authorizations();
+        let conn = captured_connection();
+        install_session(&conn);
+        let db = Mutex::new(conn);
+        let original = claim(&db);
+        assert!(dispatch(&db, &original, ok(proven())).await.0.consumed);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("UPDATE cash_drawer_sessions SET total_cash_sales_cents=10000,total_refunds_cents=500 WHERE id=?1",[DRAWER]).unwrap();
+            let close = closing::load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+            let body = closing::correction_body(&conn, &close, "2026-09-29T19:00:00.000Z").unwrap();
+            queue_gift_close_correction(&conn, &close, &body).unwrap();
+            conn.execute("UPDATE staff_shifts SET repair_projection_version=2,repair_cash_sales=20 WHERE id=?1",[SHIFT]).unwrap();
+        }
+        let correction = claim(&db);
+        let (_, sent) = dispatch(&db, &correction, ok(proven())).await;
+        let data = &sent.unwrap().body["events"][0]["data"];
+        assert_eq!(data["repair_projection_version"], 2);
+        assert_eq!(data["repair_cash_sales_cents"], 2000);
+        assert_eq!(data["closing_cash_cents"], COUNTED);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn late_gift_drawer_return_requires_a_matching_corrected_proof() {
+        let _auth = opening::hosted_auth_test_serial();
+        opening::clear_authorizations();
+        let conn = captured_connection();
+        let session = install_session(&conn);
+        let db = Mutex::new(conn);
+        let original = claim(&db);
+        assert!(dispatch(&db, &original, ok(proven())).await.0.consumed);
+        let revision = "2026-09-29T19:00:00.000Z";
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("INSERT INTO orders(id,items,total_amount,status,created_at,updated_at) VALUES('returned','[]',5,'cancelled',?1,?1)",[CLOSED_AT]).unwrap();
+            conn.execute("INSERT INTO order_payments(id,order_id,method,status,amount,amount_cents,currency,created_at,updated_at) VALUES('receipt','returned','card','refunded',5,500,'EUR',?1,?1)",[CLOSED_AT]).unwrap();
+            conn.execute("INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,staff_shift_id,sync_state,refund_method,cash_handler,idempotency_key,created_at,updated_at)
+                VALUES('late','receipt','returned','refund',5,500,'return',?1,'applied','cash','cashier_drawer','table-cancel:late',?2,?2)",params![SHIFT,revision]).unwrap();
+            crate::shifts::refresh_drawer_after_receipt(&conn, SHIFT, revision).unwrap();
+        }
+        let correction = claim(&db);
+        let (outcome, sent) = dispatch(&db, &correction, ok(proven())).await;
+        assert!(!outcome.consumed);
+        let sent = sent.expect("send a correction");
+        assert_eq!(sent.staff_session_id, session);
+        let data = &sent.body["events"][0]["data"];
+        assert_eq!(data["updatedAt"], revision);
+        assert_eq!(data["checkOutTime"], CLOSED_AT);
+        assert_eq!(data["staffId"], STAFF);
+        assert_eq!(data["cashDrawer"]["id"], DRAWER);
+        assert_eq!(data["cashDrawer"]["totalRefunds"].as_f64(), Some(5.0));
+        assert_eq!(data["expected_cash_cents"], CANONICAL_ORDINARY + 2000 - 500);
+        make_due(&db);
+        let again = claim(&db);
+        let mut corrected = proven();
+        let result = &mut corrected["results"][0];
+        result["status"] = json!("skipped");
+        let proof = &mut result["financial_closing"];
+        proof["drawer"]["ordinary_expected_cents"] = json!(CANONICAL_ORDINARY - 500);
+        proof["drawer"]["expected_cents"] = json!(CANONICAL_ORDINARY + 1500);
+        proof["variance_cents"] = json!(COUNTED - CANONICAL_ORDINARY - 1500);
+        result["close_correction"] = json!({"close_state_at":revision, "close_drawer_state_at":revision,
+            "total_cash_sales_cents":0, "total_refunds_cents":500});
+        let (outcome, retry) = dispatch(&db, &again, ok(corrected)).await;
+        assert_eq!(retry.unwrap().body, sent.body);
+        assert!(outcome.consumed, "{:?}", outcome.code);
+        assert!(row(&db, &again.id).is_none());
+        assert_eq!(
+            closing::load_adopted(&db.lock().unwrap(), CLOSING_KEY)
+                .unwrap()
+                .unwrap()
+                .expected_cents(),
+            CANONICAL_ORDINARY + 1500
+        );
     }
 
     #[tokio::test]
@@ -21730,6 +22211,306 @@ mod money_sync_regressions {
                 "description": "Milk"
             }),
         )
+    }
+
+    fn closed_drawer_revision(revision: &str, amount: i64) -> Value {
+        json!({
+            "shiftId":"ordinary", "staffId":"cashier", "branchId":TEST_BRANCH_ID,
+            "checkOutTime":"2026-09-29T18:00:00Z", "updatedAt":revision,
+            "closingCash":30, "expectedCash":30, "variance":0,
+            "cashDrawer":{"id":"drawer","totalCashSales":amount,"totalRefunds":amount}
+        })
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn w6x_legacy_correction_survives_a_bare_skip_and_keeps_its_revision() {
+        clear_terminal_identity();
+        let conn = test_connection();
+        seed_terminal_context(&conn);
+        let mut body = closed_drawer_revision("", 5);
+        body.as_object_mut().unwrap().remove("updatedAt");
+        body["closing_cash_cents"] = json!(3000);
+        body["expected_cash_cents"] = json!(3000);
+        let id = queue_money_row(
+            &conn,
+            "staff_shifts",
+            "ordinary",
+            "UPDATE",
+            "shifts",
+            "manual",
+            body,
+        );
+        let skip = r#"{"results":[{"shift_id":"ordinary","status":"skipped"}]}"#;
+        let (conn, _, requests) = run_once(conn, vec![MockResponse::json(200, skip)]).await;
+        assert_eq!(requests.len(), 1);
+        assert!(
+            row_state(&conn, &id).is_some(),
+            "unproved drawer was discarded"
+        );
+        let sent: Value = serde_json::from_str(&requests[0].body).unwrap();
+        let revision = &sent["events"][0]["data"]["updatedAt"];
+        assert!(revision.is_string());
+        let stored: String = conn
+            .query_row(
+                "SELECT json_extract(data,'$.updatedAt')
+            FROM parity_sync_queue WHERE id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(revision, &json!(stored));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn w6x_submicrosecond_revisions_preserve_queue_order() {
+        clear_terminal_identity();
+        let conn = test_connection();
+        seed_terminal_context(&conn);
+        for nanos in [100, 200] {
+            let at = format!("2026-09-29T19:00:00.123456{nanos}Z");
+            queue_money_row(
+                &conn,
+                "staff_shifts",
+                "ordinary",
+                "UPDATE",
+                "shifts",
+                "manual",
+                closed_drawer_revision(&at, 5),
+            );
+        }
+        let (conn, _, _) = run_once(
+            conn,
+            vec![MockResponse::json(
+                200,
+                r#"{"results":[{"shift_id":"ordinary","status":"skipped"}]}"#,
+            )],
+        )
+        .await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT json_extract(data,'$.updatedAt') FROM parity_sync_queue ORDER BY rowid",
+            )
+            .unwrap();
+        let revisions: Vec<_> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|row| chrono::DateTime::parse_from_rfc3339(&row.unwrap()).unwrap())
+            .collect();
+        assert_eq!(revisions.len(), 2);
+        assert!(revisions[0] < revisions[1]);
+        assert!(revisions
+            .iter()
+            .all(|r| r.timestamp_subsec_nanos() % 1000 == 0));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn w6x_newer_repair_rebases_ordinary_snapshots_in_order() {
+        clear_terminal_identity();
+        let conn = test_connection();
+        seed_terminal_context(&conn);
+        conn.execute_batch("INSERT INTO staff_shifts(id,staff_id,role_type,check_in_time,check_out_time,
+            status,closing_cash_amount,closing_cash_amount_cents,repair_cash_sales,repair_projection_version,
+            repair_projection_synced_at,created_at,updated_at)
+            VALUES('ordinary','cashier','cashier','2026-09-29T08:00:00Z','2026-09-29T18:00:00Z',
+            'closed',30,3000,12,2,'2026-09-29T20:00:00Z',datetime('now'),datetime('now'));").unwrap();
+        for version in [1, 2] {
+            let at = format!("2026-09-29T19:0{version}:00Z");
+            let mut body = closed_drawer_revision(&at, version);
+            body["cashDrawer"]["totalCashSales"] = json!(12 + version);
+            body["cashDrawer"]["driverCashReturned"] = json!(0);
+            body["expectedCash"] = json!(42);
+            body["variance"] = json!(-12);
+            body["closing_cash_cents"] = json!(3000);
+            body["expected_cash_cents"] = json!(4200);
+            body["repair_projection_version"] = json!(version);
+            body["repair_cash_sales_cents"] = json!(1200);
+            queue_money_row(
+                &conn,
+                "staff_shifts",
+                "ordinary",
+                "UPDATE",
+                "shifts",
+                "manual",
+                body,
+            );
+        }
+        let (conn, _, requests) = run_once(
+            conn,
+            vec![MockResponse::json(
+                200,
+                r#"{"results":[{"shift_id":"ordinary","status":"skipped"}]}"#,
+            )],
+        )
+        .await;
+        let sent: Value = serde_json::from_str(&requests[0].body).unwrap();
+        let first = &sent["events"][0]["data"];
+        assert_eq!(first["repair_projection_version"], 2);
+        assert_eq!(first["cashDrawer"]["totalCashSales"].as_f64(), Some(13.0));
+        assert_eq!(first["expected_cash_cents"], 4200);
+        let mut previous = chrono::DateTime::parse_from_rfc3339("2026-09-29T19:02:00Z").unwrap();
+        for amount in [13, 14] {
+            conn.execute("UPDATE parity_sync_queue SET next_retry_at=NULL", [])
+                .unwrap();
+            let item = dequeue(&conn).unwrap().unwrap();
+            let data: Value = serde_json::from_str(&item.data).unwrap();
+            let at =
+                chrono::DateTime::parse_from_rfc3339(data["updatedAt"].as_str().unwrap()).unwrap();
+            assert!(at > previous);
+            previous = at;
+            let proof = json!({"results":[{"status":"skipped","shift_id":"ordinary","close_correction":{
+                "close_state_at":data["updatedAt"],"close_drawer_state_at":data["updatedAt"],
+                "total_cash_sales_cents":amount*100,"total_refunds_cents":(amount-12)*100,
+                "driver_cash_returned_cents":0,"repair_projection_version":2,
+                "repair_cash_sales_cents":1200,"expected_cents":4200}}]});
+            assert!(shift_item_acknowledgement(&item, Some(&proof)).acknowledges());
+            mark_success(&conn, &item.id, item.claim_generation).unwrap();
+        }
+    }
+
+    #[test]
+    fn w6_equal_net_needs_both_revisions_and_both_counters() {
+        let conn = test_connection();
+        let revision = "2026-09-29T19:00:00.000001Z";
+        queue_money_row(
+            &conn,
+            "staff_shifts",
+            "ordinary",
+            "UPDATE",
+            "shifts",
+            "manual",
+            closed_drawer_revision(revision, 5),
+        );
+        let item = dequeue(&conn).unwrap().unwrap();
+        let mut answer = json!({"results":[{"shift_id":"ordinary","status":"skipped"}]});
+        let confirmed =
+            |reply: &Value| shift_item_acknowledgement(&item, Some(reply)).acknowledges();
+        assert!(!confirmed(&answer), "omitted proof confirmed 500/500");
+        let ItemAcknowledgement::Retryable { code } =
+            shift_item_acknowledgement(&item, Some(&answer))
+        else {
+            panic!("missing proof must stay pending")
+        };
+        assert!(is_safe_transient_retry(&code, "shifts"));
+        let mut first = item.clone();
+        let mut payload = closed_drawer_revision(revision, 5);
+        payload.as_object_mut().unwrap().remove("updatedAt");
+        first.data = payload.to_string();
+        assert!(shift_item_acknowledgement(&first, Some(&answer)).acknowledges());
+        let proof = json!({"close_state_at":"2026-09-29T21:00:00.000001+02:00",
+            "close_drawer_state_at":revision,"total_cash_sales_cents":500,"total_refunds_cents":500});
+        answer["results"][0]["close_correction"] = proof;
+        assert!(confirmed(&answer));
+        for (field, wrong) in [
+            ("close_state_at", json!("2026-09-29T19:00:00Z")),
+            (
+                "close_drawer_state_at",
+                json!("2026-09-29T19:00:00.000002Z"),
+            ),
+            ("total_cash_sales_cents", json!(700)),
+            ("total_refunds_cents", json!(700)),
+        ] {
+            let mut other = answer.clone();
+            other["results"][0]["close_correction"][field] = wrong;
+            assert!(!confirmed(&other), "{field}");
+        }
+        let mut repair = item.clone();
+        payload["updatedAt"] = json!(revision);
+        payload["repair_projection_version"] = json!(3);
+        payload["repair_cash_sales_cents"] = json!(200);
+        payload["expected_cash_cents"] = json!(3000);
+        repair.data = payload.to_string();
+        let accepted =
+            |reply: &Value| shift_item_acknowledgement(&repair, Some(reply)).acknowledges();
+        assert!(!accepted(&answer));
+        let proof = &mut answer["results"][0]["close_correction"];
+        proof["repair_projection_version"] = json!(3);
+        proof["repair_cash_sales_cents"] = json!(200);
+        proof["expected_cents"] = json!(3000);
+        assert!(accepted(&answer));
+        for (field, wrong) in [
+            ("repair_projection_version", 4),
+            ("repair_cash_sales_cents", 201),
+            ("expected_cents", 3001),
+        ] {
+            let mut other = answer.clone();
+            other["results"][0]["close_correction"][field] = json!(wrong);
+            assert!(!accepted(&other), "{field}");
+        }
+    }
+
+    #[test]
+    fn w6x_handback_acknowledges_only_the_sent_counter() {
+        let conn = test_connection();
+        let at = "2026-09-29T19:00:00Z";
+        let mut payload = closed_drawer_revision(at, 0);
+        payload["cashDrawer"]["driverCashReturned"] = json!(4.50);
+        payload["cashDrawer"]["totalRefunds"] = json!(10.50);
+        payload["closingCash"] = json!(20);
+        payload["expectedCash"] = json!(14);
+        payload["variance"] = json!(6);
+        queue_money_row(
+            &conn,
+            "staff_shifts",
+            "ordinary",
+            "UPDATE",
+            "shifts",
+            "manual",
+            payload,
+        );
+        let item = dequeue(&conn).unwrap().unwrap();
+        let mut answer = json!({"results":[{"shift_id":"ordinary","status":"skipped",
+            "close_correction":{"close_state_at":at,"close_drawer_state_at":at,
+                "total_cash_sales_cents":0,"total_refunds_cents":1050}}]});
+        let confirmed =
+            |reply: &Value| shift_item_acknowledgement(&item, Some(reply)).acknowledges();
+        assert!(
+            !confirmed(&answer),
+            "a missing counter cannot prove 450 cents"
+        );
+        answer["results"][0]["close_correction"]["driver_cash_returned_cents"] = json!(0);
+        assert!(!confirmed(&answer), "zero returned cannot prove 450 cents");
+        answer["results"][0]["close_correction"]["driver_cash_returned_cents"] = json!(450);
+        assert!(confirmed(&answer));
+    }
+
+    #[test]
+    fn w6_unconfirmed_correction_only_holds_the_same_drawer() {
+        let conn = test_connection();
+        let first = queue_money_row(
+            &conn,
+            "staff_shifts",
+            "ordinary",
+            "UPDATE",
+            "shifts",
+            "manual",
+            closed_drawer_revision("2026-09-29T19:00:00Z", 5),
+        );
+        conn.execute(
+            "UPDATE parity_sync_queue SET next_retry_at='2099-01-01T00:00:00Z' WHERE id=?1",
+            [&first],
+        )
+        .unwrap();
+        let second = queue_money_row(
+            &conn,
+            "staff_shifts",
+            "ordinary",
+            "UPDATE",
+            "shifts",
+            "manual",
+            closed_drawer_revision("2026-09-29T19:01:00Z", 7),
+        );
+        let other = queue_shift_close(&conn, "other", "manual");
+        assert_eq!(dequeue(&conn).unwrap().unwrap().id, other);
+        assert!(
+            dequeue(&conn).unwrap().is_none(),
+            "700/700 overtook 500/500"
+        );
+        conn.execute("DELETE FROM parity_sync_queue WHERE id=?1", [&first])
+            .unwrap();
+        assert_eq!(dequeue(&conn).unwrap().unwrap().id, second);
     }
 
     fn queue_shift_close(conn: &Connection, shift_id: &str, strategy: &str) -> String {
@@ -22481,7 +23262,7 @@ mod money_sync_regressions {
 // Every desktop write leaves through this queue. Before, none carried
 // `x-pos-replay`, so a backlog shared the 20 per minute live entry needs,
 // and a 429 parked one row while the next pass sent the next row into the
-// same closed window. Four days of Tomikro took about 3 h.
+// same closed window. Four days of live orders took about 3 h.
 
 #[test]
 fn a_queued_row_is_a_replay_once_it_waited_or_was_tried() {
@@ -22738,7 +23519,7 @@ struct CatchUpReport {
     passes: u64,
 }
 
-/// Replays `days` of a Tomikro-like main till (300 orders a day, 70 %
+/// Replays `days` of a busy main till (300 orders a day, 70 %
 /// delivery) through the real queue pass, against [`SimServer`]:
 /// per order a fiscal receipt (priority 100), the order and its payment
 /// (priority 1), a driver earning for deliveries (priority 1, unlimited
@@ -22756,7 +23537,7 @@ async fn run_catch_up_harness(
     crate::db::set_setting(&conn, "terminal", "terminal_id", "terminal-test")
         .expect("store terminal id");
     // `CATCH_UP_ORDERS_PER_DAY` sizes another store (offline week, 21/10/2026:
-    // Tomikro now takes about 110 a day).
+    // field incident now takes about 110 a day).
     let per_day: u64 = std::env::var("CATCH_UP_ORDERS_PER_DAY")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -22942,13 +23723,13 @@ async fn run_catch_up_harness(
     }
 }
 
-/// A Tomikro day (1,410 rows) uploads at the round trip, never held by a
+/// A field incident day (1,410 rows) uploads at the round trip, never held by a
 /// bucket: under 7 virtual minutes at 250 ms. Before 13/10/2026 it took
 /// about 55 (the live 20 per minute, receipts at 30 per minute per IP, a
 /// probe into every closed window). Four days: `catch_up_harness_report`.
 #[tokio::test]
 #[serial_test::serial]
-async fn catch_up_harness_a_tomikro_day_uploads_at_the_round_trip() {
+async fn catch_up_harness_a_field_day_uploads_at_the_round_trip() {
     let report = run_catch_up_harness(1, SIM_SERVER_NOW, 250).await;
     eprintln!("desktop catch-up, 1 day, 250 ms: {report:?}");
     assert_eq!(report.rows, 1_410);
@@ -22968,7 +23749,7 @@ async fn catch_up_harness_a_tomikro_day_uploads_at_the_round_trip() {
 /// Numbers for the report (about 80 s per run in a debug build):
 /// `cargo test --lib catch_up_harness_report -- --ignored --nocapture`.
 /// `CATCH_UP_DAYS` and `CATCH_UP_ORDERS_PER_DAY` size the backlog
-/// (default 4 days of 300); a Tomikro week is `CATCH_UP_DAYS=7
+/// (default 4 days of 300); a field incident week is `CATCH_UP_DAYS=7
 /// CATCH_UP_ORDERS_PER_DAY=110` (15 min at 250 ms, measured 21/10/2026).
 #[tokio::test]
 #[serial_test::serial]
@@ -24205,6 +24986,439 @@ mod offline_week_wave2 {
         )
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial]
+    async fn paid_sale_401_rekeys_and_sends_once_without_the_old_delay() {
+        const ORG: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let (url, mut requests, server) = spawn_mock_http_server(vec![
+            MockResponse::json(
+                401,
+                r#"{"success":false,"code":"invalid_terminal_api_key"}"#,
+            ),
+            MockResponse::json(
+                200,
+                json!({
+                    "terminal_id": TEST_TERMINAL_ID,
+                    "organization_id": ORG,
+                    "branch_id": TEST_BRANCH_ID
+                })
+                .to_string(),
+            ),
+            MockResponse::json(201, r#"{"success":true,"data":{"id":"server-sale"}}"#),
+            MockResponse::json(200, r#"{"success":true,"payment_id":"server-payment"}"#),
+        ])
+        .await;
+        let _keys = crate::tests::fake_keyring::install_seeded([
+            ("terminal_id", TEST_TERMINAL_ID),
+            ("organization_id", ORG),
+            ("branch_id", TEST_BRANCH_ID),
+            ("admin_dashboard_url", url.as_str()),
+            ("pos_api_key", "old-test-key"),
+        ]);
+        let database = crate::tests::harness::TestDb::open();
+        let db = &database.state;
+        let (sale, receipt) = {
+            let conn = db.conn.lock().unwrap();
+            seed_terminal_context(&conn);
+            crate::db::set_setting(&conn, "terminal", "organization_id", ORG).unwrap();
+            crate::db::set_setting(&conn, "terminal", "admin_dashboard_url", &url).unwrap();
+            seed_vat_ack_order(&conn, "sale");
+            conn.execute_batch(
+                "INSERT INTO order_payments (id,order_id,method,amount,amount_cents,currency,status,
+                    sync_status,sync_state,created_at,updated_at)
+                 VALUES ('receipt','sale','cash',13,1300,'EUR','completed','pending','waiting_parent',
+                    datetime('now'),datetime('now'));
+                 UPDATE orders SET payment_status='paid' WHERE id='sale';",
+            )
+            .unwrap();
+            let sale = queue_row(
+                &conn,
+                "orders",
+                "sale",
+                "INSERT",
+                "orders",
+                json!({
+                    "clientOrderId":"checkout", "orderType":"pickup", "total":13.0,
+                    "paymentMethod":"cash", "paymentStatus":"paid",
+                    "items":[{"menuItemId":TEST_MENU_ITEM_ID,"quantity":1,"price":13.0,"name":"Lunch"}]
+                }),
+            );
+            let receipt = queue_row(
+                &conn,
+                "payments",
+                "receipt",
+                "INSERT",
+                "payment",
+                json!({"orderId":"sale","paymentId":"receipt","method":"cash","amount":13.0}),
+            );
+            conn.execute(
+                "UPDATE parity_sync_queue SET organization_id=?1,
+                    priority=CASE WHEN id=?2 THEN 100 ELSE 1 END WHERE id IN (?2,?3)",
+                params![ORG, sale, receipt],
+            )
+            .unwrap();
+            (sale, receipt)
+        };
+        let refused = process_queue(&db.conn, &url, "old-test-key").await.unwrap();
+        assert_eq!(refused.processed, 0);
+        {
+            let conn = db.conn.lock().unwrap();
+            let (status, _, error, next, _) = state(&conn, &sale).unwrap();
+            assert_eq!(status, "pending");
+            assert_eq!(error.as_deref(), Some("invalid_terminal_api_key"));
+            assert!(next.is_none());
+            assert_eq!(state(&conn, &receipt).unwrap().0, "pending");
+        }
+        let (_, changed) = crate::commands::settings::publish_terminal_binding_checked(
+            db,
+            &json!({
+                "terminalId": TEST_TERMINAL_ID, "adminDashboardUrl": url,
+                "organizationId": ORG, "branchId": TEST_BRANCH_ID, "apiKey": "new-test-key"
+            }),
+        )
+        .unwrap();
+        assert!(!changed);
+        // Older releases parked this very row for thirty minutes.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE parity_sync_queue SET next_retry_at='2099-01-01T00:00:00Z' WHERE id=?1",
+                [&sale],
+            )
+            .unwrap();
+        crate::commands::settings::refresh_terminal_context_from_admin(db)
+            .await
+            .unwrap();
+        assert!(state(&db.conn.lock().unwrap(), &sale).unwrap().3.is_none());
+        let replay = process_queue(&db.conn, &url, "new-test-key").await.unwrap();
+        assert_eq!(replay.processed, 2);
+        server.await.unwrap();
+        let first = requests.recv().await.unwrap();
+        let refresh = requests.recv().await.unwrap();
+        let second = requests.recv().await.unwrap();
+        let payment = requests.recv().await.unwrap();
+        assert!(first.request_line.starts_with("POST /api/pos/orders "));
+        assert!(refresh.request_line.starts_with("GET /api/pos/settings/"));
+        assert_eq!(second.request_line, first.request_line);
+        for attempt in [first, second] {
+            let body: Value = serde_json::from_str(&attempt.body).unwrap();
+            assert_eq!(body["client_order_id"], "checkout");
+        }
+        let body: Value = serde_json::from_str(&payment.body).unwrap();
+        assert_eq!(body["idempotency_key"], "payment:receipt");
+        assert_eq!(body["order_id"], "server-sale");
+        let conn = db.conn.lock().unwrap();
+        assert!(state(&conn, &sale).is_none() && state(&conn, &receipt).is_none());
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM order_payments WHERE id='receipt' AND sync_state='applied'
+                 AND remote_payment_id='server-payment' AND amount_cents=1300",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cut_live_payment_adjustment_and_z_replies_retry_the_original_identity() {
+        let _keys = crate::tests::fake_keyring::install_seeded([("terminal_id", TEST_TERMINAL_ID)]);
+        for (table, record, proof) in [
+            (
+                "order_payments",
+                "receipt",
+                r#"{"success":true,"payment_id":"remote-receipt"}"#,
+            ),
+            (
+                "payment_adjustments",
+                "refund",
+                r#"{"success":true,"adjustment_id":"remote-refund"}"#,
+            ),
+            (
+                "z_reports",
+                "close",
+                r#"{"success":true,"id":"remote-close"}"#,
+            ),
+        ] {
+            let conn = test_connection();
+            let id = match table {
+                "order_payments" => seed_queued_platform_payment(&conn, record),
+                "payment_adjustments" => {
+                    seed_terminal_context(&conn);
+                    conn.execute_batch(
+                        "INSERT INTO orders (id,supabase_id,items,total_amount,status,sync_status,created_at,updated_at)
+                         VALUES ('sale','remote-sale','[]',5,'completed','synced',datetime('now'),datetime('now'));
+                         INSERT INTO order_payments (id,order_id,method,amount,amount_cents,status,
+                            sync_status,sync_state,remote_payment_id,created_at,updated_at)
+                         VALUES ('receipt','sale','cash',5,500,'completed','synced','applied',
+                            'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',datetime('now'),datetime('now'));
+                         INSERT INTO payment_adjustments (id,payment_id,order_id,adjustment_type,amount,
+                            amount_cents,reason,sync_state,created_at,updated_at)
+                         VALUES ('refund','receipt','sale','refund',1,100,'return','pending',
+                            datetime('now'),datetime('now'));",
+                    )
+                    .unwrap();
+                    queue_row(
+                        &conn,
+                        table,
+                        record,
+                        "INSERT",
+                        "payment_adjustment",
+                        json!({"orderId":"sale","paymentId":"receipt","adjustmentType":"refund","amount":1.0}),
+                    )
+                }
+                _ => seed_queued_z_report(&conn, record),
+            };
+            let local_state = |db: &Connection| {
+                db.query_row(
+                    &format!("SELECT sync_state FROM {table} WHERE id=?1"),
+                    [record],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+            };
+            let (conn, result, first) =
+                run_pass(conn, vec![MockResponse::json(200, r#"{"success":tru"#)]).await;
+            assert_eq!((result.processed, first.len()), (0, 1), "{table}");
+            let (status, _, _, next, _) = state(&conn, &id).unwrap();
+            assert_eq!(status, "pending");
+            assert!(next.is_some());
+            assert_ne!(local_state(&conn), "applied");
+            make_due(&conn, &id);
+            let (conn, result, retry) = run_pass(conn, vec![MockResponse::json(200, proof)]).await;
+            assert_eq!((result.processed, retry.len()), (1, 1), "{table}");
+            assert!(state(&conn, &id).is_none());
+            assert_eq!(local_state(&conn), "applied");
+            let original: Value = serde_json::from_str(&first[0].body).unwrap();
+            let replay: Value = serde_json::from_str(&retry[0].body).unwrap();
+            assert_eq!(first[0].request_line, retry[0].request_line);
+            if table == "z_reports" {
+                assert_eq!(original["report_data"]["periodEnd"], "2026-10-14T23:00:00Z");
+                assert_eq!(
+                    replay["report_data"]["periodEnd"],
+                    original["report_data"]["periodEnd"]
+                );
+            } else {
+                let key = if table == "order_payments" {
+                    "payment:receipt"
+                } else {
+                    "adjustment:refund"
+                };
+                assert_eq!(original["idempotency_key"], key);
+                assert_eq!(replay["idempotency_key"], key);
+            }
+        }
+    }
+
+    #[test]
+    fn late_partial_ack_keeps_payment_adjustment_and_z_replay_identities() {
+        for table in ["payments", "payment_adjustments", "z_reports"] {
+            let conn = test_connection();
+            seed_terminal_context(&conn);
+            let id = match table {
+                "payments" => {
+                    conn.execute_batch(
+                        "INSERT INTO orders (id,supabase_id,items,total_amount,status,sync_status,created_at,updated_at)
+                         VALUES ('sale','remote-sale','[]',5,'completed','synced',datetime('now'),datetime('now'));
+                         INSERT INTO order_payments (id,order_id,method,amount,amount_cents,status,created_at,updated_at)
+                         VALUES ('receipt','sale','cash',5,500,'completed',datetime('now'),datetime('now'));"
+                    ).unwrap();
+                    queue_row(
+                        &conn,
+                        table,
+                        "receipt",
+                        "INSERT",
+                        "payment",
+                        json!({
+                            "orderId":"sale","paymentId":"receipt","method":"cash","amount":5.0
+                        }),
+                    )
+                }
+                "payment_adjustments" => queue_row(
+                    &conn,
+                    table,
+                    "refund",
+                    "INSERT",
+                    "payment_adjustment",
+                    json!({
+                        "orderId":"sale","paymentId":"receipt","adjustmentType":"refund","amount":1.0,
+                        "canonicalPaymentId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+                    }),
+                ),
+                _ => queue_z(&conn, "close", "2026-10-21T21:00:00Z"),
+            };
+            let body = |item: &SyncQueueItem| -> Value {
+                let RequestPreparation::Ready(spec) = prepare_request(&conn, item).unwrap() else {
+                    panic!("saved row should be ready to replay");
+                };
+                serde_json::from_str(&spec.body.unwrap()).unwrap()
+            };
+            let first = claimed(&conn, &id);
+            let original = body(&first);
+            mark_failure(&conn, &id, "NETWORK_ERROR", first.claim_generation).unwrap();
+            make_due(&conn, &id);
+            let retry = claimed(&conn, &id);
+            let partial = json!({"success":true});
+            assert!(with_live_generic_claim(&conn, &first, |db| {
+                apply_success(db, &first, Some(&partial))?;
+                mark_success(db, &first.id, first.claim_generation)
+            })
+            .unwrap()
+            .is_none());
+            assert_eq!(retry.record_id, first.record_id);
+            assert_eq!(body(&retry), original);
+            match table {
+                "payments" => assert_eq!(original["idempotency_key"], "payment:receipt"),
+                "payment_adjustments" => {
+                    assert_eq!(original["idempotency_key"], "adjustment:refund")
+                }
+                _ => assert_eq!(original["report_data"]["periodEnd"], "2026-10-21T21:00:00Z"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn shift_open_500_retries_past_ten_then_drains_two_paid_sales_once() {
+        let _keys = crate::tests::fake_keyring::install_seeded([("terminal_id", TEST_TERMINAL_ID)]);
+        let mut conn = test_connection();
+        seed_terminal_context(&conn);
+        let open = shift_open(&conn, "shift-retry", "staff-retry");
+        set_created_at(&conn, &open, "2026-10-21T08:00:00Z");
+        for i in 1..=2 {
+            let sale = format!("sale-{i}");
+            let payment = format!("pay-{i}");
+            conn.execute(
+                "INSERT INTO orders (id,items,total_amount,total_amount_cents,status,order_type,
+                    sync_status,branch_id,created_at,updated_at)
+                 VALUES (?1,'[]',5,500,'completed','pickup','pending',?2,datetime('now'),datetime('now'))",
+                params![sale, TEST_BRANCH_ID],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO order_payments (id,order_id,method,amount,amount_cents,status,sync_status,
+                    sync_state,currency,created_at,updated_at)
+                 VALUES (?1,?2,'cash',5,500,'completed','pending','waiting_parent','EUR',datetime('now'),datetime('now'))",
+                params![payment, sale],
+            ).unwrap();
+            let order = queue_row(
+                &conn,
+                "orders",
+                &sale,
+                "INSERT",
+                "orders",
+                json!({
+                    "staffShiftId":"shift-retry", "clientOrderId":sale, "orderType":"pickup",
+                    "total":5.0, "paymentMethod":"cash", "paymentStatus":"paid",
+                    "items":[{"menuItemId":TEST_MENU_ITEM_ID,"quantity":1,"name":"Coffee","price":5.0}]
+                }),
+            );
+            let receipt = queue_row(
+                &conn,
+                "payments",
+                &payment,
+                "INSERT",
+                "payment",
+                json!({
+                    "orderId":sale, "paymentId":payment, "method":"cash", "amount":5.0
+                }),
+            );
+            set_created_at(&conn, &order, &format!("2026-10-21T08:01:0{i}Z"));
+            set_created_at(&conn, &receipt, &format!("2026-10-21T08:02:0{i}Z"));
+        }
+        let mut identity = None;
+        for attempt in 1..=10 {
+            make_due(&conn, &open);
+            let (next, result, requests) =
+                run_pass(conn, vec![MockResponse::json(500, "{}")]).await;
+            conn = next;
+            assert_eq!(requests.len(), 1);
+            let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+            let event = &body["events"][0];
+            assert_eq!(event["shift_id"], "shift-retry");
+            let key = event["idempotency_key"].as_str().unwrap();
+            assert_eq!(
+                identity.get_or_insert_with(|| key.to_string()).as_str(),
+                key
+            );
+            let (status, attempts, error, next, _) = state(&conn, &open).unwrap();
+            assert_eq!((status.as_str(), attempts), ("pending", attempt));
+            assert!(next.is_some() && monetary_500_since(&error.unwrap()).is_some());
+            assert_eq!(result.dead_lettered, 0);
+        }
+        // Leave the orders parked until the opening acknowledgement wakes them.
+        conn.execute(
+            "UPDATE parity_sync_queue SET next_retry_at=NULL
+                      WHERE status='pending' AND table_name IN ('staff_shifts','payments')",
+            [],
+        )
+        .unwrap();
+        let (conn, result, requests) = run_pass(
+            conn,
+            vec![
+                shift_ok("shift-retry"),
+                MockResponse::json(201, r#"{"data":{"id":"server-1"}}"#),
+                MockResponse::json(201, r#"{"data":{"id":"server-2"}}"#),
+                MockResponse::json(200, r#"{"payment_id":"receipt-1"}"#),
+                MockResponse::json(200, r#"{"payment_id":"receipt-2"}"#),
+            ],
+        )
+        .await;
+        assert_eq!((result.processed, requests.len()), (5, 5));
+        let sent: Vec<Value> = requests
+            .iter()
+            .map(|r| serde_json::from_str(&r.body).unwrap())
+            .collect();
+        assert_eq!(sent[0]["events"][0]["idempotency_key"], identity.unwrap());
+        for i in 1_usize..=2 {
+            assert_eq!(sent[i]["client_order_id"], format!("sale-{i}"));
+            assert_eq!(sent[i + 2]["payment_id"], format!("pay-{i}"));
+            assert_eq!(sent[i + 2]["order_id"], format!("server-{i}"));
+        }
+        assert_eq!(get_length(&conn).unwrap(), 0);
+        assert!(crate::db::get_setting(&conn, "order_create_500", &open).is_none());
+    }
+
+    #[test]
+    fn shift_open_500_window_survives_transport_and_expires_without_changing_close() {
+        let conn = test_connection();
+        let open = shift_open(&conn, "shift-expired", "staff-retry");
+        let close = shift_close(&conn, "shift-expired", "staff-retry");
+        conn.execute("UPDATE parity_sync_queue SET error_message='HTTP_500_SERVER_ERROR:SINCE_20200101T000000Z'
+                      WHERE id=?1", [&open]).unwrap();
+        let item = claimed(&conn, &open);
+        mark_failure(&conn, &open, "NETWORK_ERROR", item.claim_generation).unwrap();
+        let item = claimed(&conn, &open);
+        assert!(
+            mark_failure(&conn, &open, HTTP_500_SERVER_ERROR, item.claim_generation)
+                .unwrap()
+                .transitioned_to_dead_letter
+        );
+        let item = claimed(&conn, &close);
+        conn.execute(
+            "UPDATE parity_sync_queue SET attempts=9 WHERE id=?1",
+            [&close],
+        )
+        .unwrap();
+        assert!(
+            mark_failure(&conn, &close, HTTP_500_SERVER_ERROR, item.claim_generation)
+                .unwrap()
+                .transitioned_to_dead_letter
+        );
+        for id in [&open, &close] {
+            let (status, _, _, next, _) = state(&conn, id).unwrap();
+            assert_eq!(status, "failed");
+            assert!(next.is_none());
+        }
+        renderer_retry_item(&conn, &open).expect("Health can retry the original opening");
+        let (status, _, _, next, _) = state(&conn, &open).unwrap();
+        assert_eq!(status, "pending");
+        assert!(next.is_none());
+    }
+
     fn shift_close(conn: &Connection, shift_id: &str, staff_id: &str) -> String {
         queue_row(
             conn,
@@ -24679,6 +25893,25 @@ mod offline_week_wave2 {
             1,
             "the check-in kept its backoff"
         );
+    }
+
+    #[test]
+    fn settled_edit_waits_for_receipt_and_return_shifts() {
+        let conn = test_connection();
+        let item = queue_item("orders", "UPDATE", "order-1", json!({}));
+        let payload = json!({"settlement_context":{"payments":[{"metadata":{"staff_shift_id":"p"}}],"refunds":[{"staff_shift_id":"r"},{"staff_shift_id":"p"}]}});
+        assert_eq!(shift_ids_named_by(&item, &payload), vec!["p", "r"]);
+        for id in ["p", "r"] {
+            let open = shift_open(&conn, id, "cashier");
+            assert!(
+                matches!(prepare_dependency_wait(&conn,&item,&payload).unwrap(), Some(RequestPreparation::WaitingForShiftOpen {shift_id,..}) if shift_id==id)
+            );
+            conn.execute("DELETE FROM parity_sync_queue WHERE id=?1", [open])
+                .unwrap();
+        }
+        assert!(prepare_dependency_wait(&conn, &item, &payload)
+            .unwrap()
+            .is_none());
     }
 
     /// The rows that need their shift on the server: an order create, a
@@ -25170,6 +26403,110 @@ mod offline_week_wave2 {
             ),
             "a set-aside payment no longer holds it"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn uncoded_z_401_resumes_same_report_before_later_z_after_reauth() {
+        let _keys = crate::tests::fake_keyring::install_seeded([("terminal_id", TEST_TERMINAL_ID)]);
+        let conn = test_connection();
+        crate::db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
+        let first = seed_queued_z_report(&conn, "z-first");
+        let second = queue_z(&conn, "z-next", "2026-10-15T23:00:00Z");
+        set_created_at(&conn, &first, "2026-10-14T23:00:00Z");
+        set_created_at(&conn, &second, "2026-10-15T23:00:00Z");
+        let (conn, result, original) = run_pass(
+            conn,
+            vec![MockResponse::json(401, r#"{"error":"Unauthorized"}"#)],
+        )
+        .await;
+        assert_eq!((result.processed, original.len()), (0, 1));
+        assert!(result.auth_outcome.is_none());
+        let held = state(&conn, &first).unwrap();
+        assert_eq!(held.0, "failed");
+        assert_eq!(held.1, 0, "an auth refusal spends no retry");
+        assert_eq!(held.2.as_deref(), Some("HTTP_401_CLIENT_ERROR"));
+        assert_eq!(
+            state(&conn, &second).unwrap().2.as_deref(),
+            Some(WAITING_FOR_EARLIER_Z_REASON)
+        );
+        release_terminal_auth_pending(&conn, "another-org").unwrap();
+        assert_eq!(state(&conn, &first).unwrap(), held);
+        crate::db::set_setting(&conn, "terminal", "terminal_id", "another-till").unwrap();
+        release_terminal_auth_pending(&conn, "org-1").unwrap();
+        assert_eq!(state(&conn, &first).unwrap(), held);
+        seed_terminal_context(&conn);
+        release_terminal_auth_pending(&conn, "org-1").unwrap();
+        assert_eq!(state(&conn, &first).unwrap().0, "pending");
+        let (conn, result, sent) = run_pass(
+            conn,
+            vec![
+                MockResponse::json(200, r#"{"success":true,"id":"remote-first"}"#),
+                MockResponse::json(200, r#"{"success":true,"id":"remote-next"}"#),
+            ],
+        )
+        .await;
+        assert_eq!((result.processed, sent.len()), (2, 2));
+        assert_eq!(sent[0].body, original[0].body);
+        assert_ne!(sent[1].body, original[0].body);
+        assert!(state(&conn, &first).is_none());
+        assert!(state(&conn, &second).is_none());
+    }
+
+    #[test]
+    fn verified_rekey_leaves_coded_conflicting_and_set_aside_z_reports_alone() {
+        let conn = test_connection();
+        crate::db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
+        let id = seed_queued_z_report(&conn, "z-held");
+        let coded = parity_client_error_code("z_reports", 401, r#"{"code":"business_refused"}"#);
+        assert_ne!(coded, "HTTP_401_CLIENT_ERROR");
+        for (status, reason) in [
+            ("failed", coded.as_str()),
+            ("failed", "HTTP_403_CLIENT_ERROR"),
+            ("conflict", "HTTP_401_CLIENT_ERROR"),
+            ("failed", "HTTP_401_CLIENT_ERROR"),
+        ] {
+            conn.execute(
+                "UPDATE parity_sync_queue SET status=?1, error_message=?2, attempts=1 WHERE id=?3",
+                params![status, reason, id],
+            )
+            .unwrap();
+            if status == "failed" && reason == "HTTP_401_CLIENT_ERROR" {
+                set_aside_queue_row(&conn, &id, "manager-1", "manager_reviewed").unwrap();
+            }
+            let before = state(&conn, &id);
+            release_terminal_auth_pending(&conn, "org-1").unwrap();
+            assert_eq!(state(&conn, &id), before);
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn another_uncoded_z_401_waits_for_reconnection_not_each_heartbeat() {
+        let _keys = crate::tests::fake_keyring::install_seeded([("terminal_id", TEST_TERMINAL_ID)]);
+        let conn = test_connection();
+        crate::db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
+        let id = seed_queued_z_report(&conn, "z-repeated");
+        conn.execute(
+            "UPDATE parity_sync_queue SET status='failed', attempts=1,
+             error_message='HTTP_401_CLIENT_ERROR' WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+        release_terminal_auth_pending(&conn, "org-1").unwrap();
+        let (conn, _, sent) = run_pass(conn, vec![MockResponse::json(401, "{}")]).await;
+        assert_eq!(sent.len(), 1);
+        let refused = state(&conn, &id).unwrap();
+        assert_eq!(refused.0, "failed");
+        let scope = crate::support::identity::local(&conn).unwrap();
+        let changes = conn.total_changes();
+        for _ in 0..2 {
+            release_z_reports_after_auth(&conn, &scope, false);
+            assert_eq!(state(&conn, &id).unwrap(), refused);
+            assert_eq!(conn.total_changes(), changes);
+        }
+        release_terminal_auth_pending(&conn, "org-1").unwrap();
+        assert_eq!(state(&conn, &id).unwrap().0, "pending");
     }
 
     /// The Z waiting for its window goes out in the same pass as the last
@@ -25678,4 +27015,479 @@ mod offline_week_wave2 {
         let body: Value = serde_json::from_str(spec.body.as_deref().unwrap()).unwrap();
         assert_eq!(body["clientOccurredAt"], "2026-10-15T06:45:00.000Z");
     }
+}
+
+#[test]
+fn header_and_payment_writes_leave_decline_with_its_status() {
+    let decline = json!({"orderId":"here","status":"cancelled","reason":"Guest called","cancellationReason":"Guest called","cancellation_reason":"Guest called","cancelled_at":"2026-10-06T10:00:00Z"});
+    assert_eq!(order_change_status(&decline).as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn header_and_payment_writes_do_not_carry_status() {
+    let conn = test_connection();
+    conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status) VALUES('here','there','[]',10,'ready')",[]).unwrap();
+    for payload in [
+        json!({"orderId":"here","orderType":"delivery","driverId":null,"status":"pending","customerName":"Anna"}),
+        json!({"orderId":"here","paymentStatus":"pending"}),
+        json!({"orderId":"here","customerName":"Anna","status":"ready"}),
+        json!({"orderId":"here","notes":"door","expected_version":2,"client_event_id":"edit","status":"confirmed"}),
+    ] {
+        let item = queue_item("orders", "UPDATE", "here", payload.clone());
+        let RequestPreparation::Ready(spec) =
+            prepare_order_request(&conn, &item, &payload, TEST_TERMINAL_ID).unwrap()
+        else {
+            panic!("order write")
+        };
+        let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+        assert!(body.get("status").is_none(), "{body}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ignored_status_adopts_the_answer_and_retires_only_the_sent_row() {
+    let _keyring = crate::tests::fake_keyring::install_seeded([("terminal_id", TEST_TERMINAL_ID)]);
+    let conn = test_connection();
+    seed_terminal_context(&conn);
+    conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status,sync_status,remote_version) VALUES('here','there','[]',10,'cancelled','pending',7)",[]).unwrap();
+    enqueue_test_item(
+        &conn,
+        "orders",
+        "UPDATE",
+        "here",
+        json!({"orderId":"here","status":"cancelled"}),
+    );
+    crate::db::set_setting(&conn, "sync", "orders_since", "2026-10-06T09:00:00.000Z").unwrap();
+    crate::db::set_setting(
+        &conn,
+        "sync",
+        "orders_seen_until",
+        "2026-10-06T09:00:00.000Z",
+    )
+    .unwrap();
+    let (url,mut requests,server)=spawn_mock_http_server(vec![MockResponse::json(200,r#"{"success":true,"data":{"id":"there","status":"completed","updated_at":"2026-10-06T08:59:00.000Z","status_replay_ignored":true}}"#)]).await;
+    let db = std::sync::Mutex::new(conn);
+    let result = process_queue(&db, &url, "api-key").await.unwrap();
+    assert_eq!(result.processed, 1);
+    server.await.unwrap();
+    assert_eq!(
+        requests
+            .try_recv()
+            .unwrap()
+            .headers
+            .get(POS_REPLAY_HEADER)
+            .map(String::as_str),
+        Some("1")
+    );
+    let conn = db.lock().unwrap();
+    let row:(String,i64,i64)=conn.query_row("SELECT status,remote_version,(SELECT COUNT(*) FROM parity_sync_queue WHERE record_id='here') FROM orders WHERE id='here'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(row, ("completed".into(), 0, 0));
+    assert_eq!(
+        crate::db::get_setting(&conn, "sync", "orders_since").as_deref(),
+        Some("2026-10-06T08:58:59.999Z")
+    );
+    assert_eq!(
+        crate::db::get_setting(&conn, "sync", "orders_seen_until").as_deref(),
+        Some("2026-10-06T09:00:00.000Z")
+    );
+}
+
+#[test]
+fn cancellation_waits_for_its_own_refund_or_void() {
+    for kind in ["refund", "void"] {
+        let conn = test_connection();
+        conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status,sync_status) VALUES('here','there','[]',10,'cancelled','pending')",[]).unwrap();
+        let payload = json!({"orderId":"here","status":"cancelled"});
+        let item = queue_item("orders", "UPDATE", "here", payload.clone());
+        let id = enqueue_test_item(
+            &conn,
+            "payment_adjustments",
+            "INSERT",
+            "return",
+            json!({"orderId":"here","adjustmentType":kind}),
+        );
+        assert!(matches!(
+            prepare_order_request(&conn, &item, &payload, TEST_TERMINAL_ID).unwrap(),
+            RequestPreparation::WaitingForParent { .. }
+        ));
+        enqueue_test_item(&conn, "orders", "UPDATE", "here", payload.clone());
+        assert!(!order_write_holds_payment(&conn, "here").unwrap());
+        conn.execute(
+            "UPDATE parity_sync_queue SET data=json_set(data,'$.orderId','other') WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+        assert!(matches!(
+            prepare_order_request(&conn, &item, &payload, TEST_TERMINAL_ID).unwrap(),
+            RequestPreparation::Ready(_)
+        ));
+    }
+}
+
+#[test]
+fn till_screen_repairs_queued_rewards_once_without_changing_amounts() {
+    let conn = test_connection();
+    seed_terminal_context(&conn);
+    crate::db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
+    let payload = json!({
+        "branch_id": TEST_BRANCH_ID, "order_type": "pickup",
+        "items": [{"menu_item_id": TEST_MENU_ITEM_ID, "quantity": 1, "price": 30}],
+        "subtotal": 30, "total_amount": 25.81, "delivery_fee": 2.5, "tip_amount": 3,
+        "manual_discount_mode": "percentage", "manual_discount_value": 10,
+        "discount_amount": 9.69, "coupon_discount_amount": 1.99
+    });
+    let id = enqueue_payload_item(
+        &conn,
+        "orders",
+        "reward-sale",
+        "INSERT",
+        &payload,
+        Some(0),
+        Some("orders"),
+        Some("server-wins"),
+        Some(1),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE parity_sync_queue SET status='failed', attempts=10, error_message='HTTP_500_SERVER_ERROR:SINCE_20200101T000000Z' WHERE id=?1",
+        [&id],
+    ).unwrap();
+    let retry = || {
+        retry_failed_legacy_order_insert_items_limited(&conn, 10)
+            .unwrap()
+            .retried
+    };
+    assert_eq!(retry(), 1);
+    let raw: String = conn
+        .query_row(
+            "SELECT data FROM parity_sync_queue WHERE id=?1 AND status='pending'",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let saved: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved["manual_discount_mode"], "fixed");
+    assert_eq!(saved["manual_discount_value"], 7.7);
+    for key in [
+        "total_amount",
+        "discount_amount",
+        "coupon_discount_amount",
+        "delivery_fee",
+        "tip_amount",
+    ] {
+        assert_eq!(saved[key], payload[key]);
+    }
+    conn.execute(
+        "UPDATE parity_sync_queue SET status='failed', error_message='Total mismatch' WHERE id=?1",
+        [&id],
+    )
+    .unwrap();
+    assert_eq!(retry(), 0);
+}
+
+#[test]
+fn till_screen_replays_coupon_only_retail_without_a_second_discount() {
+    let conn = test_connection();
+    seed_terminal_context(&conn);
+    crate::db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
+    let payload = json!({
+        "branchId": TEST_BRANCH_ID, "orderType": "pickup",
+        "items": [{"retail_product_id": TEST_MENU_ITEM_ID, "quantity": 1, "price": 10}],
+        "subtotal": 10, "total": 8, "manualDiscountMode": null,
+        "manualDiscountValue": 0, "discountAmount": 2, "coupon_discount_amount": 2,
+        "coupon_id": "coupon"
+    });
+    let id = enqueue_payload_item(
+        &conn,
+        "orders",
+        "retail",
+        "INSERT",
+        &payload,
+        Some(0),
+        Some("orders"),
+        Some("server-wins"),
+        Some(1),
+    )
+    .unwrap();
+    let item = load_queue_row(&conn, &id).unwrap().unwrap();
+    let RequestPreparation::Ready(spec) =
+        prepare_order_request(&conn, &item, &payload, TEST_TERMINAL_ID).unwrap()
+    else {
+        panic!("expected a ready order");
+    };
+    let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+    assert_eq!(body["manual_discount_mode"], "percentage");
+    assert_eq!(body["manual_discount_value"].as_f64(), Some(0.0));
+    assert_eq!(body["total_amount"].as_f64(), Some(8.0));
+    let saved = load_queue_row(&conn, &id).unwrap().unwrap();
+    let data: Value = serde_json::from_str(&saved.data).unwrap();
+    assert_eq!(data["manualDiscountMode"], "percentage");
+    assert_eq!(data["discountAmount"], payload["discountAmount"]);
+    assert_eq!(
+        data["coupon_discount_amount"],
+        payload["coupon_discount_amount"]
+    );
+    assert_eq!(data["total"], payload["total"]);
+}
+
+#[test]
+fn till_screen_pending_reward_and_plain_discounts() {
+    let conn = test_connection();
+    seed_terminal_context(&conn);
+    crate::db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
+    for (order, percent, discount, coupon, total, expected_mode) in [
+        ("points", 0, 2, 0, 28, "fixed"),
+        ("percent", 10, 3, 0, 27, "percentage"),
+        ("coupon", 0, 2, 2, 28, "percentage"),
+        ("both", 10, 5, 2, 25, "percentage"),
+        ("unexplained", 0, 5, 0, 28, "percentage"),
+    ] {
+        let payload = json!({
+            "branchId": TEST_BRANCH_ID, "orderType": "pickup",
+            "items": [{"menuItemId": TEST_MENU_ITEM_ID, "quantity": 1, "price": 30}],
+            "subtotal": 30, "total": total, "manualDiscountMode": "percentage",
+            "manualDiscountValue": percent, "discountAmount": discount, "coupon_discount_amount": coupon
+        });
+        let id = enqueue_payload_item(
+            &conn,
+            "orders",
+            order,
+            "INSERT",
+            &payload,
+            Some(0),
+            Some("orders"),
+            Some("server-wins"),
+            Some(1),
+        )
+        .unwrap();
+        let item = load_queue_row(&conn, &id).unwrap().unwrap();
+        let RequestPreparation::Ready(spec) =
+            prepare_order_request(&conn, &item, &payload, TEST_TERMINAL_ID).unwrap()
+        else {
+            panic!("expected a ready order");
+        };
+        let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+        assert_eq!(body["manual_discount_mode"], expected_mode);
+        let saved = load_queue_row(&conn, &id).unwrap().unwrap();
+        let data: Value = serde_json::from_str(&saved.data).unwrap();
+        assert_eq!(data["manualDiscountMode"], expected_mode);
+        assert_eq!(data["total"], payload["total"]);
+    }
+}
+
+#[test]
+fn deferred_excess_keeps_the_refusal_and_the_linked_adjustment() {
+    for paid in [6, 10] {
+        let conn = test_connection();
+        seed_terminal_context(&conn);
+        conn.execute_batch("INSERT INTO orders(id,supabase_id,items,total_amount,total_amount_cents,status,sync_status)
+            VALUES('sale','remote','[]',10,1000,'ready','pending');
+            INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,sync_status,sync_state,created_at,updated_at)
+            VALUES('cash','sale','cash',6,600,'EUR','completed','pending','pending',datetime('now'),datetime('now'));
+            INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,sync_state,created_at,updated_at)
+            VALUES('return','cash','sale','refund',1,100,'return','waiting_parent',datetime('now'),datetime('now'));").unwrap();
+        let payload = json!({"orderId":"sale","amount":6});
+        let mut item = queue_item("payments", "INSERT", "cash", payload.clone());
+        item.id = enqueue_test_item(&conn, "payments", "INSERT", "cash", payload);
+        let parent =
+            enqueue_test_item(&conn, "orders", "UPDATE", "sale", json!({"status":"ready"}));
+        conn.execute(
+            "UPDATE parity_sync_queue SET status='processing' WHERE id=?1",
+            [&item.id],
+        )
+        .unwrap();
+        let refusal = format!(
+            "Payment exceeds order total. Order total: 10, existing completed: {paid}, payment: 6"
+        );
+        assert!(!resolve_live_payment_total_conflict_with_conn(
+            &conn,
+            &item,
+            &refusal,
+            &Utc::now().to_rfc3339()
+        )
+        .unwrap());
+        let code = parity_client_error_code("payments", 422, &refusal);
+        conn.execute(
+            "UPDATE parity_sync_queue SET status='failed',error_message=?1 WHERE id=?2",
+            params![code, item.id],
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_failed_payment_total_conflict_items_limited(&conn, 1)
+                .unwrap()
+                .retried,
+            0
+        );
+        conn.execute("DELETE FROM parity_sync_queue WHERE id=?1", [parent])
+            .unwrap();
+        assert_eq!(
+            resolve_failed_payment_total_conflict_items_limited(&conn, 1)
+                .unwrap()
+                .retried,
+            1
+        );
+        let held: i64 = conn.query_row("SELECT COUNT(*) FROM order_payments p JOIN payment_adjustments a ON a.payment_id=p.id
+            WHERE p.status='duplicate_review' AND a.id='return' AND p.id='cash'",[],|r|r.get(0)).unwrap();
+        assert_eq!(held, 1);
+    }
+}
+
+#[test]
+fn earning_delete_waits_for_a_live_send_and_suppresses_its_reclaimed_insert() {
+    let conn = test_connection();
+    let data = json!({"id":"earning","order_id":"sale"});
+    let insert = enqueue_test_item(&conn, "driver_earnings", "INSERT", "earning", data.clone());
+    conn.execute("UPDATE parity_sync_queue SET status='processing',last_attempt=datetime('now'),module_type='financial' WHERE id=?1",[&insert]).unwrap();
+    let mut delete = queue_item("driver_earnings", "DELETE", "earning", data.clone());
+    delete.id = enqueue_test_item(&conn, "driver_earnings", "DELETE", "earning", data.clone());
+    assert!(matches!(
+        prepare_financial_request(&conn, &delete, &data, TEST_TERMINAL_ID).unwrap(),
+        RequestPreparation::WaitingForParent { .. }
+    ));
+    conn.execute(
+        "UPDATE parity_sync_queue SET last_attempt=datetime('now','-5 minutes') WHERE id=?1",
+        [&insert],
+    )
+    .unwrap();
+    recover_stale_non_repair_processing_items(&conn).unwrap();
+    assert!(matches!(
+        prepare_financial_request(&conn, &delete, &data, TEST_TERMINAL_ID).unwrap(),
+        RequestPreparation::Ready(_)
+    ));
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM parity_sync_queue WHERE id=?1",
+            [insert],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn older_status_reply_does_not_overwrite_a_newer_reset() {
+    let conn = test_connection();
+    conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status,sync_status,remote_version) VALUES('sale','remote','[]',20,'pending','pending',7)",[]).unwrap();
+    let mut sent = queue_item("orders", "UPDATE", "sale", json!({"status":"ready"}));
+    sent.id = enqueue_test_item(&conn, "orders", "UPDATE", "sale", json!({"status":"ready"}));
+    conn.execute(
+        "UPDATE parity_sync_queue SET status='processing' WHERE id=?1",
+        [&sent.id],
+    )
+    .unwrap();
+    enqueue_test_item(
+        &conn,
+        "orders",
+        "UPDATE",
+        "sale",
+        json!({"status":"pending","resetToActive":true}),
+    );
+    apply_success(&conn,&sent,Some(&json!({"data":{"id":"remote","status":"completed","status_replay_ignored":true,"updated_at":"2026-10-06T08:59:00Z"}}))).unwrap();
+    let state: (String, String, i64) = conn
+        .query_row(
+            "SELECT status,sync_status,remote_version FROM orders WHERE id='sale'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(state, ("pending".into(), "pending".into(), 7));
+    assert!(crate::db::get_setting(&conn, "sync", "order_refresh:sale").is_some());
+    conn.execute("DELETE FROM parity_sync_queue WHERE id=?1", [&sent.id])
+        .unwrap();
+    let snapshot =
+        json!({"id":"remote","status":"pending","version":9,"updated_at":"2026-10-06T09:00:00Z"});
+    assert!(
+        crate::sync::apply_remote_orders_page_for_test(&conn, vec![snapshot.clone()]).is_none()
+    );
+    assert!(crate::db::get_setting(&conn, "sync", "order_refresh:sale").is_some());
+    conn.execute("DELETE FROM parity_sync_queue WHERE record_id='sale'", [])
+        .unwrap();
+    assert!(crate::sync::apply_remote_orders_page_for_test(&conn, vec![snapshot]).is_none());
+    assert!(crate::db::get_setting(&conn, "sync", "order_refresh:sale").is_none());
+}
+
+#[test]
+fn queued_cancellation_fields_survive_midnight_and_reactivation() {
+    let conn = test_connection();
+    conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status,sync_status) VALUES('sale','remote','[]',10,'cancelled','pending')",[]).unwrap();
+    for data in [
+        json!({"status":"cancelled","cancellationReason":"Customer request","cancelled_at":"2026-12-22T23:59:00Z"}),
+        json!({"status":"pending","cancellationReason":null,"cancelled_at":null}),
+    ] {
+        let item = queue_item("orders", "UPDATE", "sale", data.clone());
+        let RequestPreparation::Ready(spec) =
+            prepare_order_request(&conn, &item, &data, TEST_TERMINAL_ID).unwrap()
+        else {
+            panic!("missing cancellation")
+        };
+        let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+        assert_eq!(
+            body.get("cancellation_reason"),
+            data.get("cancellationReason")
+        );
+        assert_eq!(body.get("cancelled_at"), data.get("cancelled_at"));
+    }
+}
+
+#[test]
+fn create_window_survives_transport_failure_at_low_attempt_count() {
+    let conn = test_connection();
+    let id = enqueue_test_item(&conn, "orders", "INSERT", "sale", json!({"id":"sale"}));
+    conn.execute("UPDATE parity_sync_queue SET status='processing',attempts=1,claim_generation=7,error_message='HTTP_500_SERVER_ERROR:SINCE_20200101T000000Z' WHERE id=?1",[&id]).unwrap();
+    mark_failure(&conn, &id, "NETWORK_ERROR", 7).unwrap();
+    conn.execute(
+        "UPDATE parity_sync_queue SET status='processing' WHERE id=?1",
+        [&id],
+    )
+    .unwrap();
+    assert!(
+        mark_failure(&conn, &id, HTTP_500_SERVER_ERROR, 7)
+            .unwrap()
+            .transitioned_to_dead_letter
+    );
+}
+
+#[test]
+fn w6_header_edits_omit_copied_status_in_both_queues() {
+    let conn = test_connection();
+    conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status,sync_status) VALUES('sale','remote','[]',12,'delivered','pending')",[]).unwrap();
+    for data in [
+        json!({"paymentMethod":"card","status":"delivered"}),
+        json!({"driverReassigned":true,"driverId":"driver","driverName":"Lee","status":"delivered"}),
+        json!({"waiterId":"waiter","status":"delivered"}),
+    ] {
+        let item = queue_item("orders", "UPDATE", "sale", data.clone());
+        let RequestPreparation::Ready(spec) =
+            prepare_order_request(&conn, &item, &data, TEST_TERMINAL_ID).unwrap()
+        else {
+            panic!("missing update")
+        };
+        let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+        assert!(body.get("status").is_none(), "{body}");
+        let legacy = crate::sync::build_legacy_order_update_patch_body(
+            &conn,
+            "sale",
+            "remote",
+            "delivered",
+            &data,
+        );
+        assert!(legacy.get("status").is_none(), "{legacy}");
+    }
+}
+
+#[test]
+fn driver_reassignment_keeps_the_delivery_status_guard() {
+    let conn = test_connection();
+    conn.execute("INSERT INTO orders(id,supabase_id,items,total_amount,status,sync_status) VALUES('sale','remote','[]',10,'pending','pending')",[]).unwrap();
+    let data = json!({"driverReassigned":true,"driverId":"driver","driverName":"Lee","status":"delivered"});
+    let item = queue_item("orders", "UPDATE", "sale", data.clone());
+    let RequestPreparation::Ready(spec) =
+        prepare_order_request(&conn, &item, &data, TEST_TERMINAL_ID).unwrap()
+    else {
+        panic!("missing update")
+    };
+    let body: Value = serde_json::from_str(&spec.body.unwrap()).unwrap();
+    assert!(body.get("driver_id").is_none() && body.get("status").is_none());
 }

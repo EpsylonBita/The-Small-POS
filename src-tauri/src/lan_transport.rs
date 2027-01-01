@@ -53,7 +53,8 @@ const DETERMINISTIC_REFUSALS: [u16; 6] = [400, 405, 410, 413, 415, 422];
 pub struct LanTransportState {
     running: Mutex<Option<Running>>,
     transitions: tokio::sync::Mutex<()>,
-    reset_fenced: std::sync::atomic::AtomicBool,
+    reset_fences: std::sync::atomic::AtomicUsize,
+    receiver_drained: AtomicBool,
 }
 struct Running {
     cancel: CancellationToken,
@@ -817,6 +818,7 @@ async fn http(
         builder = builder.header("x-staff-session-id", staff);
     }
     let mut response = builder.send().await.map_err(|_| "LAN_CLOUD_UNCERTAIN")?;
+    let received = std::time::Instant::now();
     let status = response.status().as_u16();
     if response
         .content_length()
@@ -832,6 +834,7 @@ async fn http(
         bytes.extend_from_slice(&chunk);
     }
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| "LAN_CLOUD_INVALID_RESPONSE")?;
+    crate::api::observe_account_reply(received, status, value["code"].as_str());
     if !value.is_object() {
         return Err("LAN_CLOUD_INVALID_RESPONSE".into());
     }
@@ -1858,7 +1861,7 @@ pub async fn restore_startup() -> Result<Value, String> {
     status(&state)
 }
 fn require_running_scope(state: &LanTransportState) -> Result<(), String> {
-    if state.reset_fenced.load(std::sync::atomic::Ordering::SeqCst) {
+    if state.reset_fences.load(Ordering::SeqCst) != 0 {
         return Err("LAN_RECEIVER_RESET_FENCED".into());
     }
     Ok(())
@@ -1868,11 +1871,41 @@ fn require_running_scope(state: &LanTransportState) -> Result<(), String> {
 pub async fn prepare_reset(app: &tauri::AppHandle) -> Result<Value, String> {
     let state = app.state::<LanTransportState>();
     let _transition = state.transitions.lock().await;
-    state
-        .reset_fenced
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    stop_and_drain(&state).await
+    fence_and_drain(&state).await
 }
+
+async fn fence_and_drain(state: &LanTransportState) -> Result<Value, String> {
+    let active = state
+        .running
+        .lock()
+        .map_err(|_| "LAN_STATE_UNAVAILABLE")?
+        .as_ref()
+        .is_some_and(Running::is_active);
+    if state.reset_fences.fetch_add(1, Ordering::SeqCst) == 0 {
+        state.receiver_drained.store(active, Ordering::SeqCst);
+    }
+    stop_and_drain(state).await
+}
+
+fn release_refused_reset(state: &LanTransportState) -> bool {
+    let fences = state.reset_fences.load(Ordering::SeqCst);
+    if fences == 0 {
+        return false;
+    }
+    state.reset_fences.store(fences - 1, Ordering::SeqCst);
+    fences == 1 && state.receiver_drained.swap(false, Ordering::SeqCst)
+}
+
+pub(crate) async fn resume_after_refused_reset(app: &tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<LanTransportState>();
+    let _transition = state.transitions.lock().await;
+    // The binding did not change. Resume the authorized listener even offline.
+    if release_refused_reset(&state) {
+        start_authorized_receiver(&state).await?;
+    }
+    Ok(())
+}
+
 pub async fn enable(state: &LanTransportState) -> Result<Value, String> {
     let _transition = state.transitions.lock().await;
     require_running_scope(state)?;
@@ -1971,6 +2004,10 @@ async fn start_inner(state: &LanTransportState) -> Result<Value, String> {
     }
     stop_and_drain(state).await?;
     main_authority(&crate::main_thread::state::<crate::db::DbState>()).await?;
+    start_authorized_receiver(state).await
+}
+
+async fn start_authorized_receiver(state: &LanTransportState) -> Result<Value, String> {
     let listener = bind_listener().await.map_err(|_| "LAN_PORT_UNAVAILABLE")?;
     let token = CancellationToken::new();
     let worker_token = token.clone();
@@ -2416,14 +2453,40 @@ mod tests {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let state = LanTransportState::default();
         require_running_scope(&state).unwrap();
-        state
-            .reset_fenced
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        state.reset_fences.store(1, Ordering::SeqCst);
         assert_eq!(
             require_running_scope(&state).unwrap_err(),
             "LAN_RECEIVER_RESET_FENCED"
         );
     }
+    #[tokio::test]
+    async fn refused_reset_restores_only_the_receiver_it_drained() {
+        let state = LanTransportState::default();
+        fence_and_drain(&state).await.unwrap();
+        assert!(require_running_scope(&state).is_err());
+        assert!(!release_refused_reset(&state));
+        require_running_scope(&state).unwrap();
+
+        let cancel = CancellationToken::new();
+        let worker = cancel.clone();
+        let task = tokio::spawn(async move { worker.cancelled().await });
+        *state.running.lock().unwrap() = Some(Running {
+            cancel,
+            bound: Arc::new(AtomicBool::new(true)),
+            task,
+        });
+        fence_and_drain(&state).await.unwrap();
+        assert!(require_running_scope(&state).is_err());
+        assert!(state.running.lock().unwrap().is_none());
+        // A second reset may already own the fence when the first is refused.
+        fence_and_drain(&state).await.unwrap();
+        assert!(!release_refused_reset(&state));
+        assert!(require_running_scope(&state).is_err());
+        assert!(release_refused_reset(&state));
+        require_running_scope(&state).unwrap();
+        assert!(!release_refused_reset(&state));
+    }
+
     #[tokio::test]
     async fn accept_retries_transient_error_and_resets_backoff_on_success() {
         let mut scripted = [Err(io::ErrorKind::ConnectionAborted.into()), Ok(42)].into_iter();

@@ -8,6 +8,7 @@ import { healthIssueCount, TillHealthButton, TillHealthWindow, type TillHealthOr
 import { TillHealthConfirmation, TillHealthSupport } from './recovery/TillHealthSupport';
 import { useTillHealthActions } from './recovery/useTillHealthActions';
 import { useTillHealthReports } from './recovery/useTillHealthReports';
+import { updateBusinessAccount } from './BusinessAccountNotice';
 import { buildTillHealthCards, OPEN_TILL_HEALTH, safeOrderNumber, tillHealthHeadline, tillHealthState, tillHealthTone, type TillHealthHeadline, type TillHealthOpenContext } from './recovery/till-health-model';
 import { FinancialSyncPanel } from './FinancialSyncPanel';
 import { supportSessionLive, useSupportSession } from '../hooks/useSupportSession';
@@ -808,9 +809,12 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
 
   // --- Sync data loading ---
 
+  const accountRevision = useRef(0);
   const loadSyncStatus = useCallback(async () => {
     try {
+      const revision = accountRevision.current;
       const status = await bridge.sync.getStatus();
+      if (revision === accountRevision.current) updateBusinessAccount((status as any)?.businessAccount);
       setSyncStatus(normalizeStatus(status));
       setFinancialStats(normalizeFinancialStats((status as any)?.financialStats));
     } catch (error) {
@@ -833,6 +837,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
 
     const handleSyncStatusUpdate = async (status: any) => {
       syncEventVersion.current += 1;
+      // A queued sync sample can predate the latest account change event.
       setSyncStatus(normalizeStatus(status));
       setFinancialStats(normalizeFinancialStats(status?.financialStats));
     };
@@ -851,6 +856,11 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       }
     };
 
+    const accountChanged = (value: unknown) => {
+      accountRevision.current++;
+      updateBusinessAccount(value);
+    };
+    onEvent('business-account-changed', accountChanged);
     onEvent('sync:status', handleSyncStatusUpdate);
     onEvent('network:status', handleNetworkStatus);
     onEvent(PARITY_QUEUE_STATUS_EVENT, handleParityQueueStatus);
@@ -858,6 +868,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     onEvent(REALTIME_STATUS_EVENT, handleRealtimeStatus);
 
     return () => {
+      offEvent('business-account-changed', accountChanged);
       offEvent('sync:status', handleSyncStatusUpdate);
       offEvent('network:status', handleNetworkStatus);
       offEvent(PARITY_QUEUE_STATUS_EVENT, handleParityQueueStatus);
@@ -1472,7 +1483,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
         recoveryIssues: sharedRecoveryIssues.length,
       },
       // Desktop extra: the incoming-order alert's watchdog and render-failure
-      // entries (Tomikro, 30/09/2026), which otherwise live only in this
+      // entries (field incident), which otherwise live only in this
       // register's local storage.
       extra: { incomingOrderAlerts: buildIncomingOrderAlertSupportEvidence() },
     });

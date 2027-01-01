@@ -119,6 +119,26 @@ describe('Orders page live refresh', () => {
     expect(state.error).not.toHaveBeenCalled();
   });
 
+  it('keeps a 12 euro order excluded by native day recovery out of the list', async () => {
+    const old = { ...row('3', 'Previous day'), total_amount: 12, is_closed: false };
+    state.bridge.sync.fetchOrders.mockResolvedValueOnce({ success: true, orders: [old, row('4', 'Current day')] });
+    state.bridge.orders.saveFromRemote.mockResolvedValueOnce({ success: true, ignored: true, reason: 'already_z_closed' });
+    await renderPage();
+    expect(screen.getByText('Current day')).toBeTruthy();
+    expect(screen.queryByText('Previous day')).toBeNull();
+    expect(screen.getByText('Alice')).toBeTruthy();
+  });
+
+  it('keeps unverified orders off the screen if local recovery stops', async () => {
+    const old = { ...row('3', 'Previous day'), total_amount: 12, is_closed: false };
+    state.bridge.sync.fetchOrders.mockResolvedValueOnce({ success: true, orders: [old, row('4', 'Unverified')] });
+    state.bridge.orders.saveFromRemote.mockRejectedValueOnce(new Error('interrupted'));
+    await renderPage();
+    expect(screen.queryByText('Previous day')).toBeNull();
+    expect(screen.queryByText('Unverified')).toBeNull();
+    expect(screen.getByText('Alice')).toBeTruthy();
+  });
+
   it('keeps native recovery ordered and suppresses auto-print for a current reply', async () => {
     const record = row('3', 'Emma');
     const save = pending();

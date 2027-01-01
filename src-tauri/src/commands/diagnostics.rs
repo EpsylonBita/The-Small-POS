@@ -435,6 +435,15 @@ pub async fn database_get_stats(app: tauri::AppHandle) -> Result<Value, String> 
     .await
 }
 
+async fn check_before_lan_reset() -> Result<(), String> {
+    run_blocking_command("check_before_lan_reset", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        crate::core_helpers::ensure_no_unsent_money(&conn)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn database_reset(
     app: tauri::AppHandle,
@@ -449,12 +458,30 @@ pub async fn database_reset(
         &db,
         &auth_state,
     )?;
+    check_before_lan_reset().await?;
     crate::lan_transport::prepare_reset(&app).await?;
-    database_reset_inner(&db).map_err(Into::into)
+    let (result, refused) = run_diagnostic_clear().await?;
+    if refused
+        && crate::lan_transport::resume_after_refused_reset(&app)
+            .await
+            .is_err()
+    {
+        tracing::warn!("LAN receiver could not resume after a refused clear");
+    }
+    result.map_err(Into::into)
 }
 
-fn database_reset_inner(db: &db::DbState) -> Result<Value, String> {
-    crate::clear_operational_data_inner(db)
+async fn run_diagnostic_clear() -> Result<(Result<Value, String>, bool), String> {
+    run_blocking_command("database_clear_operational_data", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let result = crate::clear_operational_data_inner(&db);
+        let refused = result.is_err()
+            && !crate::commands::settings::terminal_connection_rebind_pending_fail_closed_public(
+                &db,
+            );
+        Ok((result, refused))
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -474,7 +501,7 @@ where
             crate::recovery::RecoveryPointKind::PreClearOperationalData,
             recovery_preflight,
         )?;
-    crate::clear_operational_data_after_repair_purge(db, repair_transition)
+    crate::core_helpers::commit_operational_clear(db, repair_transition)
 }
 
 #[tauri::command]
@@ -489,13 +516,17 @@ pub async fn database_clear_operational_data(
         &db,
         &auth_state,
     )?;
+    check_before_lan_reset().await?;
     crate::lan_transport::prepare_reset(&app).await?;
-    database_clear_operational_data_inner(&db).map_err(Into::into)
-}
-
-fn database_clear_operational_data_inner(db: &db::DbState) -> Result<Value, String> {
-    let (repair_transition, _recovery_decision) = crate::prepare_operational_clear(db)?;
-    crate::clear_operational_data_after_repair_purge(db, repair_transition)
+    let (result, refused) = run_diagnostic_clear().await?;
+    if refused
+        && crate::lan_transport::resume_after_refused_reset(&app)
+            .await
+            .is_err()
+    {
+        tracing::warn!("LAN receiver could not resume after a refused clear");
+    }
+    result.map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -515,7 +546,7 @@ where
             crate::recovery::RecoveryPointKind::PreClearOperationalData,
             recovery_preflight,
         )?;
-    crate::clear_operational_data_after_repair_purge(db, repair_transition)
+    crate::core_helpers::commit_operational_clear(db, repair_transition)
 }
 
 #[tauri::command]
@@ -1032,6 +1063,63 @@ mod destructive_command_auth_audit {
     }
 
     #[test]
+    fn explicit_wipes_check_money_before_reset_or_deletion() {
+        for command in ["database_reset", "database_clear_operational_data"] {
+            let signature = format!("pub async fn {command}(");
+            let body = command_body(include_str!("diagnostics.rs"), &signature);
+            let check = body.find("check_before_lan_reset(").unwrap();
+            assert!(check < body.find("prepare_reset(").unwrap(), "{command}");
+            assert!(body.contains("resume_after_refused_reset("), "{command}");
+            assert!(
+                !body.contains("resume_after_refused_reset(&app).await?"),
+                "{command}"
+            );
+        }
+        for (source, command, deletion) in [
+            (
+                include_str!("sync.rs"),
+                "sync_clear_all",
+                "DELETE FROM sync_queue",
+            ),
+            (
+                include_str!("sync.rs"),
+                "sync_clear_all_orders",
+                "DELETE FROM sync_queue",
+            ),
+            (
+                include_str!("sync.rs"),
+                "sync_clear_failed",
+                "clear_failed_disposable_sync_rows(",
+            ),
+            (
+                include_str!("sync.rs"),
+                "sync_clear_old_orders",
+                "clear_old_orders_before(",
+            ),
+            (
+                include_str!("orders.rs"),
+                "orders_clear_all",
+                "DELETE FROM orders",
+            ),
+            (
+                include_str!("sync_queue.rs"),
+                "sync_queue_clear",
+                "renderer_clear(",
+            ),
+        ] {
+            let signature = format!("pub async fn {command}(");
+            let body = command_body(source, &signature);
+            let tx = body.find("checked_clear_transaction(").unwrap();
+            assert!(body.find("snapshot_before_destructive_action(").unwrap() < tx);
+            let deletion = body[tx..].find(deletion).unwrap();
+            assert!(
+                deletion < body[tx..].find(".commit()").unwrap(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
     fn all_full_wipe_commands_require_system_control() {
         let diagnostics = include_str!("diagnostics.rs");
         assert_gated(diagnostics, "pub async fn database_reset(");
@@ -1053,7 +1141,7 @@ mod destructive_command_auth_audit {
     }
 }
 
-/// Tomikro 20/10/2026 (1.4.133): the till window froze for 7–15 minutes and
+/// field incident (1.4.133): the till window froze for 7–15 minutes and
 /// "Complete order" did nothing, with no refusal in the support bundle. Tauri 2
 /// runs a plain synchronous `#[tauri::command] fn` on the MAIN thread, the one
 /// that pumps the window. The checkout draft save was such a command: it waited
@@ -1802,6 +1890,109 @@ mod destructive_recovery_ordering_tests {
             crate::storage::get_credential(crate::storage::KEY_REPAIR_ENTITLEMENT_V1).as_deref(),
             Some(DIAGNOSTIC_REPAIR_ENTITLEMENT)
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn diagnostic_snapshot_precedes_repair_arming_and_skips_cannot_clear() {
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let _keyring = install_configured_repair_scope();
+        let database = seeded_destructive_database();
+        database
+            .state
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE orders SET sync_status='synced'", [])
+            .unwrap();
+        let error = database_reset_inner_with_recovery(&database.state, |_, _| {
+            assert!(!crate::repairs::operational_clear_transition_pending().unwrap());
+            Ok(crate::recovery::DestructiveSnapshotDecision::SkippedNativeRepairState)
+        })
+        .unwrap_err();
+        assert_eq!(error, "SNAPSHOT_FAILED");
+        assert_destructive_rows_preserved(&database);
+        assert!(!crate::repairs::operational_clear_transition_pending().unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn late_money_cancels_diagnostic_clear_and_reopens_the_binding() {
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let _keyring = install_configured_repair_scope();
+        crate::repairs::latch_startup_repair_maintenance_failure();
+        let database = seeded_destructive_database();
+        let db = &database.state;
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE orders SET sync_status = 'synced'", [])
+            .unwrap();
+        let error = database_clear_operational_data_inner_with_recovery(db, |_, _| {
+            crate::db::BEFORE_WRITE_ADMISSION.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|conn| {
+                    conn.execute("UPDATE orders SET sync_status = 'pending'", [])
+                        .unwrap();
+                }));
+            });
+            Ok(crate::recovery::DestructiveSnapshotDecision::Created)
+        })
+        .unwrap_err();
+        assert_eq!(error, "UNSYNCED_QUEUE");
+        assert_destructive_rows_preserved(&database);
+        assert!(!crate::repairs::operational_clear_transition_pending().unwrap());
+        drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn failed_clear_undo_still_reports_unsent_money() {
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let _keyring = install_configured_repair_scope();
+        let database = seeded_destructive_database();
+        let error = database_reset_inner_with_recovery(&database.state, |_, _| {
+            crate::tests::fake_keyring::after_next_write(
+                crate::storage::KEY_REPAIR_SCOPE_V1,
+                || {
+                    crate::tests::fake_keyring::fail_writes_for(
+                        crate::storage::KEY_REPAIR_SCOPE_V1,
+                        "scope restore failed",
+                    );
+                },
+            );
+            Ok(crate::recovery::DestructiveSnapshotDecision::Created)
+        })
+        .unwrap_err();
+        assert_eq!(error, "UNSYNCED_QUEUE");
+        assert_destructive_rows_preserved(&database);
+        assert!(crate::repairs::operational_clear_transition_pending().unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn diagnostic_sql_failure_rolls_back_repairs_and_the_binding_together() {
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let _keyring = install_configured_repair_scope();
+        let database = seeded_destructive_database();
+        database
+            .state
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE orders SET sync_status = 'synced';
+                 CREATE TRIGGER refuse_clear BEFORE DELETE ON orders
+                 BEGIN SELECT RAISE(ABORT, 'injected order clear failure'); END;",
+            )
+            .unwrap();
+        let error = database_reset_inner_with_recovery(&database.state, |_, _| {
+            Ok(crate::recovery::DestructiveSnapshotDecision::Created)
+        })
+        .unwrap_err();
+        assert!(error.contains("injected order clear failure"));
+        assert_destructive_rows_preserved(&database);
+        assert!(!crate::repairs::operational_clear_transition_pending().unwrap());
+        drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
     }
 
     #[test]

@@ -79,7 +79,7 @@ pub(crate) fn collect(conn: &Connection) -> Result<Value, String> {
         // While the shift is open the driver's checkout counts the payments
         // themselves and saves them at close. Ask the same count: what the
         // checkout already charges is not missing, whatever the saved zero
-        // says (Tomikro 16/12/2026: red Health beside a correct checkout).
+        // says (field incident: red Health beside a correct checkout).
         let (counted_at_checkout, _) = crate::shifts::driver_earning_tender_cents(conn, &id, 0, 0)?;
         if counted_at_checkout >= receipt_cents {
             continue;

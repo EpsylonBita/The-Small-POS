@@ -69,7 +69,6 @@ const LIFECYCLE_EVENTS = [
   'terminal-config-updated',
   'terminal-credentials-updated',
   'terminal-auth-paused',
-  'app:reset',
 ] as const;
 
 const readOnlineFlag = (value: unknown): boolean | null => {

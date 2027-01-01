@@ -109,7 +109,7 @@ function makeBridge() {
       getStaffPayments: vi.fn(async () => []), getStaffPaymentsByStaff: vi.fn(async () => []), getStaffPaymentTotalForDate: vi.fn(async () => 0),
       close: vi.fn(async () => pendingCloseResult()), printCheckout: vi.fn(async () => ({ success: true })),
     },
-    shiftFinancialOpening: { status: vi.fn(async () => ({ success: true, openings: [opening()] })), begin: vi.fn(), authorize: vi.fn(), clearAuthorization: vi.fn() },
+    shiftFinancialOpening: { status: vi.fn(async () => ({ success: true, openings: [{ ...opening(), closingCashierAccess: 'active' }] })), begin: vi.fn(), authorize: vi.fn(), clearAuthorization: vi.fn() },
     shiftFinancialClosing: {
       listPending: vi.fn(async () => ({ success: true, closings: [], truncated: false })),
       status: vi.fn(async () => ({ success: true, closing: closing() })),
@@ -200,6 +200,130 @@ describe('StaffShiftModal gift-bound close', { timeout: SLOW_RUNNER_TEST_TIMEOUT
     expect(bridge.shiftFinancialOpening.begin).not.toHaveBeenCalled();
     expect(bridge.shifts.close).not.toHaveBeenCalled();
   });
+
+  it('does not ask for a removed cashier to authorize the gift preview', async () => {
+    fixture.activeShift = null;
+    bridge.shiftFinancialOpening.status.mockResolvedValue({ success: true, openings: [{ ...opening(), closingCashierAccess: 'removed' }] });
+    bridge.shifts.getActiveForBranch.mockResolvedValue([shift()]);
+    bridge.staffAuth.refreshDirectory.mockResolvedValue({
+      success: true, branchId: fixture.scope.branchId, currentTerminalId: fixture.scope.terminalId,
+      staff: [{ ...members[0], is_active: false, can_login_pos: false, has_pin: false }, members[1]],
+    });
+    bridge.giftFunding.refreshDrawer.mockResolvedValueOnce({ success: false, code: 'HOSTED_REAUTH_REQUIRED' });
+    render(<StaffShiftModal {...props} mode="checkin" />);
+    const active = await screen.findByTestId('checkin-active-shifts');
+    fireEvent.click(await within(active).findByRole('button', { name: /Cashier Alice/ }));
+    await screen.findByTestId('gift-close-blocked');
+    expect(screen.queryByText('Original cashier PIN') !== null).toBe(false);
+    expect(bridge.giftFunding.refreshDrawer).not.toHaveBeenCalled();
+  });
+
+  it('keeps the removed cashier on the drawer and the signed-in closer on the count until proof arrives', async () => {
+    fixture.activeShift = null;
+    bridge.shiftFinancialOpening.status.mockResolvedValue({ success: true, openings: [
+      { ...opening(), closingCashierAccess: 'removed', drawer: drawer() },
+    ] });
+    bridge.shifts.getActiveForBranch.mockResolvedValue([shift()]);
+    bridge.staffAuth.refreshDirectory.mockResolvedValue({
+      success: true, branchId: fixture.scope.branchId, currentTerminalId: fixture.scope.terminalId,
+      staff: [{ ...members[0], is_active: false, can_login_pos: false, has_pin: false }, members[1]],
+    });
+    render(<StaffShiftModal {...props} mode="checkin" />);
+    const active = await screen.findByTestId('checkin-active-shifts');
+    fireEvent.click(await within(active).findByRole('button', { name: /Cashier Alice/ }));
+    await screen.findByTestId('gift-close-ordinary');
+    count('14000');
+    await approve();
+    await recoveryState('pending');
+    expect(bridge.shifts.close).toHaveBeenCalledWith(expect.objectContaining({
+      shiftId: SHIFT_ID, closedBy: fixture.sessionStaff.staffId, closingCash: 140,
+    }));
+    expect(bridge.shiftFinancialClosing.status).toHaveBeenCalledWith({ closingKey: CLOSING_KEY, staffId: fixture.staffId });
+    expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+    expect(bridge.shifts.printCheckout).not.toHaveBeenCalled();
+    bridge.shiftFinancialClosing.status.mockResolvedValue({ success: true, closing: closing({ state: 'confirmed', canonical: canonicalTerms }) });
+    fireEvent.click(screen.getByTestId('gift-close-status'));
+    await recoveryState('confirmed');
+    expect(cents('gift-close-canonical-counted')).toBe('14000');
+    expect(bridge.shifts.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['removed', 'unknown'])('uses the saved drawer for %s access and keeps the count without asking the cashier', async (access) => {
+    bridge.shiftFinancialOpening.status.mockResolvedValue({ success: true, openings: [
+      { ...opening(), closingCashierAccess: access, drawer: drawer() },
+    ] });
+    const code = access === 'removed' ? 'GIFT_CLOSER_REAUTH_REQUIRED' : 'GIFT_CLOSER_PENDING';
+    // Without a current staff list the fresh amounts are asked first, as always; a refusal may concern somebody removed.
+    bridge.giftFunding.refreshDrawer.mockResolvedValueOnce({ success: false, code: 'HOSTED_REAUTH_REQUIRED' });
+    bridge.shiftFinancialClosing.status.mockResolvedValue({ success: true, closing: closing({ code }) });
+    await renderReady();
+    expect(bridge.giftFunding.refreshDrawer).toHaveBeenCalledTimes(access === 'removed' ? 0 : 1);
+    expect(cents('gift-close-expected')).toBe('14345');
+    expect(screen.getByText('shifts.giftClose.localAmounts')).toBeInTheDocument();
+    count('14000');
+    await approve();
+    await recoveryState('pending');
+    expect(screen.queryByText('Original cashier PIN')).toBeNull();
+    if (access === 'unknown') {
+      expect(await screen.findByText('shifts.giftClose.pending')).toBeInTheDocument();
+      expect(screen.queryByTestId('gift-closer-pin')).toBeNull();
+      expect(bridge.shiftFinancialClosing.authorize).not.toHaveBeenCalled();
+    } else {
+      const pin = await screen.findByTestId('gift-closer-pin');
+      fireEvent.change(pin, { target: { value: '4321' } });
+      bridge.shiftFinancialClosing.status.mockResolvedValue({ success: true, closing: closing({ state: 'confirmed', canonical: canonicalTerms }) });
+      fireEvent.submit(pin.closest('form')!);
+      await recoveryState('confirmed');
+      expect(bridge.shiftFinancialClosing.authorize).toHaveBeenCalledWith({ closingKey: CLOSING_KEY, pin: '4321' });
+      expect(bridge.shiftFinancialClosing.retry).toHaveBeenCalledWith({ closingKey: CLOSING_KEY, staffId: fixture.staffId });
+      expect(bridge.shiftFinancialOpening.authorize).not.toHaveBeenCalled();
+    }
+    expect(bridge.shifts.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the exact local preview when connectivity fails during an active drawer read', async () => {
+    bridge.shiftFinancialOpening.status.mockResolvedValue({ success: true, openings: [
+      { ...opening(), closingCashierAccess: 'active', drawer: drawer({ giftCashCents: 2500, expectedCents: 14845 }) },
+    ] });
+    bridge.giftFunding.refreshDrawer.mockResolvedValueOnce({ success: false, code: 'GIFT_DRAWER_OFFLINE' });
+    render(<StaffShiftModal {...props} />);
+    await screen.findByTestId('gift-close-checkout');
+    await waitFor(() => expect(screen.getByTestId('gift-close-checkout')).toHaveAttribute('data-state', 'ready'), { timeout: 2000 });
+    expect(cents('gift-close-expected')).toBe('14845');
+    expect(screen.getByText('shifts.giftClose.localAmounts')).toBeInTheDocument();
+    expect(bridge.giftFunding.refreshDrawer).toHaveBeenCalledTimes(1);
+    expect(bridge.shiftFinancialOpening.authorize).not.toHaveBeenCalled();
+  });
+
+  it('drops the closer PIN immediately and ignores a held renewal after dismissal', async () => {
+    const held = deferred();
+    bridge.shiftFinancialClosing.authorize.mockImplementationOnce(() => held.promise);
+    bridge.shiftFinancialClosing.status.mockResolvedValue({ success: true, closing: closing({ code: 'GIFT_CLOSER_REAUTH_REQUIRED' }) });
+    const view = await renderReady();
+    count('14000');
+    await approve();
+    const pin = await screen.findByTestId('gift-closer-pin');
+    fireEvent.change(pin, { target: { value: '4321' } });
+    fireEvent.submit(pin.closest('form')!);
+    expect(pin).toHaveValue('');
+    view.rerender(<StaffShiftModal {...props} isOpen={false} />);
+    await act(async () => { held.resolve({ success: true, closing: { closingKey: CLOSING_KEY } }); await held.promise; });
+    expect(bridge.shiftFinancialClosing.retry).not.toHaveBeenCalled();
+    expect(bridge.shifts.printCheckout).not.toHaveBeenCalled();
+  });
+
+  it.each([['GIFT_CLOSER_DENIED', 'closerDenied'], ['GIFT_CARD_CLOSING_MISMATCH', 'countMismatch']])(
+    'gives a local next step for %s without showing server details', async (code, key) => {
+      bridge.shiftFinancialClosing.status.mockResolvedValue({ success: true, closing: closing({ code }) });
+      await renderReady();
+      count('14000');
+      await approve();
+      await recoveryState('pending');
+      expect(await screen.findByText('shifts.giftClose.' + key)).toBeInTheDocument();
+      expect(screen.queryByText(code)).toBeNull();
+      expect(screen.queryByTestId('gift-close-pin')).toBeNull();
+      expect(bridge.shifts.close).toHaveBeenCalledTimes(1);
+    });
 
   it('observes canonical confirmation after local close without a status tap', async () => {
     bridge.shiftFinancialClosing.status.mockResolvedValueOnce({ success: true, closing: closing() });
@@ -429,6 +553,29 @@ describe('StaffShiftModal gift-bound close', { timeout: SLOW_RUNNER_TEST_TIMEOUT
     expect(await screen.findByTestId('staff-pin-section')).toBeInTheDocument();
     expect(bridge.shifts.close).not.toHaveBeenCalled();
     expect(fixture.onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(['GIFT_CLOSER_PENDING', 'HOSTED_CHECK_IN_UNCONFIRMED'])('keeps the retained count on %s during closer renewal after restart', async code => {
+    fixture.activeShift = null;
+    const pending = closing({ code: 'GIFT_CLOSER_REAUTH_REQUIRED' });
+    bridge.shiftFinancialClosing.listPending.mockResolvedValue({ success: true, closings: [pending], truncated: false });
+    bridge.shiftFinancialClosing.status.mockResolvedValue({ success: true, closing: pending });
+    bridge.shiftFinancialClosing.authorize.mockResolvedValue({ success: false, code });
+    render(<StaffShiftModal {...props} mode="checkin" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Cashier Bob/ }));
+    fireEvent.click(await screen.findByTestId('gift-close-pending-open'));
+    await waitFor(() => expect(screen.getByTestId('gift-close-status')).toBeEnabled());
+    expect(bridge.shiftFinancialClosing.status).toHaveBeenCalledWith({ closingKey: CLOSING_KEY, staffId: OTHER_STAFF_ID });
+    const pin = await screen.findByTestId('gift-closer-pin');
+    fireEvent.change(pin, { target: { value: '4321' } });
+    bridge.shiftFinancialClosing.status.mockImplementation(() => deferred().promise);
+    await act(async () => { fireEvent.submit(pin.closest('form')!); });
+    expect(screen.getByText('shifts.giftClose.pending')).toBeInTheDocument();
+    expect(screen.queryByTestId('gift-closer-pin')).toBeNull();
+    expect(screen.queryByTestId('gift-close-pin')).toBeNull();
+    expect(cents('gift-close-retained-count')).toBe('14000');
+    expect(bridge.shiftFinancialClosing.retry).not.toHaveBeenCalled();
+    expect(bridge.shifts.close).not.toHaveBeenCalled();
   });
 
   it('drops a held pending list after a terminal switch', async () => {

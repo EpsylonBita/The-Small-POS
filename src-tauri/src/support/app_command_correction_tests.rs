@@ -372,6 +372,78 @@ async fn unpaid_and_paid_corrections_keep_exact_effect_and_custody_after_sync_st
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn late_support_receipt_recounts_without_changing_the_count() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+    for (total, line, quantity, expected) in [(2000, LINE, 2, 10800), (800, EXTRA, 0, 9600)] {
+        let (f, server) = fixture(true, false, total, Patch::LoseReply);
+        let preview = correction(Some("cash"), line, quantity);
+        let plan = quote(&f, &preview, &server).await.unwrap();
+        let command = run(&preview, &plan, 2);
+        server.0.lock().unwrap().hide_answer = true;
+        assert_eq!(
+            apply(&f, &command, &plan, &server).await,
+            Resolution::Unknown
+        );
+        write(&f,&format!("UPDATE staff_shifts SET status='closed', check_out_time='2026-12-05T13:00:00Z',
+            opening_cash_amount=100, opening_cash_amount_cents=10000,
+            closing_cash_amount=100, closing_cash_amount_cents=10000 WHERE id='{SHIFT}';
+            UPDATE cash_drawer_sessions SET closed_at='2026-12-05T13:00:00Z', closing_amount=100,
+            closing_amount_cents=10000, expected_amount_cents=10000, variance_amount_cents=0 WHERE id='drawer';"));
+        server.0.lock().unwrap().hide_answer = false;
+        let event = event_id(&command);
+        let saved = observe(&f.db.state, &f.scope, ORDER, &event)
+            .unwrap()
+            .unwrap();
+        let sent = saved.receipt["sent_at"].as_i64().unwrap();
+        assert_eq!(
+            settle(
+                &f.db.state,
+                &f.scope,
+                ORDER,
+                &event,
+                &server,
+                sent + LATE_MS
+            )
+            .await
+            .unwrap(),
+            Resolution::Applied
+        );
+        assert_eq!(
+            read_i64(
+                &f,
+                "SELECT expected_amount_cents FROM cash_drawer_sessions WHERE id='drawer'"
+            ),
+            expected
+        );
+        assert_eq!(
+            read_i64(
+                &f,
+                "SELECT variance_amount_cents FROM cash_drawer_sessions WHERE id='drawer'"
+            ),
+            10000 - expected
+        );
+        assert_eq!(
+            read_i64(
+                &f,
+                "SELECT closing_amount_cents FROM cash_drawer_sessions WHERE id='drawer'"
+            ),
+            10000
+        );
+        // Only the extra collection is attributed to this cashier in the fixture.
+        assert_eq!(
+            read_i64(
+                &f,
+                "SELECT total_sales_amount_cents FROM staff_shifts WHERE role_type='cashier'"
+            ),
+            if total == 2000 { total } else { 0 }
+        );
+        assert_eq!(server.0.lock().unwrap().patches.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn unapplied_and_uncertain_edit_recovery_never_replays_the_patch() {
     let _keys = crate::tests::fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
@@ -637,9 +709,11 @@ async fn correction_refuses_inexact_money_and_cash_without_the_cashier_drawer() 
     write(
         &f,
         &format!(
-            "INSERT INTO driver_earnings(id,driver_id,order_id,branch_id,payment_method,
+            "INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,currency,check_in_time,created_at,updated_at)
+        VALUES('driver-shift','driver','{BRANCH}','{TERMINAL}','driver','active','EUR','{AT}','{AT}','{AT}');
+        INSERT INTO driver_earnings(id,driver_id,staff_shift_id,order_id,branch_id,payment_method,
         total_earning,settled,is_transferred,created_at,updated_at)
-        VALUES('earning','driver','{ORDER}','{BRANCH}','cash',0,0,0,'{AT}','{AT}')"
+        VALUES('earning','driver','driver-shift','{ORDER}','{BRANCH}','cash',0,0,0,'{AT}','{AT}')"
         ),
     );
     assert_preview_refused(&f, &server, &correction(Some("cash"), EXTRA, 0), APPROVER).await;

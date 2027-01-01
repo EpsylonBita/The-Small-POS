@@ -372,15 +372,30 @@ struct Drawer {
     shift: String,
 }
 
-fn refund_drawer(conn: &Connection, scope: &guards::Scope) -> Result<Drawer, String> {
-    conn.query_row(
+fn refund_drawer(
+    conn: &Connection,
+    scope: &guards::Scope,
+    currency: &str,
+) -> Result<Drawer, String> {
+    let required = "APP_COMMAND_DENIED: refund_drawer_required";
+    let drawer = conn.query_row(
         &format!("SELECT d.id,ss.id FROM cash_drawer_sessions d JOIN staff_shifts ss ON ss.id=d.staff_shift_id
             WHERE d.branch_id=?1 AND d.terminal_id=?2 AND ss.branch_id=?1 AND ss.terminal_id=?2
-              AND {active} AND d.closed_at IS NULL AND d.cashier_id=ss.staff_id
-            ORDER BY julianday(ss.check_in_time) DESC, ss.id LIMIT 1",
+              AND {active} AND d.closed_at IS NULL AND d.cashier_id=ss.staff_id LIMIT 1",
             active=order_ownership::ACTIVE_CASHIER_SHIFT),
-        params![scope.branch_id,scope.terminal_id], |r| Ok(Drawer { id:r.get(0)?, shift:r.get(1)? }),
-    ).optional().map_err(guards::error)?.ok_or_else(|| UNSUPPORTED.into())
+        params![scope.branch_id,scope.terminal_id],
+        |r| Ok(Drawer { id:r.get(0)?, shift:r.get(1)? }),
+    ).optional().map_err(guards::error)?.ok_or(required)?;
+    paid_cancel::require_drawer(conn, scope, &drawer.id, &drawer.shift, currency).map_err(
+        |error| {
+            if error == UNSUPPORTED {
+                required.to_string()
+            } else {
+                error
+            }
+        },
+    )?;
+    Ok(drawer)
 }
 
 fn retained_cents(conn: &Connection, order: &str) -> Result<i64, String> {
@@ -521,7 +536,7 @@ impl MutationProof for MoneyProof {
              FROM driver_earnings WHERE order_id=?1",
             [&order.id], |r| Ok((r.get(0)?, r.get(1)?)),
         ).map_err(guards::error)?;
-        if frozen {
+        if frozen && (change || tender != "cash") {
             return Err(UNSUPPORTED.into());
         }
         if sync_queue::enqueue_needs_queue_maintenance(conn).map_err(guards::error)? {
@@ -590,16 +605,29 @@ impl MutationProof for MoneyProof {
             }) {
                 return Err(UNSUPPORTED.into());
             }
-            let drawer = if tender == "cash" {
+            let drawer = if tender == "cash"
+                && !table_refund
+                && refunds::courier_still_holds_order_cash(conn, &order.id, amount)
+                    .map_err(|_| NOT_PROVEN)?
+            {
+                refund_drawer(conn, scope, &currency)?;
+                writes.push(write("driver_earnings", 1));
+                None
+            } else if tender == "cash" {
                 writes.push(write("cash_drawer_sessions", 1));
-                let drawer = refund_drawer(conn, scope)?;
-                if table_refund {
-                    paid_cancel::require_drawer(conn, scope, &drawer.id, &drawer.shift, &currency)?;
-                }
-                Some(drawer)
+                Some(refund_drawer(conn, scope, &currency)?)
             } else {
                 if payment.method == "card" && earnings > 0 {
-                    writes.push(write("driver_earnings", earnings));
+                    // The refund owner can only debit a live courier's earning.
+                    if earnings != 1 {
+                        return Err(UNSUPPORTED.into());
+                    }
+                    earning = order_ownership::editable_driver_earning(conn, &order.id)
+                        .map_err(|_| UNSUPPORTED)?;
+                    if earning.is_none() {
+                        return Err(NOT_PROVEN.into());
+                    }
+                    writes.push(write("driver_earnings", 1));
                 }
                 None
             };
@@ -761,9 +789,14 @@ impl MoneyProof {
                 .map_err(|_| UNSUPPORTED)?;
             }
             Operation::Refund { amount, tender, .. } => {
+                let handler = if tender == "cash" && drawer.is_none() {
+                    "driver_shift"
+                } else {
+                    "cashier_drawer"
+                };
                 let payload = json!({"paymentId":self.payment,"amount":Cents::new(*amount).to_f64_dp2(),
                     "reason":c.payload["reason"].as_str().ok_or(NOT_PROVEN)?,
-                    "refundMethod":tender,"cashHandler":"cashier_drawer","idempotencyKey":refund_key(c)?});
+                    "refundMethod":tender,"cashHandler":handler,"idempotencyKey":refund_key(c)?});
                 let result = refunds::refund_payment_in_connection(
                     conn,
                     refunds::RefundRequest::Support(&payload, &approval),

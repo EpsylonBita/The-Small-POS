@@ -1846,6 +1846,20 @@ pub async fn report_generate_z_report(
     // Frontend expects report_json fields (sales, cashDrawer, etc.) directly
     // under "data". Extract reportJson from the nested response.
     let mut report_data = flatten_generated_z_report_data(&generated);
+    if has_branch_or_date && generated["existing"] != true {
+        let (checks, replaying) = run_blocking_command("report_generate_z_report", || {
+            let db = crate::main_thread::state::<db::DbState>();
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            crate::repairs::money_review(&conn)
+        })
+        .await?;
+        if !checks.is_empty() {
+            report_data["repairHandChecks"] = serde_json::Value::Array(checks);
+        }
+        if replaying {
+            report_data["repairReplayPending"] = serde_json::json!(true);
+        }
+    }
 
     // The fiscal receipts still queued for the window the next Z closes, so
     // the cashier sees the blocker before confirming (Android shows the same
@@ -1944,18 +1958,16 @@ fn is_server_unreachable_error(error: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-/// Whether a failed closeout drain failed because this till is offline: its
-/// error names an unreachable server, or a fresh health probe fails. Any other
-/// failure (a server refusal, a local error) keeps its own message.
+/// Public health can be green while this till cannot send its Z.
 async fn closeout_drain_failed_offline(error: &str) -> bool {
-    if is_server_unreachable_error(error) {
+    if error == "REMOTE_AUTH_PAUSED"
+        || crate::is_terminal_auth_failure(error)
+        || is_server_unreachable_error(error)
+    {
         return true;
     }
-    !crate::sync::check_network_status()
-        .await
-        .get("isOnline")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
+    let status = crate::sync::check_closeout_readiness().await;
+    status["isOnline"] != true || status["ready"] == false
 }
 
 /// The phone-shift check of a Z submission (founder rule 13/10/2026).
@@ -2066,7 +2078,7 @@ async fn submit_z_report_through_stages(
     // the checks (bounded), so a store without a fiscal plugin is neither
     // held by the fiscal guard nor by its fiscal rows in the drain, while an
     // unreachable server keeps the fail-closed behaviour (29/09/2026).
-    let _ = crate::fiscal::status::refresh_from_stored_credentials().await;
+    let _ = crate::fiscal::status::refresh_for_closeout().await;
     // Local Zs the server confirmed meanwhile: their windows are cleaned
     // first, in order (offline week, founder 21/10/2026).
     zreport::sweep_confirmed_z_windows_now(db);
@@ -2270,6 +2282,9 @@ async fn submit_z_report_through_stages(
 
     *stage = "finalize";
     let mut result = zreport::finalize_prepared_z_report_submission(db, &prepared)?;
+    if result["localCloseRefused"] == "no_report" {
+        return Ok(result);
+    }
 
     let z_report_id = extract_z_report_id_from_payload(&result)
         .or_else(|| {
@@ -2328,7 +2343,7 @@ fn enqueue_automatic_z_report_print(
 /// The refusal of a Z the till cannot close without the server, naming why
 /// it may not close locally (waiter phone, active or unconfirmed fiscal
 /// plugin, nothing stored to send): today's `Z_REPORT_OFFLINE`.
-fn z_report_offline_refusal(stage: &str, reason: &str) -> serde_json::Value {
+pub(crate) fn z_report_offline_refusal(stage: &str, reason: &str) -> serde_json::Value {
     let mut response = z_report_offline_response(stage);
     response["localCloseRefused"] = serde_json::Value::String(reason.to_string());
     response
@@ -2549,7 +2564,7 @@ mod dto_tests {
                 .find(marker)
                 .unwrap_or_else(|| panic!("missing {marker} in the Z submission"))
         };
-        let refresh = position("crate::fiscal::status::refresh_from_stored_credentials()");
+        let refresh = position("crate::fiscal::status::refresh_for_closeout()");
         let drain = position("crate::sync::force_sync_until_closeout_stable(");
         let guard = position("zreport::fiscal_close_blocked_response(db, payload)");
         let prepare = position("zreport::prepare_z_report_submission_with_phone_shifts(");
@@ -3790,6 +3805,54 @@ mod dto_tests {
         ] {
             assert!(!is_server_unreachable_error(error), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn failed_drain_checks_database_readiness_instead_of_liveness_once() {
+        for ready in [false, true] {
+            let server = crate::tests::fake_http::MockServer::new(
+                serde_json::json!({ "ready": ready }).to_string(),
+            );
+            let _keys = crate::tests::fake_keyring::install_seeded([
+                ("admin_dashboard_url", server.url.as_str()),
+                ("pos_api_key", "test-only"),
+            ]);
+            assert_eq!(
+                closeout_drain_failed_offline("REMOTE_PULL_FAILED").await,
+                !ready
+            );
+            let requests = server.recorded();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].path, "/api/health/ready");
+            assert!(requests[0].header("x-pos-api-key").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_terminal_drains_select_local_close_without_a_health_probe() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        crate::tests::fake_keyring::before_each_read(|_| {
+            panic!("A refused terminal must not start a public health probe")
+        });
+        for error in [
+            "REMOTE_AUTH_PAUSED",
+            r#"reconcile remote orders: Denied (HTTP 401): {"code":"invalid_terminal_api_key"}"#,
+            r#"Denied (HTTP 403): {"code":"terminal_inactive"}"#,
+            r#"Denied (HTTP 403): {"code":"terminal_identity_mismatch"}"#,
+            "Invalid API key for terminal (HTTP 401)",
+        ] {
+            assert!(closeout_drain_failed_offline(error).await, "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn w6_unreadable_key_selects_the_existing_local_close() {
+        let _keys = crate::tests::fake_keyring::install_seeded([
+            ("admin_dashboard_url", "http://127.0.0.1:1"),
+            ("terminal_id", "term-1"),
+        ]);
+        assert!(!crate::storage::is_configured());
+        assert!(closeout_drain_failed_offline("Terminal not configured").await);
     }
 
     #[tokio::test]

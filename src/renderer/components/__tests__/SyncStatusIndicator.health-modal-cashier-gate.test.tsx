@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import i18n from '../../../lib/i18n'
 
-// Incident 06/10/2026 (Tomikro, desktop 1.4.123): with no open cashier shift the
+// Incident 06/10/2026 (field incident, desktop 1.4.123): with no open cashier shift the
 // day gate fences every click and key outside recovery surfaces. Health opened
 // from the heart, then ignored every click and key — even Close and Escape — so
 // the store had to kill the app from Task Manager.

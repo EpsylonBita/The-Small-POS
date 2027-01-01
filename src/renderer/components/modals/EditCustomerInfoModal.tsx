@@ -12,6 +12,7 @@ import {
   getSuggestionStreetLabel,
   formatAddressDistance,
   locateTypedAddress,
+  resolveLocalEditDestination,
   resolveAddressSuggestion,
   searchAddressSuggestions,
   upsertVerifiedLocalCandidate,
@@ -25,9 +26,12 @@ import { getResolvedTerminalCredentials } from '../../services/terminal-credenti
 import { MODULE_IDS, useAcquiredModules } from '../../hooks/useAcquiredModules';
 import { parseSpecialAddressInput } from '../../utils/specialAddress';
 import { toValidLatLng } from '../../utils/coordinates';
-import { isSameCustomerEditDestination } from '../../utils/orderCustomerEdit';
+import { hasCustomerEditChanges, isSameCustomerEditDestination, mergedCustomerDestination } from '../../utils/orderCustomerEdit';
 
 export interface EditCustomerInfoFormData {
+  targets?: EditCustomerInfoFormData[];
+  locations?: Map<EditCustomerInfoFormData, Partial<EditCustomerInfoFormData>>;
+  mixed?: string[];
   name: string;
   phone: string;
   address: string;
@@ -95,6 +99,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
   const hasDeliveryModule = hasModule(MODULE_IDS.DELIVERY);
   const hasDeliveryZonesModule = hasModule(MODULE_IDS.DELIVERY_ZONES);
   const hasDeliveryPro = hasDeliveryModule && hasDeliveryZonesModule;
+  const mixed = (field: string) => initialCustomerInfo.mixed?.includes(field);
   const [customerInfo, setCustomerInfo] = useState<EditCustomerInfoFormData>(initialCustomerInfo);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoadingAddresses, setIsLoadingAddresses] = useState(false);
@@ -185,7 +190,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
       return;
     }
 
-    if (!hasDeliveryPro || parsedAddress.shouldSkipZoneValidation) {
+    if (!hasDeliveryPro || initialCustomerInfo.targets || parsedAddress.shouldSkipZoneValidation) {
       setValidationStatus('idle');
       return;
     }
@@ -480,24 +485,26 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
 
   const handleSave = async () => {
     if (savingRef.current !== null) return;
-    if (!customerInfo.name.trim()) {
+    const requiresValue = (key: 'name' | 'phone' | 'delivery_floor' | 'name_on_ringer') =>
+      !initialCustomerInfo.mixed || (customerInfo[key] || '').trim() !== (initialCustomerInfo[key] || '').trim();
+    if (requiresValue('name') && !customerInfo.name.trim()) {
       toast.error(t('modals.editCustomer.nameRequired'));
       return;
     }
 
-    if (!customerInfo.phone.trim()) {
+    if (requiresValue('phone') && !customerInfo.phone.trim()) {
       toast.error(t('modals.editCustomer.phoneRequired'));
       return;
     }
 
     // «Υπηρεσίες» (`service`) is a counter sale like a pickup: no delivery floor.
     const delivery = customerInfo.orderType !== 'pickup' && customerInfo.orderType !== 'dine-in' && customerInfo.orderType !== 'service';
-    if (delivery && !customerInfo.delivery_floor?.trim()) {
+    if (delivery && requiresValue('delivery_floor') && !customerInfo.delivery_floor?.trim()) {
       toast.error(t('modals.editCustomer.floorRequired'));
       return;
     }
 
-    if (delivery && !customerInfo.name_on_ringer?.trim()) {
+    if (delivery && requiresValue('name_on_ringer') && !customerInfo.name_on_ringer?.trim()) {
       toast.error(t('modals.editCustomer.nameOnRingerRequired'));
       return;
     }
@@ -507,9 +514,26 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
     savingRef.current = generation;
     setIsSaving(true);
     try {
-      const validation = delivery && !sameDestination ? await ensureValidationForSubmit() : null;
+      const targets = initialCustomerInfo.targets;
+      const locations: EditCustomerInfoFormData['locations'] = new Map();
+      if (targets && !sameDestination) {
+        const creds = await getResolvedTerminalCredentials();
+        for (const row of targets) {
+          const destination = mergedCustomerDestination(customerInfo, row, initialCustomerInfo);
+          if (isSameCustomerEditDestination(destination, row) || parseSpecialAddressInput(destination.address).shouldSkipZoneValidation) continue;
+          const needsZone = hasDeliveryPro && row.orderType === 'delivery';
+          const result = await resolveLocalEditDestination(destination, creds.branchId || undefined, needsZone);
+          if (generation !== editGenerationRef.current) return;
+          if (needsZone && (!result || !result.success || !['in_zone', 'module_disabled'].includes(result.validation_status))) {
+            toast.error(t('modals.editCustomer.checkSeparately', 'An address could not be verified. Edit that order separately.'));
+            return;
+          }
+          if (result) locations.set(row, { coordinates: result.coordinates, addressFingerprint: result.address_fingerprint });
+        }
+      }
+      const validation = delivery && !sameDestination && !targets ? await ensureValidationForSubmit() : null;
       if (generation !== editGenerationRef.current) return;
-      const decisionError = delivery && !sameDestination ? evaluateValidationDecision(validation) : null;
+      const decisionError = delivery && !sameDestination && !targets ? evaluateValidationDecision(validation) : null;
       if (decisionError) { toast.error(decisionError); return; }
       const isSpecialAddress = parseSpecialAddressInput(customerInfo.address).shouldSkipZoneValidation;
       const savedCoordinates = isSpecialAddress
@@ -519,6 +543,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
       await onSave({
         expectedVersion: customerInfo.expectedVersion,
         expectedLocalVersion: customerInfo.expectedLocalVersion,
+        ...(targets ? { locations } : {}),
         destinationChanged: !sameDestination,
         orderType: customerInfo.orderType, customerId: customerInfo.customerId,
         addressId: sameDestination ? initialCustomerInfo.addressId : null,
@@ -610,7 +635,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
       destinationGenerationRef.current += 1;
       cancelPendingAddressWork();
       clearValidation(customerInfo.address);
-      scheduleTypedLocation({ street: customerInfo.address, city: field === 'city' ? value : customerInfo.city,
+      if (!initialCustomerInfo.targets) scheduleTypedLocation({ street: customerInfo.address, city: field === 'city' ? value : customerInfo.city,
         postalCode: field === 'postal_code' ? value : customerInfo.postal_code });
     }
   };
@@ -647,7 +672,8 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
           <button
             type="button"
             onClick={handleSave}
-            disabled={isSaving || isValidatingDelivery}
+            disabled={isSaving || isValidatingDelivery || (orderCount > 1 && !selectedAddressDetails &&
+              !hasCustomerEditChanges(customerInfo, initialCustomerInfo))}
             className="pos-service-action pos-service-primary"
           >
             <Check size={18} aria-hidden="true" />
@@ -671,7 +697,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
               id={`${fieldId}-name`}
               value={customerInfo.name}
               onChange={(e) => handleInputChange('name', e.target.value)}
-              placeholder={t('modals.editCustomer.customerNamePlaceholder')}
+              placeholder={mixed('name') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.editCustomer.customerNamePlaceholder')}
               className={editCustomerInputClass}
             />
           </div>
@@ -685,7 +711,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
               id={`${fieldId}-phone`}
               value={customerInfo.phone}
               onChange={(e) => handleInputChange('phone', e.target.value)}
-              placeholder={t('modals.editCustomer.phoneNumberPlaceholder')}
+              placeholder={mixed('phone') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.editCustomer.phoneNumberPlaceholder')}
               className={editCustomerInputClass}
             />
           </div>
@@ -704,7 +730,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
                   value={customerInfo.address}
                   onChange={(e) => handleInputChange('address', e.target.value)}
                   placeholder={
-                    hasDeliveryPro
+                    mixed('address') ? t('modals.editCustomer.mixed', 'Different values') : hasDeliveryPro
                       ? t('modals.addCustomer.streetPlaceholder')
                       : t('modals.editCustomer.manualAddressPlaceholder')
                   }
@@ -761,12 +787,24 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
                 id={`${fieldId}-postal_code`}
                 value={customerInfo.postal_code || ''}
                 onChange={(e) => handleInputChange('postal_code', e.target.value)}
-                placeholder={t('modals.editCustomer.postalCodePlaceholder')}
+                placeholder={mixed('postal_code') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.editCustomer.postalCodePlaceholder')}
                 className={editCustomerInputClass}
               />
               {providerPostalCode && <p className="mt-1 text-xs liquid-glass-modal-text-muted">{t('modals.addCustomer.mapPostalCodeDiffers', { code: providerPostalCode })}</p>}
             </div>
           </div>
+
+          {initialCustomerInfo.mixed && (
+            <div>
+              <label htmlFor={`${fieldId}-city`} className="block text-sm font-semibold mb-1.5">
+                {t('modals.addCustomer.cityLabel')}
+              </label>
+              <input id={`${fieldId}-city`} value={customerInfo.city || ''}
+                onChange={e => handleInputChange('city', e.target.value)}
+                placeholder={mixed('city') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.addCustomer.cityPlaceholder')}
+                className={editCustomerInputClass} />
+            </div>
+          )}
 
           {mapStreetName && <p className="mt-1 text-xs liquid-glass-modal-text-muted">{t('modals.addCustomer.mapStreetNameDiffers', { street: mapStreetName })}</p>}
 
@@ -844,7 +882,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
                 id={`${fieldId}-delivery_floor`}
                 value={customerInfo.delivery_floor || ''}
                 onChange={(e) => handleInputChange('delivery_floor', e.target.value)}
-                placeholder={t('modals.addCustomer.floorPlaceholder')}
+                placeholder={mixed('delivery_floor') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.addCustomer.floorPlaceholder')}
                 required
                 aria-required="true"
                 className={editCustomerInputClass}
@@ -860,7 +898,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
                 id={`${fieldId}-name_on_ringer`}
                 value={customerInfo.name_on_ringer || ''}
                 onChange={(e) => handleInputChange('name_on_ringer', e.target.value)}
-                placeholder={t('modals.addCustomer.nameOnRingerPlaceholder')}
+                placeholder={mixed('name_on_ringer') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.addCustomer.nameOnRingerPlaceholder')}
                 required
                 aria-required="true"
                 className={editCustomerInputClass}
@@ -876,7 +914,7 @@ export const EditCustomerInfoModal: React.FC<EditCustomerInfoModalProps> = ({
               id={`${fieldId}-notes`}
               value={customerInfo.notes || ''}
               onChange={(e) => handleInputChange('notes', e.target.value)}
-              placeholder={t('modals.editCustomer.specialNotesPlaceholder')}
+              placeholder={mixed('notes') ? t('modals.editCustomer.mixed', 'Different values') : t('modals.editCustomer.specialNotesPlaceholder')}
               rows={2}
               className={`${editCustomerInputClass} resize-none`}
             />

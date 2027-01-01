@@ -375,6 +375,7 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [requestId] = useState(generateClientRequestId);
+  const openedAt = useRef<string | null>(null);
   const bookingRef = useRef<Reservation | null>(initialReservation || null);
   const [booking, setBooking] = useState<Reservation | null>(initialReservation || null);
   const requiresPhone = hasReservations && !booking;
@@ -434,6 +435,7 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
       // Resolve connectivity at submit time so a mid-session change is honoured.
       const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
 
+      let queued = false;
       if (hasGuestBilling) {
         if (bookingRef.current?.status === 'pending') {
           const confirmed = await reservationsService.updateStatus(bookingRef.current.id, 'confirmed');
@@ -448,14 +450,21 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
           partySize: bookingRef.current?.partySize || guestCount,
           notes: idNumber ? `Guest ID: ${idNumber}` : null,
           clientRequestId: bookingRef.current?.id || requestId,
+          createdAt: openedAt.current ??= now.toISOString(),
           expectedReservationId: bookingRef.current?.id || null,
         };
 
-        if (isOnline) {
-          const response = await posApiFetch<RoomCheckinApiResponse>(
-            `/pos/rooms/${encodeURIComponent(room.id)}/checkin`,
-            { method: 'POST', body: JSON.stringify(request) },
-          );
+        const response = isOnline ? await posApiFetch<RoomCheckinApiResponse>(
+          `/pos/rooms/${encodeURIComponent(room.id)}/checkin`,
+          { method: 'POST', body: JSON.stringify(request) },
+        ) : null;
+        // A lost reply must leave the original walk-in or booking in durable recovery.
+        if (!response || (!response.success && (
+          (!response.status && !response.code) || response.status === 408 || response.status === 429 || (response.status ?? 0) >= 500
+        ))) {
+          await offlineRoomCheckin({ roomId: room.id, organizationId, branchId, ...request });
+          queued = true;
+        } else {
           if (!response.success || response.data?.success === false) {
             if (response.code === 'ROOM_RESERVATION_DATES_MISMATCH' || response.error?.includes('ROOM_RESERVATION_DATES_MISMATCH')) {
               const supplied = (response.errorBody as { reservation?: { id: string; check_in_date: string; check_out_date: string; customer_name: string; customer_phone?: string; party_size?: number; status: string } } | undefined)?.reservation;
@@ -481,9 +490,6 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
           const lines = [nightlyRate != null ? t('hotelMoney.nightlyRate', { amount: formatCurrency(nightlyRate, currency) }) : '',
             ...(response.data?.accommodationTax ?? []).map(line => `${line.description}: ${formatCurrency(line.total_cents / 100, currency)}`)].filter(Boolean);
           if (lines.length) toast.success(lines.join('\n'), { duration: 10000 });
-        } else {
-          await offlineRoomCheckin({ roomId: room.id, organizationId, branchId, ...request });
-          toast.success(t('roomsView.toasts.checkinQueued', { defaultValue: 'Check-in queued for sync' }));
         }
       } else {
         if (!isOnline) throw new Error('offline');
@@ -510,7 +516,9 @@ export const RoomCheckinModal: React.FC<RoomStayFormBaseProps> = ({
       }
 
       void Promise.resolve(refetchRooms()).catch(() => undefined);
-      toast.success(t('roomsView.toasts.checkinSuccess', { defaultValue: 'Check-in completed successfully' }));
+      toast.success(queued
+        ? t('roomsView.toasts.checkinQueued', { defaultValue: 'Check-in queued for sync' })
+        : t('roomsView.toasts.checkinSuccess', { defaultValue: 'Check-in completed successfully' }));
       onCompleted();
     } catch (error) {
       console.error('Failed to complete check-in:', error);

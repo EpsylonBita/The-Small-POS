@@ -1914,8 +1914,8 @@ struct OrphanedAttempt {
 ///
 /// Such a row cannot resolve by itself: nothing finalizes an attempt without
 /// its job, and staff cannot cancel it because the queue lists jobs. A day
-/// close that ran with foreign keys off used to leave them behind (Tomikro
-/// Parisi, 30/09/2026: one orphan in `submitting` stopped every later print).
+/// close that ran with foreign keys off used to leave them behind (field incident
+/// on 30/09/2026: one orphan in `submitting` stopped every later print).
 ///
 /// A Windows attempt with a persisted native JobId is not listed. It keeps
 /// its oracle: `reconcile_owned_windows_attempt_with_cancel` does not need
@@ -2995,7 +2995,7 @@ impl DispatchManager {
     /// because the queue lists jobs, not attempts. Before the blockers are
     /// read, the same transaction closes such orphans (see
     /// `orphaned_blocking_attempts`), so their lanes are released in this very
-    /// pass. Tomikro Parisi printed nothing from the 03:25 Z until a manual
+    /// pass. a live shop printed nothing from the 03:25 Z until a manual
     /// repair on 30/09/2026 because of one. An orphan always hydrates as a
     /// retained lane, so it is always among this pass's candidates.
     ///
@@ -3754,7 +3754,7 @@ mod tests {
         drop(lease);
     }
 
-    /// Deletes a job the way the day close did before the Tomikro fix:
+    /// Deletes a job the way the day close did before the shop fix:
     /// foreign keys off, so the cascade to its attempts never fires.
     fn delete_job_with_foreign_keys_off(conn: &Connection, job_id: &str) {
         conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
@@ -4042,7 +4042,7 @@ mod tests {
         rows
     }
 
-    /// Tomikro Parisi, 30/09/2026 (desktop 1.4.119): the closing Z deleted a
+    /// a live shop, 30/09/2026 (desktop 1.4.119): the closing Z deleted a
     /// job while its raw_tcp attempt was `submitting`, with foreign keys off.
     /// The orphan attempt was a durable blocker for 192.168.1.19:9100:
     /// hydration retained the lane on every tick, this sweep refused to

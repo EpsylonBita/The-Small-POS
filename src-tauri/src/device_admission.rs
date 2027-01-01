@@ -93,6 +93,49 @@ pub(crate) fn manual_card_mark(scope: &OpeningScope) -> Option<bool> {
     }
 }
 
+// What this till knows in memory about its cash register. Only a known absence
+// skips it. An unknown answer reads the stored one, so a start or a changed
+// terminal never sells past a connected register.
+const REGISTER_UNKNOWN: u8 = 0;
+const REGISTER_ABSENT: u8 = 1;
+const REGISTER_ADMITTED: u8 = 2;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REGISTER_MARK: std::cell::Cell<u8> = const { std::cell::Cell::new(REGISTER_UNKNOWN) };
+}
+
+#[cfg(not(test))]
+static REGISTER_MARK: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(REGISTER_UNKNOWN);
+
+fn mark_register(mark: u8) {
+    #[cfg(test)]
+    TEST_REGISTER_MARK.with(|cell| cell.set(mark));
+    #[cfg(not(test))]
+    REGISTER_MARK.store(mark, std::sync::atomic::Ordering::Release);
+}
+
+fn remember_register(admitted: bool) {
+    mark_register(if admitted {
+        REGISTER_ADMITTED
+    } else {
+        REGISTER_ABSENT
+    });
+}
+
+pub(crate) fn register_absent() -> bool {
+    #[cfg(test)]
+    let mark = TEST_REGISTER_MARK.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let mark = REGISTER_MARK.load(std::sync::atomic::Ordering::Acquire);
+    mark == REGISTER_ABSENT
+}
+
+pub(crate) fn forget_register() {
+    mark_register(REGISTER_UNKNOWN);
+}
+
 fn remember_card(admission: &Admission) {
     #[cfg(test)]
     TEST_CARD_MARK.with(|mark| *mark.borrow_mut() = Some(admission.clone()));
@@ -209,6 +252,8 @@ fn store(
     db::set_setting(conn, CATEGORY, key, &raw)?;
     if device_type == CARD_TERMINAL {
         remember_card(&admission);
+    } else if device_type == CASH_REGISTER {
+        remember_register(admitted);
     }
     Ok(admission)
 }
@@ -303,6 +348,7 @@ async fn refresh_storing(db: &db::DbState) -> Result<Option<Admission>, String> 
     };
     let card = crate::admin_fetch_detailed(Some(db), MANUAL_ADMISSION_PATH, "GET", None).await;
     let fiscal = crate::admin_fetch_detailed(Some(db), MYDATA_CONFIG_PATH, "GET", None).await;
+    let _binding = crate::repairs::acquire_terminal_binding_lease()?;
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
     if OpeningScope::resolve(&conn).as_ref() != Some(&scope) {
         return Ok(None);
@@ -360,6 +406,7 @@ pub(crate) fn snapshot(conn: &Connection) -> Value {
         remember_card(admission);
     }
     let fiscal = last_known(conn, CASH_REGISTER);
+    remember_register(fiscal.as_ref().is_some_and(|a| a.admitted));
     json!({
         "success": true,
         "cardTerminal": {

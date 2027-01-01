@@ -3,7 +3,7 @@ import { getStoreCurrency } from '../../utils/store-currency';
 import React from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
-import { Trash2, AlertTriangle, Ban, Ticket, X, Loader2, Plus, ScanLine, Gift, CheckSquare, Square, Percent, RotateCcw, Award, MapPin } from 'lucide-react';
+import { Trash2, AlertTriangle, Ban, Ticket, X, Loader2, Plus, Gift, CheckSquare, Square, Percent, RotateCcw, Award, MapPin } from 'lucide-react';
 import { EmptyCartIllustration } from '../icons/EmptyCartIllustration';
 import { useI18n } from '../../contexts/i18n-context';
 import { useOnBarcodeScan } from '../../contexts/barcode-scanner-context';
@@ -24,7 +24,7 @@ import {
 import { getBridge } from '../../../lib';
 import toast from 'react-hot-toast';
 import { MenuAmount } from './MenuAmount';
-import { CartDiscountDialog, MenuCartDialog } from './MenuCartDialog';
+import { CartDiscountDialog, CouponDialog, MenuCartDialog } from './MenuCartDialog';
 import {
   desktopRetailStockVerdict,
   loadBlockOverselling,
@@ -107,6 +107,7 @@ export interface AppliedLoyaltyRedemption {
 interface MenuCartProps {
   cartItems: CartItem[];
   onCheckout: () => void;
+  reductionsOnly?: boolean;
   onUpdateCart: (items: CartItem[]) => void;
   onEditItem?: (item: CartItem) => void;
   onRemoveItem?: (itemId: string | number) => void;
@@ -175,6 +176,7 @@ interface MenuCartProps {
 export const MenuCart: React.FC<MenuCartProps> = ({
   cartItems,
   onCheckout,
+  reductionsOnly = false,
   onUpdateCart,
   onEditItem,
   onRemoveItem,
@@ -214,12 +216,13 @@ export const MenuCart: React.FC<MenuCartProps> = ({
   onRemoveLoyaltyRedemption,
   offerDiscountAmount = 0,
   matchedOfferNames = [],
-  onAddManualItem,
+  onAddManualItem: addManualItem,
   onLinePriceChange,
   ghostModeFeatureEnabled = false,
   ghostModeArmed = false,
 }) => {
   const { t } = useTranslation();
+  const onAddManualItem = reductionsOnly ? undefined : addManualItem;
   const cartItemsRef = React.useRef(cartItems);
   cartItemsRef.current = cartItems;
   // Existing order quantities have already left stock (or are counted by
@@ -330,7 +333,6 @@ export const MenuCart: React.FC<MenuCartProps> = ({
   const holdPointerIdRef = React.useRef<number | null>(null);
   const holdTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdProgressIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
-  const couponInputRef = React.useRef<HTMLInputElement | null>(null);
   const linePriceInputRef = React.useRef<HTMLInputElement>(null);
   const linePriceId = React.useId();
 
@@ -725,18 +727,6 @@ export const MenuCart: React.FC<MenuCartProps> = ({
     setDiscountManualInput(current > 0 ? String(current) : '');
     setIsDiscountModalOpen(true);
   };
-
-  const applyCouponFromModal = React.useCallback(() => {
-    if (!onApplyCoupon) {
-      return;
-    }
-    const normalizedCode = couponInput.trim().toUpperCase();
-    if (!normalizedCode) {
-      return;
-    }
-    setCouponInput(normalizedCode);
-    onApplyCoupon(normalizedCode);
-  }, [couponInput, onApplyCoupon]);
 
   const applyDraftDiscount = () => {
     if (!onDiscountChange && !onManualDiscountChange) {
@@ -1380,7 +1370,7 @@ export const MenuCart: React.FC<MenuCartProps> = ({
                           }
                           onUpdateCart(increase(cartItems));
                         }}
-                        disabled={isRewardLine}
+                        disabled={isRewardLine || reductionsOnly}
                         className="pos-glass-field h-11 w-11 shrink-0 rounded-full flex items-center justify-center font-bold transition-colors liquid-glass-modal-text disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         +
@@ -1928,49 +1918,16 @@ export const MenuCart: React.FC<MenuCartProps> = ({
       )}
 
       {isCouponModalOpen && onApplyCoupon && !editMode && (
-        <MenuCartDialog
+        <CouponDialog
           heading={t('menu.cart.couponButton', 'Coupon')}
           onClose={() => setIsCouponModalOpen(false)}
-          onApply={applyCouponFromModal}
-          disabled={!couponInput.trim() || isValidatingCoupon}
-          applyLabel={isValidatingCoupon
-            ? <Loader2 className="w-5 h-5 animate-spin" aria-label={t('menu.cart.applyCoupon', 'Apply')} />
-            : t('menu.cart.applyCoupon', 'Apply')}
-          inputRef={couponInputRef}
-        >
-          <div>
-            <div className="cart-coupon-entry">
-              <input
-                ref={couponInputRef}
-                type="text"
-                autoComplete="off"
-                value={couponInput}
-                onChange={(event) => setCouponInput(event.target.value.toUpperCase())}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && couponInput.trim() && !isValidatingCoupon) {
-                    event.preventDefault();
-                    applyCouponFromModal();
-                  }
-                }}
-                aria-label={t('menu.cart.couponPlaceholder', 'Coupon code')}
-                placeholder={t('menu.cart.couponPlaceholder', 'Coupon code')}
-                className="cart-tool-input"
-              />
-              <button
-                type="button"
-                className="cart-tool-action"
-                onClick={() => {
-                  startLoyaltyReader().catch(() => undefined);
-                  couponInputRef.current?.focus();
-                }}
-              >
-                <ScanLine className="w-5 h-5" aria-hidden="true" />
-                {t('menu.cart.scanCoupon', 'Scan')}
-              </button>
-            </div>
-            {couponError && <p role="alert" className="cart-tool-error">{couponError}</p>}
-          </div>
-        </MenuCartDialog>
+          couponInput={couponInput}
+          setCouponInput={setCouponInput}
+          onApplyCoupon={onApplyCoupon}
+          isValidatingCoupon={isValidatingCoupon}
+          couponError={couponError}
+          startLoyaltyReader={startLoyaltyReader}
+        />
       )}
 
       {discountControlEnabled && isDiscountModalOpen && (

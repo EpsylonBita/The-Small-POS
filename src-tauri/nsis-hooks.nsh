@@ -9,6 +9,48 @@
 !define CALLER_ID_FIREWALL_HELPER "${__FILEDIR__}\caller-id-firewall.ps1"
 !define MANAGED_CREDENTIAL_DELETE_HELPER "${__FILEDIR__}\generated\delete-managed-credentials.ps1"
 
+; Tauri's PREUNINSTALL runs after the checkbox. MUI calls this before showing it.
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.settings.uninstall.unsentSales
+
+!macro settings.uninstall.unreadable
+  ; Without the database we can only use the Windows UI language.
+  System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
+  IntOp $0 $0 & 0x3ff
+  ${If} $0 = 8
+    StrCpy $0 "Δεν ήταν δυνατή η ανάγνωση των δεδομένων του ταμείου. Κρατήστε τα δεδομένα της εφαρμογής για να μη χαθούν πωλήσεις που δεν έχουν σταλεί."
+  ${ElseIf} $0 = 7
+    StrCpy $0 "Die Kassendaten konnten nicht gelesen werden. Behalten Sie die App-Daten, damit ungesendete Verkäufe erhalten bleiben."
+  ${ElseIf} $0 = 12
+    StrCpy $0 "Impossible de lire les données de la caisse. Conservez les données de l’application pour éviter de perdre les ventes non envoyées."
+  ${ElseIf} $0 = 16
+    StrCpy $0 "Impossibile leggere i dati della cassa. Mantenga i dati dell’app per non perdere le vendite non inviate."
+  ${ElseIf} $0 = 28
+    StrCpy $0 "Të dhënat e arkës nuk u lexuan dot. Ruajini të dhënat e aplikacionit që të mos humbisni shitjet e padërguara."
+  ${Else}
+    StrCpy $0 "The till data could not be read. Keep the app data to avoid losing unsent sales."
+  ${EndIf}
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$0"
+!macroend
+
+; The main binary name and mode variables are defined after this file is included.
+!macro NSIS_HOOK_PREFINISHPAGE
+  Function un.settings.uninstall.unsentSales
+    IfSilent warning_done
+    ${If} $UpdateMode <> 1
+    ${AndIf} $PassiveMode <> 1
+      Push $0
+      ClearErrors
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-summary' $0
+      ${If} ${Errors}
+      ${OrIf} $0 <> 0
+        !insertmacro settings.uninstall.unreadable
+      ${EndIf}
+      Pop $0
+    ${EndIf}
+    warning_done:
+  FunctionEnd
+!macroend
+
 ; Every interactive install or manual upgrade asks before changing firewall
 ; state. Silent/passive updater runs only narrow a compatible active Public app
 ; grant whose constraints prove the replacement is no broader; they never

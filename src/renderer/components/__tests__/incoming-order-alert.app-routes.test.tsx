@@ -1,5 +1,5 @@
 /**
- * Tomikro, desktop 1.4.119, 30/09/2026: two efood orders pulled into the local
+ * field incident, desktop 1.4.119, 30/09/2026: two efood orders pulled into the local
  * cache while staff were on another page (efood «Live παραγγελίες», tables…)
  * got no modal and no sound for 11 and 2 minutes. The incoming-order alert
  * lived only inside OrderDashboard, which is mounted on the Orders screen

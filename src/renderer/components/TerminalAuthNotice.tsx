@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CloudOff, RefreshCw, Settings2, X } from 'lucide-react';
 import { toast, type Toast } from 'react-hot-toast';
-import { getBridge, offEvent, onEvent } from '../../lib';
+import { emitCompatEvent, getBridge, offEvent, onEvent } from '../../lib';
 import { useI18n } from '../contexts/i18n-context';
 import { requireSettingsSuccess } from '../utils/settings-operation';
 import { solidButton } from './settings/SettingsKit';
@@ -41,12 +41,10 @@ export function TerminalAuthNotice({ id, visible, message }: Pick<Toast, 'id' | 
       toast.dismiss(id);
     };
     onEvent('sync:status', onStatus);
-    onEvent('app:reset', onReset);
     onEvent('terminal-credentials-updated', onReset);
     return () => {
       inFlight.current = null;
       offEvent('sync:status', onStatus);
-      offEvent('app:reset', onReset);
       offEvent('terminal-credentials-updated', onReset);
     };
   }, [id, visible]);
@@ -69,9 +67,10 @@ export function TerminalAuthNotice({ id, visible, message }: Pick<Toast, 'id' | 
       const reply = requireSettingsSuccess(await bridge.terminalConfig.syncFromAdmin()) as SyncReply;
       if (inFlight.current !== request) return;
       if (reply?.success !== true && reply?.data?.success !== true) throw new Error('unconfirmed');
-      const status = await bridge.sync.getStatus();
+      const status: SyncReply = await bridge.sync.getStatus();
       if (inFlight.current !== request) return;
       if (!resumed(status)) throw new Error('unconfirmed');
+      emitCompatEvent('terminal-auth-resumed', status?.data ?? status);
       dismiss();
       toast.success(t('system.remoteAuthPausedRefreshSuccess'));
     } catch (error) {
@@ -102,7 +101,8 @@ export function TerminalAuthNotice({ id, visible, message }: Pick<Toast, 'id' | 
           <X aria-hidden="true" />
         </button>
       </div>
-      <p role="alert">{offline ? t('system.remoteAuthPausedOffline') : message}</p>
+      <p role="alert">{t('sync.healthModal.problems.terminalNotAuthorized')}</p>
+      <p>{offline ? t('system.remoteAuthPausedOffline') : message}</p>
       <div className="terminal-auth-notice__actions">
         <button type="button" className={solidButton('primary', 'sm') + ' pos-solid-btn--wrap'}
           onClick={refresh} disabled={!visible || refreshing} aria-busy={refreshing}>

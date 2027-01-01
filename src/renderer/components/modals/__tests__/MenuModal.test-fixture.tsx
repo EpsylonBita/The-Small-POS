@@ -20,6 +20,7 @@ vi.mock('framer-motion', async (importOriginal) => {
 const mocks = vi.hoisted(() => ({
   coupon: null as any,
   loyaltyEnabled: false,
+  lacksCoupons: false,
   redeem: vi.fn(),
   settings: {
     maxDiscountPercentage: 30,
@@ -111,6 +112,11 @@ vi.mock('../../../hooks/useAcquiredModules', async (importOriginal) => {
   const value = { hasModule: (id: string) => mocks.loyaltyEnabled && id === actual.MODULE_IDS.LOYALTY };
   return { ...actual, useAcquiredModules: () => value };
 });
+
+vi.mock('../../../services/store-acquisitions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../services/store-acquisitions')>()),
+  storeLacksCoupons: () => mocks.lacksCoupons,
+}));
 
 vi.mock('../../../hooks/useKdsLiveDraftSync', () => ({
   useKdsLiveDraftSync: vi.fn(),
@@ -250,7 +256,7 @@ vi.mock('../../menu/MenuCart', () => ({
     return (
       <div data-testid="menu-cart">
         <button onClick={onCheckout}>Checkout</button>
-        <button onClick={() => onApplyCoupon('SAVE')}>Apply coupon</button>
+        {onApplyCoupon && <button onClick={() => onApplyCoupon('SAVE')}>Apply coupon</button>}
         <button onClick={() => onRemoveItem(cartItems[0].id)}>Remove first item</button>
         <button onClick={onOpenLoyaltyRedeem}>Redeem points</button>
         <span data-testid="applied-coupon">{appliedCoupon?.code ?? 'none'}</span>

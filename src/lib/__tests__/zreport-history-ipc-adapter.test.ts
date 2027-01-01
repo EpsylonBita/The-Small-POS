@@ -5,6 +5,18 @@ import { CHANNEL_MAP, TauriBridge } from '../ipc-adapter';
 
 beforeEach(() => { invoke.mockReset(); });
 
+it('keeps readiness on the Z request and reads outstanding closeout items locally', async () => {
+  const bridge = new TauriBridge();
+  await bridge.sync.getNetworkStatus();
+  expect(invoke).toHaveBeenLastCalledWith('sync_get_network_status', undefined);
+  await bridge.sync.getNetworkStatus('closeout');
+  expect(invoke).toHaveBeenLastCalledWith('sync_get_network_status', { arg0: 'closeout' });
+  invoke.mockResolvedValueOnce({ totalUnsynced: 0, closeoutPending: 1 });
+  expect(await bridge.sync.getUnsyncedFinancialSummary()).toEqual({ totalUnsynced: 0, closeoutPending: 1 });
+  expect(invoke).toHaveBeenLastCalledWith('sync_get_unsynced_financial_summary', undefined);
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
 // The Z export reads the stored Zs (founder, 14/10/2026) through the two
 // existing native commands `zreport_list` / `zreport_get` (lib.rs).
 it('lists the stored Zs through zreport_list, the last 30 days without a filter', async () => {

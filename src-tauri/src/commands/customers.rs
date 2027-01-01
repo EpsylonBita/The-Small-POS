@@ -949,7 +949,7 @@ fn build_local_customer_from_source(source: &serde_json::Value) -> serde_json::V
 
 /// How a failed customer write to the admin API is handled on this terminal.
 ///
-/// Incident 2026-09-28 (Tomikro, desktop 1.4.118): symptom — the Z report
+/// Incident 2026-09-28 (field incident, desktop 1.4.118): symptom — the Z report
 /// refused with "Cannot close day: pre-Z-report sync failed:
 /// PARITY_SYNC_PARTIAL" after a cashier saved a customer whose 11-digit phone
 /// the server rejected. Root cause — `customer_create` treated *every* remote
@@ -1225,80 +1225,60 @@ fn customer_response_has_next_page(response: &serde_json::Value) -> bool {
     page < total_pages
 }
 
-fn sqlite_table_columns(
+pub(crate) fn erase_order_snapshot(
     conn: &rusqlite::Connection,
-    table: &str,
-) -> std::collections::HashSet<String> {
-    let mut columns = std::collections::HashSet::new();
-    let pragma = format!("PRAGMA table_info({table})");
-    if let Ok(mut statement) = conn.prepare(&pragma) {
-        if let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(1)) {
-            for column in rows.flatten() {
-                columns.insert(column);
-            }
-        }
-    }
-    columns
+    order_id: &str,
+) -> Result<(), String> {
+    // Keep the tombstone through stale order replays, without changing the sync clock.
+    db::with_immediate_admission(conn, || {
+        conn.execute(
+            "INSERT OR IGNORE INTO local_settings(setting_category,setting_key,setting_value)
+            VALUES('erased_order',?1,'1')",
+            [order_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let cutoff = crate::business_day::last_z_anchor_utc(conn);
+        let floor = crate::sync::order_import_floor(conn);
+        let closed = crate::business_day::erased_order_closed_expr();
+        conn.execute(&format!("UPDATE orders AS o SET
+            customer_name=CASE WHEN {closed} OR EXISTS(
+              SELECT 1 FROM local_settings WHERE setting_category='late_order' AND setting_key=o.id
+              AND julianday(setting_value)<=julianday(?2)) THEN NULL ELSE customer_name END,
+            customer_phone=NULL,customer_email=NULL,customer_id=NULL,delivery_address=NULL,delivery_city=NULL,
+            delivery_postal_code=NULL,delivery_floor=NULL,delivery_notes=NULL,delivery_address_id=NULL,
+            delivery_latitude=NULL,delivery_longitude=NULL,delivery_address_fingerprint=NULL,
+            name_on_ringer=NULL,notes=NULL,special_instructions=NULL WHERE id=?3"),
+            rusqlite::params![cutoff, floor, order_id])
+            .map_err(|e|format!("erase order customer details: {e}"))?;
+        Ok(())
+    })
 }
 
 fn scrub_order_customer_snapshot(
     db: &db::DbState,
     target_id: &str,
-    action: &str,
+    target_type: &str,
 ) -> Result<(), String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let columns = sqlite_table_columns(&conn, "orders");
-    if columns.is_empty() {
-        return Ok(());
-    }
-
-    let mut updates: Vec<&str> = Vec::new();
-    if columns.contains("customer_name") {
-        updates.push("customer_name = 'Privacy restricted'");
-    }
-    if columns.contains("customer_phone") {
-        updates.push("customer_phone = NULL");
-    }
-    if columns.contains("customer_email") {
-        updates.push("customer_email = NULL");
-    }
-    if columns.contains("delivery_address") {
-        updates.push("delivery_address = NULL");
-    }
-    if columns.contains("delivery_notes") {
-        updates.push("delivery_notes = NULL");
-    }
-    if columns.contains("delivery_latitude") {
-        updates.push("delivery_latitude = NULL");
-    }
-    if columns.contains("delivery_longitude") {
-        updates.push("delivery_longitude = NULL");
-    }
-    if columns.contains("delivery_address_id") {
-        updates.push("delivery_address_id = NULL");
-    }
-    if columns.contains("delivery_address_fingerprint") {
-        updates.push("delivery_address_fingerprint = NULL");
-    }
-    if updates.is_empty() {
-        return Ok(());
-    }
-
-    let mut where_parts = vec!["id = ?1".to_string()];
-    if columns.contains("customer_id") {
-        where_parts.push("customer_id = ?1".to_string());
-    }
-    if columns.contains("customer_phone") && action != "remove" {
-        where_parts.push("customer_phone = ?1".to_string());
-    }
-
-    let sql = format!(
-        "UPDATE orders SET {} WHERE {}",
-        updates.join(", "),
-        where_parts.join(" OR ")
-    );
-    let _ = conn.execute(&sql, rusqlite::params![target_id]);
-    Ok(())
+    let predicate = match target_type {
+        "customer" | "customers" => "customer_id=?1",
+        "customer_address" | "customer_addresses" | "address" => "delivery_address_id=?1",
+        _ => "id=?1 OR supabase_id=?1",
+    };
+    db::with_immediate_admission(&conn, || {
+        let mut statement = conn
+            .prepare(&format!("SELECT id FROM orders WHERE {predicate}"))
+            .map_err(|e| e.to_string())?;
+        let ids = statement
+            .query_map([target_id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            erase_order_snapshot(&conn, &id)?;
+        }
+        Ok(())
+    })
 }
 
 /// An erased customer's loyalty copy (name, email, phone, points) leaves this
@@ -1331,13 +1311,20 @@ fn apply_privacy_tombstones_to_cache(
         let tombstone_id = value_str(tombstone, &["id"]).unwrap_or_default();
         let target_type = value_str(tombstone, &["target_type", "targetType"]).unwrap_or_default();
         let target_id = value_str(tombstone, &["target_id", "targetId"]).unwrap_or_default();
-        let action = value_str(tombstone, &["action"]).unwrap_or_else(|| "restrict".to_string());
         if tombstone_id.is_empty() || target_id.is_empty() {
             continue;
         }
 
         match target_type.as_str() {
             "customer" | "customers" => {
+                for alias in aliases
+                    .iter()
+                    .filter(|entry| value_str(entry, &["id"]).as_deref() == Some(&target_id))
+                {
+                    if let Some(local) = value_str(alias, &["local_customer_id"]) {
+                        scrub_order_customer_snapshot(db, &local, &target_type)?;
+                    }
+                }
                 aliases.retain(|entry| {
                     value_str(entry, &["id"]).as_deref() != Some(target_id.as_str())
                 });
@@ -1362,7 +1349,7 @@ fn apply_privacy_tombstones_to_cache(
                         .map(|id| id != target_id)
                         .unwrap_or(true)
                 });
-                scrub_order_customer_snapshot(db, &target_id, &action)?;
+                scrub_order_customer_snapshot(db, &target_id, &target_type)?;
                 remove_loyalty_customer_copy(db, &target_id)?;
                 forget_caller_id_calls(db, &target_id, &phone_keys)?;
             }
@@ -1380,10 +1367,10 @@ fn apply_privacy_tombstones_to_cache(
                         }
                     }
                 }
-                scrub_order_customer_snapshot(db, &target_id, &action)?;
+                scrub_order_customer_snapshot(db, &target_id, &target_type)?;
             }
             "order_customer_snapshot" | "order" | "orders" => {
-                scrub_order_customer_snapshot(db, &target_id, &action)?;
+                scrub_order_customer_snapshot(db, &target_id, &target_type)?;
             }
             _ => {
                 continue;
@@ -1499,6 +1486,13 @@ async fn sync_customer_fetch_all(db: &db::DbState) -> Result<Vec<serde_json::Val
         return read_local_json_array(db, "customer_cache_v1");
     }
     Ok(customers)
+}
+
+/// A store without the customers module is never asked about on the server:
+/// only what this till holds answers. Erasures (privacy tombstones) are still
+/// read, because customers saved earlier can be on the till.
+fn store_lacks_customers(db: &db::DbState) -> bool {
+    crate::core_helpers::store_lacks_module(db, "users")
 }
 
 async fn sync_customer_fetch_remote_by_id(
@@ -1907,7 +1901,12 @@ pub async fn customer_lookup_by_phone(
         return Ok(found);
     }
 
-    if let Some(remote_customer) = sync_customer_fetch_remote_by_phone(&db, &phone).await? {
+    let remote_customer = if store_lacks_customers(&db) {
+        None
+    } else {
+        sync_customer_fetch_remote_by_phone(&db, &phone).await?
+    };
+    if let Some(remote_customer) = remote_customer {
         let mut cache = read_local_json_array(&db, "customer_cache_v1")?;
         let customer = upsert_customer_cache_entry(&mut cache, remote_customer);
         write_local_json(&db, "customer_cache_v1", &serde_json::Value::Array(cache))?;
@@ -1958,6 +1957,9 @@ pub async fn customer_lookup_by_id(
         return Ok(found);
     }
 
+    if store_lacks_customers(&db) {
+        return Ok(serde_json::Value::Null);
+    }
     if let Some(remote_customer) = sync_customer_fetch_remote_by_id(&db, &customer_id).await? {
         let mut cache = read_local_json_array(&db, "customer_cache_v1")?;
         let customer = upsert_customer_cache_entry(&mut cache, remote_customer);
@@ -1984,6 +1986,11 @@ pub async fn customer_search(
         let cache = read_local_json_array(&db, "customer_cache_v1")?;
         return Ok(serde_json::json!(cached_customer_matches(cache, &query)));
     }
+    let lacks_customers = store_lacks_customers(&db);
+    if query.is_empty() && lacks_customers {
+        let cache = read_local_json_array(&db, "customer_cache_v1")?;
+        return Ok(serde_json::json!(cache));
+    }
     if query.is_empty() {
         // Fetch all customers through the fastest configured sync path and
         // refresh local cache. Do not call the admin privacy-tombstone endpoint
@@ -2002,7 +2009,7 @@ pub async fn customer_search(
     let _ = sync_customer_privacy_tombstones(&db).await;
     let cache = read_local_json_array(&db, "customer_cache_v1")?;
     let matches = cached_customer_matches(cache, &query);
-    if matches.is_empty() {
+    if matches.is_empty() && !lacks_customers {
         let path = format!(
             "/api/pos/customers?search={}",
             percent_encode_component(&query)
@@ -3660,6 +3667,124 @@ pub(crate) async fn resolve_duplicate_customer_conflict(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+
+    #[test]
+    fn erased_carried_table_obeys_frozen_membership_and_late_position() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        crate::db::set_setting(
+            &conn,
+            "system",
+            "last_z_report_timestamp",
+            "2026-01-01T22:00:00Z",
+        )
+        .unwrap();
+        conn.execute_batch("INSERT INTO orders(id,order_type,table_number,status,payment_status,customer_name,created_at)
+            VALUES('late','takeaway',NULL,'completed','paid','A','2026-01-02T09:00:00Z'),
+                  ('closed','dine-in','5','pending','pending','B','2026-01-02T09:00:00Z');").unwrap();
+        crate::db::set_setting(&conn, "late_order", "late", "2026-01-01T21:55:00Z").unwrap();
+        crate::db::set_setting(&conn, "recovered_z_order", "client:closed", "report").unwrap();
+        for id in ["late", "closed"] {
+            erase_order_snapshot(&conn, id).unwrap();
+            assert_eq!(
+                conn.query_row("SELECT customer_name FROM orders WHERE id=?1", [id], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .unwrap(),
+                None,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn erased_carried_table_keeps_its_name_until_settlement_close() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO orders(id,order_type,table_number,status,payment_status,customer_name,created_at)
+            VALUES('tab','dine-in','5','pending','pending','Guest','2026-01-01T21:00:00Z');").unwrap();
+        erase_order_snapshot(&conn, "tab").unwrap();
+        let name = || {
+            conn.query_row("SELECT customer_name FROM orders WHERE id='tab'", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+        };
+        crate::zreport::advance_day_cursor(&conn, "2026-01-01T22:00:00Z").unwrap();
+        assert_eq!(name().as_deref(), Some("Guest"));
+        conn.execute_batch(
+            "INSERT INTO order_payments(id,order_id,method,amount,status,created_at,updated_at)
+            VALUES('p','tab','cash',10,'completed','2026-01-02T09:00:00Z','2026-01-02T09:00:00Z');
+            UPDATE orders SET payment_status='paid' WHERE id='tab';",
+        )
+        .unwrap();
+        erase_order_snapshot(&conn, "tab").unwrap();
+        assert_eq!(name().as_deref(), Some("Guest"));
+        crate::zreport::advance_day_cursor(&conn, "2026-01-02T22:00:00Z").unwrap();
+        assert_eq!(name(), None);
+    }
+
+    #[test]
+    fn erasure_keeps_only_the_open_day_name_until_close() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        {
+            let conn = db.state.conn.lock().unwrap();
+            crate::db::set_setting(
+                &conn,
+                "system",
+                "last_z_report_timestamp",
+                "2026-01-02T00:00:00Z",
+            )
+            .unwrap();
+            for (id, at) in [
+                ("old", "2026-01-01T12:00:00Z"),
+                ("open", "2026-01-02T12:00:00Z"),
+            ] {
+                conn.execute("INSERT INTO orders(id,customer_id,customer_name,customer_phone,delivery_address,notes,created_at) VALUES(?1,'customer','Guest','123','Street','note',?2)",[id,at]).unwrap();
+            }
+        }
+        apply_privacy_tombstones_to_cache(&db.state,&[serde_json::json!({"id":"erase","target_type":"customer","target_id":"customer","action":"erase"})]).unwrap();
+        let conn = db.state.conn.lock().unwrap();
+        let names = || {
+            conn.query_row(
+                "SELECT count(*) FROM orders WHERE customer_name='Guest' AND id='open'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(names(), 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM orders WHERE customer_phone IS NOT NULL OR notes IS NOT NULL OR delivery_address IS NOT NULL OR (id='old' AND customer_name IS NOT NULL)",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        crate::zreport::advance_day_cursor(&conn, "2026-01-03T00:00:00Z").unwrap();
+        assert_eq!(names(), 0);
+    }
+
+    #[test]
+    fn order_erasure_by_server_id_survives_a_stale_snapshot() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        {
+            let conn = db.state.conn.lock().unwrap();
+            conn.execute("INSERT INTO orders(id,supabase_id,customer_name,notes,sync_status) VALUES ('local','remote','Guest','note','synced')",[]).unwrap();
+        }
+        apply_privacy_tombstones_to_cache(&db.state,&[serde_json::json!({"id":"erase","target_type":"order_customer_snapshot","target_id":"remote","action":"restrict_cache"})]).unwrap();
+        let conn = db.state.conn.lock().unwrap();
+        assert_eq!(
+            crate::db::get_setting(&conn, "erased_order", "local").as_deref(),
+            Some("1")
+        );
+        crate::sync::sync_remote_order_snapshot_into_local(
+            &conn,
+            "local",
+            &serde_json::json!({"id":"remote","notes":"stale","delivery_address":"stale"}),
+            "2026-01-04T12:00:00Z",
+        )
+        .unwrap();
+        assert!(conn.query_row("SELECT notes IS NULL AND delivery_address IS NULL AND customer_name='Guest' FROM orders WHERE id='local'",[],|r|r.get::<_,bool>(0)).unwrap());
+    }
 
     #[test]
     fn privacy_tombstone_erases_the_group_replay_alias_copy() {
@@ -5405,6 +5530,7 @@ mod dto_tests {
             "formatted_address": "Synthetic Street 12, Thessaloniki, 54622",
             "place_id": "synthetic-place-1",
             "google_place_id": "synthetic-place-1",
+            "geocoded_at": chrono::Utc::now().to_rfc3339(),
             "coordinates": coordinates,
             "latitude": latitude,
             "longitude": longitude,

@@ -113,7 +113,9 @@ import {
   giftCloseText,
   GIFT_CLOSE_AUTH_CODES,
   isGiftBoundCheckoutState,
+  readAcceptedClosingKey,
   readCloseBlocker,
+  readClosingReply,
   readDrawer,
   readGiftCloseResult,
   readOpeningList,
@@ -131,6 +133,7 @@ import {
   formatPaymentIntegrityError,
   formatRecordPaymentFailure,
   extractPaymentIntegrityPayload,
+  requiresRepairEvidence,
 } from '../../../lib/payment-integrity';
 import { FINANCIAL_OPENING_CONFIRM_POLL_MS, FINANCIAL_OPENING_CONFIRM_WAIT_MS } from './financialOpeningTiming';
 
@@ -484,6 +487,88 @@ function mapScheduledStaffToMember(member: any): StaffMember {
   };
 }
 
+// The retained close, never an opening, owns a replacement's authorization.
+function GiftCloseRecovery(props: React.ComponentProps<typeof GiftCloseRecoveryPanel>) {
+  const { bridge, target, isCurrent } = props;
+  const { t } = useTranslation();
+  const [code, setCode] = useState(target.initial?.code);
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const read = useRef(0);
+  const closing = bridge.shiftFinancialClosing;
+  const status: typeof closing.status = async payload => {
+    const request = ++read.current;
+    const reply = await closing.status(payload);
+    const result = readClosingReply(reply);
+    if (isCurrent() && request === read.current && result.ok && result.closing.closingKey === target.closingKey &&
+        (!target.shiftId || target.shiftId === result.closing.shiftId)) {
+      const next = result.closing.state === 'confirmed' ? null : result.closing.code;
+      setCode(next);
+      if (next !== 'GIFT_CLOSER_REAUTH_REQUIRED') setPin('');
+    }
+    return reply;
+  };
+  const authorize = async () => {
+    if (busy || !isFundingPin(pin) || !isCurrent()) return;
+    setPin('');
+    setBusy(true);
+    setFailed(false);
+    const { closingKey, staffId } = target;
+    const refused = (reason?: string) => {
+      read.current += 1;
+      if (reason === 'GIFT_CLOSER_PENDING' || reason === 'HOSTED_CHECK_IN_UNCONFIRMED' || navigator.onLine === false) {
+        setCode('GIFT_CLOSER_PENDING');
+      } else if (reason === 'GIFT_CARD_CLOSING_MISMATCH') setCode(reason);
+      else setFailed(true);
+    };
+    try {
+      const result = readAcceptedClosingKey(await closing.authorize({ closingKey, pin }));
+      if (!isCurrent()) return;
+      if (!result.ok || result.closingKey !== closingKey) {
+        refused(result.ok ? undefined : result.code);
+        return;
+      }
+      const retry = readAcceptedClosingKey(await closing.retry({ closingKey, staffId }));
+      if (!isCurrent()) return;
+      if (!retry.ok || retry.closingKey !== closingKey) refused(retry.ok ? undefined : retry.code);
+      else {
+        read.current += 1;
+        setCode(null);
+        setRevision(value => value + 1);
+      }
+    } catch {
+      if (isCurrent()) refused();
+    } finally {
+      if (isCurrent()) setBusy(false);
+    }
+  };
+  const needsPin = code === 'GIFT_CLOSER_REAUTH_REQUIRED';
+  return <>
+    {(code === 'GIFT_CLOSER_PENDING' || (needsPin && navigator.onLine === false)) &&
+      <p role="status">{t('shifts.giftClose.pending')}</p>}
+    {(code === 'GIFT_CLOSER_DENIED' || (needsPin && failed)) &&
+      <p role="alert">{t('shifts.giftClose.closerDenied')}</p>}
+    {code === 'GIFT_CARD_CLOSING_MISMATCH' &&
+      <p role="alert">{t('shifts.giftClose.countMismatch')}</p>}
+    {needsPin && navigator.onLine !== false && (
+      <form className="space-y-3" onSubmit={event => { event.preventDefault(); void authorize(); }}>
+        <label className="block text-sm">
+          {t('shifts.giftClose.closerPin')}
+          <input type="password" inputMode="numeric" autoComplete="off" data-testid="gift-closer-pin"
+            className="liquid-glass-modal-input mt-2 w-full text-center text-2xl tracking-[0.4em]"
+            value={pin} disabled={busy} onChange={event => setPin(event.target.value.replace(/\D/g, '').slice(0, 12))} />
+        </label>
+        <button className="pos-solid-btn pos-solid-btn--sm" type="submit" disabled={busy || !isFundingPin(pin)}>
+          {t('modals.staffShift.giftClose.authorize')}
+        </button>
+      </form>
+    )}
+    <GiftCloseRecoveryPanel {...props} key={revision} bridge={{ shiftFinancialClosing: { ...closing, status } }} />
+  </>;
+}
+
 // Exiting shells may collapse, but their old controls/messages leave immediately.
 // This preserves the existing condition's lifecycle and keeps outgoing panes out of touch/AT queries.
 function ShiftRevealContent({ children }: { children: React.ReactNode }) {
@@ -812,6 +897,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
 
   // Track active shifts per staff
   const [staffActiveShifts, setStaffActiveShifts] = useState<Map<string, any>>(new Map());
+  const [localActiveShifts, setLocalActiveShifts] = useState<StaffShift[]>([]);
   const [continuingShift, setContinuingShift] = useState<StaffShift | null>(null);
   const pinSignedInAt = useRef<string | undefined>(undefined);
   const staffLoadGeneration = useRef(0);
@@ -1221,13 +1307,27 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       return aName.localeCompare(bName);
     });
   }, [availableStaff]);
-  const activeCheckInStaff = React.useMemo(
-    () =>
-      sortedAvailableStaff.filter(
-        (member) => staffActiveShifts.has(member.id) || satelliteShiftsByStaffId.has(member.id),
-      ),
-    [sortedAvailableStaff, staffActiveShifts, satelliteShiftsByStaffId],
-  );
+  const activeCheckInStaff = React.useMemo(() => {
+    const cards: (StaffMember & { checkoutOnlyShift?: StaffShift })[] = sortedAvailableStaff.filter(
+      (member) => staffActiveShifts.has(member.id) || satelliteShiftsByStaffId.has(member.id),
+    );
+    // Keep local checkout cards out of the directory used by sign-in and QR lookup.
+    const covered = new Set(cards.map(member =>
+      (satelliteShiftsByStaffId.get(member.id) ?? staffActiveShifts.get(member.id)).id,
+    ));
+    for (const shift of localActiveShifts) {
+      if (covered.has(shift.id)) continue;
+      covered.add(shift.id);
+      cards.push({
+        ...mapScheduledStaffToMember({
+          id: shift.staff_id, name: shift.staff_name?.trim() || t('staffSchedule.unknownStaff', 'Unknown staff'),
+          role_name: shift.role_type, can_login_pos: false, is_active: false,
+        }),
+        checkoutOnlyShift: shift,
+      });
+    }
+    return cards;
+  }, [sortedAvailableStaff, staffActiveShifts, satelliteShiftsByStaffId, localActiveShifts, t]);
   const readyCheckInStaff = React.useMemo(
     () =>
       sortedAvailableStaff.filter(
@@ -1235,6 +1335,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       ),
     [sortedAvailableStaff, staffActiveShifts, satelliteShiftsByStaffId],
   );
+  const staffCardCount = activeCheckInStaff.length + readyCheckInStaff.length;
   const selectedStaffRoles = React.useMemo(() => getStaffRoles(selectedStaff), [selectedStaff]);
   const cashierFirstGateActive = Boolean(checkInEligibility?.requiresCashierFirst);
   const selectedStaffHasCashierRole = React.useMemo(
@@ -1344,7 +1445,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
   giftShiftId.current = effectiveShift?.id ? String(effectiveShift.id) : null;
   const giftExpenses = useRef(expenses);
   giftExpenses.current = expenses;
-  const [giftCheckout, setGiftCheckout] = useState<GiftCheckoutState>({ kind: 'idle' });
+  const [giftCheckout, setGiftCheckout] = useState<GiftCheckoutState & { localAmounts?: boolean }>({ kind: 'idle' });
   const [giftApproval, setGiftApproval] = useState<GiftCloseApproval | null>(null);
   const [giftBusy, setGiftBusy] = useState(false);
   const [giftPending, setGiftPending] = useState<GiftClosePendingState | null>(null);
@@ -1575,14 +1676,29 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       if (!blocker.ok) return block('FUNDING_BLOCKER_UNAVAILABLE');
       if (blocker.blocked || blocker.unresolved > 0) return block('GIFT_FUNDING_UNRESOLVED', blocker.unresolved);
 
-      let drawer: ReturnType<typeof readDrawer>;
-      try {
-        drawer = readDrawer(await bridge.giftFunding.refreshDrawer({ staffId: opening.staffId }));
-      } catch {
-        drawer = { ok: false, code: 'GIFT_CLOSING_DRAWER_UNAVAILABLE' };
+      let drawer: ReturnType<typeof readDrawer> | null = null;
+      const access = 'closingCashierAccess' in opening ? opening.closingCashierAccess : 'unknown';
+      if (navigator.onLine !== false && access !== 'removed') {
+        try {
+          drawer = readDrawer(await bridge.giftFunding.refreshDrawer({ staffId: opening.staffId }));
+        } catch {
+          drawer = { ok: false, code: 'GIFT_CLOSING_DRAWER_UNAVAILABLE' };
+        }
       }
       if (!valid()) return;
-      if (!drawer.ok) return block(GIFT_CLOSE_AUTH_CODES.has(drawer.code) ? drawer.code : 'GIFT_CLOSING_DRAWER_UNAVAILABLE');
+      // Without a current staff list the refused cashier may be somebody removed: use what this till holds.
+      const localAmounts = !drawer || (!drawer.ok && (drawer.code === 'GIFT_DRAWER_OFFLINE' || access !== 'active'));
+      if (localAmounts) {
+        if (!opening.drawer || opening.staffId !== shift.staff_id || !opening.drawerId ||
+            opening.drawer.ordinaryExpectedCents + opening.drawer.giftCashCents !== opening.drawer.expectedCents) {
+          return block('GIFT_CLOSING_DRAWER_UNAVAILABLE');
+        }
+        drawer = { ok: true, drawer: {
+          ...opening.drawer, openingKey: opening.openingKey, shiftId, drawerId: opening.drawerId,
+          staffId: opening.staffId, currency: opening.currency,
+        } };
+      }
+      if (!drawer?.ok) return block(drawer && GIFT_CLOSE_AUTH_CODES.has(drawer.code) ? drawer.code : 'GIFT_CLOSING_DRAWER_UNAVAILABLE');
 
       let summary: any = null;
       try {
@@ -1610,7 +1726,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       if (!preview) {
         return block(ordinaryExpectedCents === null ? 'ORDINARY_SUMMARY_UNAVAILABLE' : 'GIFT_CLOSING_DRAWER_MISMATCH');
       }
-      setGiftCheckout({ kind: 'ready', shiftId, opening, preview });
+      setGiftCheckout({ kind: 'ready', shiftId, opening, preview, localAmounts });
     })();
   }, [isOpen, effectiveMode, effectiveShift?.id, effectiveShift?.role_type, giftOpenKey, giftDiscoveryNonce]);
 
@@ -1772,6 +1888,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     if (isOpen && mode === 'checkin') {
       setAvailableStaff([]);
       setStaffActiveShifts(new Map());
+      setLocalActiveShifts([]);
       setBusyElsewhereByStaffId(new Map());
       setSatelliteShiftsByStaffId(new Map());
       void loadStaff();
@@ -1951,13 +2068,21 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     if (!isCurrent()) return;
     const shifts = Array.isArray(result) ? result : [];
     const map = new Map<string, any>();
+    const terminalId = unitReadinessTerminalId();
+    const local: StaffShift[] = [];
     for (const shift of shifts) {
+      if (shift?.status !== 'active' || !shift.staff_id) continue;
+      if (terminalId && shift.id && shift.branch_id === branchId && shift.terminal_id === terminalId) {
+        local.push(shift);
+      }
       // The query sorts newest first, matching the previous per-staff LIMIT 1.
-      if (shift?.status === 'active' && shift.staff_id && !map.has(shift.staff_id)) {
+      if (!map.has(shift.staff_id)) {
         map.set(shift.staff_id, shift);
       }
     }
     setStaffActiveShifts(map);
+    setLocalActiveShifts(local);
+    return local.length > 0;
   };
 
   const loadCachedStaffAuth = async (branchId: string): Promise<StaffMember[]> => {
@@ -2053,7 +2178,9 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       }
 
       console.log('[loadStaff] Using branchId:', branchId);
-      activeShiftsPromise = loadActiveShiftsForBranch(branchId, isCurrent).catch((e) => {
+      activeShiftsPromise = loadActiveShiftsForBranch(branchId, isCurrent).then(hasLocalShift => {
+        if (hasLocalShift && !recovering) releaseLoading();
+      }).catch((e) => {
         if (isCurrent()) console.warn('[StaffShiftModal] Active shifts load failed:', e);
       });
 
@@ -2187,6 +2314,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
         checkInGeneration.current += 1;
         setAvailableStaff([]);
         setStaffActiveShifts(new Map());
+        setLocalActiveShifts([]);
         setBusyElsewhereByStaffId(new Map());
         setSatelliteShiftsByStaffId(new Map());
         setSelectedStaff(null);
@@ -2752,6 +2880,8 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     const reasonCode = typeof result?.reasonCode === 'string' ? result.reasonCode : '';
     const checkedHere = checkedOnTill(result);
     switch (reasonCode) {
+      case 'terminal_auth_invalid':
+        return t('modals.staffShift.terminalAuthInvalid');
       case 'invalid_pin':
         return t('modals.staffShift.invalidPIN');
       case 'offline_pin_locked':
@@ -2835,7 +2965,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
         });
       }
       default:
-        return String(result?.error || t('modals.staffShift.verifyPinFailed'));
+        return t('modals.staffShift.verifyPinFailed');
     }
   };
 
@@ -3084,7 +3214,6 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       }
 
       try {
-        console.log('[StaffShiftModal] PIN submit - IPC call with', { staffId: selectedStaff?.id, branchId, terminalId });
         const authRes = await bridge.staffAuth.verifyCheckInPin({
           staffId: selectedStaff.id,
           branchId,
@@ -3093,12 +3222,6 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
         if (!current()) return;
         const normalizedAuth = authRes;
         const authSucceeded = normalizedAuth?.success === true;
-
-        console.log('[StaffShiftModal] PIN IPC normalized auth', {
-          authSucceeded,
-          reasonCode: normalizedAuth?.reasonCode,
-          error: normalizedAuth?.error
-        });
 
         if (authSucceeded && selectedShift) {
           const signedInAt = new Date().toISOString();
@@ -3146,18 +3269,17 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
           return;
         }
 
-        console.log('IPC PIN auth returned unexpected payload:', authRes);
+        console.warn('Unexpected staff check-in response');
         setError(t('modals.staffShift.verifyPinFailed'));
         setEnteredPin('');
         return;
       } catch (e) {
         if (!current()) return;
         const errorMessage = extractErrorMessage(e, t('modals.staffShift.verifyPinFailed'));
-        console.warn('IPC PIN auth error:', errorMessage);
         if (errorMessage.toLowerCase().includes('invalid pin') || errorMessage.toLowerCase().includes('pin is required')) {
           setError(t('modals.staffShift.invalidPIN'));
         } else {
-          setError(errorMessage);
+          setError(t('modals.staffShift.verifyPinFailed'));
         }
         setEnteredPin('');
         return;
@@ -3924,6 +4046,8 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
         } catch (printErr) {
           console.error('[StaffShiftModal] Staff checkout print error:', printErr);
         }
+      } else if (requiresRepairEvidence(result)) {
+        setError(t('repairs.money.replayPending'));
       } else if (readRefusalCode(result, '') === 'WAITER_CHECKOUT_CHANGED' && result.waiterCheckout) {
         if (waiterDrawerPayout > 0) setClosingCash('');
         setShiftSummary((summary: any) => ({ ...summary, ...result.waiterCheckout }));
@@ -3947,6 +4071,10 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
         }
       }
     } catch (err) {
+      if (requiresRepairEvidence(err)) {
+        setError(t('repairs.money.replayPending'));
+        return;
+      }
       if (cashierClose) console.warn('[StaffShiftModal] Cashier close refused:', err);
       const paymentIntegrityPayload = extractPaymentIntegrityPayload(err);
       setCheckoutPaymentBlockers(paymentIntegrityPayload?.blockers || []);
@@ -4010,7 +4138,8 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       result = await bridge.shifts.close(payload);
     } catch (err) {
       handover = satelliteHandoverMessage(err, t);
-      result = { success: false, code: readRefusalCode(err, 'LOCAL_STORE_FAILED') };
+      result = { success: false, code: requiresRepairEvidence(err)
+        ? 'REPAIR_REPORTING_EVIDENCE_REQUIRED' : readRefusalCode(err, 'LOCAL_STORE_FAILED') };
     }
     // The native close stays durable; a retired intent only drops its UI effects.
     if (!guard() || token !== giftCloseToken.current) return;
@@ -4019,6 +4148,10 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     // A published local close may already have cleared the active shift.
     if (giftShiftId.current !== null && giftShiftId.current !== shiftId) return;
 
+    if (requiresRepairEvidence(result)) {
+      setError(t('repairs.money.replayPending'));
+      return;
+    }
     const outcome = readGiftCloseResult(result);
     if (outcome.kind === 'retained') {
       emitCompatEvent('shift-updated', { shiftId, status: 'closed', branchId: shift.branch_id,
@@ -6003,6 +6136,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
           <AnimatePresence initial={false}>
           {preview && <motion.div key="reveal-19" {...revealMotion}><ShiftRevealContent>
             <>
+              {state.localAmounts && <p className="mt-3 text-sm">{t('shifts.giftClose.localAmounts')}</p>}
               <dl className="mt-4 space-y-2">
                 <GiftCloseAmount
                   testId="gift-close-ordinary"
@@ -6090,7 +6224,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
     }
 
     return (
-      <GiftCloseRecoveryPanel
+      <GiftCloseRecovery
         key={`${target.epoch}:${target.staffId}:${target.closingKey}`}
         bridge={bridge}
         target={target}
@@ -7156,7 +7290,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
       // Only filter the presented rows. The full directory continues to drive
       // eligibility, QR lookup, and which phone shifts require their own card.
       const activeMatches = filterStaff(activeCheckInStaff, staffQuery, member => {
-        const shift = satelliteShiftsByStaffId.get(member.id) || staffActiveShifts.get(member.id);
+        const shift = member.checkoutOnlyShift || satelliteShiftsByStaffId.get(member.id) || staffActiveShifts.get(member.id);
         return [staffShiftRoleLabel(member, shift?.role_type || member.role_name)];
       });
       const readyMatches = filterStaff(readyCheckInStaff, staffQuery, member => {
@@ -7216,7 +7350,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
           {!loading && renderPhoneShiftSections()}
 
           {/* Keep the heading in place as the staff list loads. */}
-          {(loading || availableStaff.length > 0) && (
+          {(loading || staffCardCount > 0) && (
             <div className="staff-list-heading">
               <h3 className="staff-list-title">
                 {t('modals.staffShift.selectStaff')}
@@ -7229,6 +7363,12 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
               )}
             </div>
           )}
+          {!loading && directoryFailed && (
+            <button key="retry-staff" type="button" className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
+              onClick={() => void loadStaff(true)}>
+              {t('common.retry')}
+            </button>
+          )}
           {loading ? (
             <div role="status" aria-busy="true">
               <div className="staff-loading">
@@ -7236,12 +7376,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
                 {t('modals.staffShift.loadingStaff')}
               </div>
             </div>
-          ) : directoryFailed ? (
-            <button key="retry-staff" type="button" className="pos-solid-btn pos-solid-btn--md pos-solid-btn--primary"
-              onClick={() => void loadStaff(true)}>
-              {t('common.retry')}
-            </button>
-          ) : availableStaff.length === 0 ? (
+          ) : directoryFailed && !staffCardCount ? null : staffCardCount === 0 ? (
             <div className={`${checkInSurfaceClass} py-12 text-center`}>
               <User className="mx-auto mb-3 h-12 w-12 liquid-glass-modal-text-muted" strokeWidth={1.6} />
               <p className="text-base font-semibold liquid-glass-modal-text">
@@ -7260,6 +7395,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
                     // staff guarantees they describe the same shift) so the
                     // terminal chip and live totals always render.
                     const activeShiftForMember =
+                      staffMember.checkoutOnlyShift ||
                       satelliteShiftsByStaffId.get(staffMember.id) ||
                       staffActiveShifts.get(staffMember.id);
                     const activeRoleName = activeShiftForMember?.role_type || staffMember.role_name;
@@ -7270,9 +7406,10 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
 
                     return (
                       <motion.button
-                        key={staffMember.id}
+                        key={activeShiftForMember.id}
                         onClick={() => {
-                          void handleStaffSelect(staffMember);
+                          if (staffMember.checkoutOnlyShift) void selectLocalShiftForCheckout(staffMember.checkoutOnlyShift);
+                          else void handleStaffSelect(staffMember);
                         }}
                         className="pos-glass-tap-card flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 relative text-left"
                         {...getInteractiveMotion('card')}
@@ -7881,7 +8018,7 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
           cashierClose ? 'shift-close-glass' : '',
           compactStep ? 'staff-clock--compact' : '',
           pickerStep === 'cash' ? 'staff-clock--cash' : '',
-          pickerStep === 'list' && (availableStaff.length > 8 || (loading && !availableStaff.length)) ? 'staff-clock--large' : '',
+          pickerStep === 'list' && (staffCardCount > 8 || (loading && !staffCardCount)) ? 'staff-clock--large' : '',
           effectiveMode === 'checkout'
             ? 'staff-close max-w-5xl! w-[92vw]! max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!'
             : 'staff-clock max-h-[90vh]! [&_.liquid-glass-modal-header]:border-b-0!',
@@ -7896,13 +8033,13 @@ export function StaffShiftModal({ isOpen, openedFrom = 'default', onClose, mode,
           data-testid={effectiveMode === 'checkout' ? 'staff-checkout-shell' : 'staff-checkin-shell'}
         >
           {effectiveMode === 'checkin' && checkInStep === 'select-staff' &&
-            !giftRecoveryTarget && !satelliteCheckout && (loading || availableStaff.length > 0) && (
+            !giftRecoveryTarget && !satelliteCheckout && (loading || staffCardCount > 0) && (
             <div className="staff-find">
               <Search size={19} aria-hidden="true" />
               <input
                 ref={staffSearchRef}
                 type="search"
-                disabled={loading && !availableStaff.length}
+                disabled={loading && !staffCardCount}
                 autoComplete="off"
                 spellCheck={false}
                 value={staffQuery}

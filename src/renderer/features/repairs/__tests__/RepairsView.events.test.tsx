@@ -75,7 +75,7 @@ vi.mock('../RepairsShell', () => ({
     return <div>repair shell</div>
   },
 }))
-vi.mock('../RepairIntakeDialog', () => ({ RepairIntakeDialog: () => null }))
+vi.mock('../RepairIntakeDialog', () => ({ RepairIntakeDialog: ({ isOpen }: { isOpen: boolean }) => isOpen ? <div>intake dialog</div> : null, clearPausedIntakes: vi.fn() }))
 vi.mock('../../../hooks/useTerminalSettings', () => ({ useTerminalSettings: () => ({ getSetting: () => undefined }) }))
 vi.mock('react-i18next', () => {
   const t = (key: string) => key
@@ -97,7 +97,7 @@ beforeEach(() => {
   mocks.state.loadRepairs.mockResolvedValue(true)
   mocks.state.loadConflicts.mockResolvedValue(true)
   mocks.state.loadWorkspace.mockImplementation(async (repairId: string) => {
-    mocks.state.workspace = { repair: { id: repairId } }
+    mocks.state.workspace = { repair: { id: repairId }, capabilities: { read: true } }
     return true
   })
   mocks.state.loadAttachments.mockResolvedValue(true)
@@ -108,6 +108,90 @@ beforeEach(() => {
 })
 
 describe('RepairsView native cache event integration', () => {
+  it('drops a pending intake and leaves only the old repair shell when access becomes finish-only', async () => {
+    const props = { connectivity: 'online', hasActiveShift: true, actorKey: 'checked-in', intakeOverlay: true, initialIntent: 'new_repair' } as const
+    const view = render(<RepairsView {...props} />)
+    await waitFor(() => expect(view.getByText('intake dialog')).toBeTruthy())
+    mocks.state.loadSettings.mockClear()
+    await act(async () => { view.rerender(<RepairsView {...props} finishOnly initialRepairId="old-repair" />) })
+    expect(view.queryByText('intake dialog')).toBeNull()
+    expect(view.getByText('repair shell')).toBeTruthy()
+    expect(mocks.shellProps?.finishOnly).toBe(true)
+    expect(mocks.shellProps?.guided).toBe(false)
+    expect(mocks.state.loadSettings).not.toHaveBeenCalledWith(true)
+  })
+
+  it('loads the intake catalog over orders without opening an arbitrary ticket', async () => {
+    await act(async () => {
+      render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in" intakeOverlay initialIntent="new_repair" />)
+    })
+    expect(mocks.state.loadSettings).toHaveBeenCalledExactlyOnceWith(true)
+    expect(mocks.state.loadWorkspace).not.toHaveBeenCalled()
+    expect(mocks.state.loadAttachments).not.toHaveBeenCalled()
+  })
+
+  it('uses one settings read for quick service, including an optional device', async () => {
+    await act(async () => {
+      render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in" intakeOverlay initialIntent="quick_service" />)
+    })
+    expect(mocks.state.loadSettings).toHaveBeenCalledExactlyOnceWith(true)
+    expect(mocks.state.loadWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('uses the shell settings read for intake instead of making another request on New repair', async () => {
+    mocks.state.settings = { settings: { quickServiceEnabled: true }, capabilities: { create: true } }
+    try {
+      const view = render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in" />)
+      await waitFor(() => expect(mocks.state.loadSettings).toHaveBeenCalled())
+      await act(async () => { mocks.shellProps?.onNewRepair() })
+      expect(mocks.state.loadSettings).toHaveBeenCalledExactlyOnceWith(true)
+      expect(view.getByText('intake dialog')).toBeTruthy()
+    } finally {
+      mocks.state.settings = null
+    }
+  })
+
+  it('does not start Quick Service for view-only staff even when the store enables it', async () => {
+    mocks.state.settings = { settings: { quickServiceEnabled: true }, capabilities: { create: false } }
+    try {
+      const view = render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in" />)
+      await waitFor(() => expect(mocks.state.loadSettings).toHaveBeenCalled())
+      expect(mocks.shellProps?.canCreateRepair).toBe(false)
+      await act(async () => { mocks.shellProps?.onQuickService() })
+      expect(view.queryByText('intake dialog')).toBeNull()
+    } finally {
+      mocks.state.settings = null
+    }
+  })
+
+  it('never passes an unreadable workspace to the guide after access is removed', async () => {
+    mocks.state.loadWorkspace.mockImplementationOnce(async (id: string) => {
+      mocks.state.workspace = { repair: { id }, capabilities: { read: false } }
+      return true
+    })
+    await act(async () => {
+      render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in" initialRepairId="repair-1" />)
+    })
+    expect(mocks.shellProps?.workspace).toBeNull()
+  })
+
+  it('opens the dashboard ticket directly even outside the first page, then returns without a command', async () => {
+    const onReturn = vi.fn()
+    mocks.state.selectedRepairId = null
+    mocks.state.repairs = [{ id: 'other-ticket' }]
+    await act(async () => {
+      render(<RepairsView connectivity="online" hasActiveShift actorKey="checked-in"
+        initialRepairId="ticket-1028" onReturnToDashboard={onReturn} />)
+    })
+    expect(mocks.state.loadWorkspace).toHaveBeenCalledWith('ticket-1028')
+    expect(mocks.state.loadSettings).not.toHaveBeenCalledWith(true)
+    expect(mocks.state.loadWorkspace).not.toHaveBeenCalledWith('other-ticket')
+    expect(mocks.shellProps?.guided).toBe(true)
+    await act(async () => { mocks.shellProps?.onLater() })
+    expect(onReturn).toHaveBeenCalledOnce()
+    expect(mocks.state.executeCommand).not.toHaveBeenCalled()
+  })
+
   it('offers the existing own-PIN renewal on a marked shift with no published actor', () => {
     mocks.actorError = 'REPAIR_SHIFT_SESSION_UNAVAILABLE'
     const view = render(<RepairsView connectivity="online" hasActiveShift actorKey={null} shiftOpenedBySupport

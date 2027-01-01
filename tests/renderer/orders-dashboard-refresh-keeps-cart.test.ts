@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// Live 06/09/2026 (Το Μικρό Παρίσι): staff were building an order in MenuModal
+// Live 06/09/2026 (a live shop): staff were building an order in MenuModal
 // when an efood order rang; pressing «Αποδοχή» emptied the cart. The approval
 // handler awaits loadOrders(), every store operation flips `isLoading`, and the
 // dashboard's early `return <OrderDashboardSkeleton />` replaced the whole tree

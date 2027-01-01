@@ -714,7 +714,7 @@ describe('GiftCardsPage', () => {
     expect(screen.queryByTestId('gift-card-issued-number')).not.toBeInTheDocument();
   });
 
-  it.each(['app:reset', 'terminal-config-updated'])(
+  it.each(['terminal-credentials-updated', 'terminal-config-updated'])(
     'drops a held begin acknowledgement after %s, so it never invites collection',
     async (event) => {
       mocks.funding.journal.mockResolvedValue(ok.journal([attemptOf()]));

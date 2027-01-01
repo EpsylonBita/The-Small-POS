@@ -3,7 +3,7 @@
 //! Every order now stores its canonical computed VAT (the server's
 //! `computeOrderTotals`, ported in `fiscal::greece_vat`) in `tax_amount`.
 //! Prices stay VAT-inclusive, so that VAT is bookkeeping: for a store like
-//! Tomikro (owner rate 0, no fiscal plugin, no myDATA fiscal device) or a
+//! field incident (owner rate 0, no fiscal plugin, no myDATA fiscal device) or a
 //! store with no owner rate, nothing visible or financial may change. Each
 //! test builds the same order twice, once as this release stores it (the
 //! computed VAT) and once as the previous release did (an order-dashboard
@@ -15,7 +15,7 @@
 //! intended differences (founder, 21/10/2026) are the Z's stored-VAT total
 //! and its v3 rate/channel VAT table, whatever the slip prints.
 //!
-//! The settings are Tomikro's real shape: `tax.default_tax_rate` 0 on the
+//! The settings are the shop's real shape: `tax.default_tax_rate` 0 on the
 //! branch-scoped main-till row, `tax_inclusive` served true (old tills stored
 //! false), `tax_name` "Sales Tax", `auto_calculate_tax` true, and the branch
 //! compliance row `gr_standard_24` / `mainland`. The branch has two Windows
@@ -36,9 +36,9 @@ const SATELLITE: &str = "7c1d0f2e-1a2b-4c3d-8e4f-0000000000b1";
 const CREPE: &str = "7c1d0f2e-1a2b-4c3d-8e4f-0000000000d1";
 const WAFFLE: &str = "7c1d0f2e-1a2b-4c3d-8e4f-0000000000d2";
 const JUICE: &str = "7c1d0f2e-1a2b-4c3d-8e4f-0000000000d3";
-const SHIFT: &str = "tomikro-main-till-cashier-shift";
+const SHIFT: &str = "field-main-till-cashier-shift";
 
-/// The `settings.tax` block the server serves Tomikro's main till: rate 0 on
+/// The `settings.tax` block the server serves the shop's main till: rate 0 on
 /// the branch-scoped main-till row. `Value::Null` is a branch with no rate.
 fn tax_feed(rate: Value) -> Value {
     json!({"settings": {"tax": {
@@ -51,7 +51,7 @@ fn tax_feed(rate: Value) -> Value {
     }}})
 }
 
-/// The main Windows till of a Tomikro-like branch with an open cashier shift
+/// The main Windows till of a live branch with an open cashier shift
 /// and drawer. `rate` is the owner's VAT rate the server serves.
 fn main_till(rate: Value) -> (DbState, fake_keyring::Guard) {
     let keyring = fake_keyring::install_empty();
@@ -77,7 +77,7 @@ fn main_till(rate: Value) -> (DbState, fake_keyring::Guard) {
             id, staff_id, staff_name, branch_id, terminal_id, role_type,
             check_in_time, opening_cash_amount, opening_cash_amount_cents,
             status, sync_status, created_at, updated_at, currency
-         ) VALUES (?1, 'tomikro-cashier', 'Cashier', ?2, ?3, 'cashier',
+         ) VALUES (?1, 'field-cashier', 'Cashier', ?2, ?3, 'cashier',
             datetime('now'), 100.0, 10000, 'active', 'pending',
             datetime('now'), datetime('now'), 'EUR')",
         params![SHIFT, BRANCH, MAIN_TILL],
@@ -87,7 +87,7 @@ fn main_till(rate: Value) -> (DbState, fake_keyring::Guard) {
         "INSERT INTO cash_drawer_sessions (
             id, staff_shift_id, cashier_id, branch_id, terminal_id,
             opening_amount, opening_amount_cents, opened_at, created_at, updated_at, currency
-         ) VALUES ('tomikro-drawer', ?1, 'tomikro-cashier', ?2, ?3, 100.0, 10000,
+         ) VALUES ('field-drawer', ?1, 'field-cashier', ?2, ?3, 100.0, 10000,
             datetime('now'), datetime('now'), datetime('now'), 'EUR')",
         params![SHIFT, BRANCH, MAIN_TILL],
     )
@@ -401,14 +401,14 @@ fn assert_nothing_changes(rate: Value, payload: Value, expected_vat_cents: i64) 
 }
 
 #[test]
-fn tomikro_pickup_is_unchanged_by_its_stored_vat() {
+fn field_pickup_is_unchanged_by_its_stored_vat() {
     // 13.00 at 24% included: VAT 2.52.
-    assert_nothing_changes(json!(0), pickup_payload("tomikro-pickup"), 252);
+    assert_nothing_changes(json!(0), pickup_payload("field-pickup"), 252);
 }
 
 #[test]
-fn tomikro_delivery_with_tip_is_unchanged_by_its_stored_vat() {
-    assert_nothing_changes(json!(0), delivery_payload("tomikro-delivery"), 444);
+fn field_delivery_with_tip_is_unchanged_by_its_stored_vat() {
+    assert_nothing_changes(json!(0), delivery_payload("field-delivery"), 444);
 }
 
 #[test]
@@ -420,7 +420,7 @@ fn unset_rate_store_pickup_and_delivery_are_unchanged_by_their_stored_vat() {
 #[test]
 fn the_charged_total_and_the_create_body_money_are_the_till_s_own() {
     let (db, _keyring) = main_till(json!(0));
-    let order = create(&db, &delivery_payload("tomikro-body"));
+    let order = create(&db, &delivery_payload("field-body"));
     let conn = db.conn.lock().unwrap();
     let body = crate::sync_queue::request_body_for_test(&conn, "orders", &order).unwrap();
     for (field, expected) in [
@@ -452,7 +452,7 @@ fn a_tip_carried_only_in_the_total_is_still_recovered_with_the_vat_stored() {
     // with real VAT stored the expected tip went negative and the server's
     // total disagreed. Prices include VAT, so nothing is added on top.
     let (db, _keyring) = main_till(json!(0));
-    let mut payload = pickup_payload("tomikro-tip-in-total");
+    let mut payload = pickup_payload("field-tip-in-total");
     payload["totalAmount"] = json!(13.5);
     payload["initialPayment"] =
         json!({"method": "card", "amount": 13.5, "tipAmount": 0.5, "currency": "EUR"});
@@ -520,6 +520,7 @@ fn orders_of_the_other_tills_and_the_satellite_print_no_vat_line_either() {
     ];
     {
         let conn = db.conn.lock().unwrap();
+        crate::db::set_setting(&conn, "sync", "orders_open_from", "2000-01-01T00:00:00Z").unwrap();
         let error = crate::sync::apply_remote_orders_page_for_test(
             &conn,
             ids.iter()

@@ -1,4 +1,4 @@
-//! Tomikro 25–26/10/2026 (desktop 1.4.136, ORD-26102026-00072): a delivery
+//! field incident (desktop 1.4.136, ORD-26102026-00072): a delivery
 //! order paid cash at creation took one non-money correction (customer and
 //! address details, 00:37:30), and every later attempt to add products was
 //! refused with `modals.menu.editCanonicalChanged`; "refresh" changed nothing
@@ -250,7 +250,7 @@ fn local_items(conn: &Connection) -> Vec<Value> {
 
 #[test]
 #[serial_test::serial]
-fn tomikro_paid_add_product_after_a_customer_correction_adopts_the_line_identities() {
+fn field_paid_add_product_after_a_customer_correction_adopts_the_line_identities() {
     let _keyring = crate::tests::fake_keyring::install_seeded([
         ("terminal_id", TERMINAL),
         ("organization_id", ORG),

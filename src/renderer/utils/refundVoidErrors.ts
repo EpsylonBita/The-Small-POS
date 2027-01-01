@@ -46,6 +46,9 @@ export function refundVoidErrorMessage(error: unknown, t: Translate, fallback: s
     const key = Object.prototype.hasOwnProperty.call(REFUND_REFUSALS, code) ? REFUND_REFUSALS[code] : null;
     if (key) return String(t(`modals.refund.refusals.${key}`));
   }
+  if (text.includes('REFUND_CASH_DRAWER_REQUIRED')) {
+    return String(t('modals.zReport.nextStep.startCashierShift'));
+  }
   if (text.includes('PAYMENT_CANONICAL_REFRESH_REQUIRED')) {
     return String(t('modals.refund.canonicalRefreshRequired'));
   }

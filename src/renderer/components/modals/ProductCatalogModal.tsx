@@ -13,6 +13,11 @@ import { X, Package, Search, Barcode, Plus, Minus, ShoppingCart, CheckCircle2, G
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../../contexts/theme-context';
 import { useCashierOperationsLocked } from '../../contexts/cashier-gate-context';
+import { CouponDialog } from '../menu/MenuCartDialog';
+import { useLoyaltyReader } from '../../hooks/useLoyaltyReader';
+import { useCartCoupon } from '../../hooks/useCartCoupon';
+import { couponEligibilityError, COUPON_ERROR_FALLBACKS } from '../../utils/couponErrors';
+import { storeLacksCoupons, useStoreLacks } from '../../services/store-acquisitions';
 import { useModules } from '../../contexts/module-context';
 import { useProductCatalog } from '../../hooks/useProductCatalog';
 import { useDiscountSettings } from '../../hooks/useDiscountSettings';
@@ -142,8 +147,14 @@ interface ProductCatalogModalProps {
     orderType?: string;
     notes?: string;
     paymentData?: any;
+    manualDiscountMode?: 'percentage';
+    manualDiscountValue?: number;
     discountPercentage?: number;
     discountAmount?: number;
+    total_discount_amount?: number;
+    coupon_id?: string;
+    coupon_code?: string;
+    coupon_discount_amount?: number;
     deliveryFee?: number;
     deliveryZoneInfo?: DeliveryBoundaryValidationResponse | null;
   }) => Promise<boolean> | boolean;
@@ -218,7 +229,47 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
   // Keystrokes only edit the draft; the parsed value commits on blur/Enter.
   const [measuredQuantityDrafts, setMeasuredQuantityDrafts] = useState<Record<string, string>>({});
   const [offerEvaluation, setOfferEvaluation] = useState<CatalogOfferEvaluationResult | null>(null);
-  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [checkout, setCheckout] = useState<{
+    total: number; discount: number; deliveryFee: number;
+    complete: (paymentData: any) => Promise<boolean>;
+  } | null>(null);
+  const lacksCoupons = useStoreLacks(storeLacksCoupons);
+  const [couponOpen, setCouponOpen] = useState(false);
+  const [couponInput, setCouponInput] = useState('');
+  const subtotalCents = cartItems.reduce((sum, item) => sum + toCents(item.price * item.cartQuantity), 0);
+  const subtotal = fromCents(subtotalCents);
+  const { cancelCouponValidation, appliedCoupon, handleApplyCoupon, handleRemoveCoupon, couponError, isValidatingCoupon } =
+    useCartCoupon(subtotal, branchId);
+  React.useLayoutEffect(() => {
+    cancelCouponValidation();
+  }, [cartItems, isOpen, branchId, lacksCoupons, cancelCouponValidation]);
+
+  const closeCoupon = () => {
+    cancelCouponValidation();
+    setCouponOpen(false);
+    setCouponInput('');
+  };
+  const { start: startLoyaltyReader } = useLoyaltyReader(false, ({ uid }) => {
+    if (!couponOpen || !isOpen || checkout || lacksCoupons || isValidatingCoupon || cashierLockedRef.current) return;
+    const code = uid.trim().toUpperCase();
+    if (code) {
+      setCouponInput(code);
+      void handleApplyCoupon(code);
+    }
+  });
+  const couponReason = appliedCoupon && couponEligibilityError(appliedCoupon, subtotal);
+  useEffect(() => {
+    if (!cartItems.length) {
+      setCouponOpen(false);
+      if (appliedCoupon) handleRemoveCoupon();
+    } else if (couponReason) {
+      handleRemoveCoupon();
+      toast.error(t(couponReason, COUPON_ERROR_FALLBACKS[couponReason]));
+    } else if (appliedCoupon) {
+      setCouponOpen(false);
+      setCouponInput('');
+    }
+  }, [appliedCoupon, couponReason, cartItems.length]);
   const [discountPercentage, setDiscountPercentage] = useState<number>(0);
   const [manualDeliveryFee, setManualDeliveryFee] = useState<number>(0);
   const manualDeliveryFeeEditedRef = useRef(false);
@@ -239,7 +290,12 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
   const bridge = getBridge();
   useEffect(() => {
-    if (!isOpen) { setVariantPicker(null); return; }
+    if (!isOpen) {
+      setVariantPicker(null);
+      setCouponOpen(false);
+      setCouponInput('');
+      return;
+    }
     let disposed = false;
     void bridge.settings.getLocal().then((value: any) => {
       if (disposed) return;
@@ -649,8 +705,16 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
 
   // Handle global barcode scanner (USB barcode scanner support)
   const handleGlobalBarcodeScan = useCallback(async (barcode: string) => {
-    if (!isOpen || cashierLockedRef.current) return;
+    if (!isOpen || checkout || cashierLockedRef.current) return;
 
+    if (couponOpen) {
+      const code = barcode.trim().toUpperCase();
+      if (code && !isValidatingCoupon) {
+        setCouponInput(code);
+        await handleApplyCoupon(code);
+      }
+      return;
+    }
     console.log('[ProductCatalogModal] Received barcode scan:', barcode);
     const scan = await scanBarcode(barcode);
     if (cashierLockedRef.current) return;
@@ -660,10 +724,10 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       setBarcodeInput(barcode);
       setTimeout(() => setBarcodeInput(''), 1000); // Clear after 1 second
     }
-  }, [isOpen, scanBarcode, addScannedToCart]);
+  }, [isOpen, checkout, scanBarcode, addScannedToCart, couponOpen, isValidatingCoupon, handleApplyCoupon]);
 
   // Subscribe to global barcode scanner events
-  useOnBarcodeScan(handleGlobalBarcodeScan, [isOpen, scanBarcode, addScannedToCart]);
+  useOnBarcodeScan(handleGlobalBarcodeScan, [isOpen, checkout, scanBarcode, addScannedToCart, couponOpen, isValidatingCoupon, handleApplyCoupon]);
 
   const updateCartQuantity = (lineId: string, delta: number) => {
     const cart = cartRef.current;
@@ -875,13 +939,14 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
     };
   }, [createRewardCartLine, isOpen, offerValidationSignature]);
 
-  const subtotalCents = cartItems.reduce((sum, item) => sum + toCents(item.price * item.cartQuantity), 0);
-  const subtotal = fromCents(subtotalCents);
   const offerDiscountCents = Math.min(subtotalCents, toCents(offerEvaluation?.discount_total ?? 0));
   const manualDiscountCents = discountCents('percentage', discountPercentage, subtotalCents - offerDiscountCents);
   const offerDiscountAmount = fromCents(offerDiscountCents);
   const discountAmount = fromCents(manualDiscountCents);
-  const combinedDiscount = fromCents(offerDiscountCents + manualDiscountCents);
+  const couponCents = appliedCoupon && !couponReason
+    ? discountCents(appliedCoupon.discount_type, appliedCoupon.discount_value, subtotalCents - offerDiscountCents - manualDiscountCents)
+    : 0;
+  const combinedDiscount = fromCents(offerDiscountCents + manualDiscountCents + couponCents);
   const effectiveDeliveryZoneInfo = offlineZoneChoice.active
     ? offlineZoneChoice.zoneInfo
     : isProvidedZoneInfoUsable
@@ -919,7 +984,7 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       : hasDeliveryPro
         ? (deliveryFeeStatus === 'resolved' ? resolveDeliveryFee(effectiveDeliveryZoneInfo) : 0)
         : Math.max(0, manualDeliveryFee);
-  const netGoodsCents = subtotalCents - offerDiscountCents - manualDiscountCents;
+  const netGoodsCents = subtotalCents - offerDiscountCents - manualDiscountCents - couponCents;
   const subtotalAfterDiscount = fromCents(netGoodsCents);
   // Returnable-container deposits (bottles, crates, cylinders) are a
   // pass-through charge, not a discountable good: summed from cart lines,
@@ -954,6 +1019,15 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
             : t('menu.cart.calculatingDeliveryFee');
 
   const handleCheckout = async () => {
+    closeCoupon();
+    if (appliedCoupon) {
+      const reason = couponEligibilityError(appliedCoupon, subtotal);
+      if (reason) {
+        handleRemoveCoupon();
+        toast.error(t(reason, COUPON_ERROR_FALLBACKS[reason]));
+        return;
+      }
+    }
     if (cartItems.length === 0) return;
 
     // Item H (fix review 30/09/2026): the store's discount cap could not be
@@ -1003,7 +1077,12 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       }
     }
 
-    setShowPaymentModal(true);
+    if (appliedCoupon && couponCents === 0) {
+      handleRemoveCoupon();
+      toast(t('menu.cart.couponUnused', 'The coupon saved nothing. Keep it for another sale.'));
+    }
+    // The payment sheet and its completion must use the same accepted cart.
+    setCheckout({ total, discount: combinedDiscount, deliveryFee, complete: handlePaymentComplete });
   };
 
   const handlePaymentComplete = async (paymentData: any): Promise<boolean> => {
@@ -1066,7 +1145,15 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       orderType,
       paymentData,
       discountPercentage,
-      discountAmount: combinedDiscount,
+      manualDiscountMode: 'percentage',
+      manualDiscountValue: discountPercentage,
+      discountAmount,
+      total_discount_amount: combinedDiscount,
+      ...(appliedCoupon && couponCents > 0 ? {
+        coupon_id: appliedCoupon.id,
+        coupon_code: appliedCoupon.code,
+        coupon_discount_amount: fromCents(couponCents),
+      } : {}),
       deliveryFee,
       deliveryZoneInfo: effectiveDeliveryZoneInfo,
     });
@@ -1078,7 +1165,8 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       return false;
     }
 
-    setShowPaymentModal(false);
+    setCheckout(null);
+    handleRemoveCoupon();
     setCartItems([]);
     setMeasuredQuantityDrafts({});
     setOfferEvaluation(null);
@@ -1346,6 +1434,27 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
                 )}
               </AnimatePresence>
             </div>
+            {cartItems.length > 0 && (!lacksCoupons || appliedCoupon) && (
+              <div className="mt-3 flex items-center justify-between gap-2">
+                {appliedCoupon ? (
+                  <>
+                    <span>{appliedCoupon.code} −{formatCurrency(fromCents(couponCents))}</span>
+                    <button type="button" className="pos-service-action min-h-11 min-w-11 active:scale-95" onClick={handleRemoveCoupon}>
+                      {t('common.remove', 'Remove')}
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="pos-service-action min-h-11 min-w-11 active:scale-95" onClick={() => setCouponOpen(true)}>
+                    {t('menu.cart.couponButton', 'Coupon')}
+                  </button>
+                )}
+                {couponOpen && !lacksCoupons && (
+                  <CouponDialog heading={t('menu.cart.couponButton', 'Coupon')} onClose={closeCoupon} startLoyaltyReader={startLoyaltyReader}
+                    couponInput={couponInput} setCouponInput={setCouponInput} onApplyCoupon={handleApplyCoupon}
+                    isValidatingCoupon={isValidatingCoupon} couponError={couponError} />
+                )}
+              </div>
+            )}
             {/* Discount */}
             <AnimatePresence initial={false}>
               {cartItems.length > 0 && maxDiscountPercentage > 0 && (
@@ -1501,14 +1610,14 @@ export const ProductCatalogModal: React.FC<ProductCatalogModalProps> = ({
       </LiquidGlassModal>
       {/* Payment Modal */}
       <PaymentModal
-        isOpen={showPaymentModal}
-        onClose={() => setShowPaymentModal(false)}
-        orderTotal={total}
-        discountAmount={combinedDiscount}
-        deliveryFee={deliveryFee}
+        isOpen={!!checkout}
+        onClose={() => setCheckout(null)}
+        orderTotal={checkout?.total ?? total}
+        discountAmount={checkout?.discount ?? combinedDiscount}
+        deliveryFee={checkout?.deliveryFee ?? deliveryFee}
         orderType={orderType}
         minimumOrderAmount={hasDeliveryPro ? (effectiveDeliveryZoneInfo?.zone?.minimumOrderAmount ?? 0) : 0}
-        onPaymentComplete={handlePaymentComplete}
+        onPaymentComplete={checkout?.complete ?? handlePaymentComplete}
         roomChargeContext={roomChargeContext}
       />
     </>

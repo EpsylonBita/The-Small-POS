@@ -22,14 +22,17 @@ type EventCallback<T = any> = (data: T) => void;
  */
 const EVENT_MAP: Record<string, string> = {
   // --- App lifecycle / control ---
+  'incident_reporting_update': 'incident-reporting-update',
   'control_command_received': 'control-command-received',
   'app_shutdown_initiated': 'app-shutdown-initiated',
   'app_restart_initiated': 'app-restart-initiated',
   'app_close': 'app-close',
   'terminal_disabled': 'terminal-disabled',
   'terminal_enabled': 'terminal-enabled',
-  'app_reset': 'app:reset',
   'terminal_auth_paused': 'terminal-auth-paused',
+  'plugin_config_observed': 'plugins:observed',
+  'terminal_heartbeat_sent': 'terminal:heartbeat-sent',
+  'business_account_changed': 'business-account-changed',
 
   // --- Auto-updater events ---
   'update_checking': 'update-checking',

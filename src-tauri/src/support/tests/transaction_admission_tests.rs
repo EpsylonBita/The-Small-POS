@@ -152,7 +152,13 @@ const PATHS: &[(&str, &str, &str, usize)] = &[
     ),
     (
         "commands/ecr.rs",
-        "persist_fiscal_receipt_transaction_and_enqueue_backfill",
+        "print_register_receipt_once",
+        include_str!("../../commands/ecr.rs"),
+        1,
+    ),
+    (
+        "commands/ecr.rs",
+        "save_register_receipt_outcome",
         include_str!("../../commands/ecr.rs"),
         1,
     ),

@@ -18,7 +18,7 @@ use crate::{
 
 /// Apply authoritative table/check identity and persist its scoped server ledger.
 /// Both table snapshot commands run on the blocking pool, never the window
-/// thread or a runtime worker (Tomikro 20/10/2026, see database_lock.rs).
+/// thread or a runtime worker (field incident, see database_lock.rs).
 #[tauri::command]
 pub async fn orders_apply_table_session_snapshot(
     arg0: Option<Value>,
@@ -165,13 +165,13 @@ struct OrderUpdateCustomerInfoPayload {
     order_id: String,
     #[serde(default, alias = "customer_id")]
     customer_id: Option<String>,
-    #[serde(alias = "customer_name")]
+    #[serde(default, alias = "customer_name")]
     customer_name: String,
     #[serde(default, alias = "customer_email")]
     customer_email: Option<String>,
-    #[serde(alias = "customer_phone")]
+    #[serde(default, alias = "customer_phone")]
     customer_phone: String,
-    #[serde(alias = "delivery_address")]
+    #[serde(default, alias = "delivery_address")]
     #[serde(alias = "address")]
     delivery_address: String,
     #[serde(default, alias = "delivery_address_id")]
@@ -1683,11 +1683,13 @@ async fn request_box_decision_confirmation(
         .map_err(|_| {
             "BOX decision is not confirmed; check connection and retry if still pending".to_string()
         })?;
+    let received = std::time::Instant::now();
     let status = response.status();
     let payload: Value = response
         .json()
         .await
         .map_err(|_| "BOX decision response is unknown; refresh before retrying".to_string())?;
+    crate::api::observe_account_reply(received, status.as_u16(), payload["code"].as_str());
     if !status.is_success() {
         // Only the server's own typed code says what a refusal means. An
         // untyped failure (404, 403, 5xx) carries no BOX code, so the
@@ -2051,11 +2053,13 @@ async fn confirm_room_charge_before_approval(
         .send()
         .await
         .map_err(|_| "ROOM_CHARGE_UNAVAILABLE: approval is unconfirmed; reconnect and retry")?;
+    let received = std::time::Instant::now();
     let status = response.status();
     let answer: Value = response
         .json()
         .await
         .map_err(|_| "ROOM_CHARGE_UNAVAILABLE: approval is unconfirmed; refresh and retry")?;
+    crate::api::observe_account_reply(received, status.as_u16(), answer["code"].as_str());
     if !status.is_success() {
         return Err("ROOM_CHARGE_UNAVAILABLE: the room bill was not confirmed; refresh or choose another payment method".into());
     }
@@ -2232,6 +2236,7 @@ fn spawn_immediate_order_status_patches(
 
             let response = client
                 .patch(&url)
+                .header(crate::sync_queue::POS_REPLAY_HEADER, "1")
                 .header("x-pos-api-key", context.api_key.clone())
                 .header("x-terminal-id", context.terminal_id.clone())
                 .header("Content-Type", "application/json")
@@ -2241,6 +2246,11 @@ fn spawn_immediate_order_status_patches(
 
             match response {
                 Ok(response) if response.status().is_success() => {
+                    crate::api::observe_account_reply(
+                        std::time::Instant::now(),
+                        response.status().as_u16(),
+                        None,
+                    );
                     tracing::info!(
                         order_id = %order_id,
                         status = %status,
@@ -2267,8 +2277,10 @@ fn spawn_immediate_order_status_patches(
                     }
                 }
                 Ok(response) => {
+                    let received = std::time::Instant::now();
                     let http_status = response.status().as_u16();
                     let body = response.text().await.unwrap_or_default();
+                    crate::api::observe_account_body(received, http_status, body.as_bytes());
                     tracing::warn!(
                         order_id = %order_id,
                         status = %status,
@@ -2300,6 +2312,11 @@ fn order_status_patch_can_go_immediately(
         .get("id")
         .and_then(Value::as_str)
         .ok_or("Status PATCH is missing its order id")?;
+    if body["status"] == "cancelled"
+        && crate::sync_queue::cancellation_waits_for_adjustment(conn, id)?
+    {
+        return Ok(false);
+    }
     crate::sync_queue::order_status_waits_for_queued_edit(conn, id).map(|waiting| !waiting)
 }
 
@@ -2655,7 +2672,7 @@ fn merge_existing_order_item_customizations(
 
 /// A cart built before the till learned its lines' canonical UUIDs names each
 /// line by its former cart id. The mirror keeps that id as `client_line_id`
-/// (Tomikro 25–26/10/2026); the line is then edited under its UUID, never
+/// (field incident); the line is then edited under its UUID, never
 /// sent to the server as a new line.
 fn adopt_client_line_identities(current_items: &[Value], incoming_items: &[Value]) -> Vec<Value> {
     let mut claimed = HashSet::new();
@@ -3168,7 +3185,7 @@ fn should_resolve_stale_overpay_payments_before_edit_action(
 /// Money an order's persisted payment status already proved that the LOCAL
 /// payment ledger does not hold.
 ///
-/// Field incident 29/09/2026 (Le Petit Paris, Android POS 1.0.12; this
+/// Field incident 29/09/2026 (a live shop, Android POS 1.0.12; this
 /// desktop path had the same shape): two card-paid orders had no local
 /// `order_payments` row. An item edit recomputed `payment_status` from the
 /// local ledger alone, found "no coverage", turned the inherited `paid` into
@@ -4112,6 +4129,7 @@ fn load_active_driver_settlement(
          WHERE order_id = ?1
            AND COALESCE(settled, 0) = 0
            AND COALESCE(is_transferred, 0) = 0
+           AND staff_shift_id IN (SELECT id FROM staff_shifts WHERE status='active' AND check_out_time IS NULL)
          LIMIT 1",
         rusqlite::params![order_id],
         |row| {
@@ -4133,7 +4151,7 @@ fn parse_order_update_customer_info_payload(
     arg0: Option<serde_json::Value>,
 ) -> Result<OrderUpdateCustomerInfoPayload, String> {
     let payload = arg0.unwrap_or_else(|| serde_json::json!({}));
-    let mut parsed: OrderUpdateCustomerInfoPayload = serde_json::from_value(payload)
+    let mut parsed: OrderUpdateCustomerInfoPayload = serde_json::from_value(payload.clone())
         .map_err(|e| format!("Invalid order customer info payload: {e}"))?;
 
     parsed.order_id = parsed.order_id.trim().to_string();
@@ -4153,10 +4171,14 @@ fn parse_order_update_customer_info_payload(
     if parsed.order_id.is_empty() {
         return Err("Missing orderId".into());
     }
-    if parsed.customer_name.is_empty() {
+    if parsed.customer_name.is_empty()
+        && (payload.get("customerName").is_some() || payload.get("customer_name").is_some())
+    {
         return Err("Missing customerName".into());
     }
-    if parsed.customer_phone.is_empty() {
+    if parsed.customer_phone.is_empty()
+        && (payload.get("customerPhone").is_some() || payload.get("customer_phone").is_some())
+    {
         return Err("Missing customerPhone".into());
     }
     if parsed
@@ -4716,11 +4738,11 @@ fn convert_pickup_order_to_delivery_inner(
     if paid_claim || payments::load_principal_paid_for_order(&conn, &actual_order_id)? > 0.0 {
         return Err("ORDER_EDIT_SETTLEMENT_REQUIRED".into());
     }
-    let (expected_version, status): (i64, String) = conn
+    let expected_version: i64 = conn
         .query_row(
-            "SELECT COALESCE(remote_version,version,1),status FROM orders WHERE id=?1",
+            "SELECT COALESCE(remote_version,version,1) FROM orders WHERE id=?1",
             [&actual_order_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
     let tx = crate::db::immediate_transaction(&conn)
@@ -4796,7 +4818,7 @@ fn convert_pickup_order_to_delivery_inner(
 
     let sync_payload = serde_json::json!({
         "orderId": actual_order_id.clone(),
-        "expected_version":expected_version,"client_event_id":uuid::Uuid::new_v4().to_string(),"status":status,
+        "expected_version":expected_version,"client_event_id":uuid::Uuid::new_v4().to_string(),
         "customerId": customer_id,
         "customer_id": customer_id,
         "customerName": customer_name,
@@ -4870,9 +4892,12 @@ pub(crate) fn update_customer_headers_in_connection(
         return Err("ORDER_EDIT_SETTLEMENT_PENDING".into());
     }
     require_no_pending_header_edit(conn, &actual)?;
-    let (kind,address,version,status):(String,Option<String>,i64,String)=conn.query_row(
-        "SELECT COALESCE(order_type,'pickup'),delivery_address,COALESCE(remote_version,version,1),status FROM orders WHERE id=?1",[&actual],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).map_err(|e|e.to_string())?;
-    if kind == "delivery" && parsed.delivery_address.is_empty() {
+    let (kind,address,version):(String,Option<String>,i64)=conn.query_row(
+        "SELECT COALESCE(order_type,'pickup'),delivery_address,COALESCE(remote_version,version,1) FROM orders WHERE id=?1",[&actual],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).map_err(|e|e.to_string())?;
+    let writes_address = ["deliveryAddress", "delivery_address", "address"]
+        .iter()
+        .any(|key| raw.get(*key).is_some());
+    if kind == "delivery" && writes_address && parsed.delivery_address.is_empty() {
         return Err("Missing deliveryAddress".into());
     }
     if raw
@@ -4885,7 +4910,16 @@ pub(crate) fn update_customer_headers_in_connection(
     }
     crate::order_header_preflight::capture(conn, &actual, &raw)?;
     let wire_version = header_edit_wire_version(conn, &actual, preflight)?;
-    let mut headers = serde_json::json!({"customerName":parsed.customer_name,"customerPhone":parsed.customer_phone,"deliveryAddress":parsed.delivery_address});
+    let mut headers = serde_json::json!({});
+    if !parsed.customer_name.is_empty() {
+        headers["customerName"] = Value::String(parsed.customer_name);
+    }
+    if !parsed.customer_phone.is_empty() {
+        headers["customerPhone"] = Value::String(parsed.customer_phone);
+    }
+    if writes_address {
+        headers["deliveryAddress"] = Value::String(parsed.delivery_address.clone());
+    }
     for (camel, snake) in [
         ("customerId", "customer_id"),
         ("customerEmail", "customer_email"),
@@ -4910,7 +4944,10 @@ pub(crate) fn update_customer_headers_in_connection(
     // belongs to this one (06/10/2026: PATCH /api/pos/orders refused it as
     // "select it explicitly" every two minutes and the queued row held the
     // Z). An explicit null still clears the link; a local id is never sent.
-    if headers.get("customerId").is_none() {
+    if headers.get("customerId").is_none()
+        && headers.get("customerName").is_some()
+        && headers.get("customerPhone").is_some()
+    {
         let stored: Option<String> = conn
             .query_row(
                 "SELECT customer_id FROM orders WHERE id=?1",
@@ -4925,10 +4962,9 @@ pub(crate) fn update_customer_headers_in_connection(
             headers["customerId"] = Value::String(id);
         }
     }
-    if address.as_deref().unwrap_or("").trim() != parsed.delivery_address {
-        // An edited textual address must not retain another saved address's ID/location.
+    if writes_address && address.as_deref().unwrap_or("").trim() != parsed.delivery_address {
+        // A changed street invalidates its location proof. City is an independent edit.
         for key in [
-            "deliveryCity",
             "deliveryAddressId",
             "deliveryLatitude",
             "deliveryLongitude",
@@ -4943,25 +4979,25 @@ pub(crate) fn update_customer_headers_in_connection(
     let updates: EditSettlementOrderUpdatesPayload =
         serde_json::from_value(headers).map_err(|e| e.to_string())?;
     let now = Utc::now().to_rfc3339();
-    let tx = crate::db::immediate_transaction(&conn).map_err(|e| e.to_string())?;
-    apply_edit_settlement_order_updates(&tx, &actual, &updates, &now)?;
-    let event = value_str(&raw, &["clientEventId", "client_event_id"])
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let mut queue = serde_json::json!({"orderId":actual,"organization_id":scope.organization,"status":status,"expected_version":wire_version,"client_event_id":event});
-    if let Some(proof) = preflight {
-        queue["header_edit_original"] = proof.clone();
-    } else if wire_version.is_none() {
-        queue["base_before_create"] = Value::Bool(true);
-    }
-    queue
-        .as_object_mut()
-        .unwrap()
-        .extend(edit_header_wire_fields(Some(&updates))?);
-    let evidence = serde_json::json!({"request":raw,"orderId":actual,"organizationId":scope.organization,"branchId":scope.branch,"terminalId":scope.terminal,"originalProof":preflight});
-    tx.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,success,payload_json,created_at) VALUES(?1,'order_customer_header_edit','ORDER_HEADER_CORRECTION','order',?2,?2,1,?3,?4)",rusqlite::params![format!("order-customer-header:{event}"),actual,evidence.to_string(),now]).map_err(|e|e.to_string())?;
-    enqueue_order_sync_payload(&tx, &actual, &queue)?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(actual)
+    crate::db::with_immediate_admission(conn, || {
+        apply_edit_settlement_order_updates(conn, &actual, &updates, &now)?;
+        let event = value_str(&raw, &["clientEventId", "client_event_id"])
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut queue = serde_json::json!({"orderId":actual,"organization_id":scope.organization,"expected_version":wire_version,"client_event_id":event});
+        if let Some(proof) = preflight {
+            queue["header_edit_original"] = proof.clone();
+        } else if wire_version.is_none() {
+            queue["base_before_create"] = Value::Bool(true);
+        }
+        queue
+            .as_object_mut()
+            .unwrap()
+            .extend(edit_header_wire_fields(Some(&updates))?);
+        let evidence = serde_json::json!({"request":raw,"orderId":actual,"organizationId":scope.organization,"branchId":scope.branch,"terminalId":scope.terminal,"originalProof":preflight});
+        conn.execute("INSERT INTO recovery_action_log(id,action_id,issue_code,entity_type,entity_id,order_id,success,payload_json,created_at) VALUES(?1,'order_customer_header_edit','ORDER_HEADER_CORRECTION','order',?2,?2,1,?3,?4)",rusqlite::params![format!("order-customer-header:{event}"),actual,evidence.to_string(),now]).map_err(|e|e.to_string())?;
+        enqueue_order_sync_payload(conn, &actual, &queue)?;
+        Ok(actual)
+    })
 }
 
 fn header_edit_wire_version(
@@ -4990,7 +5026,7 @@ fn header_edit_wire_version(
 /// The fresh canonical revision for a header correction. A difference the
 /// server's snapshot explains without money (other headers, notes) is adopted
 /// while nothing of the order waits to be sent, and the original is captured
-/// again (Tomikro 25–26/10/2026: "refresh" never re-read the server).
+/// again (field incident: "refresh" never re-read the server).
 async fn prepare_header_edit_preflight_detailed(
     db: &db::DbState,
     order: &str,
@@ -5055,23 +5091,40 @@ pub async fn order_update_customer_info(
     let app: &tauri::AppHandle = &app;
     let result: Result<Value, EditRefusal> = async move {
         let _lease = crate::repairs::acquire_terminal_binding_lease()?;
-        let raw = arg0.unwrap_or_else(|| serde_json::json!({}));
-        let actual = {
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            resolve_renderer_order_id(
-                &conn,
-                &parse_order_update_customer_info_payload(Some(raw.clone()))?.order_id,
-            )?
+        let payload = arg0.unwrap_or_else(|| serde_json::json!({}));
+        let requests = match payload.get("updates") {
+            Some(Value::Array(rows)) if !rows.is_empty() => rows.clone(),
+            Some(_) => return Err("EDIT_INVALID_REQUEST".into()),
+            None => vec![payload],
         };
-        let preflight = prepare_header_edit_preflight_detailed(&db, &actual, &raw).await?;
-        let actual = {
-            let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            update_customer_headers_in_connection(&conn, raw, preflight.as_ref())?
-        };
-        if let Ok(order) = sync::get_order_by_id(&db, &actual) {
-            let _ = app.emit("order_realtime_update", order);
+        let mut prepared = Vec::with_capacity(requests.len());
+        for raw in requests {
+            let parsed = parse_order_update_customer_info_payload(Some(raw.clone()))?;
+            let actual = {
+                let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                resolve_renderer_order_id(&conn, &parsed.order_id)?
+            };
+            let proof = prepare_header_edit_preflight_detailed(db, &actual, &raw).await?;
+            prepared.push((raw, proof));
         }
-        Ok(serde_json::json!({"success":true,"orderId":actual}))
+        // A later refusal must roll back the earlier edits and their queue entries.
+        let saved = {
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            crate::db::with_immediate_admission(&conn, || {
+                prepared
+                    .into_iter()
+                    .map(|(raw, proof)| {
+                        update_customer_headers_in_connection(&conn, raw, proof.as_ref())
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            })?
+        };
+        for actual in &saved {
+            if let Ok(order) = sync::get_order_by_id(db, actual) {
+                let _ = app.emit("order_realtime_update", order);
+            }
+        }
+        Ok(serde_json::json!({"success":true,"orderId":saved.first()}))
     }
     .await;
     if let Err(refusal) = &result {
@@ -5411,7 +5464,7 @@ fn try_metadata_only_item_edit(
         return Ok(None);
     }
     let scope = crate::table_session_cache::current_scope(conn)?;
-    let (organization,branch,version,status):(Option<String>,Option<String>,i64,String)=conn.query_row("SELECT organization_id,branch_id,COALESCE(remote_version,version,1),status FROM orders WHERE id=?1",[&actual],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|e|e.to_string())?;
+    let (organization,branch,version):(Option<String>,Option<String>,i64)=conn.query_row("SELECT organization_id,branch_id,COALESCE(remote_version,version,1) FROM orders WHERE id=?1",[&actual],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|e|e.to_string())?;
     if organization.as_deref() != Some(&scope.organization)
         || branch.as_deref() != Some(&scope.branch)
     {
@@ -5430,7 +5483,7 @@ fn try_metadata_only_item_edit(
     let wire_version = header_edit_wire_version(conn, &actual, preflight)?;
     let tx = crate::db::immediate_transaction(&conn).map_err(|e| e.to_string())?;
     let now = Utc::now().to_rfc3339();
-    let mut queue = serde_json::json!({"orderId":actual,"organization_id":scope.organization,"client_event_id":event,"expected_version":wire_version,"status":status});
+    let mut queue = serde_json::json!({"orderId":actual,"organization_id":scope.organization,"client_event_id":event,"expected_version":wire_version});
     if let Some(proof) = preflight {
         queue["header_edit_original"] = proof.clone();
     } else if wire_version.is_none() {
@@ -5752,15 +5805,8 @@ pub async fn order_update_items(
                 &now,
             )?;
             refresh_edited_order_vat(&conn, &actual_order_id, financials.as_ref());
-            let status: String = conn
-                .query_row(
-                    "SELECT status FROM orders WHERE id=?1",
-                    [&actual_order_id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
             let mut sync_payload = serde_json::json!({
-                "status":status, "totalAmount":total, "subtotal":subtotal,
+                 "totalAmount":total, "subtotal":subtotal,
                 "orderId": actual_order_id,
                 "items": merged_items,
                 "orderNotes": notes,
@@ -6397,7 +6443,7 @@ mod canonical_edit_flow_tests {
 
     #[test]
     #[serial_test::serial]
-    fn tomikro_header_ack_then_add_product_previews_and_commits_without_replacing_original_money() {
+    fn field_header_ack_then_add_product_previews_and_commits_without_replacing_original_money() {
         use fixture::{BRANCH, ORDER, ORG, TERMINAL};
         let _keyring = crate::tests::fake_keyring::install_seeded([
             ("terminal_id", TERMINAL),
@@ -6593,7 +6639,7 @@ pub async fn orders_preview_edit_settlement(
     db: tauri::State<'_, db::DbState>,
 ) -> Result<serde_json::Value, String> {
     let db: &db::DbState = &db;
-    // Every refusal leaves one fixed-code support event (Tomikro 25-26/10/2026:
+    // Every refusal leaves one fixed-code support event (field incident:
     // the refusal left no trace).
     let result: Result<serde_json::Value, EditRefusal> = async move {
         let raw_request = arg0.clone().unwrap_or_else(|| serde_json::json!({}));
@@ -6646,7 +6692,7 @@ pub async fn orders_preview_edit_settlement(
         }
         let mut canonical_snapshot = None;
         if let Some(event) = payload.client_event_id.clone() {
-            // Tomikro 25–26/10/2026: a difference the server's snapshot explains
+            // field incident: a difference the server's snapshot explains
             // without money (headers, notes, line identities) is adopted and the
             // preview runs again once; a local change during the request is
             // captured again once only if its economics still match the base
@@ -6928,12 +6974,12 @@ fn preview_edit_settlement_superseding(
         order_type.eq_ignore_ascii_case("delivery") && driver_settlement.is_some();
     // Who hands a cash refund back, by the rule only (shared rule R2): shown
     // on the refund screen, never chosen there.
-    let cash_handler_by_rule =
-        if crate::refunds::courier_still_holds_order_cash(conn, &actual_order_id)? {
-            "driver_shift"
-        } else {
-            "cashier_drawer"
-        };
+    let available = crate::refunds::driver_cash_available_cents(conn, &actual_order_id)?;
+    let cash_handler_by_rule = if required_refund_cents > 0 && available >= required_refund_cents {
+        "driver_shift"
+    } else {
+        "cashier_drawer"
+    };
 
     Ok(serde_json::json!({
         "success": true,
@@ -6961,6 +7007,7 @@ fn preview_edit_settlement_superseding(
             "driverEarning": driver_settlement,
         },
         "cashHandlerByRule": cash_handler_by_rule,
+        "driverCashAvailableCents": available,
     }))
 }
 
@@ -7440,9 +7487,6 @@ fn edit_requires_local_refund(
     let prepared = prepare_edit_settlement(conn, order, payload)?;
     let current_total = Cents::round_half_even(current_total).as_i64();
     let next_total = Cents::round_half_even(prepared.next_total).as_i64();
-    if next_total == current_total {
-        return Ok(false);
-    }
     let paid =
         Cents::round_half_even(payments::load_principal_paid_for_order(conn, order)?).as_i64();
     let coverage = capture_proven_payment_coverage(conn, order)?;
@@ -7668,7 +7712,7 @@ fn proven_held_corrections(
 
 /// The cashier/manager who owns an edit's money, as for a sale: this till's
 /// drawer owner first, then the branch's. Never a driver, never the order's
-/// historical shift (Tomikro #00055 27/10 and #19 02/11/2026).
+/// historical shift (field incident #00055 27/10 and #19 02/11/2026).
 pub(crate) fn edit_drawer_owner(conn: &rusqlite::Connection) -> Result<(String, String), String> {
     let scope = crate::table_session_cache::current_scope(conn)?;
     if let Some(owner) = crate::order_ownership::resolve_active_cashier_assignment(
@@ -8044,16 +8088,20 @@ fn journaled_edit_payment_envelope(
     conn: &rusqlite::Connection,
     id: &str,
     key: &str,
-    collected_by: Option<&str>,
 ) -> Result<Value, String> {
-    conn.query_row("SELECT COALESCE(amount_cents,CAST(ROUND(amount*100) AS INTEGER)),currency,method,transaction_ref,metadata,payment_origin,staff_id,staff_shift_id FROM order_payments WHERE id=?1",[id],|row|{
+    conn.query_row("SELECT COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER)),
+        p.currency,p.method,p.transaction_ref,p.metadata,p.payment_origin,p.staff_id,p.staff_shift_id,
+        CASE WHEN s.role_type='driver' THEN 'driver_shift'
+             WHEN s.role_type IN ('cashier','manager') THEN 'cashier_drawer' END
+        FROM order_payments p LEFT JOIN staff_shifts s ON s.id=p.staff_shift_id
+        WHERE p.id=?1",[id],|row|{
         let raw:Option<String>=row.get(4)?;
         let mut metadata=raw.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).filter(Value::is_object).unwrap_or_else(||serde_json::json!({}));
         metadata["local_payment_id"]=serde_json::json!(id);
         metadata["payment_origin"]=serde_json::json!(row.get::<_,String>(5)?);
         metadata["staff_id"]=serde_json::json!(row.get::<_,Option<String>>(6)?);
         metadata["staff_shift_id"]=serde_json::json!(row.get::<_,Option<String>>(7)?);
-        metadata["collected_by"]=serde_json::json!(collected_by);
+        metadata["collected_by"]=serde_json::json!(row.get::<_,Option<String>>(8)?);
         Ok(serde_json::json!({"payment_id":id,"idempotency_key":key,"amount_cents":row.get::<_,i64>(0)?,
             "currency":row.get::<_,String>(1)?,"payment_method":row.get::<_,String>(2)?,
             "external_transaction_id":row.get::<_,Option<String>>(3)?,"metadata":metadata}))
@@ -8242,7 +8290,6 @@ fn apply_edit_settlement_changes(
                             conn,
                             &recorded.payment_id,
                             key.as_deref().unwrap(),
-                            input.collected_by.as_deref(),
                         )?);
                         tag_edit_settlement_child(
                             conn,
@@ -8288,8 +8335,11 @@ fn apply_edit_settlement_changes(
                         "idempotencyKey": key,
                     });
                     if let Some((shift, staff)) = drawer_owner.as_ref() {
-                        let courier_cash =
-                            crate::refunds::courier_still_holds_order_cash(conn, &actual_order_id)?;
+                        let courier_cash = crate::refunds::courier_still_holds_order_cash(
+                            conn,
+                            &actual_order_id,
+                            amount_cents,
+                        )?;
                         let method = match refund_payload["refundMethod"].as_str() {
                             Some(method) => method.to_string(),
                             None => conn
@@ -8358,14 +8408,6 @@ fn apply_edit_settlement_changes(
                     serde_json::json!(instructions),
                 );
             }
-            let status: String = conn
-                .query_row(
-                    "SELECT status FROM orders WHERE id=?1",
-                    [&actual_order_id],
-                    |row| row.get(0),
-                )
-                .map_err(crate::edit_settlement_recovery::storage_error)?;
-            sync_extra_fields.insert("status".into(), serde_json::json!(status));
             let currency = crate::fiscal::payload_builder::resolve_order_payment_currency(
                 conn,
                 &actual_order_id,
@@ -8406,13 +8448,14 @@ fn apply_edit_settlement_changes(
             "paymentStatus": snapshot.status,
             "paymentMethod": snapshot.method_label(),
             "requiredAction": required_action,
-            "stalePaymentIdsVoided": stale_payment_ids,
+            "stalePaymentIdsVoided": [],
+            "stalePaymentIdsForReview": stale_payment_ids,
             "frozenItems": merged_items,
         }))
     }
 }
 
-/// "Refresh the order from the server" (Tomikro 25–26/10/2026: the refusal
+/// "Refresh the order from the server" (field incident: the refusal
 /// asked for a refresh, and no refresh re-read the server). The server's
 /// canonical snapshot replaces the till's mirror of one order while nothing
 /// of it waits to be sent; recorded money is never rewritten (the ledger
@@ -8726,7 +8769,8 @@ fn update_order_financials_in_connection(
             "paymentStatus": snapshot.status,
             "paymentMethod": snapshot.method_label(),
             "paidTotal": snapshot.effective_paid,
-            "stalePaymentIdsVoided": stale_payment_ids,
+            "stalePaymentIdsVoided": [],
+            "stalePaymentIdsForReview": stale_payment_ids,
         }))
     })();
 
@@ -9021,11 +9065,37 @@ pub(crate) async fn save_remote_order(
                 "reason": "outside_terminal_scope"
             }));
         }
+        // A legacy list row has no Z evidence. Leave new mirrors to the ordinary pull.
+        if payload["recoverySource"] == "orders_page_admin_recovery"
+            && order_data["is_closed"].as_bool().is_none()
+            && !sync::remote_order_already_z_closed(&order_data)
+            && resolve_existing_local_order_for_remote(&conn, &remote_id, &order_data)?.is_none()
+        {
+            return Ok(
+                serde_json::json!({"success":true,"ignored":true,"reason":"already_z_closed"}),
+            );
+        }
+        if sync::remote_order_already_z_closed(&order_data) {
+            sync::remember_closed_payment_parent(&conn, &order_data)?;
+            if let Some(id) =
+                resolve_existing_local_order_for_remote(&conn, &remote_id, &order_data)?
+            {
+                return Ok(serde_json::json!({"success":true,"orderId":id,"alreadyExists":true}));
+            }
+            return Ok(
+                serde_json::json!({"success":true,"ignored":true,"reason":"already_z_closed"}),
+            );
+        }
     }
 
     if crate::hotel_folio::is_settlement(&order_data) {
         let local_id = {
             let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            if sync::remote_order_import_z_closed(&conn, &remote_id, &order_data) {
+                return Ok(
+                    serde_json::json!({"success":true,"ignored":true,"reason":"already_z_closed"}),
+                );
+            }
             crate::hotel_folio::import(&conn, &order_data)?
         };
         if order_data.get("status").and_then(Value::as_str) != Some("cancelled") {
@@ -9215,6 +9285,21 @@ pub(crate) async fn save_remote_order(
                 "reason": "already_z_closed"
             }));
         }
+        let late = sync::before_closed_day(&conn, &created_at);
+        let created_at = if late {
+            db::set_setting(&conn, "late_order", &local_id, &created_at)?;
+            now.clone()
+        } else {
+            created_at
+        };
+        let updated_at = if late { created_at.clone() } else { updated_at };
+        sync::remember_remote_payment_claim(&conn, &local_id, &payment_status)?;
+        let payment_status = if late || matches!(payment_status.as_str(), "paid" | "partially_paid")
+        {
+            "pending".to_owned()
+        } else {
+            payment_status
+        };
         // W4c dual-write: 6 monetary REAL columns mirror onto cents siblings.
         let total_amount_cents = Cents::round_half_even(total_amount).as_i64();
         let tax_amount_cents = Cents::round_half_even(tax_amount).as_i64();
@@ -9856,7 +9941,7 @@ pub async fn order_create(
     .await
 }
 
-/// The new-order checkout (cash, card, TWINT, room charge). Tomikro
+/// The new-order checkout (cash, card, TWINT, room charge). field incident
 /// 21/10/2026: it waited for `DbState.conn` on a Tokio runtime worker, so a
 /// busy database parked the runtime and the till froze at "Complete order".
 /// It now runs on the blocking pool; its awaits (fiscal device, moved-money
@@ -10261,6 +10346,7 @@ pub(crate) async fn create_order_with_initial_payment(
     }
 
     // A card the fiscal device approved for this checkout: money that moved.
+    let mut receipt_refusal = None;
     let mut card_money_moved = false;
     if existing_order_id.is_none() && !manual_twint {
         // This checkout's charge is held as not saved (item E): replay the
@@ -10269,6 +10355,18 @@ pub(crate) async fn create_order_with_initial_payment(
             let conn = db
                 .lock_traced("order_create_with_initial_payment")
                 .map_err(|e| e.to_string())?;
+            if split_first_portion
+                && !crate::device_admission::register_absent()
+                && initial_payment["method"] == "card"
+                && initial_payment["tipAmount"]
+                    .as_f64()
+                    .is_some_and(|v| v > 0.0)
+                && !crate::commands::payments::payment_payload_has_terminal_approval(
+                    &initial_payment,
+                )
+            {
+                receipt_refusal = crate::commands::ecr::split_tip_instruction(&conn, mgr);
+            }
             crate::unsaved_payments::list(&conn, Some(&client_request_id))?
                 .into_iter()
                 .find(crate::unsaved_payments::UnsavedChargedPayment::is_new_order_checkout)
@@ -10285,7 +10383,7 @@ pub(crate) async fn create_order_with_initial_payment(
         }
     }
 
-    // Tomikro 21/10/2026: the cashier saw this card charged on a separate
+    // field incident: the cashier saw this card charged on a separate
     // bank POS after the till closed mid-checkout. It is recorded as collected
     // and never reaches a terminal, so it is refused wherever this till's cash
     // register would charge the card or a terminal row already names it.
@@ -10337,9 +10435,9 @@ pub(crate) async fn create_order_with_initial_payment(
             }
         };
 
-        if checkout.get("success").and_then(|value| value.as_bool()) != Some(true)
-            || checkout.get("approved").and_then(|value| value.as_bool()) != Some(true)
-        {
+        if checkout["skipped"] == true && checkout["approved"] == false {
+            receipt_refusal = Some(checkout.clone());
+        } else if checkout["success"] != true || checkout["approved"] != true {
             return Ok(serde_json::json!({
                 "success": false,
                 "errorCode": "FISCAL_CHECKOUT_NOT_APPROVED",
@@ -10427,6 +10525,16 @@ pub(crate) async fn create_order_with_initial_payment(
             && crate::commands::payments::payment_payload_has_terminal_approval(checkout_payment);
     }
 
+    if receipt_refusal
+        .as_ref()
+        .is_some_and(|r| r["errorKey"] == crate::ecr::fiscal::CARD_TIP)
+    {
+        for key in ["initialPayment", "initial_payment"] {
+            if let Some(payment) = normalized.get_mut(key).filter(|v| v.is_object()) {
+                payment["registerCardPending"] = serde_json::json!(true);
+            }
+        }
+    }
     let checkout_record = if manual_twint {
         // A cashier-confirmed TWINT receipt is money that moved: it is
         // retained before anything may refuse it. An earlier card attempt of
@@ -10485,6 +10593,9 @@ pub(crate) async fn create_order_with_initial_payment(
         }
         None => (sync::create_order(db, &normalized, invalidator)?, false),
     };
+    if let Some(refusal) = receipt_refusal {
+        resp["fiscalCheckout"] = refusal;
+    }
     let order_id = resp
         .get("orderId")
         .and_then(|v| v.as_str())
@@ -10540,8 +10651,12 @@ pub async fn orders_clear_all(
         )?;
         let count = {
             let conn = db.conn.lock().map_err(|e| e.to_string())?;
-            conn.execute("DELETE FROM orders", [])
-                .map_err(|e| e.to_string())?
+            let tx = crate::core_helpers::checked_clear_transaction(&conn)?;
+            let count = tx
+                .execute("DELETE FROM orders", [])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            count
         };
         let _ = app.emit("orders_cleared", serde_json::json!({ "count": count }));
         Ok(serde_json::json!({
@@ -11809,6 +11924,7 @@ pub(crate) fn finish_driver_assignment(
 
 pub(crate) enum DriverAssignmentCash<'a> {
     Disabled,
+    KioskOnly { actor: Option<&'a str> },
     Direct { actor: Option<&'a str> },
 }
 
@@ -11911,6 +12027,12 @@ pub(crate) fn assign_driver_locally_with_platform_cash(
                     })
                     .map(|cash| (cash, actor))
                 }
+                DriverAssignmentCash::KioskOnly { actor } => {
+                    crate::platform_cash_assignment::PlatformCash::kiosk_before_move(
+                        conn, &order_id, driver_id, shift_id,
+                    )
+                    .map(|cash| (cash, actor))
+                }
                 DriverAssignmentCash::Disabled => None,
             };
 
@@ -11982,14 +12104,16 @@ pub(crate) fn assign_driver_locally_with_platform_cash(
                     &driver_earning_sync_payload,
                 )?;
 
-                let order_sync_payload = serde_json::json!({
+                let mut order_sync_payload = serde_json::json!({
                     "orderId": order_id,
                     "orderType": "delivery",
-                    "status": assigned_status,
                     "driverId": driver_id,
                     "driverName": driver_name,
                     "deliveryNotes": notes,
                 });
+                if assigned_status != current_status {
+                    order_sync_payload["status"] = serde_json::json!(assigned_status);
+                }
                 enqueue_order_sync_payload(conn, &order_id, &order_sync_payload)?;
                 Ok(assigned_status)
             };
@@ -12051,7 +12175,7 @@ pub(crate) fn assign_driver_locally_with_platform_cash(
 }
 
 // ---------------------------------------------------------------------------
-// Change the driver of a delivery (founder request, Tomikro 26/10/2026)
+// Change the driver of a delivery (founder request, field incident)
 // ---------------------------------------------------------------------------
 //
 // Symptom: the cashier picked the wrong driver; the order went to the
@@ -12510,7 +12634,9 @@ fn change_driver_in_connection(
                 &plan.new_driver_id,
                 None,
                 now,
-                DriverAssignmentCash::Disabled,
+                DriverAssignmentCash::KioskOnly {
+                    actor: support_actor.or(actor.staff_id.as_deref()),
+                },
             )?;
         let earning_id: Option<String> = tx
             .query_row(
@@ -12637,7 +12763,6 @@ fn move_order_to_driver(
         &serde_json::json!({
             "orderId": plan.order_id,
             "orderType": "delivery",
-            "status": status,
             "driverId": plan.new_driver_id,
             "driverName": plan.new_driver_name,
             "driverReassigned": true,
@@ -12987,7 +13112,6 @@ pub(crate) fn reset_order_to_active_locally(
         target_status,
         acting_terminal_id.as_deref(),
         now,
-        false,
     )?;
     let _ = db::delete_setting(&tx, crate::delivery_dispatch::ORDER_METADATA, &order_id);
     tx.commit()
@@ -13017,8 +13141,29 @@ pub(crate) fn reset_order_to_active_in_transaction(
     target_status: &str,
     acting_terminal_id: Option<&str>,
     now: &str,
-    require_queue_cleanup: bool,
 ) -> Result<bool, String> {
+    let frozen: bool = tx
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM orders o
+                LEFT JOIN driver_earnings de ON de.order_id=o.id
+                LEFT JOIN staff_shifts ss ON ss.id=COALESCE(NULLIF(TRIM(de.staff_shift_id),''),o.staff_shift_id)
+                WHERE o.id=?1 AND LOWER(TRIM(o.status)) IN ('delivered','completed')
+                   AND (de.id IS NOT NULL OR NULLIF(TRIM(o.driver_id),'') IS NOT NULL)
+                  AND (COALESCE(de.settled,0)<>0 OR COALESCE(de.is_transferred,0)<>0
+                    OR COALESCE(ss.status,'')<>'active' OR ss.check_out_time IS NOT NULL)
+            )",
+            [order_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("read driver settlement before reset: {e}"))?;
+    if frozen {
+        return Err(driver_change_refusal(
+            DRIVER_CHANGE_SHIFT_CLOSED,
+            "The driver's shift this order belongs to is closed or settled",
+        ));
+    }
+
     // Driver assignment moves the completed payment/drawer ownership to
     // the driver's shift. RESET must move that attribution back to the
     // cashier before clearing the driver, while preserving delivery as
@@ -13029,36 +13174,27 @@ pub(crate) fn reset_order_to_active_in_transaction(
 
     let removed_driver_earning = order_ownership::remove_driver_earning_for_order(tx, order_id)?;
     if let Some(ref removed) = removed_driver_earning {
-        let cleaned = sync::clear_non_repair_unsynced_parity_items(
+        sync::clear_non_repair_unsynced_parity_items(tx, "driver_earnings", removed.id.as_str())?;
+
+        let mut driver_sync_payload = serde_json::json!({
+            "id": removed.id.clone(),
+            "supabase_id": removed.supabase_id.clone(),
+            "order_id": order_id,
+            "deleted_at": now,
+        });
+        order_ownership::add_order_organization(tx, order_id, &mut driver_sync_payload);
+        crate::sync_queue::enqueue_payload_item(
             tx,
             "driver_earnings",
-            removed.id.as_str(),
-        );
-        if require_queue_cleanup {
-            cleaned?;
-        }
-
-        if removed.supabase_id.is_some() {
-            let mut driver_sync_payload = serde_json::json!({
-                "id": removed.id.clone(),
-                "supabase_id": removed.supabase_id.clone(),
-                "order_id": order_id,
-                "deleted_at": now,
-            });
-            order_ownership::add_order_organization(tx, order_id, &mut driver_sync_payload);
-            crate::sync_queue::enqueue_payload_item(
-                tx,
-                "driver_earnings",
-                &removed.id,
-                "DELETE",
-                &driver_sync_payload,
-                Some(1),
-                Some("financial"),
-                Some("manual"),
-                Some(1),
-            )
-            .map_err(|e| format!("enqueue reset driver earning deletion: {e}"))?;
-        }
+            &removed.id,
+            "DELETE",
+            &driver_sync_payload,
+            Some(1),
+            Some("financial"),
+            Some("manual"),
+            Some(1),
+        )
+        .map_err(|e| format!("enqueue reset driver earning deletion: {e}"))?;
     }
 
     clear_delivery_tip_recipients_for_reset(tx, order_id, now)?;
@@ -13367,12 +13503,13 @@ pub async fn order_update_type(
         let order_type = arg1.ok_or("Missing orderType")?.trim().to_ascii_lowercase();
         let now = Utc::now().to_rfc3339();
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let order_id = resolve_renderer_order_id(&conn, &order_id_raw)?;
-        payments::ensure_ecommerce_order_mutation_allowed(&conn, &order_id, None)?;
+        let tx = db::immediate_transaction(&conn).map_err(|e| e.to_string())?;
+        let order_id = resolve_renderer_order_id(&tx, &order_id_raw)?;
+        payments::ensure_ecommerce_order_mutation_allowed(&tx, &order_id, None)?;
         // The order update, and for a delivery turned pickup its earning's
         // removal: a full queue refuses the change before anything changes here
         // (offline-week audit #3: both rows used to be dropped silently).
-        crate::sync_queue::ensure_enqueue_capacity(&conn, 2)?;
+        crate::sync_queue::ensure_enqueue_capacity(&tx, 2)?;
         let mut emitted_status: Option<String> = None;
         if order_type == "pickup" {
             // Keyring-first; plaintext `local_settings` is backward-compat fallback.
@@ -13380,11 +13517,11 @@ pub async fn order_update_type(
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
                 .or_else(|| {
-                    db::get_setting(&conn, "terminal", "terminal_id")
+                    db::get_setting(&tx, "terminal", "terminal_id")
                         .map(|value| value.trim().to_string())
                         .filter(|value| !value.is_empty())
                 });
-            let current_status: String = conn
+            let current_status: String = tx
                 .query_row(
                     "SELECT COALESCE(status, 'pending')
                  FROM orders
@@ -13394,64 +13531,62 @@ pub async fn order_update_type(
                 )
                 .map_err(|e| format!("load pickup conversion context: {e}"))?;
             order_ownership::assign_order_to_cashier_pickup(
-                &conn,
+                &tx,
                 &order_id,
                 acting_terminal_id.as_deref(),
                 &now,
             )?;
 
             if let Some(removed_earning) =
-                order_ownership::remove_driver_earning_for_order(&conn, &order_id)?
+                order_ownership::remove_driver_earning_for_order(&tx, &order_id)?
             {
-                let _ = sync::clear_non_repair_unsynced_parity_items(
-                    &conn,
+                sync::clear_non_repair_unsynced_parity_items(
+                    &tx,
                     "driver_earnings",
                     removed_earning.id.as_str(),
-                );
+                )?;
 
-                if removed_earning.supabase_id.is_some() {
-                    let driver_sync_payload = serde_json::json!({
-                        "id": removed_earning.id,
-                        "supabase_id": removed_earning.supabase_id,
-                        "order_id": order_id,
-                        "deleted_at": now,
-                    });
-                    crate::sync_queue::enqueue_payload_item(
-                        &conn,
-                        "driver_earnings",
-                        &removed_earning.id,
-                        "DELETE",
-                        &driver_sync_payload,
-                        Some(1),
-                        Some("financial"),
-                        Some("manual"),
-                        Some(1),
-                    )?;
-                }
+                let mut driver_sync_payload = serde_json::json!({
+                    "id": removed_earning.id,
+                    "supabase_id": removed_earning.supabase_id,
+                    "order_id": order_id,
+                    "deleted_at": now,
+                });
+                order_ownership::add_order_organization(&tx, &order_id, &mut driver_sync_payload);
+                crate::sync_queue::enqueue_payload_item(
+                    &tx,
+                    "driver_earnings",
+                    &removed_earning.id,
+                    "DELETE",
+                    &driver_sync_payload,
+                    Some(1),
+                    Some("financial"),
+                    Some("manual"),
+                    Some(1),
+                )?;
             }
 
-            emitted_status = Some(if order_ownership::is_final_order_status(&current_status) {
-                current_status
-            } else if current_status.eq_ignore_ascii_case("out_for_delivery") {
-                "ready".to_string()
-            } else {
-                current_status
-            });
+            if current_status.eq_ignore_ascii_case("out_for_delivery") {
+                emitted_status = Some("ready".to_string());
+            }
         } else {
-            conn.execute(
+            tx.execute(
                 "UPDATE orders SET order_type = ?1, sync_status = 'pending', updated_at = ?2 WHERE id = ?3",
                 rusqlite::params![order_type, now, order_id],
             )
             .map_err(|e| format!("update order type: {e}"))?;
         }
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "orderId": order_id,
             "orderType": order_type,
-            "status": emitted_status,
             "driverId": serde_json::Value::Null,
             "driverName": serde_json::Value::Null
         });
-        enqueue_order_sync_payload(&conn, &order_id, &payload)?;
+        if let Some(status)=&emitted_status {
+            payload["status"]=serde_json::json!(status);
+        }
+        enqueue_order_sync_payload(&tx, &order_id, &payload)?;
+        tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
         if let Some(ref status) = emitted_status {
             let _ = app.emit(
@@ -16246,7 +16381,7 @@ mod box_order_mutation_tests {
 #[path = "../tests/order_transitions.rs"]
 mod transition_tests;
 
-/// Field incident 29/09/2026 (Le Petit Paris, Android POS 1.0.12; the same
+/// Field incident 29/09/2026 (a live shop, Android POS 1.0.12; the same
 /// path existed on the desktop): two card-paid orders had no local payment
 /// row, an item edit recomputed the payment status from the local ledger
 /// alone, downgraded `paid` to `pending` and pushed it. These pin the desktop
@@ -16614,6 +16749,27 @@ pub(crate) mod driver_restore_tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         rows
+    }
+
+    #[test]
+    fn equal_total_overpayment_requires_the_preview_refund() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let conn = test_conn();
+        paid_delivery_order(&conn);
+        conn.execute(
+            "UPDATE order_payments SET amount=12.75,amount_cents=1275 WHERE id=?1",
+            [PAYMENT],
+        )
+        .unwrap();
+        let payload = parse_order_edit_settlement_preview_payload(Some(json!({
+            "orderId":ORDER,
+            "items":[{"name":"Salad","quantity":1,"unit_price":10,"total_price":10}],
+            "financials":{"totalAmount":10.75,"subtotal":10,"tipAmount":0.75,"deliveryFee":0}
+        })))
+        .unwrap();
+        let preview = preview_edit_settlement_in_connection(&conn, &payload).unwrap();
+        assert_eq!(preview["requiredAction"], "refund");
+        assert!(edit_requires_local_refund(&conn, ORDER, &payload).unwrap());
     }
 
     /// Nothing of the driver run outlives RESET: no earning, no driver, the

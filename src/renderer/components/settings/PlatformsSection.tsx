@@ -883,6 +883,9 @@ export const PlatformsSection: React.FC = () => {
                         {reasonText}
                       </span>
                     )}
+                    {isWolt && platform.reason === 'wolt_request_unconfirmed' && platform.last_requested_open === true && platform.open === false && (
+                      <span className="pos-row__help">{t('settings.platforms.wolt.checkMerchant')}</span>
+                    )}
                     {platform.open === false && platform.closure_status && (
                       <span className="pos-row__help">
                         {t('settings.platforms.closureStatus', {

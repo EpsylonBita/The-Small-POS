@@ -240,6 +240,20 @@ describe('the refund screen follows the shared rules (round 3 review)', () => {
     expect('cashHandler' in sent).toBe(false);
   });
 
+  it('shows the driver only while the entered refund fits the cash still carried', async () => {
+    await openModal([payment('cash-1', 'cash')], {
+      defaultRefundMethod: 'cash',
+      cashHandlerByRule: 'cashier_drawer',
+      driverCashAvailableCents: 425,
+    });
+    await openRefundForm();
+    const input = screen.getByRole('textbox', { name: 'Refund Amount' });
+    fireEvent.change(input, { target: { value: '4.25' } });
+    expect(screen.getByTestId('refund-cash-handler').textContent).toContain('Driver Cash');
+    fireEvent.change(input, { target: { value: '4.26' } });
+    expect(screen.getByTestId('refund-cash-handler').textContent).toContain('Cashier Cash');
+  });
+
   it("shows the rule's cash handler and never sends a chosen one (R2)", async () => {
     await openModal([payment('cash-1', 'cash')], {
       defaultRefundMethod: 'cash',

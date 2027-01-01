@@ -539,12 +539,71 @@ export function getPaymentBlockerOrderNumber(blocker: UnsettledPaymentBlocker): 
     ? formatGridOrderNumber(order) : "";
 }
 
+export function requiresRepairEvidence(value: unknown): boolean {
+  const reply = asRecord(value);
+  return [value, reply?.code, reply?.message, reply?.error].some(
+    field => typeof field === "string" && field.includes("REPAIR_REPORTING_EVIDENCE_REQUIRED"),
+  );
+}
+
+export type OrdinaryTerminalVerdict =
+  | { verdict: 'approved'; transactionId: string; message: string | null }
+  | { verdict: 'not_sent'; transactionId: string; message: string | null }
+  | { verdict: 'unknown'; transactionId: string | null; message: string | null };
+
+const trimmedText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * A direct EFT reply proves approval only with an exact transaction ID and an
+ * approved status, and proves no money moved only with that ID and a final
+ * declined or cancelled status. A thrown call, a generic failure or any other
+ * status may hide a charge and stays unknown.
+ */
+export function classifyOrdinaryTerminalReply(raw: unknown, threw = false): OrdinaryTerminalVerdict {
+  const reply = !threw && raw && typeof raw === 'object' ? (raw as Record<string, any>) : null;
+  if (!reply) return { verdict: 'unknown', transactionId: null, message: null };
+  const tx = reply.transaction ?? reply.data?.transaction ?? reply.data ?? reply;
+  const transactionId =
+    trimmedText(tx?.transactionId) ||
+    trimmedText(tx?.id) ||
+    trimmedText(reply.transactionId) ||
+    trimmedText(reply.id) ||
+    null;
+  const status = trimmedText(tx?.status ?? reply.status).toLowerCase();
+  const message = trimmedText(tx?.errorMessage ?? reply.error ?? reply.data?.error) || null;
+  if (transactionId && reply.success === true && status === 'approved') {
+    return { verdict: 'approved', transactionId, message };
+  }
+  if (
+    transactionId &&
+    typeof reply.success === 'boolean' &&
+    (status === 'declined' || status === 'cancelled' || status === 'canceled')
+  ) {
+    return { verdict: 'not_sent', transactionId, message };
+  }
+  return { verdict: 'unknown', transactionId, message };
+}
+
+export function registerCardPending(result: unknown): boolean {
+  const reply = asRecord(result);
+  const checkout = asRecord(reply?.fiscalCheckout);
+  return reply?.success === true && checkout?.skipped === true && checkout.approved === false &&
+    checkout.errorKey === "orderDashboard.registerCardTip";
+}
+
+export function registerCardTipMessage(result: unknown, t: (key: string) => string): string | null {
+  return registerCardPending(result) ? t("orderDashboard.registerCardTip") : null;
+}
+
 export function getLocalizedPaymentMethod(
   method: unknown,
   t: TFunction,
   fallback = t("paymentIntegrity.methods.unknown"),
 ): string {
   const code = typeof method === "string" ? method.trim().toLowerCase() : "";
+  if (code === "cash" || code === "card") {
+    return t(`paymentIntegrity.methods.${code}`, { defaultValue: t("modals.zReport." + code) });
+  }
   if (code === "twint") return "TWINT";
   const key = code === "mixed" ? "split" : code === "room-charge" ? "room_charge" : code;
   return isLabelCode(key) ? t(`paymentIntegrity.methods.${key}`, { defaultValue: fallback }) : fallback;
@@ -920,6 +979,11 @@ export function formatZReportOfflineMessage(value: unknown, t: TFunction): strin
   for (const candidate of collectCandidateRecords(value)) {
     if (firstString(candidate, ["errorCode", "error_code"]) !== Z_REPORT_OFFLINE_ERROR_CODE) {
       continue;
+    }
+    if (firstString(candidate, ["localCloseRefused"]) === "no_report") {
+      return t("zReportOffline.noReport", {
+        defaultValue: "No day report was saved. Check the shifts and try again.",
+      });
     }
     return t("zReportOffline.refusal", {
       defaultValue:

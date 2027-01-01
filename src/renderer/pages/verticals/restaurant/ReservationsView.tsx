@@ -333,7 +333,7 @@ export const ReservationsView: React.FC = memo(() => {
   const { rooms, refetch: refetchRooms, updateStatus: updateRoomStatus } = useRooms({
     branchId: hasRoomsModule ? branchId || '' : '',
     organizationId: hasRoomsModule ? effectiveOrgId || '' : '',
-    enableRealtime: false,
+    refreshOnReturn: false,
   });
 
   // Staff-facing room option label: room number/title plus the nightly rate when known

@@ -135,52 +135,6 @@ pub async fn system_open_external_url(
     .await
 }
 
-#[tauri::command]
-pub async fn geo_ip() -> Result<serde_json::Value, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
-    // Primary provider
-    if let Ok(resp) = client.get("https://ipapi.co/json/").send().await {
-        if resp.status().is_success() {
-            if let Ok(v) = resp.json::<serde_json::Value>().await {
-                if let (Some(lat), Some(lng)) = (
-                    v.get("latitude").and_then(|x| x.as_f64()),
-                    v.get("longitude").and_then(|x| x.as_f64()),
-                ) {
-                    return Ok(serde_json::json!({
-                        "ok": true,
-                        "latitude": lat,
-                        "longitude": lng
-                    }));
-                }
-            }
-        }
-    }
-
-    // Fallback provider
-    if let Ok(resp) = client.get("https://ipwho.is/").send().await {
-        if resp.status().is_success() {
-            if let Ok(v) = resp.json::<serde_json::Value>().await {
-                if let (Some(lat), Some(lng)) = (
-                    v.get("latitude").and_then(|x| x.as_f64()),
-                    v.get("longitude").and_then(|x| x.as_f64()),
-                ) {
-                    return Ok(serde_json::json!({
-                        "ok": true,
-                        "latitude": lat,
-                        "longitude": lng
-                    }));
-                }
-            }
-        }
-    }
-
-    Ok(serde_json::json!({ "ok": false }))
-}
-
 #[cfg(test)]
 mod dto_tests {
     use super::*;

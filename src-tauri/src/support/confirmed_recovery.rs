@@ -692,8 +692,8 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use crate::commands::recovery::tests::{
-        assert_order_notice_tomikro_outcome, order_notice_tomikro_endpoint,
-        order_notice_tomikro_fixture, TOMIKRO_ORDER, TOMIKRO_QUEUE,
+        assert_order_notice_field_outcome, order_notice_field_endpoint, order_notice_field_fixture,
+        FIELD_ORDER, FIELD_QUEUE,
     };
     use crate::support::{confirmed_hash, critical_op, db::SupportDb, delivery, remedies};
     use std::time::Instant;
@@ -792,27 +792,23 @@ mod tests {
         let _gate = critical_op::install_test_gate();
         let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
         for (index, recipe) in CorrectionRecipe::ALL.into_iter().enumerate() {
-            let (db, answer) = order_notice_tomikro_fixture();
+            let (db, answer) = order_notice_field_fixture();
             let store = SupportDb::open(db.dir()).unwrap();
             let scope = super::super::identity::local(&db.state.conn.lock().unwrap()).unwrap();
             let server = crate::tests::fake_http::MockServer::new(answer.to_string());
-            order_notice_tomikro_endpoint(&server.url);
+            order_notice_field_endpoint(&server.url);
             let reader = critical_op::global()
                 .try_begin_support(false, None)
                 .unwrap();
-            let prepared = prepare_correction(
-                &db.state,
-                &scope,
-                TOMIKRO_QUEUE,
-                TOMIKRO_ORDER,
-                &reader,
-                || Ok(()),
-            )
-            .unwrap();
+            let prepared =
+                prepare_correction(&db.state, &scope, FIELD_QUEUE, FIELD_ORDER, &reader, || {
+                    Ok(())
+                })
+                .unwrap();
             let mut c = command(index);
             c.payload["rows_cap"] = json!(50);
             c.payload["action"]["inputs"] = json!({"recipe":{"id":recipe.id(),"version":1},
-                "order_id":TOMIKRO_ORDER,"target_key":TOMIKRO_QUEUE,"target_fingerprint":prepared.fingerprint});
+                "order_id":FIELD_ORDER,"target_key":FIELD_QUEUE,"target_fingerprint":prepared.fingerprint});
             drop(reader);
             let before = chrono::Utc::now().timestamp_millis();
             let result =
@@ -824,10 +820,10 @@ mod tests {
                 if resend { "pending" } else { "resolved" }
             );
             let conn = db.state.conn.lock().unwrap();
-            assert_order_notice_tomikro_outcome(&conn, resend);
+            assert_order_notice_field_outcome(&conn, resend);
             let r = remedies::recipe(recipe.id(), 1).unwrap();
             assert_eq!(
-                remedies::native_outcome(&conn, r, Some(TOMIKRO_QUEUE), Some(before))
+                remedies::native_outcome(&conn, r, Some(FIELD_QUEUE), Some(before))
                     .unwrap()
                     .as_deref(),
                 Some(if resend { "pending" } else { "resolved" })
@@ -849,7 +845,7 @@ mod tests {
                 .unwrap();
             let history = super::super::collectors::recovery_attempts::collect(
                 &conn,
-                &json!({"order_id":TOMIKRO_ORDER}),
+                &json!({"order_id":FIELD_ORDER}),
                 &scope,
                 &reader,
             )
@@ -866,14 +862,9 @@ mod tests {
             assert!(!history.to_string().contains("Earlier customer"));
             drop(conn);
             assert_eq!(
-                prepare_correction(
-                    &db.state,
-                    &scope,
-                    TOMIKRO_QUEUE,
-                    TOMIKRO_ORDER,
-                    &reader,
-                    || Ok(())
-                )
+                prepare_correction(&db.state, &scope, FIELD_QUEUE, FIELD_ORDER, &reader, || Ok(
+                    ()
+                ))
                 .err()
                 .as_deref(),
                 Some("ORDER_CORRECTION_NO_LONGER_ELIGIBLE")
@@ -889,9 +880,9 @@ mod tests {
         index: usize,
     ) -> Command {
         let conn = db.conn.lock().unwrap();
-        let group = QueueGroup::read(&conn, scope, TOMIKRO_QUEUE, action).unwrap();
+        let group = QueueGroup::read(&conn, scope, FIELD_QUEUE, action).unwrap();
         let mut c = command(index);
-        c.payload["action"]["inputs"] = json!({"queue_id":TOMIKRO_QUEUE,"target_fingerprint":group.members[0].fingerprint(),
+        c.payload["action"]["inputs"] = json!({"queue_id":FIELD_QUEUE,"target_fingerprint":group.members[0].fingerprint(),
             "group_fingerprint":group.fingerprint,"member_ids":group.members.iter().map(|m| &m.id).collect::<Vec<_>>()});
         c.payload["rows_cap"] = json!(50);
         c.payload_sha256 = confirmed_hash::hash(&c.payload);
@@ -899,11 +890,11 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_set_aside_releases_tomikro_pre_z_conflict_and_return_stays_parked() {
+    fn confirmed_set_aside_releases_field_pre_z_conflict_and_return_stays_parked() {
         let _clock = clock::freeze_deadline_clock();
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = critical_op::install_test_gate();
-        let (db, _) = order_notice_tomikro_fixture();
+        let (db, _) = order_notice_field_fixture();
         let store = SupportDb::open(db.dir()).unwrap();
         let scope = super::super::identity::local(&db.state.conn.lock().unwrap()).unwrap();
         let status =
@@ -913,7 +904,7 @@ mod tests {
             || sync_queue::closeout_blocking_row_evidence(&db.state.conn.lock().unwrap()).unwrap();
         assert_eq!(
             rows()["rows"][0],
-            json!({"queue_id":TOMIKRO_QUEUE,"table":"orders","status":"conflict",
+            json!({"queue_id":FIELD_QUEUE,"table":"orders","status":"conflict",
             "code":"UNKNOWN_CONFLICT_REVIEW","set_aside":false})
         );
         let readiness = super::super::collectors::shifts::closeout_projection(Ok(
@@ -930,7 +921,7 @@ mod tests {
         db.state.conn.lock().unwrap().execute(
             "INSERT INTO parity_sync_queue (id,table_name,record_id,operation,data,organization_id,module_type,status,error_message,created_at)
                 VALUES('your-dependent','payments','your-payment','INSERT',json_object('orderId',?1),?2,'payment','pending','Waiting for parent order sync','2026-11-18T12:00:00Z')",
-            params![TOMIKRO_ORDER,scope.organization_id],
+            params![FIELD_ORDER,scope.organization_id],
         ).unwrap();
         assert_eq!(
             dispatch(&db.state, &store, &stale, &scope, None, || Ok(())).unwrap_err(),
@@ -951,15 +942,15 @@ mod tests {
             let conn = db.state.conn.lock().unwrap();
             conn.execute(
                 "UPDATE parity_sync_set_aside SET z_report_id='listed-by-z' WHERE queue_id=?",
-                [TOMIKRO_QUEUE],
+                [FIELD_QUEUE],
             )
             .unwrap();
-            let error = QueueGroup::read(&conn, &scope, TOMIKRO_QUEUE, QueueAction::Return).err();
+            let error = QueueGroup::read(&conn, &scope, FIELD_QUEUE, QueueAction::Return).err();
             assert_eq!(error.as_deref(), Some("SYNC_SET_ASIDE_CLAIMED_BY_Z"));
-            assert!(sync_queue::queue_row_is_set_aside(&conn, TOMIKRO_QUEUE).unwrap());
+            assert!(sync_queue::queue_row_is_set_aside(&conn, FIELD_QUEUE).unwrap());
             conn.execute(
                 "UPDATE parity_sync_set_aside SET z_report_id=NULL WHERE queue_id=?",
-                [TOMIKRO_QUEUE],
+                [FIELD_QUEUE],
             )
             .unwrap();
         }
@@ -997,35 +988,31 @@ mod tests {
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = critical_op::install_test_gate();
         let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
-        let (db, mut answer) = order_notice_tomikro_fixture();
+        let (db, mut answer) = order_notice_field_fixture();
         let store = SupportDb::open(db.dir()).unwrap();
         let scope = super::super::identity::local(&db.state.conn.lock().unwrap()).unwrap();
         let reader = critical_op::global()
             .try_begin_support(false, None)
             .unwrap();
         let server = crate::tests::fake_http::MockServer::new(answer.to_string());
-        order_notice_tomikro_endpoint(&server.url);
+        order_notice_field_endpoint(&server.url);
         assert!(prepare_correction(
             &db.state,
             &scope,
-            TOMIKRO_QUEUE,
+            FIELD_QUEUE,
             "different-order",
             &reader,
             || Ok(())
         )
         .is_err());
-        let original = prepare_correction(
-            &db.state,
-            &scope,
-            TOMIKRO_QUEUE,
-            TOMIKRO_ORDER,
-            &reader,
-            || Ok(()),
-        )
-        .unwrap();
+        let original =
+            prepare_correction(&db.state, &scope, FIELD_QUEUE, FIELD_ORDER, &reader, || {
+                Ok(())
+            })
+            .unwrap();
         answer["orders"][0]["version"] = json!(5);
         let server = crate::tests::fake_http::MockServer::new(answer.to_string());
-        order_notice_tomikro_endpoint(&server.url);
+        order_notice_field_endpoint(&server.url);
         let calls = std::cell::Cell::new(0);
         let end_after_wait = || {
             calls.set(calls.get() + 1);
@@ -1039,8 +1026,8 @@ mod tests {
             prepare_correction(
                 &db.state,
                 &scope,
-                TOMIKRO_QUEUE,
-                TOMIKRO_ORDER,
+                FIELD_QUEUE,
+                FIELD_ORDER,
                 &reader,
                 end_after_wait
             )
@@ -1048,18 +1035,14 @@ mod tests {
             .as_deref(),
             Some("SESSION_ENDED")
         );
-        let refreshed = prepare_correction(
-            &db.state,
-            &scope,
-            TOMIKRO_QUEUE,
-            TOMIKRO_ORDER,
-            &reader,
-            || Ok(()),
-        )
-        .unwrap();
+        let refreshed =
+            prepare_correction(&db.state, &scope, FIELD_QUEUE, FIELD_ORDER, &reader, || {
+                Ok(())
+            })
+            .unwrap();
         let mut c = command(0);
-        c.payload["action"]["inputs"]["order_id"] = json!(TOMIKRO_ORDER);
-        c.payload["action"]["inputs"]["target_key"] = json!(TOMIKRO_QUEUE);
+        c.payload["action"]["inputs"]["order_id"] = json!(FIELD_ORDER);
+        c.payload["action"]["inputs"]["target_key"] = json!(FIELD_QUEUE);
         c.payload["action"]["inputs"]["target_fingerprint"] = json!(original.fingerprint);
         drop(reader);
         assert_eq!(
@@ -1073,11 +1056,9 @@ mod tests {
             .unwrap_err(),
             "SESSION_ENDED"
         );
-        assert!(
-            owner::refused(&db.state.conn.lock().unwrap(), TOMIKRO_QUEUE)
-                .unwrap()
-                .is_some()
-        );
+        assert!(owner::refused(&db.state.conn.lock().unwrap(), FIELD_QUEUE)
+            .unwrap()
+            .is_some());
     }
 
     #[test]
@@ -1085,7 +1066,7 @@ mod tests {
         use critical_op::CriticalKind;
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = critical_op::install_test_gate();
-        let (db, _) = order_notice_tomikro_fixture();
+        let (db, _) = order_notice_field_fixture();
         let store = SupportDb::open(db.dir()).unwrap();
         let scope = super::super::identity::local(&db.state.conn.lock().unwrap()).unwrap();
         for kind in [
@@ -1113,7 +1094,7 @@ mod tests {
                     .conflicts,
                 1
             );
-            assert!(!sync_queue::queue_row_is_set_aside(&conn, TOMIKRO_QUEUE).unwrap());
+            assert!(!sync_queue::queue_row_is_set_aside(&conn, FIELD_QUEUE).unwrap());
         }
     }
 
@@ -1122,7 +1103,7 @@ mod tests {
         use crate::support::{clock::ServerClock, delivery::Admission, executor::Executor};
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = critical_op::install_test_gate();
-        let (db, _) = order_notice_tomikro_fixture();
+        let (db, _) = order_notice_field_fixture();
         let store = SupportDb::open(db.dir()).unwrap();
         let scope = super::super::identity::local(&db.state.conn.lock().unwrap()).unwrap();
         let c = bind_queue(&db.state, &scope, QueueAction::SetAside, 3);
@@ -1175,6 +1156,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(marker, 1);
-        assert!(sync_queue::queue_row_is_set_aside(&conn, TOMIKRO_QUEUE).unwrap());
+        assert!(sync_queue::queue_row_is_set_aside(&conn, FIELD_QUEUE).unwrap());
     }
 }

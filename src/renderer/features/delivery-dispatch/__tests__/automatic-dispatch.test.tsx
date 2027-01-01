@@ -116,6 +116,19 @@ it('gives one suggestion with the order, street, driver wait and lateness', asyn
   await flush();
 });
 
+it('names the driver only after every assignment is saved', async () => {
+  let finish!: (success: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { finish = resolve; });
+  const success = vi.spyOn(toast, 'success');
+  const action = assignDeliveryOrders(['one'], 'staff', () => pending, native.reload, translateEn, undefined, 'Assigned to Nikos');
+  expect(success).not.toHaveBeenCalled();
+  finish(true);
+  await action;
+  expect(success).toHaveBeenCalledExactlyOnceWith('Assigned to Nikos');
+  await assignDeliveryOrders(['two'], 'staff', async () => false, native.reload, translateEn, undefined, 'Assigned to Nikos');
+  expect(success).toHaveBeenCalledTimes(1);
+});
+
 it('gives both once while the assignment is running and leaves the row available on failure', async () => {
   let finish!: (success: boolean) => void;
   const assignment = vi.fn<(orderId: string, staffId: string) => Promise<boolean>>()

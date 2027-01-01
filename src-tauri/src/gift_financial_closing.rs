@@ -604,8 +604,8 @@ pub(crate) fn capture_original(
             "The original financial opening is not usable",
         ));
     }
-    // The full hosted fingerprint, never the local preview, must be current.
-    if intent.drawer.as_ref() != Some(&capture.confirmed_drawer) {
+    // Recheck the same drawer and its completed cash funding under the write lock.
+    if !gift_financial_opening::closing_drawer_matches(conn, &intent, &capture.confirmed_drawer) {
         return Err(ClosingError::new(
             "DRAWER_FINGERPRINT_MISMATCH",
             "The count was not taken against the current confirmed drawer",
@@ -1222,7 +1222,7 @@ pub(crate) fn adopt_closing_response(
 
 /// The adopted canonical view of one confirmed original, read back from its
 /// stored proof and revalidated against the original; `None` while pending.
-pub(crate) fn load_adopted(
+fn load_first_adopted(
     conn: &Connection,
     closing_key: &str,
 ) -> Result<Option<AdoptedClosing>, String> {
@@ -1262,6 +1262,559 @@ pub(crate) fn load_adopted(
         }
         _ => Err("the adopted closing does not carry its proof's canonical close time".to_string()),
     }
+}
+
+// The first close and its proof are immutable. A later ordinary receipt
+// can change only these three figures, never the gift funding or the count.
+fn corrected_proof(mut proof: CanonicalClosing, expected: i64) -> CanonicalClosing {
+    proof.drawer.ordinary_expected_cents = expected - proof.drawer.gift_cash_cents;
+    proof.drawer.expected_cents = expected;
+    proof.variance_cents = proof.counted_cents - expected;
+    proof
+}
+
+const CORRECTED_PROOF: &str = "gift_close_correction_v1";
+
+pub(crate) fn load_adopted(conn: &Connection, key: &str) -> Result<Option<AdoptedClosing>, String> {
+    let Some(mut adopted) = load_first_adopted(conn, key)? else {
+        return Ok(None);
+    };
+    if let Some(raw) = crate::db::get_setting(conn, CORRECTED_PROOF, key) {
+        let proof = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| parse_financial_closing(&v))
+            .ok_or("Invalid corrected drawer proof")?;
+        if proof != corrected_proof(adopted.proof, proof.drawer.expected_cents) {
+            return Err("Corrected drawer proof differs from the close".into());
+        }
+        adopted.proof = proof;
+    }
+    Ok(Some(adopted))
+}
+
+pub(crate) const CORRECTION_PREFIX: &str = "gift-close-correction:";
+
+pub(crate) fn correction_id(key: &str) -> String {
+    format!("{CORRECTION_PREFIX}{key}")
+}
+
+pub(crate) fn correction_body(
+    conn: &Connection,
+    original: &ClosingOriginal,
+    at: &str,
+) -> Result<Value, String> {
+    let first = load_first_adopted(conn, &original.closing_key)?;
+    let initial = first
+        .as_ref()
+        .map_or(original.drawer.expected_cents, |a| a.expected_cents());
+    let closed = first.as_ref().map_or(original.closed_at.as_str(), |a| {
+        a.canonical_closed_at.as_str()
+    });
+    let frozen: Value =
+        serde_json::from_str(&original.request_body_json).map_err(|e| e.to_string())?;
+    let drawer = &frozen["cashDrawer"];
+    let sales = drawer["total_cash_sales_cents"]
+        .as_i64()
+        .ok_or("Missing original drawer sales")?;
+    let refunds = drawer["total_refunds_cents"]
+        .as_i64()
+        .ok_or("Missing original drawer refunds")?;
+    let (current_sales,current_refunds,returned):(i64,i64,i64)=conn.query_row(
+        "SELECT total_cash_sales_cents,total_refunds_cents,
+                COALESCE(driver_cash_returned_cents,CAST(ROUND(driver_cash_returned*100) AS INTEGER),0)
+         FROM cash_drawer_sessions
+         WHERE id=?1 AND staff_shift_id=?2 AND closing_amount_cents=?3",
+        params![original.drawer_id,original.shift_id,original.counted_cents],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|e|e.to_string())?;
+    let at_close = drawer["driver_cash_returned_cents"]
+        .as_i64()
+        .ok_or("Missing original drawer handback")?;
+    let expected =
+        initial + (current_sales - sales) - (current_refunds - refunds) + (returned - at_close);
+    let variance = original.counted_cents - expected;
+    let mut correction = serde_json::json!({
+        "idempotencyKey":original.closing_key,"shiftId":original.shift_id,"staffId":original.staff_id,
+        "checkOutTime":closed,"updatedAt":at,"closingCash":decimal(original.counted_cents),
+        "closing_cash_cents":original.counted_cents,"expectedCash":decimal(expected),"expected_cash_cents":expected,
+        "variance":decimal(variance),"cash_variance_cents":variance,
+        "cashDrawer":{"id":original.drawer_id,"closingAmount":decimal(original.counted_cents),
+            "totalCashSales":decimal(current_sales),"totalRefunds":decimal(current_refunds),
+            "driverCashReturned":decimal(returned)}
+    });
+    let (version, cash) = repair_component(conn, &original.shift_id)?;
+    if version > 0 {
+        correction["repair_projection_version"] = Value::from(version);
+        correction["repair_cash_sales_cents"] = Value::from(cash);
+    }
+    Ok(correction)
+}
+
+// A correction can prove drawer cash before the complete repair ledger arrives.
+pub(crate) fn repair_component(conn: &Connection, shift_id: &str) -> Result<(i64, i64), String> {
+    let (version, cash): (i64, f64) = conn
+        .query_row(
+            "SELECT COALESCE(repair_projection_version,0), COALESCE(repair_cash_sales,0)
+         FROM staff_shifts WHERE id=?1",
+            [shift_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    if let Some(raw) = crate::db::read_setting_strict(conn, "gift_drawer_repair", shift_id)? {
+        let posted: (i64, i64) = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if posted.0 > version {
+            return Ok(posted);
+        }
+    }
+    Ok((version, crate::money::Cents::round_half_even(cash).as_i64()))
+}
+
+fn queued_corrections(
+    conn: &Connection,
+    original: &ClosingOriginal,
+) -> Result<Vec<(String, Value)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, data FROM parity_sync_queue WHERE table_name='staff_shifts'
+          AND operation='UPDATE' AND record_id=?1 AND organization_id=?2
+          AND (id=?3 OR id GLOB ?3 || ':*') AND status IN ('pending','processing')
+          ORDER BY rowid",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            params![
+                original.shift_id,
+                original.organization_id,
+                correction_id(&original.closing_key)
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    rows.map(|row| {
+        let (id, raw) = row.map_err(|e| e.to_string())?;
+        Ok((id, serde_json::from_str(&raw).map_err(|e| e.to_string())?))
+    })
+    .collect()
+}
+
+// Older clients kept the corrected proof but no longer have a queue row.
+// Re-send only a proved, unchanged drawer through the original cashier's queue.
+pub(crate) fn recover_legacy_handbacks(conn: &Connection) -> Result<usize, String> {
+    let Some(scope) = crate::gift_financial_opening::trusted_scope(conn) else {
+        return Ok(0);
+    };
+    let tx = crate::db::immediate_transaction(conn).map_err(|e| e.to_string())?;
+    let keys = {
+        let mut stmt = tx.prepare(
+            "SELECT g.closing_key, s.updated_at FROM gift_financial_closings g
+             JOIN staff_shifts s ON s.id=g.shift_id AND s.status='closed'
+             JOIN local_settings p ON p.setting_category=?1 AND p.setting_key=g.closing_key
+             WHERE g.state='confirmed' AND g.organization_id=?2 AND g.branch_id=?3 AND g.terminal_id=?4
+               AND NOT EXISTS (SELECT 1 FROM local_settings m
+                   WHERE m.setting_category='gift_close_handback_sent' AND m.setting_key=g.closing_key)
+               AND NOT EXISTS (SELECT 1 FROM parity_sync_queue q
+                   WHERE q.table_name='staff_shifts' AND q.record_id=g.shift_id AND q.operation='UPDATE')"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![
+                    CORRECTED_PROOF,
+                    scope.organization_id,
+                    scope.branch_id,
+                    scope.terminal_id
+                ],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    let mut queued = 0;
+    for (key, updated) in keys {
+        let (Ok(Some(original)), Ok(Some(adopted))) =
+            (load_original(&tx, &key), load_adopted(&tx, &key))
+        else {
+            continue;
+        };
+        let mut revision = chrono::Utc::now();
+        for at in [updated.as_deref(), Some(original.closed_at.as_str())]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(last) = DateTime::parse_from_rfc3339(at) {
+                revision = revision
+                    .max(last.with_timezone(&chrono::Utc) + chrono::Duration::milliseconds(1));
+            }
+        }
+        let at = revision.to_rfc3339_opts(SecondsFormat::Micros, true);
+        let Ok(body) = correction_body(&tx, &original, &at) else {
+            continue;
+        };
+        if body["expected_cash_cents"].as_i64() != Some(adopted.expected_cents()) {
+            continue;
+        }
+        crate::sync_queue::queue_gift_close_correction(&tx, &original, &body)?;
+        queued += 1;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(queued)
+}
+
+// Older Windows corrections refused any change to the count-time handback.
+// Advance each such revision once, including a retry whose reply was lost.
+pub(crate) fn upgrade_queued_handbacks(
+    conn: &Connection,
+    original: &ClosingOriginal,
+) -> Result<(), String> {
+    let frozen: Value =
+        serde_json::from_str(&original.request_body_json).map_err(|e| e.to_string())?;
+    let returned = frozen["cashDrawer"]["driver_cash_returned_cents"]
+        .as_i64()
+        .ok_or("Missing original drawer handback")?;
+    let mut previous = None;
+    for (id, mut body) in queued_corrections(conn, original)? {
+        let missing = body["cashDrawer"].get("driverCashReturned").is_none();
+        let at = DateTime::parse_from_rfc3339(body["updatedAt"].as_str().unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+        if !missing && previous.is_none_or(|prior| at > prior) {
+            previous = Some(at);
+            continue;
+        }
+        if missing {
+            let drawer = body["cashDrawer"].as_object_mut().ok_or("Missing drawer")?;
+            drawer.insert("driverCashReturned".into(), Value::from(decimal(returned)));
+        }
+        let revision = at.max(previous.unwrap_or(at)) + chrono::Duration::milliseconds(1);
+        previous = Some(revision);
+        body["updatedAt"] = Value::from(revision.to_rfc3339_opts(SecondsFormat::Micros, true));
+        conn.execute(
+            "UPDATE parity_sync_queue SET data=?1 WHERE id=?2",
+            params![body.to_string(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn counter(body: &Value, key: &str) -> Result<i64, String> {
+    body["cashDrawer"][key]
+        .as_f64()
+        .map(|amount| crate::money::Cents::round_half_even(amount).as_i64())
+        .ok_or_else(|| "Missing drawer counter".to_string())
+}
+
+fn set_expected(body: &mut Value, counted: i64, expected: i64) {
+    body["expected_cash_cents"] = Value::from(expected);
+    body["expectedCash"] = Value::from(decimal(expected));
+    body["cash_variance_cents"] = Value::from(counted - expected);
+    body["variance"] = Value::from(decimal(counted - expected));
+}
+
+fn save_correction_mirrors(
+    conn: &Connection,
+    original: &ClosingOriginal,
+    body: &Value,
+) -> Result<(), String> {
+    let expected = body["expected_cash_cents"]
+        .as_i64()
+        .ok_or("Missing drawer expectation")?;
+    let variance = original.counted_cents - expected;
+    let sales = counter(body, "totalCashSales")?;
+    let at = body["updatedAt"]
+        .as_str()
+        .ok_or("Missing correction time")?;
+    let drawer = conn
+        .execute(
+            "UPDATE cash_drawer_sessions SET expected_amount_cents=?1,expected_amount=?1/100.0,
+        variance_amount_cents=?2,variance_amount=?2/100.0,updated_at=?3,
+        total_cash_sales_cents=?4,total_cash_sales=?4/100.0
+        WHERE id=?5 AND staff_shift_id=?6 AND closing_amount_cents=?7 AND closed_at IS NOT NULL",
+            params![
+                expected,
+                variance,
+                at,
+                sales,
+                original.drawer_id,
+                original.shift_id,
+                original.counted_cents
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    let shift = conn
+        .execute(
+            "UPDATE staff_shifts SET expected_cash_amount_cents=?1,expected_cash_amount=?1/100.0,
+        cash_variance_cents=?2,cash_variance=?2/100.0,updated_at=?3,sync_status='pending'
+        WHERE id=?4 AND status='closed' AND closing_cash_amount_cents=?5",
+            params![
+                expected,
+                variance,
+                at,
+                original.shift_id,
+                original.counted_cents
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if (drawer, shift) != (1, 1) {
+        return Err("Missing counted drawer".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn reconcile_first_close(
+    conn: &Connection,
+    original: &ClosingOriginal,
+) -> Result<(), String> {
+    let mut queued = queued_corrections(conn, original)?;
+    if queued.is_empty() {
+        return Ok(());
+    }
+    let adopted =
+        load_first_adopted(conn, &original.closing_key)?.ok_or("Missing confirmed close")?;
+    let delta = adopted.expected_cents() - original.drawer.expected_cents;
+    for (id, body) in &mut queued {
+        let expected = body["expected_cash_cents"]
+            .as_i64()
+            .ok_or("Missing drawer expectation")?
+            + delta;
+        set_expected(body, original.counted_cents, expected);
+        body["checkOutTime"] = Value::from(adopted.canonical_closed_at.clone());
+        conn.execute(
+            "UPDATE parity_sync_queue SET data=?1 WHERE id=?2",
+            params![body.to_string(), id.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    save_correction_mirrors(conn, original, &queued.last().unwrap().1)
+}
+
+pub(crate) fn rebase_posted_repair(
+    conn: &Connection,
+    original: &ClosingOriginal,
+    sent: &Value,
+    ack: &Value,
+) -> Result<bool, String> {
+    let (Some(version), Some(cash), Some(expected), Some(sales), Some(refunds)) = (
+        ack["repair_projection_version"].as_i64(),
+        ack["repair_cash_sales_cents"].as_i64(),
+        ack["expected_cents"].as_i64(),
+        ack["total_cash_sales_cents"].as_i64(),
+        ack["total_refunds_cents"].as_i64(),
+    ) else {
+        return Ok(false);
+    };
+    let handback_delta = match ack.get("driver_cash_returned_cents") {
+        None => 0,
+        Some(value) => {
+            let Some(returned) = value
+                .as_i64()
+                .filter(|n| n.unsigned_abs() <= MAX_SAFE_INTEGER as u64)
+            else {
+                return Ok(false);
+            };
+            counter(sent, "driverCashReturned")? - returned
+        }
+    };
+    if version <= sent["repair_projection_version"].as_i64().unwrap_or(0)
+        || [cash, expected, sales, refunds]
+            .iter()
+            .any(|n| n.unsigned_abs() > MAX_SAFE_INTEGER as u64)
+        || expected + counter(sent, "totalCashSales")? - sales - counter(sent, "totalRefunds")?
+            + refunds
+            + handback_delta
+            != original.drawer.expected_cents
+    {
+        return Ok(false);
+    }
+    let mut queued = queued_corrections(conn, original)?;
+    if !queued
+        .first()
+        .is_some_and(|(id, body)| id == &original.queue_item_id && body == sent)
+    {
+        return Ok(false);
+    }
+    let mut accepted = ["close_state_at", "close_drawer_state_at"]
+        .into_iter()
+        .filter_map(|key| {
+            ack[key]
+                .as_str()
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        })
+        .max();
+    for (_, body) in &mut queued {
+        let prior = body["repair_projection_version"].as_i64().unwrap_or(0);
+        let delta = cash - body["repair_cash_sales_cents"].as_i64().unwrap_or(0);
+        if prior > version || (prior == version && delta != 0) {
+            return Ok(false);
+        }
+        let at = DateTime::parse_from_rfc3339(body["updatedAt"].as_str().unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+        let revision = at.max(accepted.unwrap_or(at)) + chrono::Duration::milliseconds(1);
+        accepted = Some(revision);
+        body["updatedAt"] = Value::from(revision.to_rfc3339_opts(SecondsFormat::Micros, true));
+        body["repair_projection_version"] = Value::from(version);
+        body["repair_cash_sales_cents"] = Value::from(cash);
+        let sales = counter(body, "totalCashSales")? + delta;
+        body["cashDrawer"]["totalCashSales"] = Value::from(decimal(sales));
+        let expected = body["expected_cash_cents"]
+            .as_i64()
+            .ok_or("Missing drawer expectation")?
+            + delta;
+        set_expected(body, original.counted_cents, expected);
+    }
+    for (id, body) in &queued {
+        conn.execute(
+            "UPDATE parity_sync_queue SET data=?1 WHERE id=?2",
+            params![body.to_string(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    crate::db::set_setting(
+        conn,
+        "gift_drawer_repair",
+        &original.shift_id,
+        &serde_json::json!([version, cash]).to_string(),
+    )?;
+    save_correction_mirrors(conn, original, &queued.last().unwrap().1)?;
+    Ok(true)
+}
+
+pub(crate) fn prior_expected_was_confirmed(conn: &Connection, drawer: &str, expected: i64) -> bool {
+    let Some(proof) = crate::db::get_setting(
+        conn,
+        "gift_close_previous_proof",
+        &format!("{drawer}:{expected}"),
+    )
+    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    .and_then(|raw| parse_financial_closing(&raw)) else {
+        return false;
+    };
+    let key: rusqlite::Result<String> = conn.query_row(
+        "SELECT closing_key FROM gift_financial_closings WHERE drawer_id=?1 AND state='confirmed'",
+        [drawer],
+        |r| r.get(0),
+    );
+    key.ok()
+        .and_then(|key| load_first_adopted(conn, &key).ok().flatten())
+        .is_some_and(|first| proof == corrected_proof(first.proof, expected))
+}
+
+pub(crate) fn has_pending_drawer(
+    conn: &Connection,
+    original: &ClosingOriginal,
+    expected: Option<i64>,
+) -> Result<bool, String> {
+    let queued = queued_corrections(conn, original)?;
+    let Some((_, latest)) = queued.last() else {
+        return Ok(false);
+    };
+    let Some(at) = latest["updatedAt"].as_str() else {
+        return Ok(false);
+    };
+    let rebuilt = correction_body(conn, original, at)?;
+    Ok(rebuilt == *latest && rebuilt["expected_cash_cents"].as_i64() == expected)
+}
+
+// Expose a correction to the same cashier, retry screen and protected dispatcher.
+pub(crate) fn pending_close(
+    conn: &Connection,
+    mut original: ClosingOriginal,
+) -> Result<ClosingOriginal, String> {
+    if original.state == ClosingState::Confirmed {
+        let queued = queued_corrections(conn, &original)?;
+        if let Some((id, first)) = queued.first() {
+            let at = first["updatedAt"]
+                .as_str()
+                .ok_or("Missing correction revision")?;
+            let mut body = correction_body(conn, &original, at)?;
+            if queued.len() > 1 {
+                // Only the tail equals the current drawer. Earlier counters are frozen.
+                let sales = counter(first, "totalCashSales")?;
+                let refunds = counter(first, "totalRefunds")?;
+                let returned = counter(first, "driverCashReturned")?;
+                let expected = body["expected_cash_cents"]
+                    .as_i64()
+                    .ok_or("Missing drawer expectation")?
+                    + sales
+                    - counter(&body, "totalCashSales")?
+                    - refunds
+                    + counter(&body, "totalRefunds")?
+                    + returned
+                    - counter(&body, "driverCashReturned")?;
+                body["cashDrawer"]["driverCashReturned"] = Value::from(decimal(returned));
+                body["cashDrawer"]["totalCashSales"] = Value::from(decimal(sales));
+                body["cashDrawer"]["totalRefunds"] = Value::from(decimal(refunds));
+                set_expected(&mut body, original.counted_cents, expected);
+                for key in ["repair_projection_version", "repair_cash_sales_cents"] {
+                    if let Some(value) = first.get(key) {
+                        body[key] = value.clone();
+                    } else {
+                        body.as_object_mut().unwrap().remove(key);
+                    }
+                }
+            }
+            let adopted = load_first_adopted(conn, &original.closing_key)?
+                .ok_or("Missing confirmed close")?;
+            let proof = corrected_proof(
+                adopted.proof,
+                body["expected_cash_cents"]
+                    .as_i64()
+                    .ok_or("Missing expected cash")?,
+            );
+            original.drawer = DrawerState {
+                version: proof.drawer.version,
+                acknowledgement_id: proof.drawer.acknowledgement_id,
+                gift_cash_cents: proof.drawer.gift_cash_cents,
+                ordinary_expected_cents: proof.drawer.ordinary_expected_cents,
+                expected_cents: proof.drawer.expected_cents,
+            };
+            original.closed_at = proof.closed_at;
+            original.variance_cents = proof.variance_cents;
+            original.queue_item_id = id.clone();
+            original.request_body_json = body.to_string();
+            original.state = ClosingState::Pending;
+        }
+    }
+    Ok(original)
+}
+
+pub(crate) fn accept_correction(
+    conn: &Connection,
+    planned: &ClosingOriginal,
+    proof: CanonicalClosing,
+) -> Result<bool, String> {
+    let Some(first) = load_first_adopted(conn, &planned.closing_key)? else {
+        return Ok(false);
+    };
+    if proof != corrected_proof(first.proof, planned.drawer.expected_cents) {
+        return Ok(false);
+    }
+    let prior = load_adopted(conn, &planned.closing_key)?.ok_or("Missing confirmed close")?;
+    // Record what we sent even when an older server omits the counter in its reply.
+    crate::db::set_setting(
+        conn,
+        "gift_close_handback_sent",
+        &planned.closing_key,
+        "true",
+    )?;
+    crate::db::set_setting(
+        conn,
+        "gift_close_previous_proof",
+        &format!("{}:{}", planned.drawer_id, prior.expected_cents()),
+        &prior.proof.to_value().to_string(),
+    )?;
+    crate::db::set_setting(
+        conn,
+        CORRECTED_PROOF,
+        &planned.closing_key,
+        &proof.to_value().to_string(),
+    )?;
+    conn.execute(
+        "UPDATE staff_shifts SET sync_status='synced' WHERE id=?1 AND status='closed'
+          AND NOT EXISTS(SELECT 1 FROM parity_sync_queue WHERE record_id=?1
+              AND table_name='staff_shifts' AND operation='UPDATE' AND id<>?2)",
+        params![planned.shift_id, planned.queue_item_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 fn reread_adopted(conn: &Connection, closing_key: &str) -> Result<AdoptedClosing, ClosingError> {
@@ -1556,7 +2109,7 @@ const GIFT_CLOSING_QUEUE_MISSING: &str = "GIFT_CLOSING_QUEUE_MISSING";
 const GIFT_CLOSING_QUEUE_MISMATCH: &str = "GIFT_CLOSING_QUEUE_MISMATCH";
 const GIFT_CLOSING_QUEUE_UNAVAILABLE: &str = "GIFT_CLOSING_QUEUE_UNAVAILABLE";
 
-/// Whether the original cashier's private hosted session is live for one
+/// Whether the required private hosted session is live for one
 /// pending original.
 type AuthorityProbe<'a> = &'a dyn Fn(
     &Connection,
@@ -1577,6 +2130,17 @@ fn closing_authority(
         now,
     )
     .map(|_| ())
+    .map_err(|error| {
+        use gift_financial_opening::ClosingAccessError as Access;
+        if matches!(error, Access::ReauthRequired | Access::Expired)
+            && crate::auth::gift_close_access(conn, &original.staff_id)
+                == crate::auth::GiftCloseAccess::Unknown
+        {
+            Access::CloserPending
+        } else {
+            error
+        }
+    })
 }
 
 fn recovery_refusal(code: &str, message: &str) -> Value {
@@ -1614,30 +2178,35 @@ fn keyed_request(payload: &Value) -> Result<(String, String), Value> {
     Ok((closing_key, staff_id))
 }
 
-/// The persisted original's own actor and scope against the current trusted
-/// terminal scope and the selected original cashier.
+/// An eligible replacement can see the counted close but never a correction.
 fn in_recovery_scope(
+    conn: &Connection,
     original: &ClosingOriginal,
     scope: &gift_financial_opening::OpeningScope,
     staff_id: &str,
+    now: DateTime<Utc>,
 ) -> bool {
     same_uuid(&original.organization_id, &scope.organization_id)
         && same_uuid(&original.branch_id, &scope.branch_id)
         && original.terminal_id == scope.terminal_id
-        && same_uuid(&original.staff_id, staff_id)
+        && (same_uuid(&original.staff_id, staff_id)
+            || gift_financial_opening::can_recover_removed_close(conn, original, staff_id, now)
+                && (original.state == ClosingState::Pending
+                    || pending_close(conn, original.clone())
+                        .is_ok_and(|close| close.state == ClosingState::Confirmed)))
 }
 
-/// The original of `closing_key` only when it is `staff_id`'s in `scope`; any
-/// other closing reads as not found.
+/// Out-of-scope closings read as not found.
 fn scoped_original(
     conn: &Connection,
     scope: &gift_financial_opening::OpeningScope,
     staff_id: &str,
     closing_key: &str,
+    now: DateTime<Utc>,
 ) -> Result<ClosingOriginal, Value> {
     load_original(conn, closing_key)
         .map_err(|_| read_failed())?
-        .filter(|original| in_recovery_scope(original, scope, staff_id))
+        .filter(|original| in_recovery_scope(conn, original, scope, staff_id, now))
         .ok_or_else(|| {
             recovery_refusal(
                 "CLOSING_NOT_FOUND",
@@ -1661,6 +2230,26 @@ impl RetainedQueueRow {
     fn live(&self) -> bool {
         self.exact && matches!(self.status.as_str(), "pending" | "processing")
     }
+}
+
+// Recovery can advance the repair projection without changing the cashier's count.
+pub(crate) fn matches_closing_body(
+    original: &ClosingOriginal,
+    stored: &Value,
+    mut queued: Value,
+) -> bool {
+    if original.queue_item_id.starts_with(CORRECTION_PREFIX)
+        && stored["repair_projection_version"].as_i64().unwrap_or(0)
+            > queued["repair_projection_version"].as_i64().unwrap_or(0)
+        && queued.is_object()
+    {
+        queued["repair_projection_version"] = stored["repair_projection_version"].clone();
+        queued["repair_cash_sales_cents"] = stored["repair_cash_sales_cents"].clone();
+    }
+    stored.is_object()
+        && *stored == queued
+        && stored.get("idempotencyKey").and_then(Value::as_str)
+            == Some(original.closing_key.as_str())
 }
 
 fn retained_queue_row(
@@ -1702,13 +2291,9 @@ fn retained_queue_row(
         && organization
             .as_deref()
             .is_some_and(|organization| same_uuid(organization, &original.organization_id))
-        && frozen.is_some()
-        && queued == frozen
-        && queued
-            .as_ref()
-            .and_then(|body| body.get("idempotencyKey"))
-            .and_then(Value::as_str)
-            == Some(original.closing_key.as_str());
+        && frozen
+            .zip(queued)
+            .is_some_and(|(stored, queued)| matches_closing_body(original, &stored, queued));
     Ok(Some(RetainedQueueRow {
         status,
         next_retry_at,
@@ -1804,6 +2389,8 @@ fn recovery_view(
 ) -> Result<Value, String> {
     use gift_financial_opening::ClosingAccessError as Access;
 
+    let pending = pending_close(conn, original.clone())?;
+    let original = &pending;
     if original.state == ClosingState::Confirmed {
         return Ok(match load_adopted(conn, &original.closing_key) {
             Ok(Some(adopted)) => {
@@ -1824,6 +2411,9 @@ fn recovery_view(
     let (authorization_required, authority_code) = match authority(conn, original, now) {
         Ok(()) => (false, None),
         Err(error @ (Access::ReauthRequired | Access::Expired)) => (true, Some(error.code())),
+        Err(
+            error @ (Access::CloserReauthRequired | Access::CloserPending | Access::CloserDenied),
+        ) => (false, Some(error.code())),
         Err(error) => {
             return Ok(closing_view(
                 original,
@@ -1857,10 +2447,26 @@ fn recovery_view(
         .and_then(|row| row.error_message.as_deref())
         .filter(safe)
         .or_else(|| original.pending_reason.as_deref().filter(safe));
+    let code = if !authorization_required
+        && (authority_code.is_some()
+            || crate::auth::gift_close_access(conn, &original.staff_id)
+                == crate::auth::GiftCloseAccess::Removed)
+    {
+        match retained {
+            Some("ACCESS_UNAVAILABLE") => Some(Access::CloserPending.code()),
+            Some("GIFT_CARD_SCOPE_REJECTED" | "STAFF_FORBIDDEN" | "STAFF_SESSION_INVALID") => {
+                Some(Access::CloserDenied.code())
+            }
+            Some(GIFT_CARD_CLOSING_MISMATCH) => retained,
+            _ => authority_code,
+        }
+    } else {
+        authority_code.or(retained)
+    };
     Ok(closing_view(
         original,
         "pending",
-        authority_code.or(retained),
+        code,
         authorization_required,
         live,
         None,
@@ -1869,7 +2475,7 @@ fn recovery_view(
 
 /// Pending originals (oldest first), adopted closes whose proof no longer
 /// reads, then known gift-bound shifts closed without an original; each
-/// category bounded, all of exactly this cashier in `scope`.
+/// category bounded, scoped to the cashier or eligible closer.
 fn recovery_list(
     conn: &Connection,
     scope: &gift_financial_opening::OpeningScope,
@@ -1888,32 +2494,86 @@ fn recovery_list(
         &limit,
     ];
     let list = |e: rusqlite::Error| format!("list financial closings: {e}");
-    let originals = |state: &str, order: &str| -> Result<Vec<ClosingOriginal>, String> {
+    let originals =
+        |state: &str, order: &str, offset: i64| -> Result<Vec<ClosingOriginal>, String> {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {ORIGINAL_COLUMNS} FROM gift_financial_closings
+                  WHERE state = '{state}' AND {ACTOR} ORDER BY {order} LIMIT ?5 OFFSET ?6"
+                ))
+                .map_err(list)?;
+            let rows = stmt
+                .query_map(
+                    params![
+                        scope.terminal_id,
+                        scope.organization_id,
+                        scope.branch_id,
+                        staff_id,
+                        limit,
+                        offset
+                    ],
+                    original_from_row,
+                )
+                .map_err(list)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(list)
+        };
+    let mut views = Vec::new();
+    for original in originals("pending", "closed_at, closing_key", 0)? {
+        views.push(recovery_view(conn, &original, now, authority)?);
+    }
+    // A removed person may have no sign-in card left. Include only their
+    // counted originals for the closer, never another person's corrections.
+    if crate::auth::gift_close_access(conn, staff_id) == crate::auth::GiftCloseAccess::Closer {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT {ORIGINAL_COLUMNS} FROM gift_financial_closings
-                  WHERE state = '{state}' AND {ACTOR} ORDER BY {order} LIMIT ?5"
+             WHERE state='pending' AND terminal_id=?1 AND lower(organization_id)=lower(?2)
+               AND lower(branch_id)=lower(?3) AND lower(staff_id)<>lower(?4)
+             ORDER BY closed_at, closing_key"
             ))
             .map_err(list)?;
         let rows = stmt
-            .query_map(&actor[..], original_from_row)
+            .query_map(
+                params![
+                    scope.terminal_id,
+                    scope.organization_id,
+                    scope.branch_id,
+                    staff_id
+                ],
+                original_from_row,
+            )
             .map_err(list)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(list)
-    };
-    let mut views = Vec::new();
-    for original in originals("pending", "closed_at, closing_key")? {
-        views.push(recovery_view(conn, &original, now, authority)?);
+        for row in rows {
+            if views.len() > MAX_RECOVERY_CLOSINGS {
+                break;
+            }
+            let original = row.map_err(list)?;
+            if gift_financial_opening::can_recover_removed_close(conn, &original, staff_id, now) {
+                views.push(recovery_view(conn, &original, now, authority)?);
+            }
+        }
     }
-    for original in originals("confirmed", "closed_at DESC, closing_key")? {
-        if !matches!(load_adopted(conn, &original.closing_key), Ok(Some(_))) {
-            views.push(closing_view(
-                &original,
-                "blocked",
-                Some(GIFT_CLOSING_PROOF_UNAVAILABLE),
-                false,
-                None,
-                None,
-            ));
+    // Confirmed originals may still have an outstanding correction.
+    let mut offset = 0;
+    while views.len() <= MAX_RECOVERY_CLOSINGS {
+        let page = originals("confirmed", "closed_at DESC, closing_key", offset)?;
+        if page.is_empty() {
+            break;
+        }
+        offset += page.len() as i64;
+        for original in page {
+            if pending_close(conn, original.clone())?.state == ClosingState::Pending {
+                views.push(recovery_view(conn, &original, now, authority)?);
+            } else if !matches!(load_adopted(conn, &original.closing_key), Ok(Some(_))) {
+                views.push(closing_view(
+                    &original,
+                    "blocked",
+                    Some(GIFT_CLOSING_PROOF_UNAVAILABLE),
+                    false,
+                    None,
+                    None,
+                ));
+            }
         }
     }
     let mut stmt = conn
@@ -1980,7 +2640,7 @@ fn closing_status_in(
     let Some(scope) = scope else {
         return scope_unavailable();
     };
-    let original = match scoped_original(conn, &scope, &staff_id, &closing_key) {
+    let original = match scoped_original(conn, &scope, &staff_id, &closing_key, now) {
         Ok(original) => original,
         Err(refusal) => return refusal,
     };
@@ -2040,7 +2700,11 @@ fn retry_in_transaction(
 ) -> Result<(Value, bool), Value> {
     use gift_financial_opening::ClosingAccessError as Access;
 
-    let original = scoped_original(conn, scope, staff_id, closing_key)?;
+    let original = pending_close(
+        conn,
+        scoped_original(conn, scope, staff_id, closing_key, now)?,
+    )
+    .map_err(|_| read_failed())?;
     if original.state != ClosingState::Pending {
         return Err(recovery_refusal(
             "CLOSING_NOT_PENDING",
@@ -2661,6 +3325,49 @@ mod tests {
         }
 
         #[test]
+        fn removed_gift_cashier_recovery_never_requests_the_original_pin() {
+            let conn = retained_conn();
+            for (error, code) in [
+                (
+                    ClosingAccessError::CloserReauthRequired,
+                    "GIFT_CLOSER_REAUTH_REQUIRED",
+                ),
+                (ClosingAccessError::CloserPending, "GIFT_CLOSER_PENDING"),
+                (ClosingAccessError::CloserDenied, "GIFT_CLOSER_DENIED"),
+            ] {
+                let read = || {
+                    closing_status_in(&conn, &keyed(STAFF), this_terminal(), now(), &|_, _, _| {
+                        Err(error)
+                    })["closing"]
+                        .clone()
+                };
+                let view = read();
+                assert_eq!(view["state"], "pending");
+                assert_eq!(view["code"], code);
+                assert_eq!(view["authorizationRequired"], false);
+                for (reply, shown) in [
+                    ("ACCESS_UNAVAILABLE", "GIFT_CLOSER_PENDING"),
+                    ("STAFF_FORBIDDEN", "GIFT_CLOSER_DENIED"),
+                    ("STAFF_SESSION_INVALID", "GIFT_CLOSER_DENIED"),
+                    ("GIFT_CARD_SCOPE_REJECTED", "GIFT_CLOSER_DENIED"),
+                    ("GIFT_CARD_CLOSING_MISMATCH", "GIFT_CARD_CLOSING_MISMATCH"),
+                ] {
+                    conn.execute(
+                        "UPDATE parity_sync_queue SET error_message=?1 WHERE id=?2",
+                        params![reply, QUEUE_ID],
+                    )
+                    .unwrap();
+                    assert_eq!(read()["code"], shown);
+                }
+                conn.execute(
+                    "UPDATE parity_sync_queue SET error_message=NULL WHERE id=?1",
+                    [QUEUE_ID],
+                )
+                .unwrap();
+            }
+        }
+
+        #[test]
         fn pending_status_carries_only_the_labelled_local_preview_and_a_safe_code() {
             let conn = retained_conn();
             let original = load_original(&conn, CLOSING_KEY)
@@ -2724,6 +3431,52 @@ mod tests {
                     &json!(ClosingAccessError::ReauthRequired.code())
                 )
             );
+        }
+
+        #[test]
+        fn w6x_old_correction_is_visible_after_fifty_one_confirmed_closes() {
+            let conn = conn_with_closed_original(14_000, preview());
+            adopted(adopt_committed(&conn, Some(&reply(canonical())), None));
+            // Copy complete, non-actionable proofs ahead of the retained original.
+            conn.execute_batch(
+                "CREATE TEMP TABLE gift_financial_closings AS
+                SELECT * FROM main.gift_financial_closings;
+                WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<51)
+                INSERT INTO temp.gift_financial_closings SELECT c.* FROM main.gift_financial_closings c,n;
+                UPDATE temp.gift_financial_closings SET closing_key='new-'||rowid,
+                    closed_at='2026-12-01T00:00:00Z' WHERE rowid>1;",
+            )
+            .unwrap();
+            conn.execute_batch(
+                "UPDATE temp.gift_financial_closings SET request_body_json=json_set(
+                request_body_json,'$.cashDrawer',json_object('total_cash_sales_cents',0,
+                'total_refunds_cents',0,'driver_cash_returned_cents',0));
+                UPDATE cash_drawer_sessions SET total_cash_sales_cents=1200,total_refunds_cents=0;",
+            )
+            .unwrap();
+            let original = load_original(&conn, CLOSING_KEY).unwrap().unwrap();
+            let body = correction_body(&conn, &original, "2026-12-02T00:00:00Z").unwrap();
+            conn.execute(
+                "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,
+                organization_id,created_at,status,module_type,conflict_strategy,version)
+                VALUES(?1,'staff_shifts',?2,'UPDATE',?3,?4,?5,'pending','shifts','manual',1)",
+                params![
+                    correction_id(CLOSING_KEY),
+                    SHIFT,
+                    body.to_string(),
+                    ORG,
+                    CLOSED_AT
+                ],
+            )
+            .unwrap();
+            let list = list_pending_closings_in(
+                &conn,
+                &cashier(STAFF),
+                this_terminal(),
+                adopt_now(),
+                &live_session,
+            );
+            assert_eq!(list["closings"][0]["closingKey"], CLOSING_KEY, "{list}");
         }
 
         #[test]

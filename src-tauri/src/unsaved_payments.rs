@@ -875,8 +875,8 @@ pub(crate) fn list(
              WHERE ls.setting_category = ?1
                AND NOT EXISTS (
                  SELECT 1 FROM order_payments op WHERE op.idempotency_key = ls.setting_key
-                   AND COALESCE(json_extract(ls.setting_value,'$.kind'),'') NOT IN ('manual_twint_checkout','manual_twint_payment')
-                   AND LOWER(TRIM(COALESCE(json_extract(ls.setting_value,'$.method'),''))) <> 'twint'
+                   AND COALESCE(CASE WHEN json_valid(ls.setting_value) THEN json_extract(ls.setting_value,'$.kind') END,'') NOT IN ('manual_twint_checkout','manual_twint_payment')
+                   AND LOWER(TRIM(COALESCE(CASE WHEN json_valid(ls.setting_value) THEN json_extract(ls.setting_value,'$.method') END,''))) <> 'twint'
                )
                AND NOT EXISTS (
                  SELECT 1 FROM order_payments op
@@ -937,8 +937,8 @@ pub(crate) fn has_unresolved_for_order(
                         THEN json_extract(ls.setting_value, '$.orderId') END IN (?2, ?3, ?4)
                AND NOT EXISTS (
                  SELECT 1 FROM order_payments op WHERE op.idempotency_key = ls.setting_key
-                   AND COALESCE(json_extract(ls.setting_value,'$.kind'),'') NOT IN ('manual_twint_checkout','manual_twint_payment')
-                   AND LOWER(TRIM(COALESCE(json_extract(ls.setting_value,'$.method'),''))) <> 'twint'
+                   AND COALESCE(CASE WHEN json_valid(ls.setting_value) THEN json_extract(ls.setting_value,'$.kind') END,'') NOT IN ('manual_twint_checkout','manual_twint_payment')
+                   AND LOWER(TRIM(COALESCE(CASE WHEN json_valid(ls.setting_value) THEN json_extract(ls.setting_value,'$.method') END,''))) <> 'twint'
                )
                AND NOT EXISTS (
                  SELECT 1 FROM order_payments op
@@ -985,6 +985,30 @@ pub(crate) fn has_unresolved_for_order(
 /// day refuses while one exists.
 pub(crate) fn count(conn: &Connection) -> Result<usize, String> {
     list(conn, None).map(|entries| entries.len())
+}
+
+/// A wipe needs proof even for receipts the staff list could not decode.
+pub(crate) fn has_unrecorded_charge(conn: &Connection) -> Result<bool, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT setting_key, setting_value FROM local_settings WHERE setting_category = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([UNSAVED_CHARGED_PAYMENT_CATEGORY], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (key, raw) = row.map_err(|e| e.to_string())?;
+        let Some(entry) = parse(&raw) else {
+            return Ok(true);
+        };
+        if entry.idempotency_key != key || saved_row_for(conn, &entry)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 struct SavedRow {
@@ -2193,6 +2217,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn deletion_keeps_an_unsaved_charge_until_its_payment_exists() {
+        let db = test_db();
+        seed_order(&db, "sale", 1300);
+        let conn = db.conn.lock().unwrap();
+        let charge = entry("sale", 13.0, "approval");
+        record(&conn, &charge).unwrap();
+        assert_eq!(
+            crate::core_helpers::checked_clear_transaction(&conn)
+                .err()
+                .as_deref(),
+            Some("UNSYNCED_QUEUE")
+        );
+        conn.execute_batch(
+            "INSERT INTO order_payments (id, order_id, method, amount, amount_cents, transaction_ref,
+                 idempotency_key, sync_status, sync_state, created_at, updated_at)
+             VALUES ('saved', 'sale', 'card', 13, 1300, 'approval', 'recovered',
+                 'synced', 'applied', datetime('now'), datetime('now'));",
+        )
+        .unwrap();
+        crate::core_helpers::ensure_no_unsent_money(&conn).unwrap();
+        assert!(load(&conn, &charge.idempotency_key).unwrap().is_some());
+        crate::db::set_setting(&conn, UNSAVED_CHARGED_PAYMENT_CATEGORY, "unclear", "{}").unwrap();
+        assert_eq!(
+            crate::core_helpers::ensure_no_unsent_money(&conn),
+            Err("UNSYNCED_QUEUE".into())
+        );
     }
 
     #[test]

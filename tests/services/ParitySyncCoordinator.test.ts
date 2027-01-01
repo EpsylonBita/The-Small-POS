@@ -16,6 +16,7 @@ import {
   getPosModuleWarmPaths,
 } from '../../src/renderer/services/pos-module-cache-registry';
 import { getOptionalWarmupModules } from '../../src/renderer/services/pos-module-warmup-access';
+import { rememberStorePlugins } from '../../src/renderer/services/store-acquisitions';
 import { setSyncQueueBridgeInstanceForTests } from '../../src/renderer/services/SyncQueueBridge';
 import {
   clearTerminalCredentialCache,
@@ -329,7 +330,7 @@ test('POS module cache registry covers every scoped parity vertical', () => {
 
   for (const expected of [
     'appointments',
-    'services',
+    'service_catalog',
     'rooms',
     'housekeeping',
     'guest_billing',
@@ -346,6 +347,20 @@ test('POS module cache registry covers every scoped parity vertical', () => {
   const prefixes = getPosModuleCachePrefixes();
   assert.ok(prefixes.includes('/api/pos/sync/guest_folios'));
   assert.equal(prefixes.length, new Set(prefixes).size, 'cache prefixes must be unique');
+});
+
+test('the service catalogue warms by the id the server sends, and resources with appointments', () => {
+  // The server's module list says `service_catalog`; an entry named `services` never matched it.
+  const services = getPosModuleWarmPaths(new Set(['service_catalog']));
+  assert.deepEqual(services, [
+    '/api/pos/services?is_active=true',
+    '/api/pos/service-categories?is_active=true',
+    '/api/pos/sync/services?limit=2000',
+    '/api/pos/sync/service_categories?limit=2000',
+  ]);
+  const appointments = getPosModuleWarmPaths(new Set(['appointments']));
+  assert.ok(appointments.includes('/api/pos/resources?is_active=true'));
+  assert.ok(appointments.includes('/api/pos/sync/resources?limit=2000'));
 });
 
 test('runParitySyncCycle deduplicates concurrent sync requests', async () => {
@@ -474,6 +489,35 @@ test('unknown or wrong-identity module inventory cannot authorize optional netwo
       assert.equal(calls.loyaltySyncSettings, 0);
       assert.equal(calls.loyaltySyncCustomers, 0);
     } finally { setSyncQueueBridgeInstanceForTests(null); resetBridge(); }
+  }
+});
+
+// The user, 23/12/2026: a till asks nothing about a plugin its store has not bought.
+test('the myDATA setup is read ahead only where myDATA is bought, or not known yet', async () => {
+  const rows = (...bought: string[]) => ['mydata', 'efood'].map(plugin_id =>
+    ({ plugin_id, branch_id: 'branch-1', is_purchased: bought.includes(plugin_id) }));
+  for (const [plugins, asked] of [[[], true], [rows('efood'), false], [rows('mydata'), true]] as const) {
+    updateTerminalCredentialCache({ terminalId: 'terminal-1', organizationId: 'org-1', branchId: 'branch-1' });
+    rememberStorePlugins(plugins);
+    const { bridge, calls } = createMockBridge({
+      getCachedModules: async () => moduleCache(['plugin_integrations']),
+      invoke: async () => ({ success: true, paths: ['/api/pos/mydata/config', '/api/pos/mydata/config?saved=true'] }),
+    });
+    setBridge(bridge);
+    setSyncQueueBridgeInstanceForTests({
+      getStatus: async () => ({ total: 0 }),
+      processQueue: async () => ({ processed: 0, failed: 0, conflicts: 0 }),
+    } as any);
+    try {
+      await runParitySyncCycle({ trigger: 'startup' });
+      assert.ok(calls.adminFetches.includes('/api/pos/integrations'));
+      assert.equal(calls.adminFetches.some(path => path.startsWith('/api/pos/mydata/config')), asked);
+    } finally {
+      rememberStorePlugins([]);
+      clearTerminalCredentialCache();
+      setSyncQueueBridgeInstanceForTests(null);
+      resetBridge();
+    }
   }
 });
 

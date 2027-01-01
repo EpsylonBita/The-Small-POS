@@ -1,7 +1,7 @@
 import { isRepairEstimateOpen, repairEstimateState } from '../../../../../shared/types/repair-estimate-state'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Camera, FilePlus2, Lock, StickyNote } from 'lucide-react'
+import { Camera, FilePlus2, Lock, Plus, StickyNote } from 'lucide-react'
 
 import { offEvent, onEvent } from '../../../lib/event-bridge'
 import type {
@@ -34,6 +34,7 @@ export type RepairWorkspaceActionTab =
   | 'communication'
 
 export interface RepairWorkspaceActionsProps {
+  guideMode?: 'pricing' | 'decision'
   tab: RepairWorkspaceActionTab
   workspace: RepairWorkspaceSnapshot
   attachmentPolicy: RepairAttachmentPolicySnapshot | null
@@ -82,6 +83,7 @@ export function repairCommandFailureKey(failure: unknown): string {
 }
 
 export function RepairWorkspaceActions({
+  guideMode,
   tab,
   workspace,
   attachmentPolicy,
@@ -94,7 +96,7 @@ export function RepairWorkspaceActions({
   onCatalogSearch,
   onCatalogBarcodeLookup,
 }: RepairWorkspaceActionsProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [diagnosis, setDiagnosis] = useState(workspace.repair.diagnosis ?? '')
@@ -114,11 +116,13 @@ export function RepairWorkspaceActions({
   const [catalogResults, setCatalogResults] = useState<RepairCatalogItem[]>([])
   const [selectedCatalog, setSelectedCatalog] = useState<RepairCatalogItem | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(false)
+  const [showManualLine, setShowManualLine] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const hasSecureId = canCreateSecureRepairId()
 
   const applyCatalogItem = useCallback((item: RepairCatalogItem) => {
     setSelectedCatalog(item)
+    setShowManualLine(true)
     setLineType(item.kind)
     setLineName(item.nameSnapshot)
     setLineSku(item.skuSnapshot ?? '')
@@ -237,7 +241,7 @@ export function RepairWorkspaceActions({
               {t(isAssignedToCurrentStaff ? 'repairs.actions.unassign' : 'repairs.actions.assignToMe')}
             </button>
           ) : (
-            <p className="mt-2 text-sm text-amber-800 dark:text-amber-200">
+            <p className="mt-2 text-sm text-blue-800 dark:text-blue-200">
               {t('repairs.messages.assignmentUnavailable')}
             </p>
           )}
@@ -276,10 +280,10 @@ export function RepairWorkspaceActions({
             </div>
           )}
           {estimateState.pendingVersion === null && workspace.allowedTransitions.includes('approved') && (
-            <p className="mt-2 flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200"><Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('repairs.locked.approvalTransition')}</p>
+            <p className="mt-2 flex items-start gap-2 text-sm text-blue-800 dark:text-blue-200"><Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('repairs.locked.approvalTransition')}</p>
           )}
           {workspace.allowedTransitions.includes('delivered') && (
-            <p className="mt-2 flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200">
+            <p className="mt-2 flex items-start gap-2 text-sm text-blue-800 dark:text-blue-200">
               <Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
               {t('repairs.locked.money')}
             </p>
@@ -311,10 +315,10 @@ export function RepairWorkspaceActions({
     return (
       <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-white/10">
         <label htmlFor="repair-diagnosis" className="text-sm font-semibold">{t('repairs.fields.diagnosis')}</label>
-        <textarea id="repair-diagnosis" value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} rows={5} maxLength={10000} className="w-full rounded-xl border border-slate-300 bg-transparent p-3 dark:border-white/15" />
-        <div className="flex flex-wrap gap-2">
+        <textarea id="repair-diagnosis" value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} rows={5} maxLength={10000} className="pos-glass-field w-full p-3" />
+        <div className="flex flex-wrap items-center gap-3">
           <button type="button" disabled={isBusy || !canDraft} onClick={() => void run(draftCommand)} className="min-h-11 rounded-xl border border-blue-500 px-4 font-semibold text-blue-700 disabled:opacity-45 dark:text-blue-200">{t('repairs.actions.updateDiagnosis')}</button>
-          <button type="button" disabled={isBusy || !canFinalize} onClick={() => void run(finalCommand)} className="min-h-11 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45">{t('repairs.actions.finalizeDiagnosis')}</button>
+          <button type="button" disabled={isBusy || !canFinalize} onClick={() => void run(finalCommand)} className="min-h-12 rounded-xl bg-(--pos-s-sel-bg) px-4 font-semibold text-(--pos-s-sel-fg) disabled:opacity-45">{t('repairs.actions.finalizeDiagnosis')}</button>
         </div>
         {!canFinalize && connectivity !== 'online' && <p className="text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.finalDiagnosisOnline')}</p>}
         {errorNode}
@@ -367,7 +371,12 @@ export function RepairWorkspaceActions({
       setCatalogLoading(true)
       setError(null)
       try {
-        setCatalogResults(await onCatalogSearch(catalogKind, catalogQuery.trim()))
+        const query = catalogQuery.trim()
+        const results = guideMode === 'pricing'
+          ? (await Promise.all([onCatalogSearch('part', query), onCatalogSearch('labour', query)])).flat()
+          : await onCatalogSearch(catalogKind, query)
+        setCatalogResults(results)
+        if (!results.length) setError(t('repairs.messages.catalogNoMatch'))
       } catch {
         setCatalogResults([])
         setError(t('repairs.messages.catalogUnavailable', { defaultValue: 'Catalog lookup is unavailable.' }))
@@ -376,13 +385,48 @@ export function RepairWorkspaceActions({
       }
     }
     const clearCatalogSelection = () => setSelectedCatalog(null)
+    const saveLine = async (line = command) => {
+      if (!line || !await run(line)) return
+      setLineName('')
+      setSelectedCatalog(null)
+      setLineSku('')
+      setLineQuantity('1')
+      setLinePrice('0.00')
+      setLineVat('0')
+      setLineType('part')
+      setShowManualLine(false)
+      setCatalogQuery('')
+      setCatalogResults([])
+    }
+    const addSingleItem = (item: RepairCatalogItem) => {
+      if (!command || item.vatRateSnapshot == null) return
+      void saveLine({
+        command: 'plan_line',
+        payload: {
+          line_id: command.payload.line_id,
+          display_order: command.payload.display_order,
+          line_type: item.kind,
+          name_snapshot: item.nameSnapshot,
+          sku_snapshot: item.skuSnapshot,
+          description: item.description,
+          quantity: '1',
+          unit_cost_snapshot: item.unitCostSnapshot == null ? null : String(item.unitCostSnapshot),
+          unit_price_snapshot: String(item.unitPriceSnapshot),
+          vat_rate_snapshot: String(item.vatRateSnapshot),
+          retail_product_id: item.retailProductId,
+          retail_variant_id: item.retailVariantId,
+          service_id: item.serviceId,
+        },
+      })
+    }
     return (
-      <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-white/10">
-        {workspace.lines.some((line) => line.lineType === 'part' && line.partState === 'consumed' && !line.retailProductId) && (
+      <section className={guideMode ? 'space-y-3' : 'space-y-3 border-t border-slate-200 pt-4 dark:border-white/10'}>
+        {!guideMode && workspace.lines.some((line) => line.lineType === 'part' && line.partState === 'consumed' && !line.retailProductId) && (
           <label className="block text-sm font-semibold">{t('repairs.actions.reversalReason')}<input value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
         )}
+        <div className={guideMode ? 'flex flex-wrap items-start gap-2' : undefined}>
         {catalogKind && onCatalogSearch && (
-          <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-white/10">
+          <div className={guideMode ? 'min-w-0 flex-1 space-y-2' : 'space-y-2 rounded-xl border border-slate-200 p-3 dark:border-white/10'}>
             <div className="flex flex-col gap-2 sm:flex-row">
               <label className="min-w-0 flex-1 text-sm font-semibold">
                 {t('repairs.actions.catalogSearch', { defaultValue: 'Catalog search' })}
@@ -390,7 +434,13 @@ export function RepairWorkspaceActions({
                   type="search"
                   value={catalogQuery}
                   disabled={catalogLoading || connectivity !== 'online'}
-                  onChange={(event) => setCatalogQuery(event.target.value)}
+                  onChange={(event) => { setCatalogQuery(event.target.value); setCatalogResults([]) }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !isBusy && !catalogLoading) {
+                      event.preventDefault()
+                      void searchCatalog()
+                    }
+                  }}
                   className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15"
                 />
               </label>
@@ -398,10 +448,35 @@ export function RepairWorkspaceActions({
                 {t('repairs.actions.searchCatalog', { defaultValue: 'Search catalog' })}
               </button>
             </div>
-            {catalogResults.length > 0 && <ul className="grid gap-2 sm:grid-cols-2">{catalogResults.map((item) => <li key={item.key}><button type="button" onClick={() => applyCatalogItem(item)} className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-left text-sm dark:border-white/15"><span className="font-semibold">{item.nameSnapshot}</span>{item.skuSnapshot ? <span className="ml-2 text-xs text-slate-600 dark:text-zinc-400">{item.skuSnapshot}</span> : null}</button></li>)}</ul>}
+            {catalogResults.length > 0 && <ul className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+              {catalogResults.map((item) => <li key={item.key} className="flex min-w-0 gap-2">
+                <button type="button" disabled={isBusy} onClick={() => applyCatalogItem(item)}
+                  aria-pressed={selectedCatalog?.key === item.key}
+                  className="min-h-11 min-w-0 flex-1 break-words rounded-xl border border-slate-300 px-3 text-left text-sm aria-pressed:bg-(--pos-s-sel-bg) aria-pressed:text-(--pos-s-sel-fg) dark:border-white/15">
+                  <span className="font-semibold">{item.nameSnapshot}</span>
+                  {item.skuSnapshot && <span className="ml-2 text-xs">{item.skuSnapshot}</span>}
+                  {guideMode && <span className="block text-xs">{t(`repairs.actions.${item.kind}`)} · {new Intl.NumberFormat(i18n.language, { style: 'currency', currency: workspace.repair.currency, maximumFractionDigits: 4 }).format(item.unitPriceSnapshot)}</span>}
+                </button>
+                {guideMode && command && item.vatRateSnapshot != null && item.nameSnapshot.trim()
+                  && Number.isFinite(item.unitPriceSnapshot) && item.unitPriceSnapshot >= 0
+                  && Number.isFinite(item.vatRateSnapshot) && item.vatRateSnapshot >= 0 && (
+                  <button type="button" disabled={isBusy || !commandAllowed(command, connectivity, workspace.capabilities.planParts, hasActiveShift)}
+                    onClick={() => addSingleItem(item)}
+                    aria-label={`${t('repairs.actions.planLine')} · ${item.nameSnapshot}`}
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) disabled:opacity-45">
+                    <Plus aria-hidden size={20} />
+                  </button>
+                )}
+              </li>)}
+            </ul>}
           </div>
         )}
-        {workspace.lines.some((line) => line.lineType === 'part') && (
+        {guideMode && <button type="button" aria-expanded={showManualLine} onClick={() => setShowManualLine(value => !value)}
+          className="pos-glass-field mt-6 min-h-11 px-4 text-sm font-semibold">
+          {showManualLine ? t('repairs.actions.close') : t('repairs.guide.manual')}
+        </button>}
+        </div>
+        {!guideMode && workspace.lines.some((line) => line.lineType === 'part') && (
           <ul className="space-y-2">
             {workspace.lines.filter((line) => line.lineType === 'part').map((line) => {
               if (line.partState === 'planned') {
@@ -414,7 +489,7 @@ export function RepairWorkspaceActions({
               if (line.partState === 'consumed' && !line.retailProductId) {
                 const reverseCommand: RepairCommand = { command: 'reverse_nonstock_part', payload: { line_id: line.id, reason: reversalReason.trim() } }
                 const allowed = reversalReason.trim().length > 0 && commandAllowed(reverseCommand, connectivity, workspace.capabilities.consumeParts, hasActiveShift)
-                return <li key={line.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-white/10"><span className="text-sm font-semibold">{line.nameSnapshot}</span><button type="button" disabled={isBusy || !allowed} onClick={() => void run(reverseCommand)} className="min-h-11 rounded-xl border border-amber-500 px-3 text-sm font-semibold disabled:opacity-45">{t('repairs.actions.reversePart')}</button></li>
+                return <li key={line.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-white/10"><span className="text-sm font-semibold">{line.nameSnapshot}</span><button type="button" disabled={isBusy || !allowed} onClick={() => void run(reverseCommand)} className="min-h-11 rounded-xl border border-blue-500 px-3 text-sm font-semibold disabled:opacity-45">{t('repairs.actions.reversePart')}</button></li>
               }
               if (line.partState === 'consumed' && line.retailProductId) {
                 const canonicalLineId = normalizeUuid(line.id)
@@ -431,7 +506,7 @@ export function RepairWorkspaceActions({
                     payload: { line_id: canonicalLineId!, original_movement_id: movementId },
                   }
                   const allowed = commandAllowed(reverseCommand, connectivity, workspace.capabilities.consumeParts, hasActiveShift)
-                  return <li key={line.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-white/10"><span className="text-sm font-semibold">{line.nameSnapshot}</span><button type="button" disabled={isBusy || !allowed} onClick={() => void run(reverseCommand)} className="min-h-11 rounded-xl border border-amber-500 px-3 text-sm font-semibold disabled:opacity-45">{t('repairs.actions.reversePart')}</button></li>
+                  return <li key={line.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-white/10"><span className="text-sm font-semibold">{line.nameSnapshot}</span><button type="button" disabled={isBusy || !allowed} onClick={() => void run(reverseCommand)} className="min-h-11 rounded-xl border border-blue-500 px-3 text-sm font-semibold disabled:opacity-45">{t('repairs.actions.reversePart')}</button></li>
                 }
                 return <li key={line.id} className="rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) p-3 text-sm">{line.nameSnapshot}: {t('repairs.locked.stockReversal')}</li>
               }
@@ -439,6 +514,7 @@ export function RepairWorkspaceActions({
             })}
           </ul>
         )}
+        {(!guideMode || showManualLine) && <>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <label className="text-sm font-semibold">{t('repairs.actions.lineType')}<select value={lineType} onChange={(event) => { setLineType(event.target.value as RepairLineType); setSelectedCatalog(null); setCatalogResults([]) }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 dark:border-white/15 dark:bg-zinc-900"><option value="part">{t('repairs.actions.part')}</option><option value="labour">{t('repairs.actions.labour')}</option><option value="charge">{t('repairs.actions.charge')}</option></select></label>
           <label className="text-sm font-semibold sm:col-span-2">{t('repairs.actions.lineName')}<input value={lineName} onChange={(event) => { clearCatalogSelection(); setLineName(event.target.value) }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
@@ -448,11 +524,12 @@ export function RepairWorkspaceActions({
           <label className="text-sm font-semibold">{t('repairs.actions.unitPrice')}<input type="number" min="0" step="0.01" value={linePrice} onChange={(event) => { clearCatalogSelection(); setLinePrice(event.target.value) }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
           <label className="text-sm font-semibold">{t('repairs.actions.vatRate')}<input type="number" min="0" step="0.01" value={lineVat} onChange={(event) => { clearCatalogSelection(); setLineVat(event.target.value) }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
         </div>
-        <button type="button" disabled={isBusy || !canPlan} onClick={() => command && void run(command).then((saved) => { if (saved) setLineName('') })} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45"><FilePlus2 aria-hidden className="h-4 w-4" />{t('repairs.actions.planLine')}</button>
+        <button type="button" disabled={isBusy || !canPlan} onClick={() => void saveLine()} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-(--pos-s-sel-bg) px-4 font-semibold text-(--pos-s-sel-fg) disabled:opacity-45"><FilePlus2 aria-hidden className="h-4 w-4" />{t('repairs.actions.planLine')}</button>
+        </>}
         {/* #153: say why «Add line» is closed when the price or the VAT rate is empty. */}
         {lineName.trim() && (!linePrice.trim() || !lineVat.trim()) && <p role="status" className="text-sm text-slate-700 dark:text-zinc-300">{t('repairs.messages.lineAmountsRequired')}</p>}
         {!hasSecureId && <p role="alert" className="text-sm text-red-700 dark:text-red-200">{t('repairs.messages.secureIdUnavailable')}</p>}
-        {(!onCatalogSearch || connectivity !== 'online') && <p className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200"><Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{onCatalogSearch ? t('repairs.messages.onlineActionRequired') : t('repairs.locked.catalog')}</p>}
+        {(!onCatalogSearch || connectivity !== 'online') && <p className="flex items-start gap-2 text-sm text-blue-800 dark:text-blue-200"><Lock aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{onCatalogSearch ? t('repairs.messages.onlineActionRequired') : t('repairs.locked.catalog')}</p>}
         {errorNode}
       </section>
     )
@@ -486,7 +563,7 @@ export function RepairWorkspaceActions({
     const canCreateEstimate = Boolean(command && billableLines.length > 0 && commandAllowed(command, connectivity, workspace.capabilities.update, hasActiveShift))
     const { latest: latestEstimate, latestDecision, pendingVersion } = estimateState
     const open = isRepairEstimateOpen(workspace.repair.status)
-    const canDecide = open && pendingVersion !== null
+    const canDecide = open && pendingVersion !== null && guideMode !== 'pricing'
     const approvalId = createSecureRepairId()
     const decisionCommand = (decision: 'accepted' | 'rejected'): RepairCommand | null => latestEstimate && approvalId ? {
       command: 'record_approval',
@@ -503,25 +580,25 @@ export function RepairWorkspaceActions({
     const canApprove = Boolean(canDecide && approvalCommand && commandAllowed(approvalCommand, connectivity, workspace.capabilities.approve, hasActiveShift))
     const canReject = Boolean(canDecide && rejectionCommand && commandAllowed(rejectionCommand, connectivity, workspace.capabilities.approve, hasActiveShift))
     return (
-      <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-white/10">
-        <div className="grid gap-3 sm:grid-cols-3">
+      <section className={guideMode ? 'space-y-3' : 'space-y-3 border-t border-slate-200 pt-4 dark:border-white/10'}>
+        {guideMode !== 'decision' && <div className="grid gap-3 sm:grid-cols-[1fr_1.5fr_2.5fr]">
           <label className="text-sm font-semibold">{t('repairs.actions.discount')}<CentsMoneyInput aria-label={t('repairs.actions.discount')} value={estimateDiscount} onValueChange={setEstimateDiscount} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
           <label className="text-sm font-semibold">{t('repairs.actions.validUntil')}<KitDateField type="datetime-local" value={estimateValidUntil} onChange={(event) => setEstimateValidUntil(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
           <label className="text-sm font-semibold">{t('repairs.actions.estimateNote')}<input value={estimateNote} onChange={(event) => setEstimateNote(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-white/15" /></label>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={isBusy || !open || !canCreateEstimate} onClick={() => command && void run(command).then((created) => {
+        </div>}
+        <div className="flex flex-wrap items-center gap-3">
+          {guideMode !== 'decision' && <button type="button" disabled={isBusy || !open || !canCreateEstimate} onClick={() => command && void run(command).then((created) => {
             // #171: a created estimate takes its discount, validity and note with it; the next one starts clean.
             if (!created) return
             setEstimateDiscount('0.00')
             setEstimateValidUntil('')
             setEstimateNote('')
-          })} className="min-h-11 rounded-xl bg-blue-600 px-4 font-semibold text-white disabled:opacity-45">{t('repairs.actions.createEstimate')}</button>
-          {canDecide && <button type="button" disabled={isBusy || !canApprove} onClick={() => approvalCommand && void run(approvalCommand)} className="min-h-11 rounded-xl border border-emerald-500 px-4 font-semibold text-emerald-700 disabled:opacity-45 dark:text-emerald-200">{t('repairs.actions.recordApproval')}</button>}
+          })} className="min-h-12 rounded-xl bg-(--pos-s-sel-bg) px-4 font-semibold text-(--pos-s-sel-fg) disabled:opacity-45">{t('repairs.actions.createEstimate')}</button>}
+          {canDecide && <button type="button" disabled={isBusy || !canApprove} onClick={() => approvalCommand && void run(approvalCommand)} className="min-h-12 rounded-xl bg-(--pos-s-sel-bg) px-4 font-semibold text-(--pos-s-sel-fg) disabled:opacity-45">{t(guideMode === 'decision' ? 'repairs.guide.approve' : 'repairs.actions.recordApproval')}</button>}
           {canDecide && <button type="button" disabled={isBusy || !canReject} onClick={() => rejectionCommand && void run(rejectionCommand)} className="min-h-11 rounded-xl border border-slate-400 px-4 font-semibold disabled:opacity-45">{t('repairs.actions.recordRejection')}</button>}
         </div>
         {estimateState.requiresReissue && <p role="status">{t('repairs.money.reissueAfterTransfer')}</p>}
-        {canDecide && <p role="status" className="text-sm text-slate-700 dark:text-zinc-300">{t('repairs.money.estimateDecisionPending', { version: pendingVersion })}</p>}
+        {canDecide && !guideMode && <p role="status" className="text-sm text-slate-700 dark:text-zinc-300">{t('repairs.money.estimateDecisionPending', { version: pendingVersion })}</p>}
         {latestDecision && <p role="status" className="text-sm font-semibold">{t(latestDecision === 'accepted' ? 'repairs.messages.estimateAccepted' : 'repairs.messages.estimateRejected', { version: latestEstimate?.version })}</p>}
         {connectivity !== 'online' && <p className="text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.estimateOnline')}</p>}
         {workspace.lines.length === 0 && <p className="text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.estimateNeedsLines')}</p>}

@@ -1,10 +1,13 @@
+import { SavedChargeRetry } from './SavedChargeRetry';
+import { HotelCouponField } from './HotelCouponField';
 import { HotelSettlementModal } from './HotelSettlementModal';
 import { HotelVatField } from './HotelVatField';
-import { hotelErrorCode, postHotelCharge, printHotelFolio } from '../../../services/HotelSettlementService';
+import { hotelErrorCode, postHotelCharge, printHotelFolio, savedHotelCharges } from '../../../services/HotelSettlementService';
 import { canChargeFolio, commonFolioCurrency, recordedFolioCurrency } from '../../../utils/folio-currency';
 import { getStoreCurrency } from '../../../utils/store-currency';
 import React, { memo, useState, useEffect, useCallback, useId } from 'react';
 import { renderModalPortal } from '../../../utils/render-modal-portal';
+import { useModules } from '../../../contexts/module-context';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { motion } from 'framer-motion';
@@ -87,6 +90,7 @@ interface FolioCheckoutResponse {
 type FolioActionKind = 'charge' | 'payment';
 
 interface FolioActionSubmit {
+  couponId?: string;
   kind: FolioActionKind;
   chargeType: FolioChargeType;
   clientRequestId: string;
@@ -123,6 +127,7 @@ const FolioActionModal: React.FC<{
 }> = ({ kind, folio, isDark, initialAmount, onClose, onSubmit, t }) => {
   const titleId = useId();
   const [chargeType, setChargeType] = useState<FolioChargeType>('service');
+  const [couponId, setCouponId] = useState<string>();
   const [clientRequestId] = useState(() => crypto.randomUUID());
   const [vatCategoryCode, setVatCategoryCode] = useState('');
   const [description, setDescription] = useState('');
@@ -176,7 +181,7 @@ const FolioActionModal: React.FC<{
       const error = await onSubmit({
         kind,
         chargeType,
-        clientRequestId, vatCategoryCode,
+        clientRequestId, vatCategoryCode, couponId,
         description: description.trim(),
         amount: parsedAmount,
         quantity: parsedQuantity,
@@ -317,6 +322,7 @@ const FolioActionModal: React.FC<{
             />
           </div>}
 
+          {kind === 'payment' && <HotelCouponField amount={Number(amount)} branchId={folio.branchId} onChange={setCouponId} />}
           {kind === 'payment' && (
             <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
               {t('guestBilling.outstandingBalanceLabel', { defaultValue: 'Outstanding balance' })}:{' '}
@@ -364,6 +370,8 @@ const FolioActionModal: React.FC<{
 };
 
 export const GuestBillingView: React.FC = memo(() => {
+  const { finishOnly = [] } = useModules();
+  const canAddCharge = !finishOnly.includes('guest_billing') && !finishOnly.includes('rooms');
   const { t } = useTranslation();
   const { resolvedTheme } = useTheme();
   const { getSetting } = useTerminalSettings();
@@ -377,7 +385,7 @@ export const GuestBillingView: React.FC = memo(() => {
   const [actionModal, setActionModal] = useState<FolioActionKind | null>(null);
   const [paymentPrefill, setPaymentPrefill] = useState<number | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
-  const [settlementRequest, setSettlementRequest] = useState<{ folioId: string; amountCents?: number } | null>(null);
+  const [settlementRequest, setSettlementRequest] = useState<{ folioId: string; amountCents?: number; couponId?: string } | null>(null);
   const [outstandingNotice, setOutstandingNotice] = useState<{
     folioId: string;
     balance: number | null;
@@ -408,17 +416,18 @@ export const GuestBillingView: React.FC = memo(() => {
         setFolios(response.data.folios);
         setSelectedFolio(current => current ? response.data!.folios.find(folio => folio.id === current.id) ?? current : null);
       } else {
-        setError(response.error || response.data?.error || 'Failed to fetch guest folios');
+        setError(t(isModuleRequiredApiError(response.error || response.data?.error)
+          ? 'guestBilling.errors.moduleRequired' : 'guestBilling.errors.actionFailed'));
       }
     } catch (err: any) {
       console.error('[GuestBillingView] Fetch error:', err);
-      setError(err.message || 'Failed to fetch guest folios');
+      setError(t('guestBilling.errors.actionFailed'));
     } finally {
       if (!options?.silent) {
         setLoading(false);
       }
     }
-  }, [getSetting]);
+  }, [getSetting, t]);
 
   useEffect(() => {
     fetchFolios();
@@ -449,7 +458,7 @@ export const GuestBillingView: React.FC = memo(() => {
       if (!currency) return t('guestBilling.errors.currencyUnavailable');
       if (input.kind === 'charge' && !canChargeFolio(currency, getStoreCurrency())) return t('guestBilling.errors.currencyMismatch');
       if (input.kind === 'payment') {
-        setSettlementRequest({ folioId: folio.id, amountCents: Math.round(input.amount * 100) });
+        setSettlementRequest({ folioId: folio.id, amountCents: Math.round(input.amount * 100), couponId: input.couponId });
         return null;
       }
       const body = { chargeType: input.chargeType, clientRequestId: input.clientRequestId,
@@ -483,6 +492,10 @@ export const GuestBillingView: React.FC = memo(() => {
 
   const handleCheckout = useCallback(
     async (folio: GuestFolio) => {
+      if (savedHotelCharges(folio.id).length) {
+        toast.error(t('hotelMoney.errors.CHARGE_REQUEST_CONFLICT'));
+        return;
+      }
       if (checkoutBusy) return;
       setCheckoutBusy(true);
       try {
@@ -823,10 +836,11 @@ export const GuestBillingView: React.FC = memo(() => {
                 {formatMoney(selectedFolio.balance, selectedFolio.currency ?? null)}
               </span>
             </div>
+            <SavedChargeRetry folioId={selectedFolio.id} refresh={fetchFolios} />
             {selectedFolio.status === 'active' && (
               <>
                 <div className="grid grid-cols-2 gap-2">
-                  <button
+                  {canAddCharge && <button
                     type="button"
                     onClick={() => {
                       setPaymentPrefill(null);
@@ -836,7 +850,7 @@ export const GuestBillingView: React.FC = memo(() => {
                   >
                     <Plus className="w-4 h-4" />
                     {t('guestBilling.addCharge', { defaultValue: 'Add Charge' })}
-                  </button>
+                  </button>}
                   <button
                     type="button"
                     onClick={() => {
@@ -875,7 +889,7 @@ export const GuestBillingView: React.FC = memo(() => {
       )}
       </div>
 
-      {actionModal && selectedFolio && (
+      {actionModal && (actionModal !== 'charge' || canAddCharge) && selectedFolio && (
         <FolioActionModal
           kind={actionModal}
           folio={selectedFolio}

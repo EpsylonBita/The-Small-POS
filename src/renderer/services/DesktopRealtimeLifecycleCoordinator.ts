@@ -81,6 +81,7 @@ export class DesktopRealtimeLifecycleCoordinator {
   private readonly unsubscribeHealth: () => void
 
   private active = false
+  private pausedForTerminalAuth = false
   private disposed = false
   private ready = false
   private identity: DesktopRealtimeIdentity | null = null
@@ -119,6 +120,7 @@ export class DesktopRealtimeLifecycleCoordinator {
       return Promise.resolve()
     }
 
+    this.pausedForTerminalAuth = false
     this.active = true
     this.requestedCredentialVersion += 1
     this.activeIdentityVersion = 0
@@ -146,7 +148,20 @@ export class DesktopRealtimeLifecycleCoordinator {
     return this.refreshLoop
   }
 
+  pauseForTerminalAuth(): void {
+    if (!this.active || this.disposed) return
+    this.stop()
+    this.pausedForTerminalAuth = true
+  }
+
+  resumeAfterTerminalAuth(): Promise<void> {
+    if (!this.pausedForTerminalAuth) return Promise.resolve()
+    this.pausedForTerminalAuth = false
+    return this.start()
+  }
+
   stop(): void {
+    this.pausedForTerminalAuth = false
     if (this.disposed && !this.active) {
       return
     }

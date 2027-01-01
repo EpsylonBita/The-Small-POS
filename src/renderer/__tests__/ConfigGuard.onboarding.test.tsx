@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
   const listeners = new Map<string, Set<(value: unknown) => void>>();
   return {
     listeners,
+    emitCompatEvent: vi.fn(),
     bridge: {
       sync: { getStatus: vi.fn() },
       settings: { isConfigured: vi.fn(), updateTerminalCredentials: vi.fn() },
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../../lib', () => ({
+  emitCompatEvent: mocks.emitCompatEvent,
   getBridge: () => mocks.bridge,
   isBrowser: () => false,
   onEvent: (name: string, listener: (value: unknown) => void) => {
@@ -129,7 +131,25 @@ async function mountAuthNotice() {
   };
 }
 
+it('returns to sales on verified recovery of an interrupted clear without a second refresh', async () => {
+  await openOnboarding();
+  act(() => emit('terminal-credentials-updated', identity));
+  expect(screen.queryByText('Operational POS')).not.toBeInTheDocument();
+  act(() => emit('terminal-credentials-updated', { recoveredInterruptedClear: true }));
+  expect(screen.queryByText('Operational POS')).not.toBeInTheDocument();
+  act(() => emit('terminal-credentials-updated', { ...identity, success: true, recoveredInterruptedClear: true }));
+  expect(await screen.findByText('Operational POS')).toBeInTheDocument();
+  expect(mocks.bridge.terminalConfig.syncFromAdmin).not.toHaveBeenCalled();
+});
+
 const expectedRoute = { screen: 'connectionSettings', params: { section: 'connection' } };
+
+it('keeps the till open and explains that sales are saved while sync is paused', async () => {
+  const notice = await mountAuthNotice();
+  expect(screen.getByText('Operational POS')).toBeInTheDocument();
+  expect(screen.getByText('sync.healthModal.problems.terminalNotAuthorized')).toBeInTheDocument();
+  notice.unmount();
+});
 
 it.each([
   [{ success: true }, { remoteAuthPaused: false }],
@@ -147,6 +167,8 @@ it.each([
   expect(mocks.bridge.terminalConfig.syncFromAdmin).toHaveBeenCalledTimes(1);
   expect(mocks.toast.success).not.toHaveBeenCalled();
   await act(async () => resolve(status));
+  expect(mocks.emitCompatEvent).toHaveBeenCalledWith('terminal-auth-resumed', { remoteAuthPaused: false });
+  expect(mocks.emitCompatEvent).not.toHaveBeenCalledWith('sync:status', expect.anything());
   expect(mocks.toast.success).toHaveBeenCalledWith('system.remoteAuthPausedRefreshSuccess');
   expect(mocks.toast.dismiss).toHaveBeenCalledWith('terminal-auth-paused');
   expect(notice.route).not.toHaveBeenCalled();
@@ -192,7 +214,7 @@ it.each([new Error('network offline'), 'Cannot reach admin dashboard at https://
   },
 );
 
-it.each(['settings', 'close', 'terminal-credentials-updated', 'app:reset'])(
+it.each(['settings', 'close', 'terminal-credentials-updated'])(
   'ignores late refresh replies after %s', async action => {
     const notice = await mountAuthNotice();
     let resolve!: (answer: unknown) => void;
@@ -260,7 +282,7 @@ it.each(['credentials', 'sync'])('keeps onboarding mounted when the %s stage emi
   expect(mocks.toast.custom).not.toHaveBeenCalled();
 });
 
-it('preserves auth-pause recovery for a configured POS and stops promoting state after a reset', async () => {
+it('preserves auth-pause recovery for a configured POS', async () => {
   mocks.bridge.settings.isConfigured.mockResolvedValue({ configured: true });
   render(<ConfigGuard><div>Operational POS</div></ConfigGuard>);
   await screen.findByText('Operational POS');
@@ -268,17 +290,6 @@ it('preserves auth-pause recovery for a configured POS and stops promoting state
   expect(screen.getByText('Operational POS')).toBeInTheDocument();
   expect(mocks.toast.custom).toHaveBeenCalledTimes(1);
   expect(localStorage.getItem('pos-terminal-configured')).toBe('1');
-
-  act(() => {
-    emit('app:reset', { reason: 'terminal_deleted' });
-    emit('terminal-credentials-updated', identity);
-    emit('terminal-config-updated', identity);
-    emit('terminal-auth-paused', { errorCode: 'terminal_auth_paused' });
-  });
-  await waitFor(() => expect(screen.queryByText('Operational POS')).not.toBeInTheDocument());
-  expect(screen.getByRole('button', { name: 'English' })).toBeInTheDocument();
-  expect(localStorage.getItem('pos-terminal-configured')).toBeNull();
-  expect(mocks.toast.custom).toHaveBeenCalledTimes(1);
 });
 
 // The stored card answer loads on its own. A till must open, for cash and card

@@ -109,7 +109,7 @@ function makeBridge() {
       getStaffPayments: vi.fn(async () => []), getStaffPaymentsByStaff: vi.fn(async () => []), getStaffPaymentTotalForDate: vi.fn(async () => 0),
       close: vi.fn(async () => pendingCloseResult()), printCheckout: vi.fn(async () => ({ success: true })),
     },
-    shiftFinancialOpening: { status: vi.fn(async () => ({ success: true, openings: [opening()] })), begin: vi.fn(), authorize: vi.fn(), clearAuthorization: vi.fn() },
+    shiftFinancialOpening: { status: vi.fn(async () => ({ success: true, openings: [{ ...opening(), closingCashierAccess: 'active' }] })), begin: vi.fn(), authorize: vi.fn(), clearAuthorization: vi.fn() },
     shiftFinancialClosing: {
       listPending: vi.fn(async () => ({ success: true, closings: [], truncated: false })),
       status: vi.fn(async () => ({ success: true, closing: closing() })),

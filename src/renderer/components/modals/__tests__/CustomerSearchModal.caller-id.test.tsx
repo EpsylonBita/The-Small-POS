@@ -28,6 +28,7 @@ vi.mock('../../../utils/api-helpers', () => ({
 }))
 
 vi.mock('../../../services/terminal-credentials', () => ({
+  getCachedTerminalCredentials: () => ({ branchId: '', organizationId: '', terminalId: '' }),
   getResolvedTerminalCredentials: mocks.getResolvedTerminalCredentials,
 }))
 

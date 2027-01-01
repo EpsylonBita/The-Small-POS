@@ -558,3 +558,50 @@ describe('the memory of a till that starts again', () => {
     expect(all()).toEqual([false, false, false, false]);
   });
 });
+
+it('refreshes a changed plugin revision once, retrying only after a later heartbeat', async () => {
+  modules('plugin_integrations');
+  till.fetch.mockResolvedValueOnce(stickerResponse()).mockResolvedValueOnce(stickerResponse());
+  await store.learnStorePlugins();
+  const observe = (revision: string | null) => store.observePluginRevision('org|branch|till', revision);
+  await observe('A');
+  expect(store.hasAssignedTwintSticker()).toBe(true);
+  till.fetch.mockClear().mockRejectedValueOnce(new Error('offline'));
+  await observe('B');
+  expect(store.hasAssignedTwintSticker()).toBe(false);
+  await vi.advanceTimersByTimeAsync(600000);
+  expect(till.fetch).toHaveBeenCalledTimes(1);
+  till.fetch.mockResolvedValue(stickerResponse());
+  await Promise.all([observe('B'), observe('B')]);
+  await observe('B');
+  expect(till.fetch).toHaveBeenCalledTimes(2);
+  expect(store.hasAssignedTwintSticker()).toBe(true);
+  till.fetch.mockResolvedValue(messagingResponse(row('efood')));
+  await observe(null);
+  await observe(null);
+  await store.observePluginRevision('org|other|till', 'C');
+  expect(till.fetch).toHaveBeenCalledTimes(3);
+  expect(store.hasAssignedTwintSticker()).toBe(false);
+  expect(store.storePlugins()?.[0].plugin_id).toBe('efood');
+});
+
+it('discards a delayed integrations answer when the dashboard route changes', async () => {
+  modules('plugin_integrations');
+  localStorage.setItem('admin_dashboard_url', 'original');
+  till.fetch.mockImplementation(async () => {
+    localStorage.setItem('admin_dashboard_url', 'replacement');
+    return stickerResponse();
+  });
+  await store.learnStorePlugins();
+  expect(store.storePlugins()).toBeNull();
+});
+
+it('does not publish a Connections list opened before the latest heartbeat change', async () => {
+  modules('plugin_integrations');
+  await store.observePluginRevision('org|branch|till', 'A');
+  const before = store.pluginReadScope();
+  till.fetch.mockResolvedValue(messagingResponse(row('efood')));
+  await store.observePluginRevision('org|branch|till', 'B');
+  store.rememberStorePlugins([row('wolt')], before);
+  expect(store.storePlugins()?.[0].plugin_id).toBe('efood');
+});

@@ -1,14 +1,19 @@
 import React from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { updateBusinessAccount } from '../../BusinessAccountNotice'
 import ConnectionSettingsModal from '../ConnectionSettingsModal'
 import { useSeasonalTheme } from '../../../services/seasonalTheme'
 
+const openExternalUrl = vi.hoisted(() => vi.fn())
+vi.mock('../../../utils/external-url', () => ({ openExternalUrl }))
 const mocks = vi.hoisted(() => {
   const bridge = {
-    settings: { getAdminUrl: vi.fn(), getLocal: vi.fn(), updateTerminalCredentials: vi.fn() },
+    settings: { get: vi.fn(), getAdminUrl: vi.fn(), getLocal: vi.fn(), updateTerminalCredentials: vi.fn(), factoryReset: vi.fn(), getResetStatus: vi.fn().mockResolvedValue(null) },
     terminalConfig: { getFullConfig: vi.fn(), syncFromAdmin: vi.fn() },
     diagnostics: { getAbout: vi.fn() },
+    sync: { clearAll: vi.fn(), clearAllOrders: vi.fn() },
+    database: { clearOperationalData: vi.fn() },
     hardware: { scaleConnect: vi.fn(), scaleDisconnect: vi.fn() },
   }
   const efood = { available: false, efoodControllable: false, settings: { enabled: false, muted: false }, updateSettings: vi.fn() }
@@ -26,7 +31,7 @@ vi.mock('../../../../lib', () => ({
 vi.mock('react-hot-toast', () => ({ toast: { success: mocks.success, error: mocks.error } }))
 vi.mock('react-i18next', async () => {
   const { default: en } = await import('../../../../locales/en.json')
-  const t = (key: string, fallback?: any) => mocks.translations[key] ?? (key === 'modals.connectionSettings.unsyncedQueue'
+  const t = (key: string, fallback?: any) => key === 'settings.database.factoryResetBlocked' ? fallback.defaultValue.replace('{{count}}', String(fallback.count)) : mocks.translations[key] ?? (key === 'modals.connectionSettings.unsyncedQueue'
     ? en.modals.connectionSettings.unsyncedQueue
     : key === 'modals.connectionSettings.networkError' ? en.modals.connectionSettings.networkError
     : typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key)
@@ -37,7 +42,10 @@ vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ language: '
 vi.mock('../../../contexts/module-context', () => ({ useModules: () => ({ enabledModules: [], isModuleEnabled: (id: string) => mocks.modules.includes(id) }) }))
 vi.mock('../../../hooks/useFeatures', () => ({ useFeatures: () => ({ features: {}, terminalType: mocks.terminalType, posOperatingMode: 'standalone' }) }))
 vi.mock('../../../hooks/useHardwareManager', () => ({ useHardwareManager: () => ({ status: mocks.hardwareStatus, refresh: mocks.refreshHardware, loading: false, error: null }) }))
-vi.mock('../../../hooks/usePrivilegedActionConfirmation', () => ({ usePrivilegedActionConfirmation: () => ({ runWithPrivilegedConfirmation: vi.fn(), confirmationModal: null }) }))
+vi.mock('../../../hooks/usePrivilegedActionConfirmation', () => ({ usePrivilegedActionConfirmation: () => ({
+  runWithPrivilegedConfirmation: ({ action }: { action: () => Promise<unknown> }) => action(),
+  confirmationModal: null,
+}) }))
 vi.mock('../../../services/terminal-credentials', () => ({
   getCachedTerminalCredentials: () => ({ terminalId: 'register-1' }),
   refreshTerminalCredentialCache: async () => ({ terminalId: 'register-1' }),
@@ -49,8 +57,8 @@ vi.mock('../../ui/pos-glass-components', () => ({
   POSGlassSwitch: ({ checked, onChange, ...props }: any) => <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)} {...props} />,
 }))
 vi.mock('../../ui/ConfirmDialog', () => ({
-  ConfirmDialog: ({ isOpen, title, message, onClose, onConfirm, confirmText, cancelText }: any) => isOpen
-    ? <div role="dialog" aria-label={title}><p>{message}</p><button onClick={onClose}>{cancelText ?? 'Cancel'}</button><button onClick={onConfirm}>{confirmText ?? 'Confirm'}</button></div> : null,
+  ConfirmDialog: ({ isOpen, title, message, details, onClose, onConfirm, confirmText, cancelText }: any) => isOpen
+    ? <div role="dialog" aria-label={title}><p>{message}</p>{details}<button onClick={onClose}>{cancelText ?? 'Cancel'}</button><button onClick={onConfirm}>{confirmText ?? 'Confirm'}</button></div> : null,
 }))
 vi.mock('../PrinterSettingsModal', () => ({ default: () => null }))
 vi.mock('../../peripherals/CashRegisterSection', () => ({ default: ({ setupIntent }: any) => <div data-testid="cash-register" data-setup-mode={setupIntent?.mode ?? ''} data-setup-token={setupIntent?.token ?? ''} /> }))
@@ -88,6 +96,7 @@ beforeEach(() => {
   mocks.events.clear()
   mocks.translations = {}
   mocks.bridge.settings.getAdminUrl.mockResolvedValue(pollingConfig.admin_dashboard_url)
+  mocks.bridge.settings.get.mockReset().mockResolvedValue(null)
   mocks.bridge.settings.getLocal.mockResolvedValue({})
   mocks.bridge.settings.updateTerminalCredentials.mockReset().mockResolvedValue({ success: true })
   mocks.bridge.terminalConfig.getFullConfig.mockResolvedValue(pollingConfig)
@@ -105,6 +114,119 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('ConnectionSettingsModal workflow', () => {
+  it.each([
+    ['Fix queue', mocks.bridge.sync.clearAll, 'UNSYNCED_QUEUE'],
+    ['Delete all orders', mocks.bridge.sync.clearAllOrders, new Error('UNSYNCED_QUEUE')],
+    ['Erase operational data', mocks.bridge.database.clearOperationalData, { code: 'UNSYNCED_QUEUE' }],
+  ] as const)('explains why unsent money prevents %s', async (button, command, refusal) => {
+    const message = 'Some payments have not reached the server. Sync before deleting any data.'
+    mocks.translations['settings.database.unsentMoney'] = message
+    command.mockRejectedValueOnce(refusal)
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} initialSection="recovery" />)
+    fireEvent.click(await screen.findByText('Advanced reset tools'))
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    if (button === 'Erase operational data') {
+      const confirm = await screen.findByRole('dialog', { name: 'Clear Operational Data' })
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Clear' }))
+    }
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(message))
+    expect(command).toHaveBeenCalledOnce()
+  })
+
+  it('stops on the first press with the unsent count and recovery steps, then allows a clean retry', async () => {
+    mocks.bridge.settings.get.mockResolvedValue(4)
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Backups & recovery'))
+    fireEvent.click(await screen.findByText('Factory reset'))
+    const notice = await screen.findByRole('alert')
+    expect(notice).toHaveTextContent(/cannot reset.*internet.*wait.*4.*Health.*support/i)
+    expect(notice).toHaveTextContent(/handover.*payments.*receipts.*Z report/i)
+    expect(notice).toHaveTextContent(/support.*card terminal.*gift card.*do not charge again/i)
+    expect(screen.queryByText('Continue')).toBeNull()
+    expect(screen.queryByText('Final Confirmation')).toBeNull()
+    expect(mocks.bridge.settings.factoryReset).not.toHaveBeenCalled()
+    expect(mocks.bridge.settings.get).toHaveBeenCalledWith('local', 'factory_reset_unsent_count')
+    mocks.bridge.settings.get.mockResolvedValue(0)
+    fireEvent.click(screen.getByText('Factory reset'))
+    fireEvent.click(await screen.findByText('Continue'))
+    expect(await screen.findByRole('dialog', { name: 'Final Confirmation' })).toBeVisible()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([null, -1, '0', NaN, 1.5])('keeps reset closed when the entry count is unreadable (%s)', async (count) => {
+    mocks.bridge.settings.get.mockResolvedValue(count)
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} initialSection="recovery" />)
+    fireEvent.click(await screen.findByText('Factory reset'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cannot reset.*Health.*support/i)
+    expect(screen.queryByText('Continue')).toBeNull()
+    expect(mocks.bridge.settings.factoryReset).not.toHaveBeenCalled()
+  })
+
+  it('explains a refusal after confirmation without showing the native error or clearing the till', async () => {
+    mocks.bridge.settings.get.mockResolvedValue(0)
+    mocks.bridge.settings.factoryReset.mockRejectedValueOnce(new Error('UNSYNCED_QUEUE'))
+    localStorage.setItem('activeShift', 'open')
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} initialSection="recovery" />)
+    fireEvent.click(await screen.findByText('Factory reset'))
+    fireEvent.click(await screen.findByText('Continue'))
+    mocks.bridge.settings.get.mockResolvedValue(1)
+    fireEvent.click(await screen.findByText('Reset'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cannot reset.*internet.*1.*Health/i)
+    expect(screen.queryByRole('dialog', { name: 'Final Confirmation' })).toBeNull()
+    expect(localStorage.getItem('activeShift')).toBe('open')
+    expect(mocks.error).not.toHaveBeenCalledWith(expect.stringContaining('UNSYNCED_QUEUE'))
+  })
+
+  it('does not reopen confirmation if the last entry syncs just after a refusal', async () => {
+    mocks.bridge.settings.get.mockResolvedValue(0)
+    mocks.bridge.settings.factoryReset.mockRejectedValueOnce('UNSYNCED_QUEUE')
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} initialSection="recovery" />)
+    fireEvent.click(await screen.findByText('Factory reset'))
+    fireEvent.click(await screen.findByText('Continue'))
+    fireEvent.click(await screen.findByText('Reset'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cannot reset.*Health/i)
+    expect(screen.queryByText('Continue')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Final Confirmation' })).toBeNull()
+  })
+
+  it('does not expose a failed local count read', async () => {
+    mocks.bridge.settings.get.mockImplementation(async (_category: string, key: string) => {
+      if (key === 'factory_reset_unsent_count') throw new Error('UNSYNCED_QUEUE')
+      return null
+    })
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} initialSection="recovery" />)
+    fireEvent.click(await screen.findByText('Factory reset'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cannot reset.*Health.*support/i)
+    expect(screen.queryByText(/UNSYNCED_QUEUE/)).toBeNull()
+    expect(screen.queryByText('Continue')).toBeNull()
+  })
+
+  it('shows the account notice in Status and removes it after an accepted request', async () => {
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    await within(statusCard()).findByText('Settings are up to date')
+    const change = (state: string | null) => act(() => updateBusinessAccount(state))
+    change('inactive')
+    expect(screen.queryByText('settings.businessAccountInactive')).toBeVisible()
+    change('closed')
+    expect(screen.getByText('settings.businessAccountClosed')).toBeVisible()
+    change(null)
+    expect(screen.queryByText(/settings.businessAccount/)).toBeNull()
+  })
+
+  it('opens legal pages through the system browser and leaves plain text offline', async () => {
+    render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+    for (const [name, path] of [['Privacy policy', 'privacy'], ['Terms of use', 'terms']]) {
+      fireEvent.click(await screen.findByRole('button', { name }))
+      expect(openExternalUrl).toHaveBeenCalledWith('https://www.the-small.ai/' + path)
+    }
+    act(() => { window.dispatchEvent(new Event('offline')) })
+    expect(screen.queryByRole('button', { name: 'Privacy policy' })).toBeNull()
+    expect(screen.getByText('Privacy policy')).toBeInTheDocument()
+    expect(screen.getByText('Terms of use')).toBeInTheDocument()
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(screen.getByRole('button', { name: 'Terms of use' })).toBeInTheDocument()
+  })
+
   const validCode = btoa(JSON.stringify({ key: 'fixture-api-key', url: 'https://admin.example.test', tid: 'register-2' }))
 
   async function saveConnection() {
@@ -143,6 +265,27 @@ describe('ConnectionSettingsModal workflow', () => {
     await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(message))
     expect(mocks.bridge.terminalConfig.syncFromAdmin).not.toHaveBeenCalled()
     expect(mocks.success).not.toHaveBeenCalled()
+  })
+
+  it.each(['Sync now', 'Save connection', 'Refresh after saving'])('explains a refusal during %s without showing the native code', async action => {
+    const message = 'Couldn’t confirm the connection. Check the connection code.'
+    mocks.translations['system.remoteAuthPausedRefreshFailed'] = message
+    if (action === 'Save connection') {
+      mocks.bridge.settings.updateTerminalCredentials.mockRejectedValueOnce('terminal_auth_paused')
+    } else {
+      mocks.bridge.terminalConfig.syncFromAdmin.mockResolvedValueOnce({ success: false, errorCode: 'terminal_auth_paused' })
+    }
+    if (action === 'Sync now') {
+      render(<ConnectionSettingsModal isOpen onClose={vi.fn()} />)
+      await within(statusCard()).findByText('Settings are up to date')
+      fireEvent.click(syncButton())
+    } else {
+      await saveConnection()
+    }
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce())
+    expect(mocks.error).toHaveBeenCalledWith(message)
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(mocks.bridge.terminalConfig.syncFromAdmin).toHaveBeenCalledTimes(action === 'Save connection' ? 0 : 1)
   })
 
   it('reads the local configuration on open without starting admin sync and shows healthy polling', async () => {

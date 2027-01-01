@@ -106,7 +106,13 @@ impl PaxProtocol {
 
         // Find STX..ETX boundaries
         let stx_pos = raw.iter().position(|&b| b == STX);
-        let etx_pos = raw.iter().rposition(|&b| b == ETX);
+        // The checksum can itself be ETX. The payload ends at the first ETX after STX.
+        let etx_pos = stx_pos.and_then(|s| {
+            raw[s + 1..]
+                .iter()
+                .position(|&b| b == ETX)
+                .map(|i| s + 1 + i)
+        });
 
         match (stx_pos, etx_pos) {
             (Some(s), Some(e)) if e > s => {
@@ -129,6 +135,10 @@ impl PaxProtocol {
                     ));
                 }
 
+                // Transport padding is harmless, but another reply is ambiguous.
+                if raw[lrc_pos + 1..].contains(&STX) {
+                    return Err("Second message after PAX checksum".into());
+                }
                 let payload = &raw[s + 1..e];
                 let fields: Vec<String> = payload
                     .split(|&b| b == FS)
@@ -211,15 +221,20 @@ impl EcrProtocol for PaxProtocol {
             }
         };
 
-        let amount_str = Self::format_amount(request.amount);
+        // T00 adds TipAmount to Amount. Our durable sale already includes the tip.
+        let gross = request.amount;
+        let tip_amount = request.tip_amount.filter(|tip| *tip > 0 && *tip <= gross);
+        let base = if request.transaction_type == TransactionType::Sale {
+            gross - tip_amount.unwrap_or(0)
+        } else {
+            gross
+        };
+        let amount_str = Self::format_amount(base);
 
         // Build T00 DoCredit command
         // Fields: TransType, Amount, TipAmount, CashBack, FuelAmount, TaxAmount,
         //         ECRRefNum, OrigRefNum
-        let tip = request
-            .tip_amount
-            .map(Self::format_amount)
-            .unwrap_or_default();
+        let tip = tip_amount.map(Self::format_amount).unwrap_or_default();
         let ecr_ref = request.order_id.as_deref().unwrap_or("");
         let orig_ref = request.original_transaction_id.as_deref().unwrap_or("");
 
@@ -360,6 +375,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paired_card_tip_sends_gross_once_on_pax() {
+        struct Capture(bool);
+        impl EcrTransport for Capture {
+            fn connect(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn disconnect(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn send(&mut self, data: &[u8]) -> Result<usize, String> {
+                assert!(!self.0);
+                self.0 = true;
+                let fields = data.split(|b| *b == FS).collect::<Vec<_>>();
+                let amount = |i: usize| {
+                    std::str::from_utf8(fields[i])
+                        .unwrap()
+                        .parse::<i64>()
+                        .unwrap_or(0)
+                };
+                assert_eq!(amount(2) + amount(3), 2465);
+                Ok(data.len())
+            }
+            fn receive(&mut self, _: u64) -> Result<Vec<u8>, String> {
+                assert!(self.0);
+                Ok(build_response_frame(&[b"000000"]))
+            }
+            fn is_connected(&self) -> bool {
+                true
+            }
+            fn state(&self) -> crate::ecr::transport::TransportState {
+                unreachable!()
+            }
+            fn description(&self) -> String {
+                String::new()
+            }
+        }
+        let mut pax = PaxProtocol::new(Box::new(Capture(false)), &serde_json::json!({}));
+        pax.process_transaction(&TransactionRequest {
+            transaction_id: "sale".into(),
+            transaction_type: TransactionType::Sale,
+            amount: 2465,
+            currency: "EUR".into(),
+            tip_amount: Some(100),
+            order_id: None,
+            original_transaction_id: None,
+            fiscal_data: None,
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn test_build_frame_structure() {
         let frame = PaxProtocol::build_frame("T00", &["01", "1250"]);
         assert_eq!(frame[0], STX);
@@ -398,6 +464,72 @@ mod tests {
         let lrc = raw[1..].iter().fold(0u8, |acc, &b| acc ^ b);
         raw.push(lrc);
         raw
+    }
+
+    #[test]
+    fn status_frames_keep_approval_and_decline_with_transport_suffixes() {
+        for (code, expected) in [
+            ("000000", TransactionStatus::Approved),
+            ("000100", TransactionStatus::Declined),
+        ] {
+            let mut frame = build_response_frame(&[code.as_bytes()]);
+            let fields = PaxProtocol::parse_response(&frame).unwrap();
+            assert_eq!(
+                PaxProtocol::classify_response_code(Some(&fields[0])),
+                expected
+            );
+            for suffix in 0..=u8::MAX {
+                frame.push(suffix);
+                let parsed = PaxProtocol::parse_response(&frame);
+                if suffix == STX {
+                    assert!(parsed.is_err());
+                } else {
+                    assert_eq!(parsed.unwrap(), fields);
+                }
+                frame.pop();
+            }
+            frame.extend_from_slice(&[4, STX]);
+            assert!(PaxProtocol::parse_response(&frame).is_err());
+            frame.extend_from_slice(&build_response_frame(&[b"000000"]));
+            assert!(PaxProtocol::parse_response(&frame).is_err());
+        }
+    }
+
+    #[test]
+    fn pax_replies_keep_fields_and_status_across_split_reads() {
+        for (code, status) in [
+            ("000000", TransactionStatus::Approved),
+            ("00", TransactionStatus::Approved),
+            ("000100", TransactionStatus::Declined),
+        ] {
+            let frame = build_response_frame(&[code.as_bytes(), b"AUTH123", b"REF456"]);
+            assert_ne!(frame.last(), Some(&ETX));
+            for split in 1..frame.len() {
+                let mut buffer = frame[..split].to_vec();
+                assert!(PaxProtocol::parse_response(&buffer).is_err());
+                buffer.extend_from_slice(&frame[split..]);
+                let fields = PaxProtocol::parse_response(&buffer).unwrap();
+                assert_eq!(fields, [code, "AUTH123", "REF456"]);
+                assert_eq!(
+                    PaxProtocol::classify_response_code(Some(&fields[0])),
+                    status
+                );
+                buffer.push(4);
+                assert_eq!(PaxProtocol::parse_response(&buffer).unwrap(), fields);
+                buffer[2] ^= 1;
+                assert!(PaxProtocol::parse_response(&buffer).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn pax_checksum_equal_to_etx_is_still_required_and_verified() {
+        let mut frame = b"\x02000000\x03".to_vec();
+        assert!(PaxProtocol::parse_response(&frame).is_err());
+        frame.push(ETX);
+        assert_eq!(PaxProtocol::parse_response(&frame).unwrap(), ["000000"]);
+        frame[1] = b'1';
+        assert!(PaxProtocol::parse_response(&frame).is_err());
     }
 
     #[test]

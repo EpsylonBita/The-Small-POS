@@ -1,5 +1,5 @@
 /**
- * Source contract for the incoming-order alert (Tomikro, 30/09/2026):
+ * Source contract for the incoming-order alert (field incident):
  * mounted once at the App level beside the routes (never inside a route, so
  * /new-order is covered too), exactly one owner of the sound loop (a module a
  * render error cannot stop), the Orders screen keeps the approval itself,

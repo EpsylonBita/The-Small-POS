@@ -2,9 +2,10 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  modules: new Set<string>(), hotelClock: { loaded: true }, get: vi.fn(), create: vi.fn(), arrive: vi.fn(), edit: vi.fn(), api: vi.fn(), offline: vi.fn(),
+  modules: new Set<string>(), hotelClock: { loaded: true }, get: vi.fn(), create: vi.fn(), arrive: vi.fn(), edit: vi.fn(), api: vi.fn(), offline: vi.fn(), success: vi.fn(),
   t: (key: string, options?: any) => options?.defaultValue || key,
 }));
+vi.mock('react-hot-toast', () => ({ default: {success:mocks.success,error:vi.fn()} }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('../../../../lib/i18n', () => ({ default: { language: 'en' } }));
 vi.mock('../../../contexts/module-context', () => ({ useModules: () => ({ isModuleEnabled: (key: string) => mocks.modules.has(key) }) }));
@@ -110,10 +111,36 @@ it('retains the booked party size and identity in the offline arrival request', 
   fireEvent.click(screen.getByRole('button',{name:'Complete Check-in'}));
   await waitFor(()=>expect(callbacks.onCompleted).toHaveBeenCalledTimes(1));
   expect(mocks.offline).toHaveBeenCalledWith(expect.objectContaining({roomId:room.id,organizationId:'org',branchId:'branch',
-    partySize:3,expectedReservationId:booking.id,clientRequestId:booking.id}));
+    createdAt:expect.stringMatching(/Z$/),partySize:3,expectedReservationId:booking.id,clientRequestId:booking.id}));
   expect(mocks.api).not.toHaveBeenCalled();
 });
-it('keeps the folio request id stable across a network failure', async () => {
+it.each([undefined,408,429,503])('queues the exact walk-in on an ambiguous online answer (%s)', async status => {
+  mocks.modules.clear(); mocks.modules.add('guest_billing');
+  mocks.api.mockResolvedValueOnce({ success:false, status, error:'offline' });
+  const callbacks = props();
+  render(<RoomCheckinModal {...callbacks} />);
+  fireEvent.change(screen.getByRole('textbox', { name:'Guest Name' }), { target:{ value:'Guest' } });
+  fireEvent.click(screen.getByRole('button', { name:'Complete Check-in' }));
+  await waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(1));
+  const original = JSON.parse(mocks.api.mock.calls[0][1].body);
+  expect(original.createdAt).toMatch(/Z$/);
+  expect(original.clientRequestId).toBeTruthy();
+  expect(mocks.offline).toHaveBeenCalledWith({ ...original, roomId:room.id, branchId:'branch', organizationId:'org' });
+  expect(mocks.success.mock.calls.map(([message]) => message)).toEqual(['Check-in queued for sync']);
+  expect(callbacks.onCompleted).toHaveBeenCalledTimes(1);
+});
+it('leaves a refused booking out of the offline queue', async () => {
+  mocks.modules.add('guest_billing');
+  mocks.api.mockResolvedValueOnce({success:false,status:409,code:'ROOM_ALREADY_OCCUPIED'});
+  render(<RoomCheckinModal {...props()} reservation={{ ...booking, status:'confirmed' }} />);
+  const submit = screen.getByRole('button', { name:'Complete Check-in' });
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  await screen.findByRole('alert');
+  expect(mocks.offline).not.toHaveBeenCalled();
+});
+it('keeps the folio request id stable if the network and offline capture both fail', async () => {
+  mocks.offline.mockRejectedValueOnce(new Error('offline'));
   mocks.modules.clear(); mocks.modules.add('guest_billing');
   mocks.api.mockResolvedValueOnce({ success: false, error: 'offline' }).mockResolvedValue({ success: true, data: { success: true } });
   const callbacks = props(); render(<RoomCheckinModal {...callbacks} />);
@@ -122,6 +149,9 @@ it('keeps the folio request id stable across a network failure', async () => {
   await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', { name: 'Complete Check-in' }));
   await waitFor(() => expect(callbacks.onCompleted).toHaveBeenCalledTimes(1));
+  const opened = JSON.parse(mocks.api.mock.calls[0][1].body).createdAt;
+  expect(opened).toMatch(/Z$/);
+  expect(JSON.parse(mocks.api.mock.calls[1][1].body).createdAt).toBe(opened);
   expect(JSON.parse(mocks.api.mock.calls[0][1].body).clientRequestId).toBe(JSON.parse(mocks.api.mock.calls[1][1].body).clientRequestId);
 });
 it('requires phone, blocks reversed dates, and saves room/date edits through the existing update API', async () => {

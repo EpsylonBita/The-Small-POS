@@ -646,6 +646,47 @@ fn gift_close_failures_roll_back_everything_and_stale_terms_need_renewed_approva
 }
 
 #[test]
+fn removed_gift_cashier_local_preview_includes_the_last_completed_cash_funding_once() {
+    let _serial = opening::hosted_auth_test_serial();
+    let file = FileDb::new();
+    let conn = file.open();
+    let intent = usable_original(&conn, STAFF);
+    let key = record(&conn, &cash_request(1_000, "EUR"))
+        .original
+        .attempt_key;
+    for (step, state) in [
+        (Requested::Resume, "prepared"),
+        (Requested::BeginCollection, "collection_started"),
+        (Requested::Complete(cash_evidence(1_000)), "completed"),
+    ] {
+        let request = plan(&conn, &key, step);
+        finish(
+            &conn,
+            &request,
+            Ok(&funding_reply(&load(&conn, &key), state)),
+        );
+    }
+    let local = local_closing_drawer(&conn, &intent).unwrap();
+    assert_eq!(
+        (local.gift_cash_cents, local.expected_cents),
+        (1_000, 6_000)
+    );
+    assert_eq!(gift_cash(&conn, &intent), 0);
+    let mut refreshed = intent.clone();
+    refreshed.drawer = Some(local.clone());
+    assert_eq!(local_closing_drawer(&conn, &refreshed), Some(local.clone()));
+    let mut foreign = intent.clone();
+    foreign.shift_id = FOREIGN_ID.to_string();
+    assert_eq!(local_closing_drawer(&conn, &foreign), intent.drawer);
+    let db = close_db(&file);
+    assert_eq!(
+        close(&db, &gift_close(&intent, 6_000, &local, 5_000))["success"],
+        true
+    );
+    assert_eq!(gift_cash(&conn, &intent), 0);
+}
+
+#[test]
 fn funding_first_blocks_the_close_and_close_first_admits_no_new_cash() {
     let _serial = opening::hosted_auth_test_serial();
     let file = FileDb::new();
@@ -1287,6 +1328,24 @@ fn a_refusal_is_final_only_without_another_unknown_send() {
         Err(&AdminFetchError::with_status("invalid", 400)),
     );
     assert_eq!(load(&conn, &key).state, AttemptState::Refused);
+}
+
+#[test]
+fn removed_gift_cashier_offline_preview_distinguishes_transport_from_foreign_proof() {
+    let _serial = opening::hosted_auth_test_serial();
+    let conn = test_conn();
+    let intent = usable_original(&conn, STAFF);
+    let read = plan_current_read(&conn, STAFF, Utc::now()).unwrap();
+    let mut wrong = opening_reply(&intent, true, 0, 0, None);
+    wrong["results"][0]["shift_id"] = json!(FOREIGN_ID);
+    let offline = AdminFetchError::transport("offline");
+    for (reply, expected) in [
+        (Err(&offline), "GIFT_DRAWER_OFFLINE"),
+        (Ok(&wrong), "CURRENT_READ_UNCONFIRMED"),
+    ] {
+        let result = finish_current_read(&conn, &read, reply, Utc::now());
+        assert_eq!(drawer_response(result)["code"], expected);
+    }
 }
 
 #[test]

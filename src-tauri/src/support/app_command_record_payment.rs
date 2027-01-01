@@ -15,6 +15,39 @@ const PAYMENT_PLUGIN: &str = "APP_COMMAND_DENIED: payment_plugin";
 
 pub(super) struct RecordPayment;
 
+pub(super) fn server_order(
+    conn: &Connection,
+    scope: &guards::Scope,
+    c: &Command,
+) -> Result<Option<String>, String> {
+    let order = guarded_order(conn, scope, c)?;
+    let synced: bool = conn
+        .query_row(
+            "SELECT COALESCE(sync_status,'')='synced' FROM orders WHERE id=?1",
+            [&order.id],
+            |r| r.get(0),
+        )
+        .map_err(guards::error)?;
+    let remote = order
+        .remote
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| synced.then_some(order.id));
+    if remote
+        .as_ref()
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+    {
+        return Err(NOT_PROVEN.into());
+    }
+    Ok(remote)
+}
+
+pub(super) fn require_empty_ledger(rows: Result<(Vec<Value>, bool), String>) -> Result<(), String> {
+    match rows {
+        Ok((rows, false)) if rows.is_empty() => Ok(()),
+        _ => Err(NOT_PROVEN.into()),
+    }
+}
+
 fn key(c: &Command, order: &str) -> String {
     format!("z-record:{order}:{}", args(c)["amount_minor"])
 }
@@ -53,7 +86,11 @@ impl BusinessOwner for RecordPayment {
         "staff_shifts",
         "sync_queue",
     ];
-    type Plan = (String, Option<String>);
+    type Plan = (String, Option<String>, bool);
+
+    fn collections_shift(plan: &Self::Plan) -> Option<&str> {
+        plan.1.as_deref().filter(|_| plan.2)
+    }
 
     fn prepare(
         conn: &Connection,
@@ -80,13 +117,21 @@ impl BusinessOwner for RecordPayment {
         if stored(conn, c, &order.id)?.is_some() {
             return Err(EFFECT.into());
         }
-        let shift = payments::support_blocker_repair_shift(conn, &order.id).ok();
+        let (shift, recount) = match payments::support_blocker_repair_shift(conn, &order.id) {
+            Ok((id, recount)) => (Some(id), recount),
+            Err(_) => (None, false),
+        };
         let drawer = shift
             .as_deref()
             .map(|id| drawer_evidence(conn, id))
             .transpose()?;
         let evidence = json!([order_evidence(conn, &order.id)?, drawer]);
-        Ok((order.id.clone(), (order.id, shift), evidence, order.request))
+        Ok((
+            order.id.clone(),
+            (order.id, shift, recount),
+            evidence,
+            order.request,
+        ))
     }
 
     fn apply(
@@ -96,7 +141,7 @@ impl BusinessOwner for RecordPayment {
         plan: &Self::Plan,
         approval: &BusinessApproval<'_>,
     ) -> Result<(Value, Value), String> {
-        let (order, shift) = plan;
+        let (order, shift, _) = plan;
         let tender = args(c)["tender"].as_str().ok_or(EFFECT)?;
         let cents = args(c)["amount_minor"].as_i64().ok_or(EFFECT)?;
         let result = payments::support_record_blocker_payment(conn, order, tender, cents, approval)

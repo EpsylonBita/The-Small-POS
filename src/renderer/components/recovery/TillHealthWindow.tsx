@@ -11,6 +11,7 @@ import type { HealthAvailability, SimpleServiceStatus } from '../../../../../sha
 import { closeoutServiceTone, healthServiceTone } from '../../../../../shared/pos/health/health-tone';
 import type { RecoveryActionDescriptor } from '../../../lib';
 import { CashierRecovery } from '../../contexts/cashier-gate-context';
+import { BusinessAccountNotice } from '../BusinessAccountNotice';
 import { formatCurrency, formatTime } from '../../utils/format';
 import { attachScrollFade } from '../../utils/attachScrollFade';
 import { useBackgroundAccessibilityIsolation } from '../ui/pos-glass-components';
@@ -364,6 +365,7 @@ export function TillHealthWindow(props: TillHealthWindowProps) {
                   {t(`tillHealth.states.${headline}.title`, { count: healthIssueCount(props.cards) })}
                 </h3>
                 <p id={headlineId}>{t(`tillHealth.states.${lead}.detail`, { time: checked })}</p>
+                <BusinessAccountNotice />
               </div>
             </section>
             {props.cards.length > 0 && <div className="till-health-issues">

@@ -46,7 +46,7 @@ describe('desktop shipped recipe contract', () => {
   });
   it('ships the desktop-only incident template with exact observation codes and provenance', () => {
     expect(manifest.find(entry => entry.id === 'printer.restore_last_known_brand')).toMatchObject({ mode: 'one_tap', platforms: ['windows'],
-      source_incidents: ['incident-template:2026-10-31:tomikro-star-mc-print3', 'commit:2a057bfa7'],
+      source_incidents: [expect.stringMatching(/^incident-template:2026-10-31:.+-star-mc-print3$/), 'commit:2a057bfa7'],
       matchers: { windows: { issue_codes: ['printer.brand_probe_unanswered'], structured_fields: { status: 'no_answer' } } },
       attempt_cap: 3, cooldown_ms: 300_000, snapshot_level: 'full' });
     const owner = read('src-tauri/src/printers/restore_brand.rs');

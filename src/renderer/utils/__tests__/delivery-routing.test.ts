@@ -20,7 +20,7 @@ import {
 describe('store origin maps value', () => {
   const settings = {
     'terminal.store_address': 'ΚΩΝΣΤΑΝΤΙΝΟΥΠΟΛΕΩΣ 62, ΘΕΣΣΑΛΟΝΙΚΗ',
-    'terminal.store_name': 'ΤΟ ΜΙΚΡΟ ΠΑΡΙΣΙ',
+    'terminal.store_name': 'ΚΑΤΑΣΤΗΜΑ',
     'terminal.store_latitude': '40.6140334',
     'terminal.store_longitude': '22.9602723',
   };

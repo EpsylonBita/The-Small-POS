@@ -8,7 +8,7 @@
 //! after the exact Shared18 confirmation has been persisted, and only then is
 //! the queue item consumed under its claim fence. Nothing here moves money.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::api::{self, AdminFetchError};
+use crate::auth::{gift_close_access, GiftCloseAccess};
 use crate::gift_financial_closing::{self, ClosingOriginal, ClosingState};
 use crate::sync_queue::{self, SyncQueueItem};
 
@@ -890,6 +891,7 @@ struct HostedAuthState {
     /// invalidation.
     revoked_through: HashMap<String, u64>,
     sessions: HashMap<String, InstalledSession>,
+    rejected_closers: HashMap<String, HashSet<String>>,
 }
 
 struct InstalledSession {
@@ -973,6 +975,7 @@ pub(crate) fn invalidate_hosted_cashier(opening_key: &str) {
 fn clear_hosted_cashier_authorizations() {
     let mut auth = hosted_auth();
     auth.sessions.clear();
+    auth.rejected_closers.clear();
     auth.revoked_through.clear();
     let generation = auth.generation;
     auth.cleared_through = generation;
@@ -2371,8 +2374,22 @@ fn status_in(conn: &Connection, key: Option<&str>, now: DateTime<Utc>) -> Result
         None => load_open_intents_for_scope(conn, &scope)?,
     };
     let openings = intents
-        .iter()
-        .map(|intent| intent_view(intent, currently_usable(conn, &scope, intent), now))
+        .into_iter()
+        .map(|mut intent| {
+            let usable = currently_usable(conn, &scope, &intent);
+            let access = gift_close_access(conn, &intent.staff_id);
+            if usable {
+                intent.drawer =
+                    crate::commands::gift_card_funding::local_closing_drawer(conn, &intent);
+            }
+            let mut view = intent_view(&intent, usable, now);
+            view["closingCashierAccess"] = json!(match access {
+                GiftCloseAccess::Removed => "removed",
+                GiftCloseAccess::Unknown => "unknown",
+                _ => "active",
+            });
+            view
+        })
         .collect::<Vec<_>>();
     Ok(json!({ "success": true, "openings": openings }))
 }
@@ -2397,8 +2414,17 @@ pub(crate) fn opening_shift_id(response: &Value) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Close-purpose original-cashier authority (retained financial closing)
+// Close-purpose authority (retained financial closing)
 // ---------------------------------------------------------------------------
+
+pub(crate) fn closing_drawer_matches(
+    conn: &Connection,
+    intent: &OpeningIntent,
+    approved: &DrawerState,
+) -> bool {
+    crate::commands::gift_card_funding::local_closing_drawer(conn, intent).as_ref()
+        == Some(approved)
+}
 
 /// Refusal of the close-purpose hosted accessor or of a closing renewal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2415,6 +2441,9 @@ pub(crate) enum ClosingAccessError {
     /// The retained local closure (closed shift and drawer holding the count) differs.
     MirrorMismatch,
     ReauthRequired,
+    CloserReauthRequired,
+    CloserPending,
+    CloserDenied,
     Expired,
     LocalReadFailed,
 }
@@ -2431,6 +2460,9 @@ impl ClosingAccessError {
             Self::OpeningMismatch => "CLOSING_OPENING_MISMATCH",
             Self::MirrorMismatch => "CLOSING_MIRROR_MISMATCH",
             Self::ReauthRequired => CODE_REAUTH_REQUIRED,
+            Self::CloserReauthRequired => "GIFT_CLOSER_REAUTH_REQUIRED",
+            Self::CloserPending => "GIFT_CLOSER_PENDING",
+            Self::CloserDenied => "GIFT_CLOSER_DENIED",
             Self::Expired => "HOSTED_SESSION_EXPIRED",
             Self::LocalReadFailed => "LOCAL_READ_FAILED",
         }
@@ -2448,6 +2480,11 @@ impl ClosingAccessError {
             Self::OpeningMismatch => "The original opening no longer matches this closing",
             Self::MirrorMismatch => "The local close does not match the original closing",
             Self::ReauthRequired => "The original cashier must authorize again",
+            Self::CloserReauthRequired => {
+                "The person who counted the drawer can authorize this close"
+            }
+            Self::CloserPending => "The count is pending a current staff list",
+            Self::CloserDenied => "An authorized closer at this store is required",
             Self::Expired => "The original cashier authorization expired",
             Self::LocalReadFailed => "The financial closing could not be read locally",
         };
@@ -2559,6 +2596,8 @@ fn load_retained_closing(
     let original = gift_financial_closing::load_original(conn, closing_key)
         .map_err(|_| ClosingAccessError::LocalReadFailed)?
         .ok_or(ClosingAccessError::ClosingNotFound)?;
+    let original = gift_financial_closing::pending_close(conn, original)
+        .map_err(|_| ClosingAccessError::LocalReadFailed)?;
     if original.state != ClosingState::Pending {
         return Err(ClosingAccessError::ClosingNotPending);
     }
@@ -2588,7 +2627,128 @@ fn load_retained_closing(
     })
 }
 
-/// Native-only hosted authorization of the original cashier of one retained
+fn counted_by(original: &ClosingOriginal) -> Option<String> {
+    let body: Value = serde_json::from_str(&original.request_body_json).ok()?;
+    body.get("closedBy")
+        .or_else(|| body.get("closed_by"))?
+        .as_str()
+        .filter(|id| is_uuid(id) && !same_uuid(id, &original.staff_id))
+        .map(str::to_ascii_lowercase)
+}
+
+fn main_till_count(original: &ClosingOriginal) -> bool {
+    !original
+        .queue_item_id
+        .starts_with(gift_financial_closing::CORRECTION_PREFIX)
+        && same_uuid(
+            &original.owner_terminal_db_id,
+            &original.source_terminal_db_id,
+        )
+}
+
+fn replacement_allowed(conn: &Connection, original: &ClosingOriginal) -> bool {
+    main_till_count(original)
+        && gift_close_access(conn, &original.staff_id) == GiftCloseAccess::Removed
+}
+
+fn closer_session(
+    conn: &Connection,
+    original: &ClosingOriginal,
+    staff_id: &str,
+    now: DateTime<Utc>,
+) -> Option<HostedCashierSession> {
+    if gift_close_access(conn, staff_id) != GiftCloseAccess::Closer {
+        return None;
+    }
+    let session = crate::hosted_staff_sessions::usable(staff_id, now)?;
+    if !same_uuid(&session.staff_id, staff_id)
+        || session.terminal_id != original.terminal_id
+        || session.checked_in_at > now
+        || !is_uuid(&session.session_id)
+        || hosted_auth()
+            .rejected_closers
+            .get(&original.closing_key)
+            .is_some_and(|rejected| rejected.contains(&session.session_id))
+    {
+        return None;
+    }
+    let issued = HostedCashierSession {
+        organization_id: original.organization_id.clone(),
+        branch_id: original.branch_id.clone(),
+        terminal_id: session.terminal_id,
+        staff_id: session.staff_id,
+        session_id: session.session_id,
+        expires_at: session.expires_at,
+    };
+    issued.live(now).then_some(issued)
+}
+
+pub(crate) fn can_recover_removed_close(
+    conn: &Connection,
+    original: &ClosingOriginal,
+    staff_id: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    replacement_allowed(conn, original)
+        && gift_close_access(conn, staff_id) == GiftCloseAccess::Closer
+        && (counted_by(original).is_some_and(|id| same_uuid(&id, staff_id))
+            || closer_session(conn, original, staff_id, now).is_some())
+}
+
+fn replacement_session(
+    conn: &Connection,
+    retained: &RetainedClosing,
+    now: DateTime<Utc>,
+) -> Result<HostedCashierSession, ClosingAccessError> {
+    let original = &retained.original;
+    if !replacement_allowed(conn, original) {
+        return Err(ClosingAccessError::CloserDenied);
+    }
+    let mut approvers = crate::auth::gift_close_approvers(conn);
+    if approvers.is_empty() {
+        return Err(ClosingAccessError::CloserDenied);
+    }
+    // A replacement may sign in without opening a second shift or drawer.
+    if let Some(id) = counted_by(original) {
+        if let Some(position) = approvers.iter().position(|candidate| *candidate == id) {
+            approvers.swap(0, position);
+        }
+    }
+    let renewed = hosted_session(&original.opening_key);
+    approvers
+        .into_iter()
+        .find_map(|id| {
+            renewed
+                .as_ref()
+                .filter(|s| s.issued_for(&retained.scope, &id) && s.live(now))
+                .cloned()
+                .or_else(|| closer_session(conn, original, &id, now))
+        })
+        .ok_or(ClosingAccessError::CloserReauthRequired)
+}
+
+pub(crate) fn reject_closing_session(
+    original: &ClosingOriginal,
+    rejected: ClosingHostedCashier,
+    code: &str,
+) {
+    // A denied sign-in must not be picked from the check-in store on every retry.
+    if !same_uuid(&original.staff_id, &rejected.scope.staff_id) {
+        if code == "ACCESS_UNAVAILABLE" {
+            return;
+        }
+        hosted_auth()
+            .rejected_closers
+            .entry(original.closing_key.clone())
+            .or_default()
+            .insert(rejected.session_id);
+    } else if code == "GIFT_CARD_SCOPE_REJECTED" {
+        return;
+    }
+    invalidate_hosted_cashier(&original.opening_key);
+}
+
+/// Native-only hosted authorization of the selected actor of one retained
 /// pending financial closing, bound to its exact closing key and queue item.
 /// It serves that closing's dispatch only, never funding, a new opening or
 /// other cash work. The session header never leaves native code.
@@ -2644,7 +2804,7 @@ impl ClosingHostedCashier {
     }
 }
 
-/// Close-purpose accessor: the live private session of the original cashier
+/// Close-purpose accessor: the live private session for the counted close
 /// of exactly this pending closing original (`closing_key` + `queue_item_id`)
 /// after its local close, validated as [`load_retained_closing`] does. Unlike
 /// [`scoped_hosted_cashier`] it neither selects the latest opening nor needs a
@@ -2657,25 +2817,40 @@ pub(crate) fn closing_hosted_cashier(
     queue_item_id: &str,
     now: DateTime<Utc>,
 ) -> Result<ClosingHostedCashier, ClosingAccessError> {
-    let RetainedClosing {
-        original, opening, ..
-    } = load_retained_closing(conn, closing_key, Some(queue_item_id))?;
-    let session =
-        hosted_session(&original.opening_key).ok_or(ClosingAccessError::ReauthRequired)?;
-    if !session.authorizes(&opening) {
-        drop_stale_session(&original.opening_key, &session);
-        return Err(ClosingAccessError::ReauthRequired);
-    }
-    if !session.live(now) {
-        drop_stale_session(&original.opening_key, &session);
-        return Err(ClosingAccessError::Expired);
-    }
+    let retained = load_retained_closing(conn, closing_key, Some(queue_item_id))?;
+    let access = gift_close_access(conn, &retained.original.staff_id);
+    // Without a current staff list the cashier's own live session still proves
+    // the count, as always. Nobody is asked for a PIN before the list is known.
+    let unknown = access == GiftCloseAccess::Unknown && main_till_count(&retained.original);
+    let session = if access == GiftCloseAccess::Removed {
+        replacement_session(conn, &retained, now)?
+    } else {
+        let key = &retained.original.opening_key;
+        let session = hosted_session(key).ok_or(if unknown {
+            ClosingAccessError::CloserPending
+        } else {
+            ClosingAccessError::ReauthRequired
+        })?;
+        if unknown && !(session.authorizes(&retained.opening) && session.live(now)) {
+            return Err(ClosingAccessError::CloserPending);
+        }
+        if !session.authorizes(&retained.opening) {
+            drop_stale_session(key, &session);
+            return Err(ClosingAccessError::ReauthRequired);
+        }
+        if !session.live(now) {
+            drop_stale_session(key, &session);
+            return Err(ClosingAccessError::Expired);
+        }
+        session
+    };
+    let original = retained.original;
     Ok(ClosingHostedCashier {
         scope: HostedCashierScope {
             organization_id: original.organization_id.clone(),
             branch_id: original.branch_id.clone(),
             terminal_id: original.terminal_id.clone(),
-            staff_id: original.staff_id.clone(),
+            staff_id: session.staff_id,
         },
         closing_key: original.closing_key,
         opening_key: original.opening_key,
@@ -2687,9 +2862,8 @@ pub(crate) fn closing_hosted_cashier(
     })
 }
 
-/// Original-cashier hosted renewal of one retained pending financial closing
-/// (after its local close, a restart or expiry). The cashier is the stored
-/// original's, never a renderer claim, and the PIN is transient. The closing
+/// Renewal of one retained pending financial closing. The selected person
+/// comes from the stored close, never a renderer claim. The closing
 /// is validated before the hosted check-in and again after it; nothing durable
 /// changes and no sync is scheduled.
 pub(crate) async fn authorize_closing(
@@ -2710,19 +2884,56 @@ pub(crate) async fn authorize_closing(
         Ok(pin) => pin,
         Err(error) => return Ok(error.to_value()),
     };
-    let retained = {
+    let (retained, actor) = {
         let conn = db.conn.lock().map_err(|e| format!("lock: {e}"))?;
-        match load_retained_closing(&conn, &closing_key, None) {
+        let retained = match load_retained_closing(&conn, &closing_key, None) {
             Ok(retained) => retained,
             Err(error) => return Ok(error.refusal().to_value()),
-        }
+        };
+        let original = &retained.original;
+        let actor = match gift_close_access(&conn, &original.staff_id) {
+            GiftCloseAccess::Unknown => {
+                return Ok(ClosingAccessError::CloserPending.refusal().to_value())
+            }
+            GiftCloseAccess::Removed => {
+                if !replacement_allowed(&conn, original) {
+                    return Ok(ClosingAccessError::CloserDenied.refusal().to_value());
+                }
+                counted_by(original)
+                    .filter(|id| gift_close_access(&conn, id) == GiftCloseAccess::Closer)
+            }
+            _ => Some(original.staff_id.clone()),
+        };
+        (retained, actor)
     };
     let fence = capture_issuance_fence();
-    let session =
-        match issue_hosted_session(db, &retained.scope, &retained.original.staff_id, pin).await {
-            Ok(session) => session,
-            Err(error) => return Ok(error.to_value()),
-        };
+    let Some(actor) = actor.or_else(|| {
+        let auth = crate::main_thread::state::<crate::auth::AuthState>();
+        crate::auth::identify_gift_closer(db, &auth, &pin)
+    }) else {
+        return Ok(ClosingAccessError::CloserDenied.refusal().to_value());
+    };
+    {
+        let conn = db.conn.lock().map_err(|e| format!("lock: {e}"))?;
+        if trusted_scope(&conn).as_ref() != Some(&retained.scope)
+            || !same_uuid(&actor, &retained.original.staff_id)
+                && (!replacement_allowed(&conn, &retained.original)
+                    || gift_close_access(&conn, &actor) != GiftCloseAccess::Closer)
+        {
+            return Ok(ClosingAccessError::CloserDenied.refusal().to_value());
+        }
+    }
+    let session = match issue_hosted_session(db, &retained.scope, &actor, pin).await {
+        Ok(session) => session,
+        Err(error)
+            if error.code == "HOSTED_CHECK_IN_UNCONFIRMED"
+                && !same_uuid(&actor, &retained.original.staff_id) =>
+        {
+            crate::auth::begin_gift_close_refresh();
+            return Ok(ClosingAccessError::CloserPending.refusal().to_value());
+        }
+        Err(error) => return Ok(error.to_value()),
+    };
     let conn = db.conn.lock().map_err(|e| format!("lock: {e}"))?;
     match finalize_closing_issuance(&conn, fence, &retained, session) {
         Ok((original, expires_at)) => Ok(closing_authorization_view(&original, expires_at)),
@@ -2733,7 +2944,7 @@ pub(crate) async fn authorize_closing(
 /// Post-await finalization of a closing renewal. Under the DB lock it rereads
 /// the same pending original (key, queue item, opening and immutable tuple),
 /// its opening, the trusted scope and the retained closure; then, holding the
-/// volatile auth lock, it installs the original cashier's session only while
+/// volatile auth lock, it installs the selected session only while
 /// the fence captured before the await still admits it. A dedicated clear,
 /// this original's invalidation, a newer install or proof consumption while
 /// the reply was held thus installs nothing.
@@ -2762,9 +2973,19 @@ fn finalize_closing_issuance(
             "The retained closing changed during authorization",
         ));
     }
-    if !session.issued_for(&current.scope, &current.original.staff_id)
-        || !session.authorizes(&current.opening)
-    {
+    let access = gift_close_access(conn, &current.original.staff_id);
+    if access == GiftCloseAccess::Unknown && main_till_count(&current.original) {
+        return Err(ClosingAccessError::CloserPending.refusal());
+    }
+    let allowed = if access == GiftCloseAccess::Removed {
+        replacement_allowed(conn, &current.original)
+            && gift_close_access(conn, &session.staff_id) == GiftCloseAccess::Closer
+            && session.issued_for(&current.scope, &session.staff_id)
+    } else {
+        session.issued_for(&current.scope, &current.original.staff_id)
+            && session.authorizes(&current.opening)
+    };
+    if !allowed {
         return Err(OpeningError::new(
             "HOSTED_STAFF_MISMATCH",
             "Hosted cashier authorization was not accepted",
@@ -2775,7 +2996,7 @@ fn finalize_closing_issuance(
     if !session.live(Utc::now()) {
         return Err(OpeningError::new(
             "HOSTED_SESSION_EXPIRED",
-            "The original cashier authorization expired",
+            "The closing authorization expired",
         ));
     }
     let expires_at = session.expires_at;
@@ -4557,14 +4778,21 @@ mod tests {
     /// its pending closing original captured against the confirmed drawer by
     /// the real journal in a caller transaction. The mirror is still open.
     fn capture_pending_close(conn: &Connection, cents: i64) -> (OpeningIntent, ClosingOriginal) {
+        capture_close_by(conn, cents, None)
+    }
+
+    fn capture_close_by(
+        conn: &Connection,
+        cents: i64,
+        closer: Option<&str>,
+    ) -> (OpeningIntent, ClosingOriginal) {
         let intent = prepare(conn, cents);
         let item = claim(conn);
-        apply_sync_result(
-            conn,
-            &intent.opening_key,
-            Ok(&confirmed_body(&intent, true)),
-            Utc::now(),
-        );
+        let mut confirmation = confirmed_body(&intent, true);
+        if closer.is_some() {
+            confirmation["results"][0]["financial_opening"]["source_terminal_id"] = json!(OWNER_DB);
+        }
+        apply_sync_result(conn, &intent.opening_key, Ok(&confirmation), Utc::now());
         assert!(settle_item(conn, &item, None).unwrap().consumed);
         let opening = load_intent(conn, &intent.opening_key)
             .unwrap()
@@ -4581,7 +4809,7 @@ mod tests {
             shift_id: opening.shift_id.clone(),
             drawer_id: opening.drawer_id.clone(),
             owner_terminal_db_id: OWNER_DB.to_string(),
-            source_terminal_db_id: SOURCE_DB.to_string(),
+            source_terminal_db_id: opening.source_terminal_db_id.clone().unwrap(),
             currency: opening.currency.clone(),
             counted_cents: COUNTED,
             closed_at: normalize_instant(Utc::now()),
@@ -4591,6 +4819,8 @@ mod tests {
                 "event": "shift_close",
                 "shift_id": opening.shift_id,
                 "closing_key": closing_key,
+                "idempotencyKey": closing_key,
+                "closedBy": closer,
                 "closing_cash_cents": COUNTED
             }),
         };
@@ -4699,6 +4929,275 @@ mod tests {
             &original.queue_item_id,
             Utc::now(),
         )
+    }
+
+    #[test]
+    fn removed_gift_cashier_uses_the_closers_live_session_for_the_frozen_count_only() {
+        let _auth = auth_serial();
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let conn = test_conn();
+        let (opening, original) = capture_close_by(&conn, 1_000, Some(OTHER_STAFF));
+        close_locally(&conn, &original);
+        let scope = crate::group_scope::SharedScope::read(&conn);
+        let refresh = |staff: Value| {
+            crate::auth::publish_gift_close_directory(
+                crate::auth::begin_gift_close_refresh(),
+                &scope,
+                &staff,
+            );
+        };
+        crate::auth::begin_gift_close_refresh();
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserPending
+        );
+        // After a restart the list is unknown: the cashier's own live session still sends the count.
+        store_hosted_session(&opening.opening_key, session_for(&opening, STAFF, 3_600));
+        assert_eq!(
+            close_access(&conn, &original).unwrap().scope().staff_id,
+            STAFF
+        );
+        refresh(json!([{"id": STAFF, "isActive": true, "canLoginPos": true}]));
+        assert_eq!(
+            close_access(&conn, &original).unwrap().scope().staff_id,
+            STAFF
+        );
+        invalidate_hosted_cashier(&opening.opening_key);
+        let closer = json!({"id": OTHER_STAFF, "isActive": true, "canLoginPos": true,
+            "permissions": ["pos.orders.cancel"]});
+        let checked_in = crate::hosted_staff_sessions::check_in_reply(
+            OTHER_STAFF,
+            &Uuid::new_v4().to_string(),
+            TERMINAL,
+            "manager",
+            &["pos.orders.cancel"],
+            Utc::now() + chrono::Duration::hours(1),
+        );
+        crate::hosted_staff_sessions::record_check_in(&checked_in, OTHER_STAFF, Utc::now());
+        refresh(json!([closer, {"id": STAFF, "isActive": true, "canLoginPos": true}]));
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::ReauthRequired
+        );
+        for staff in [
+            json!([closer, {"id": STAFF, "isActive": false, "canLoginPos": true}]),
+            json!([closer, {"id": STAFF, "isActive": true, "canLoginPos": false}]),
+            json!([closer]),
+        ] {
+            refresh(staff);
+            let access = close_access(&conn, &original).expect("live closer on this till");
+            assert!(access.staff_session_header() == checked_in["session_id"].as_str().unwrap());
+            assert_eq!(access.scope().staff_id, OTHER_STAFF);
+            assert!(can_recover_removed_close(
+                &conn,
+                &original,
+                OTHER_STAFF,
+                Utc::now()
+            ));
+            let mut correction = original.clone();
+            correction.queue_item_id = format!("{}1", gift_financial_closing::CORRECTION_PREFIX);
+            assert!(!can_recover_removed_close(
+                &conn,
+                &correction,
+                OTHER_STAFF,
+                Utc::now()
+            ));
+        }
+        crate::order_notice_recovery::set_test_reachable(false);
+        assert_eq!(
+            statuses(&conn, Some(&opening.opening_key))[0]["closingCashierAccess"],
+            "unknown"
+        );
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserPending
+        );
+        crate::order_notice_recovery::set_test_reachable(true);
+        assert_eq!(
+            statuses(&conn, Some(&opening.opening_key))[0]["closingCashierAccess"],
+            "unknown"
+        );
+        assert!(!can_recover_removed_close(
+            &conn,
+            &original,
+            OTHER_STAFF,
+            Utc::now()
+        ));
+        refresh(json!([closer]));
+        assert!(close_access(&conn, &original).is_ok());
+        assert_eq!(
+            gift_financial_closing::load_original(&conn, &original.closing_key).unwrap(),
+            Some(original.clone())
+        );
+        assert!(scoped_hosted_cashier(&conn, &cashier_scope(), Utc::now()).is_err());
+        refresh(
+            json!([{"id": OTHER_STAFF, "isActive": true, "canLoginPos": true, "permissions": []}]),
+        );
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserDenied
+        );
+        crate::auth::begin_gift_close_refresh();
+        assert_eq!(
+            statuses(&conn, Some(&opening.opening_key))[0]["closingCashierAccess"],
+            "unknown"
+        );
+        assert!(!can_recover_removed_close(
+            &conn,
+            &original,
+            OTHER_STAFF,
+            Utc::now()
+        ));
+    }
+
+    #[test]
+    fn removed_gift_cashier_can_be_confirmed_after_another_manager_signs_in() {
+        let _auth = auth_serial();
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let conn = test_conn();
+        let (opening, original) = capture_close_by(&conn, 1_000, Some(STAFF));
+        close_locally(&conn, &original);
+        let directory = crate::group_scope::SharedScope::read(&conn);
+        let second = Uuid::new_v4().to_string();
+        crate::auth::publish_gift_close_directory(
+            crate::auth::begin_gift_close_refresh(),
+            &directory,
+            &json!([{"id": OTHER_STAFF, "isActive": true, "canLoginPos": true,
+                     "permissions": ["pos.orders.cancel"]},
+                    {"id": second, "isActive": true, "canLoginPos": true,
+                     "permissions": ["pos.orders.cancel"]}]),
+        );
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserReauthRequired
+        );
+        let sign_in = |terminal| {
+            let reply = crate::hosted_staff_sessions::check_in_reply(
+                OTHER_STAFF,
+                &Uuid::new_v4().to_string(),
+                terminal,
+                "manager",
+                &["pos.orders.cancel"],
+                Utc::now() + chrono::Duration::hours(1),
+            );
+            crate::hosted_staff_sessions::record_check_in(&reply, OTHER_STAFF, Utc::now());
+        };
+        sign_in("another-till");
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserReauthRequired
+        );
+        sign_in(TERMINAL);
+        let selected = close_access(&conn, &original).unwrap();
+        assert_eq!(selected.scope().staff_id, OTHER_STAFF);
+        reject_closing_session(&original, selected, "ACCESS_UNAVAILABLE");
+        let selected =
+            close_access(&conn, &original).expect("a failed permission read keeps the session");
+        assert_eq!(selected.scope().staff_id, OTHER_STAFF);
+        reject_closing_session(&original, selected, "GIFT_CARD_SCOPE_REJECTED");
+        let other = crate::hosted_staff_sessions::check_in_reply(
+            &second,
+            &Uuid::new_v4().to_string(),
+            TERMINAL,
+            "manager",
+            &["pos.orders.cancel"],
+            Utc::now() + chrono::Duration::hours(1),
+        );
+        crate::hosted_staff_sessions::record_check_in(&other, &second, Utc::now());
+        let selected = close_access(&conn, &original).unwrap();
+        assert_eq!(selected.scope().staff_id, second);
+        reject_closing_session(&original, selected, "STAFF_FORBIDDEN");
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserReauthRequired
+        );
+        sign_in(TERMINAL);
+        assert!(close_access(&conn, &original).is_ok());
+        assert_eq!(
+            gift_financial_closing::load_original(&conn, &original.closing_key).unwrap(),
+            Some(original.clone())
+        );
+        conn.execute(
+            "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,
+                created_at,status) VALUES(?1,'staff_shifts',?2,'UPDATE',?3,?4,?5,'pending')",
+            params![
+                original.queue_item_id,
+                original.shift_id,
+                original.request_body_json,
+                original.organization_id,
+                original.closed_at
+            ],
+        )
+        .unwrap();
+        let db = crate::db::DbState {
+            conn: Mutex::new(conn),
+            db_path: std::path::PathBuf::new(),
+        };
+        let listed =
+            gift_financial_closing::list_pending_closings(&db, &json!({"staffId": OTHER_STAFF}))
+                .unwrap();
+        let row = &listed["closings"][0];
+        assert_eq!(row["closingKey"], original.closing_key);
+        assert_eq!(row["state"], "pending");
+        assert!(row["code"].is_null());
+        assert_eq!(row["authorizationRequired"], false);
+        invalidate_hosted_cashier(&opening.opening_key);
+        crate::auth::begin_gift_close_refresh();
+    }
+
+    #[test]
+    fn removed_gift_cashier_renewal_rechecks_the_directory_and_scope_after_the_pin() {
+        let _auth = auth_serial();
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let conn = test_conn();
+        let (opening, original) = capture_close_by(&conn, 1_000, Some(OTHER_STAFF));
+        close_locally(&conn, &original);
+        let directory = crate::group_scope::SharedScope::read(&conn);
+        let refresh = || {
+            crate::auth::publish_gift_close_directory(
+                crate::auth::begin_gift_close_refresh(),
+                &directory,
+                &json!([{"id": OTHER_STAFF, "isActive": true, "canLoginPos": true,
+                     "permissions": ["pos.orders.cancel"]}]),
+            )
+        };
+        refresh();
+        let retained = load_retained_closing(&conn, &original.closing_key, None).unwrap();
+        assert_eq!(
+            close_access(&conn, &original).unwrap_err(),
+            ClosingAccessError::CloserReauthRequired
+        );
+        let fence = capture_issuance_fence();
+        let session = issued_session(&scope(), OTHER_STAFF);
+        crate::auth::begin_gift_close_refresh();
+        assert_eq!(
+            finalize_closing_issuance(&conn, fence, &retained, session.clone())
+                .unwrap_err()
+                .code,
+            "GIFT_CLOSER_PENDING"
+        );
+        refresh();
+        assert!(finalize_closing_issuance(
+            &conn,
+            capture_issuance_fence(),
+            &retained,
+            issued_session(&scope(), STAFF),
+        )
+        .is_err());
+        finalize_closing_issuance(&conn, capture_issuance_fence(), &retained, session.clone())
+            .unwrap();
+        assert!(
+            close_access(&conn, &original)
+                .unwrap()
+                .staff_session_header()
+                == session.session_id
+        );
+        assert_eq!(
+            statuses(&conn, Some(&opening.opening_key))[0]["hostedAuthorization"]["state"],
+            "required"
+        );
+        invalidate_hosted_cashier(&opening.opening_key);
+        crate::auth::begin_gift_close_refresh();
     }
 
     #[test]

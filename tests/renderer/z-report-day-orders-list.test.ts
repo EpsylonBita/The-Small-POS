@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// Founder, 06/09/2026 (Το Μικρό Παρίσι, after the first efood day): the Z modal's
+// Founder, 06/09/2026 (a live shop, after the first efood day): the Z modal's
 // Orders tab listed only the staff shifts' orders — platform orders have no staff
 // shift, so every efood order was missing from the list, the tab badge and the
 // CSV while the headline already counted them. The Z builder now emits a

@@ -912,7 +912,13 @@ pub async fn sync_get_status(app: tauri::AppHandle) -> Result<serde_json::Value,
 }
 
 #[tauri::command]
-pub async fn sync_get_network_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub async fn sync_get_network_status(
+    app: tauri::AppHandle,
+    arg0: Option<String>,
+) -> Result<serde_json::Value, String> {
+    if arg0.as_deref() == Some("closeout") {
+        return Ok(sync::check_closeout_readiness().await);
+    }
     let status = sync::check_network_status().await;
     crate::order_notice_recovery::set_server_reachable(status["isOnline"] == true);
     let _ = app.emit("network_status", status.clone());
@@ -1191,19 +1197,27 @@ pub async fn sync_get_unsynced_financial_summary(
 ) -> Result<serde_json::Value, String> {
     run_blocking_command("sync_get_unsynced_financial_summary", move || {
         let db = app.state::<db::DbState>();
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let total: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sync_queue
-             WHERE status != 'synced'
-               AND entity_type IN ('payment', 'payment_adjustment', 'shift_expense', 'staff_payment', 'driver_earning', 'driver_earnings')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        Ok(serde_json::json!({ "totalUnsynced": total }))
+        let reader = crate::diagnostics::open_health_reader(&db)
+            .ok_or_else(|| "Closeout summary unavailable".to_string())?;
+        let conn = reader.conn.lock().map_err(|e| e.to_string())?;
+        unsynced_financial_summary(&conn)
     })
     .await
+}
+
+fn unsynced_financial_summary(conn: &rusqlite::Connection) -> Result<serde_json::Value, String> {
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sync_queue
+             WHERE status != 'synced'
+               AND entity_type IN ('payment', 'payment_adjustment', 'shift_expense', 'staff_payment', 'driver_earning', 'driver_earnings')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let branch = sync::read_runtime_terminal_credential(conn, "branch_id").unwrap_or_default();
+    let closeout = sync::capture_support_sync_queue_snapshot(conn, &branch)?;
+    Ok(serde_json::json!({ "totalUnsynced": total, "closeoutPending": closeout.count }))
 }
 
 #[tauri::command]
@@ -1268,12 +1282,17 @@ pub async fn sync_clear_all_orders(
     )?;
     let cleared = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let _ = conn.execute(
+        let tx = crate::core_helpers::checked_clear_transaction(&conn)?;
+        tx.execute(
             "DELETE FROM sync_queue WHERE entity_type IN ('order', 'payment', 'payment_adjustment')",
             [],
-        );
-        conn.execute("DELETE FROM orders", [])
-            .map_err(|e| e.to_string())?
+        )
+        .map_err(|e| e.to_string())?;
+        let count = tx
+            .execute("DELETE FROM orders", [])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        count
     };
     let _ = app.emit("orders_cleared", serde_json::json!({ "count": cleared }));
     emit_sync_status_snapshot(&app, &db, &sync_state).await;
@@ -1437,8 +1456,12 @@ pub async fn sync_clear_all(
     )?;
     let cleared = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM sync_queue", [])
-            .map_err(|e| e.to_string())?
+        let tx = crate::core_helpers::checked_clear_transaction(&conn)?;
+        let count = tx
+            .execute("DELETE FROM sync_queue", [])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        count
     };
     emit_sync_status_snapshot(&app, &db, &sync_state).await;
     Ok(serde_json::json!({ "success": true, "cleared": cleared }))
@@ -1469,7 +1492,10 @@ pub async fn sync_clear_failed(
     // until they sync or someone resolves them.
     let (cleared, kept) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        sync::clear_failed_disposable_sync_rows(&conn)?
+        let tx = crate::core_helpers::checked_clear_transaction(&conn)?;
+        let result = sync::clear_failed_disposable_sync_rows(&tx)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        result
     };
     emit_sync_status_snapshot(&app, &db, &sync_state).await;
     Ok(serde_json::json!({ "success": true, "cleared": cleared, "kept": kept }))
@@ -1496,16 +1522,19 @@ pub async fn sync_clear_old_orders(
     )?;
     let cleared = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        let tx = crate::core_helpers::checked_clear_transaction(&conn)?;
         // Deletion is EARNED by a Z report, never by time passing (the
         // founder's day model — a day may run two hours or five days and
         // closes only at the Z). No Z yet → nothing to clear: the whole
         // ledger is the open day. Offline week (founder 21/10/2026): the
         // deletion floor, never the day cursor, so a Z closed on this till
         // without the server keeps its window until the server confirms it.
-        match crate::business_day::retention_deletion_cutoff_utc(&conn) {
-            Some(cutoff_utc) => clear_old_orders_before(&conn, &cutoff_utc)?,
+        let count = match crate::business_day::retention_deletion_cutoff_utc(&tx) {
+            Some(cutoff_utc) => clear_old_orders_before(&tx, &cutoff_utc)?,
             None => 0,
-        }
+        };
+        tx.commit().map_err(|e| e.to_string())?;
+        count
     };
     emit_sync_status_snapshot(&app, &db, &sync_state).await;
     Ok(serde_json::json!({ "success": true, "cleared": cleared }))
@@ -1550,7 +1579,7 @@ pub(crate) fn clear_old_orders_before(
                   AND NOT {holds_undecided_money}
                   AND NOT {queue_referenced}"
     );
-    let _ = conn.execute(
+    conn.execute(
         &format!(
             "DELETE FROM sync_queue WHERE entity_type = 'order' AND entity_id IN (
                 SELECT o.id FROM orders o
@@ -1558,7 +1587,8 @@ pub(crate) fn clear_old_orders_before(
             )"
         ),
         rusqlite::params![cutoff_utc],
-    );
+    )
+    .map_err(|e| e.to_string())?;
     conn.execute(
         &format!(
             "DELETE FROM orders
@@ -1656,12 +1686,40 @@ pub async fn sync_fetch_analytics(
     sync_fetch_with_options("/api/pos/analytics", arg0, &db).await
 }
 
+fn bound_order_query(options: &mut serde_json::Value, floor: String) {
+    if !options.is_object() {
+        *options = serde_json::json!({});
+    }
+    if !options
+        .get("date_from")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|from| crate::business_day::instant_at_or_after(from, &floor))
+    {
+        options["date_from"] = serde_json::Value::String(floor);
+    }
+}
+
 #[tauri::command]
 pub async fn sync_fetch_orders(
     arg0: Option<serde_json::Value>,
     db: tauri::State<'_, db::DbState>,
 ) -> Result<serde_json::Value, String> {
-    sync_fetch_with_options("/api/pos/orders", arg0, &db).await
+    let options = run_blocking_command("sync_fetch_orders", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        let mut options = arg0.unwrap_or_else(|| serde_json::json!({}));
+        if let Some(floor) = sync::order_import_floor(&conn) {
+            bound_order_query(&mut options, floor);
+        } else {
+            return Ok::<_, String>(None);
+        }
+        Ok(Some(options))
+    })
+    .await?;
+    let Some(options) = options else {
+        return Ok(serde_json::json!({"success":true, "orders":[]}));
+    };
+    sync_fetch_with_options("/api/pos/orders", Some(options), &db).await
 }
 
 #[tauri::command]
@@ -1832,6 +1890,50 @@ mod dto_tests {
     use super::*;
     use crate::db;
     use rusqlite::params;
+
+    #[test]
+    fn financial_summary_counts_leased_z_separately_until_sent() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        db::run_migrations_for_test(&conn);
+        conn.execute_batch(
+            "INSERT INTO parity_sync_queue
+               (id, table_name, record_id, operation, data, organization_id, module_type, status)
+             VALUES ('lease', 'z_reports', 'day', 'INSERT', '{}', 'org', 'z_report', 'processing');",
+        )
+        .unwrap();
+        let summary = unsynced_financial_summary(&conn).unwrap();
+        assert_eq!(summary["totalUnsynced"], 0);
+        assert_eq!(summary["closeoutPending"], 1);
+        conn.execute("DELETE FROM parity_sync_queue WHERE id='lease'", [])
+            .unwrap();
+        assert_eq!(
+            unsynced_financial_summary(&conn).unwrap()["closeoutPending"],
+            0
+        );
+        conn.execute_batch(
+            "INSERT INTO sync_queue (entity_type, entity_id, operation, payload, idempotency_key, status)
+             VALUES ('z_report', 'older', 'insert', '{}', 'older', 'in_progress');",
+        )
+        .unwrap();
+        assert_eq!(
+            unsynced_financial_summary(&conn).unwrap()["closeoutPending"],
+            1
+        );
+    }
+
+    #[test]
+    fn direct_order_query_cannot_go_behind_the_import_floor() {
+        let floor = "2026-02-16T19:58:00Z";
+        let mut options = serde_json::json!({"date_from":"2026-02-01","limit":500});
+        bound_order_query(&mut options, floor.into());
+        assert_eq!(options["date_from"], floor);
+        assert_eq!(options["limit"], 500);
+        let newer = "2026-02-16T22:00:00+02:00";
+        options["date_from"] = serde_json::json!(newer);
+        bound_order_query(&mut options, floor.into());
+        assert_eq!(options["date_from"], newer);
+    }
 
     #[test]
     fn inter_terminal_status_keeps_cloud_connectivity_separate_from_parent_ownership() {

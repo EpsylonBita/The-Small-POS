@@ -64,7 +64,6 @@ import {
 } from '../../src/renderer/components/recovery/sync-recovery-issues';
 import {
   resolveTerminalAuthPausePresentation,
-  resolveTerminalResetPresentation,
 } from '../../src/renderer/utils/terminal-lifecycle';
 import {
   isLegacyFallbackAddress,
@@ -1066,20 +1065,6 @@ test('terminal auth pause presentation keeps the POS configured locally', () => 
   );
 });
 
-test('terminal reset presentation remains destructive for inactive terminals', () => {
-  const presentation = resolveTerminalResetPresentation(
-    'terminal_inactive',
-    (key) =>
-      key === 'system.terminalInactive'
-        ? 'inactive-terminal-message'
-        : key,
-  );
-
-  assert.equal(presentation.clearLocalSession, true);
-  assert.equal(presentation.keepConfigured, false);
-  assert.equal(presentation.message, 'inactive-terminal-message');
-});
-
 test('health support entry point renders the open panel in english', async () => {
   await i18n.changeLanguage('en');
 
@@ -1987,7 +1972,9 @@ test('GuestBillingView wires Add Charge / Payment / Checkout buttons to the foli
   // Add Charge goes through the idempotent hotel charge helper, which posts to
   // the shared charges endpoint builder.
   assert.match(source, /postHotelCharge<FolioMutationResponse>\(folio\.id, body\)/);
-  assert.match(settlementService, /posApiPost<T>\(folioChargesEndpoint\(folioId\), next\)/);
+  assert.match(settlementService, /localStorage\.setItem\(key, JSON\.stringify\(charge\)\);\s+return sendHotelCharge<T>\(\{ \.\.\.charge, key \}, true\)/);
+  assert.match(settlementService, /const \{ key, folioId, body \} = charge;/);
+  assert.match(settlementService, /posApiPost<T>\(folioChargesEndpoint\(folioId\), body\)/);
   // A payment is a folio settlement order (real tender, receipt, Z), never a
   // bare folio payment row (vertical readiness 2026-10-20).
   assert.match(source, /setSettlementRequest\(\{ folioId: folio\.id, amountCents:/);

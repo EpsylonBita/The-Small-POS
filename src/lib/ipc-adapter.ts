@@ -11,6 +11,7 @@
  *     └── BrowserStub (non-desktop safety/dev runtime)
  */
 
+import { registerCardPending } from "./payment-integrity";
 import { detectPlatform } from "./platform-detect";
 import type { UpdateInfo } from "./update-contracts";
 import {
@@ -1008,10 +1009,12 @@ export interface OrderCustomerInfoUpdateParams {
   expectedLocalVersion?: number;
   clientEventId?: string;
   customerId?: string | null;
-  customerName: string;
-  customerPhone: string;
+  customerName?: string;
+  customerPhone?: string;
   customerEmail?: string | null;
-  deliveryAddress: string;
+  deliveryAddress?: string;
+  deliveryCity?: string | null;
+  deliveryZoneId?: string | null;
   deliveryAddressId?: string | null;
   deliveryPostalCode?: string | null;
   deliveryFloor?: string | null;
@@ -1133,6 +1136,7 @@ export interface CustomerAddress {
 // -- Payments ----------------------------------------------------------------
 
 export interface RecordPaymentParams {
+  includeOutstandingTip?: boolean;
   orderId: string;
   order_id?: string;
   method: "cash" | "card" | "room_charge" | "twint";
@@ -1230,6 +1234,9 @@ export interface PaymentSettlementSnapshot {
   generation: string;
   /** Native exact-original direct EFT result; false means manual reconciliation. */
   unresolvedDirectSale?: {
+    tipAllocation?: TipAllocation;
+    tableSessionId?: string;
+    tableAllocation?: TableAllocation;
     recoverable: boolean;
     requiresReconciliation?: boolean;
     id?: string;
@@ -1360,7 +1367,8 @@ export interface ResolveUnsavedPaymentResult {
 
 export interface ResolveSetAsidePaymentParams {
   paymentId: string;
-  outcome?: "returned_to_customer";
+  outcome?: "returned_to_customer" | "excess_returned" | "repair_checked";
+  confirmedDueCents?: number;
   /** The staff member confirming it (the checked-in cashier or manager). */
   resolvedBy?: string | null;
 }
@@ -1368,12 +1376,14 @@ export interface ResolveSetAsidePaymentParams {
 export interface ResolveSetAsidePaymentResult {
   success: boolean;
   paymentId: string;
-  orderId: string;
-  outcome: "returned_to_customer";
+  orderId?: string;
+  outcome: "returned_to_customer" | "excess_returned" | "repair_checked";
   alreadyResolved: boolean;
   resolvedAt: string;
+  returnedCents?: number;
+  keptCents?: number;
   /** Unresolved set-aside payments left on this terminal, read after the write. */
-  remainingSetAsidePayments: number;
+  remainingSetAsidePayments?: number;
 }
 
 export interface CancelOrderWithApprovalParams {
@@ -1388,7 +1398,7 @@ export interface CancelOrderWithApprovalParams {
 }
 
 /**
- * "Change driver" from an order's Edit options (founder request, Tomikro
+ * "Change driver" from an order's Edit options (founder request, field incident
  * 26/10/2026): the order, its driver earning and the courier's cash move to
  * the driver who carried it. A correction asks for the void-payments approval
  * (REAUTH_REQUIRED); a refusal names its DRIVER_CHANGE_* code.
@@ -1480,6 +1490,7 @@ export interface OrderEditSettlementPreview {
   };
   /** Who hands a cash refund back by the till's rule (shared rule R2). */
   cashHandlerByRule?: "cashier_drawer" | "driver_shift";
+  driverCashAvailableCents?: number;
 }
 
 export interface OrderEditSettlementRefund {
@@ -1633,7 +1644,17 @@ export interface ModuleSyncResponse {
 
 // -- ECR (Payment Terminals) -------------------------------------------------
 
+type TipAllocation = Pick<RecordPaymentParams, "tipAmount" | "tipRecipientRole" | "tipRecipientStaffId" | "tipRecipientStaffShiftId">;
+
+interface TableAllocation {
+  seatNumber: number | null;
+  items: Array<{ orderItemId: string; quantity: number; amountCents: number }>;
+}
+
 export interface EcrPaymentOptions {
+  tableAllocation?: TableAllocation;
+  tipAllocation?: TipAllocation;
+  tableSessionId?: string;
   deviceId?: string;
   orderId?: string;
   /** A split's first portion of a new order: the SALE is bound to its checkout until the order exists. */
@@ -1984,7 +2005,7 @@ export interface PlatformBridge {
     /** One fixed-code support event for an edit refusal the renderer decided. */
     reportEditRefusal(payload: { refusal: string; field?: string }): Promise<unknown>;
     updateCustomerInfo(
-      payload: OrderCustomerInfoUpdateParams,
+      payload: OrderCustomerInfoUpdateParams | { updates: OrderCustomerInfoUpdateParams[] },
     ): Promise<IpcResult>;
     convertPickupToDelivery(
       payload: PickupToDeliveryConversionParams,
@@ -2091,7 +2112,7 @@ export interface PlatformBridge {
   sync: {
     getStatus(): Promise<SyncStatus>;
     force(): Promise<void>;
-    getNetworkStatus(): Promise<NetworkStatus>;
+    getNetworkStatus(scope?: 'closeout'): Promise<NetworkStatus & { ready?: boolean | null }>;
     getInterTerminalStatus(): Promise<any>;
     clearAll(): Promise<IpcResult>;
     clearFailed(): Promise<IpcResult>;
@@ -2102,7 +2123,7 @@ export interface PlatformBridge {
     getFailedFinancialItems(limit?: number, orderId?: string): Promise<SyncFinancialQueueItem[]>;
     retryFinancialItem(syncId: number | string): Promise<IpcResult>;
     retryAllFailedFinancial(options?: { incomingOnly?: boolean }): Promise<IpcResult>;
-    getUnsyncedFinancialSummary(): Promise<any>;
+    getUnsyncedFinancialSummary(): Promise<{ totalUnsynced: number; closeoutPending: number }>;
     validateFinancialIntegrity(): Promise<SyncFinancialIntegrityResponse>;
     requeueOrphanedFinancial(): Promise<IpcResult>;
     testParentConnection(): Promise<IpcResult>;
@@ -2832,11 +2853,6 @@ export interface PlatformBridge {
     show(data: any): Promise<void>;
   };
 
-  // -- Geolocation -----------------------------------------------------------
-  geo: {
-    ip(): Promise<any>;
-  };
-
   // -- Labels ----------------------------------------------------------------
   labels: {
     print(request: any, printerId?: string): Promise<IpcResult>;
@@ -3469,9 +3485,6 @@ export const CHANNEL_MAP: Record<string, string> = {
   "rooms:get-availability": "rooms.getAvailability",
   "appointments:get-today-metrics": "appointments.getTodayMetrics",
 
-  // Geo
-  "geo:ip": "geo.ip",
-
   // Labels
   "label:print": "labels.print",
   "label:print-batch": "labels.printBatch",
@@ -3581,6 +3594,14 @@ export class TauriBridge implements PlatformBridge {
     }
     if (Object.keys(payload).length === 0) return this.tauriInvoke(cmd);
     return this.tauriInvoke(cmd, payload);
+  }
+
+  private async paymentWrite(channel: string, payload: RecordPaymentParams | CreateOrderPayload) {
+    const result = await this.inv(channel, payload);
+    if (registerCardPending(result)) {
+      window.dispatchEvent(new Event("register-card-pending"));
+    }
+    return result;
   }
 
   // Shorthand for namespaced invoke
@@ -3729,13 +3750,37 @@ export class TauriBridge implements PlatformBridge {
   };
 
   customerMessaging: CustomerMessagingBridge = {
+    interests: ({ staffSessionId, shiftStaffId, customerId }) => this.repairInvoke("customer_messaging_request", {
+      staffSessionId, shiftStaffId,
+      path: `/api/pos/customer-messaging/interests?customer_id=${encodeURIComponent(customerId)}&limit=100`,
+      method: "GET",
+    }),
+    catalog: ({ staffSessionId, shiftStaffId, eventType, query, page }) => this.repairInvoke("customer_messaging_request", {
+      staffSessionId, shiftStaffId,
+      path: `/api/pos/customer-messaging/interests/catalog?event_type=${encodeURIComponent(eventType)}&q=${encodeURIComponent(query)}&page=${page}`,
+      method: "GET",
+    }),
+    registerInterest: ({ staffSessionId, shiftStaffId, customerId, eventType, sourceEntityId, explicitRequest }) =>
+      this.repairInvoke("customer_messaging_request", {
+        staffSessionId, shiftStaffId,
+        path: "/api/pos/customer-messaging/interests",
+        method: "POST",
+        body: { customerId, eventType, sourceEntityId, explicitRequest },
+      }),
+    revokeInterest: ({ staffSessionId, shiftStaffId, customerId, interestId }) => this.repairInvoke("customer_messaging_request", {
+      staffSessionId, shiftStaffId,
+      path: `/api/pos/customer-messaging/interests?customer_id=${encodeURIComponent(customerId)}&interest_id=${encodeURIComponent(interestId)}`,
+      method: "DELETE",
+    }),
     history: (input) => this.repairInvoke("customer_messaging_request", {
       staffSessionId: input.staffSessionId,
+      shiftStaffId: input.shiftStaffId,
       path: `/api/pos/customer-messaging?customer_id=${encodeURIComponent(input.customerId)}&limit=${input.limit}${input.before ? `&before=${encodeURIComponent(input.before)}` : ''}`,
       method: "GET",
     }),
     preference: (input) => this.repairInvoke("customer_messaging_request", {
       staffSessionId: input.staffSessionId,
+      shiftStaffId: input.shiftStaffId,
       path: "/api/pos/customer-messaging",
       method: "POST",
       body: {
@@ -3748,6 +3793,7 @@ export class TauriBridge implements PlatformBridge {
     }),
     send: (input) => this.repairInvoke("customer_messaging_request", {
       staffSessionId: input.staffSessionId,
+      shiftStaffId: input.shiftStaffId,
       path: "/api/pos/customer-messaging/messages/send",
       method: "POST",
       body: {
@@ -3759,6 +3805,7 @@ export class TauriBridge implements PlatformBridge {
     }),
     retry: (input) => this.repairInvoke("customer_messaging_request", {
       staffSessionId: input.staffSessionId,
+      shiftStaffId: input.shiftStaffId,
       path: `/api/pos/customer-messaging/messages/${encodeURIComponent(input.messageId)}/retry`,
       method: "POST",
       body: { idempotency_key: input.idempotencyKey },
@@ -3768,6 +3815,7 @@ export class TauriBridge implements PlatformBridge {
         session_id: string; deep_link: string; expires_at: string
       }>("customer_messaging_request", {
         staffSessionId: input.staffSessionId,
+        shiftStaffId: input.shiftStaffId,
         path: "/api/pos/customer-messaging/link-sessions",
         method: "POST",
         body: {
@@ -3789,7 +3837,7 @@ export class TauriBridge implements PlatformBridge {
       this.inv("order:get-by-customer-phone", phone),
     create: (p: CreateOrderPayload) => this.inv("order:create", p),
     createWithInitialPayment: (p: CreateOrderPayload) =>
-      this.inv("order:create-with-initial-payment", p),
+      this.paymentWrite("order:create-with-initial-payment", p),
     updateStatus: (
       id: string,
       s: string,
@@ -3844,7 +3892,7 @@ export class TauriBridge implements PlatformBridge {
       this.inv("orders:refresh-from-server", { orderId }),
     reportEditRefusal: (payload: { refusal: string; field?: string }) =>
       this.inv("orders:report-edit-refusal", payload),
-    updateCustomerInfo: (payload: OrderCustomerInfoUpdateParams) =>
+    updateCustomerInfo: (payload: OrderCustomerInfoUpdateParams | { updates: OrderCustomerInfoUpdateParams[] }) =>
       this.inv("order:update-customer-info", payload),
     convertPickupToDelivery: (payload: PickupToDeliveryConversionParams) =>
       this.inv("order:convert-pickup-to-delivery", payload),
@@ -3897,7 +3945,7 @@ export class TauriBridge implements PlatformBridge {
     printReceipt: (data: any, type?: string) =>
       this.inv("payment:print-receipt", data, type),
     printKitchenTicket: (data: any) => this.inv("kitchen:print-ticket", data),
-    recordPayment: (p: RecordPaymentParams) => this.inv("payment:record", p),
+    recordPayment: (p: RecordPaymentParams) => this.paymentWrite("payment:record", p),
     voidPayment: (
       id: string,
       reason: string,
@@ -3938,7 +3986,7 @@ export class TauriBridge implements PlatformBridge {
   sync = {
     getStatus: () => this.inv("sync:get-status"),
     force: () => this.inv("sync:force"),
-    getNetworkStatus: () => this.inv("sync:get-network-status"),
+    getNetworkStatus: (scope?: 'closeout') => this.inv("sync:get-network-status", scope),
     getInterTerminalStatus: () => this.inv("sync:get-inter-terminal-status"),
     clearAll: () => this.inv("sync:clear-all"),
     clearFailed: () => this.inv("sync:clear-failed"),
@@ -4707,10 +4755,6 @@ export class TauriBridge implements PlatformBridge {
 
   notifications = {
     show: (data: any) => this.inv("show-notification", data),
-  };
-
-  geo = {
-    ip: () => this.inv("geo:ip"),
   };
 
   labels = {

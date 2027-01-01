@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Fix review 06/10/2026 (Le Petit Paris, CHF). A new-order TWINT checkout is
+// Fix review 06/10/2026 (a live shop, CHF). A new-order TWINT checkout is
 // sent to native after the cashier confirmed that the customer paid. Native
 // refused every one with TWINT_RECEIPT_SCOPE_CHANGED, and the renderer read
 // that as a soft failure: it saved the order for retry (`order_save_for_retry`)

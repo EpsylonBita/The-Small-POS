@@ -4,7 +4,7 @@ import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Tomikro #00055 (28/10/2026): four refused card collections of a paid edit
+// field incident #00055 (28/10/2026): four refused card collections of a paid edit
 // stayed held after the order was cancelled, and every Z was blocked by
 // `edit_settlement_not_saved`. The editor that offers the manager's close can
 // never be reopened for a cancelled order. Every held correction now has

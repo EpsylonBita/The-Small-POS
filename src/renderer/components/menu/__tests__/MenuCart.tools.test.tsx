@@ -37,6 +37,16 @@ function mountCart(props: Partial<React.ComponentProps<typeof MenuCart>>) {
 
 afterEach(cleanup);
 
+it('keeps reductions available but prevents increases after expiry', () => {
+  const onUpdateCart = vi.fn();
+  mountCart({ reductionsOnly: true, onAddManualItem: vi.fn(), onUpdateCart, cartItems: [{ id: 'line', name: 'Meal', quantity: 2, price: 10, totalPrice: 20 }] });
+  expect(screen.queryByRole('button', { name: 'Manual Item' })).toBeNull();
+  fireEvent.click(screen.getByText('+'));
+  expect(onUpdateCart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('−'));
+  expect(onUpdateCart).toHaveBeenCalledWith([expect.objectContaining({ quantity: 1 })]);
+});
+
 it('portals the coupon over the cart, returns focus after scanning and applies a normalized code', () => {
   const onApplyCoupon = vi.fn();
   const { container } = mountCart({ onApplyCoupon });

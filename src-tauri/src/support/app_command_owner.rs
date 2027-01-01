@@ -13,7 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) type WriteRules<'a> = (&'static [&'static str], &'static str, Option<&'a str>);
+
 struct Rules {
+    collections_only: bool,
     tables: &'static [&'static str],
     updates_only: &'static [&'static str],
     denied: bool,
@@ -43,8 +46,20 @@ impl<'a> WriteObserver<'a> {
             let Some(rules) = state.as_mut() else {
                 return Authorization::Allow;
             };
+            // Only the owner's direct upsert can refresh the named shift's totals.
+            let collections_write = rules.collections_only
+                && table == "local_settings"
+                && ctx.accessor.is_none()
+                && matches!(
+                    ctx.action,
+                    AuthAction::Insert { .. }
+                        | AuthAction::Update {
+                            column_name: "setting_value" | "updated_at",
+                            ..
+                        }
+                );
             if (ctx.database_name == Some("main")
-                && rules.tables.contains(&table)
+                && (rules.tables.contains(&table) || collections_write)
                 && (matches!(ctx.action, AuthAction::Update { .. })
                     || !rules.updates_only.contains(&table)))
                 || (ctx.database_name == Some("temp")
@@ -150,13 +165,13 @@ pub(super) fn observe_writes<T>(
     tables: &'static [&'static str],
     work: impl FnOnce() -> Result<T, String>,
 ) -> Result<(T, Value), String> {
-    observe_writes_with_rules(observer, tables, (&[], EFFECT), work)
+    observe_writes_with_rules(observer, tables, (&[], EFFECT, None), work)
 }
 
 pub(super) fn observe_writes_with_rules<T>(
     observer: &WriteObserver<'_>,
     tables: &'static [&'static str],
-    (updates_only, denial): (&'static [&'static str], &'static str),
+    (updates_only, denial, collections_shift): WriteRules<'_>,
     work: impl FnOnce() -> Result<T, String>,
 ) -> Result<(T, Value), String> {
     let conn = observer.connection();
@@ -169,11 +184,33 @@ pub(super) fn observe_writes_with_rules<T>(
              table_name TEXT, kind TEXT, n INTEGER, PRIMARY KEY(table_name, kind));",
     )
     .map_err(guards::error)?;
-    for name in tables {
+    if let Some(shift) = collections_shift {
+        conn.execute_batch("CREATE TEMP TABLE support_collection_shift(id TEXT NOT NULL);")
+            .map_err(guards::error)?;
+        conn.execute(
+            "INSERT INTO temp.support_collection_shift VALUES(?1)",
+            [shift],
+        )
+        .map_err(guards::error)?;
+        for kind in ["INSERT", "UPDATE"] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER support_collection_{kind} AFTER {kind} ON main.local_settings
+                 WHEN NEW.setting_category IS NOT 'shift_net_collections_v1'
+                   OR NEW.setting_key IS NOT (SELECT id FROM support_collection_shift)
+                 BEGIN SELECT RAISE(ABORT,'Invalid shift collection target'); END;"
+            ))
+            .map_err(guards::error)?;
+        }
+    }
+    for name in tables
+        .iter()
+        .copied()
+        .chain(collections_shift.map(|_| "local_settings"))
+    {
         for kind in ["INSERT", "UPDATE", "DELETE"] {
             conn.execute(
                 "INSERT INTO temp.support_owner_writes VALUES (?1, ?2, 0)",
-                [*name, kind],
+                [name, kind],
             )
             .map_err(guards::error)?;
             conn.execute_batch(&format!(
@@ -190,6 +227,7 @@ pub(super) fn observe_writes_with_rules<T>(
     *observer.rules.lock().map_err(|_| EFFECT)? = Some(Rules {
         tables,
         updates_only,
+        collections_only: collections_shift.is_some(),
         denied: false,
     });
     let active = ActiveRules(observer);
@@ -231,6 +269,9 @@ pub(super) fn observe_writes_with_rules<T>(
             deletes += count;
         }
     }
+    if collections_shift.is_some() && counts.get("local_settings") != Some(&1) {
+        return Err(EFFECT.into());
+    }
     // SQLite counts each TEMP increment, but omits implicit REPLACE deletes.
     if delta < 2 * observed - deletes || delta > 2 * observed {
         return Err(EFFECT.into());
@@ -245,6 +286,62 @@ pub(super) fn observe_writes_with_rules<T>(
 }
 
 #[test]
+fn w6_collection_write_is_bound_to_one_shift_and_cannot_delete() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let observer = WriteObserver::install(&mut db).unwrap();
+    let conn = observer.connection();
+    conn.execute_batch(
+        "CREATE TABLE local_settings(setting_category TEXT,setting_key TEXT,setting_value TEXT,
+            updated_at TEXT, UNIQUE(setting_category,setting_key));
+         INSERT INTO local_settings VALUES('shift_net_collections_v1','cashier','old','now');",
+    )
+    .unwrap();
+    for (category, shift) in [
+        ("restaurant", "cashier"),
+        ("shift_net_collections_v1", "other"),
+    ] {
+        conn.execute_batch("BEGIN").unwrap();
+        let result =
+            observe_writes_with_rules(&observer, &[], (&[], EFFECT, Some("cashier")), || {
+                crate::db::set_setting(conn, category, shift, "bad")
+            });
+        assert!(result.is_err());
+        conn.execute_batch("ROLLBACK").unwrap();
+    }
+    conn.execute_batch("BEGIN; UPDATE local_settings SET setting_key='other'")
+        .unwrap();
+    let result = observe_writes_with_rules(&observer, &[], (&[], EFFECT, Some("cashier")), || {
+        conn.execute_batch("UPDATE local_settings SET setting_key='cashier'")
+            .map_err(guards::error)
+    });
+    assert_eq!(result.unwrap_err(), EFFECT);
+    conn.execute_batch("ROLLBACK; BEGIN").unwrap();
+    let result = observe_writes_with_rules(&observer, &[], (&[], EFFECT, Some("cashier")), || {
+        crate::db::delete_setting(conn, "shift_net_collections_v1", "cashier")
+    });
+    assert_eq!(result.unwrap_err(), EFFECT);
+    conn.execute_batch("ROLLBACK; BEGIN").unwrap();
+    let result = observe_writes_with_rules(&observer, &[], (&[], EFFECT, Some("cashier")), || {
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO local_settings VALUES('shift_net_collections_v1','cashier','new','now')",
+        ).map_err(guards::error)
+    });
+    assert_eq!(result.unwrap_err(), EFFECT);
+    conn.execute_batch("ROLLBACK; BEGIN").unwrap();
+    let (_, writes) =
+        observe_writes_with_rules(&observer, &[], (&[], EFFECT, Some("cashier")), || {
+            crate::db::set_setting(conn, "shift_net_collections_v1", "cashier", "new")
+        })
+        .unwrap();
+    assert_eq!(writes, json!([{"table":"local_settings","count":1}]));
+    assert_eq!(
+        crate::db::get_setting(conn, "shift_net_collections_v1", "cashier").as_deref(),
+        Some("new")
+    );
+    conn.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
 fn owner_observer_rechecks_cached_writes_and_restores_after_refusal() {
     let mut db = Connection::open_in_memory().unwrap();
     let observer = WriteObserver::install(&mut db).unwrap();
@@ -256,11 +353,15 @@ fn owner_observer_rechecks_cached_writes_and_restores_after_refusal() {
     .unwrap();
     let forbidden = "DELETE FROM owned WHERE id=1";
     drop(conn.prepare_cached(forbidden).unwrap());
-    let result =
-        observe_writes_with_rules(&observer, &["owned"], (&["owned"], "UPDATE_ONLY"), || {
+    let result = observe_writes_with_rules(
+        &observer,
+        &["owned"],
+        (&["owned"], "UPDATE_ONLY", None),
+        || {
             assert!(conn.prepare_cached(forbidden).is_err());
             Ok(())
-        });
+        },
+    );
     // A command cannot swallow a refusal. After rollback, a new operation on
     // this connection gets its own rules and its own observed write count.
     assert_eq!(result.unwrap_err(), "UPDATE_ONLY");

@@ -168,6 +168,26 @@ describe('PlatformsSection', () => {
     expect(save).toBeEnabled();
   });
 
+  it('shows Wolt Merchant guidance only while an acknowledged opening still reads offline and keeps the overnight week editable', async () => {
+    const request = makePlatform({ plugin_id: 'wolt', name: 'Wolt', open: null, wolt_availability_mode: 'shifts',
+      auto_open: true, reason: 'wolt_request_unconfirmed', last_requested_open: true, last_requested_at: '2026-12-27T08:00:00Z' });
+    const week = { monday: [], tuesday: [], wednesday: [], thursday: [], friday: [], saturday: [], sunday: [{ from: '18:30', to: '02:15' }] };
+    const detail = { ...request, weekly_schedule: week, weekly_schedule_revision: 'rev1' };
+    posApiGet.mockResolvedValue(listResponse(request));
+    woltDetails.mockResolvedValueOnce(listResponse(detail)).mockResolvedValue(listResponse({ ...detail, open: false }));
+    render(<PlatformsSection />);
+    await screen.findByRole('button', { name: 'Weekly hours' });
+    expect(screen.queryByText('settings.platforms.wolt.checkMerchant')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByText('settings.platforms.wolt.checkMerchant');
+    expect(screen.getByText(/Wolt received the request to open at/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Weekly hours' }));
+    expect(screen.getByLabelText('From')).toHaveValue('18:30');
+    expect(screen.getByLabelText('To')).toHaveValue('02:15');
+    expect(screen.getByText('Next day')).toBeInTheDocument();
+    expect(posApiPost).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('reads back an unconfirmed manual Wolt change (requested open: %s) without resending it', async (requestedOpen) => {
     const initial = makePlatform({ plugin_id: 'wolt', name: 'Wolt', open: !requestedOpen,
       wolt_availability_mode: 'shifts', weekly_schedule: null, wolt_weekly_schedule_unavailable: true });
@@ -185,12 +205,14 @@ describe('PlatformsSection', () => {
     const at = new Date('2026-11-25T15:01:53Z').toLocaleString('en', { dateStyle: 'short', timeStyle: 'short' });
     const hint = (valueAt(enPlatforms, key) as string).replace('{{time}}', at);
     expect(await screen.findByText(hint)).toBeInTheDocument();
+    expect(Boolean(screen.queryByText('settings.platforms.wolt.checkMerchant'))).toBe(requestedOpen);
     expect(screen.getByText(requestedOpen ? 'Closed' : 'Open')).toBeInTheDocument();
     expect(screen.queryByText(UNCERTAIN_TEXT)).not.toBeInTheDocument();
     expect(woltDetails).toHaveBeenCalledTimes(2);
     live = { ...initial, open: requestedOpen };
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(screen.queryByText(hint)).not.toBeInTheDocument());
+    expect(screen.queryByText('settings.platforms.wolt.checkMerchant')).not.toBeInTheDocument();
     expect(screen.getByText(requestedOpen ? 'Open' : 'Closed')).toBeInTheDocument();
     expect(posApiPost).toHaveBeenCalledTimes(1);
   });
@@ -1273,6 +1295,7 @@ describe('platforms locale overlays', () => {
     sq: sqPlatforms,
   };
   const newCopyKeys = [
+    'settings.platforms.wolt.checkMerchant',
     'settings.platforms.box.autoOpen',
     'settings.platforms.box.autoHelp',
     'settings.platforms.box.statusHelp',

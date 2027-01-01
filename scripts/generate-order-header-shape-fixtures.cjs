@@ -39,7 +39,7 @@ const menu = id(10), retail = id(20), combo = id(30);
 const base = { id: 'cart-line', menuItemId: menu, name: 'Item', quantity: 1, price: 14.5, customizations: [] };
 const cases = [
   ['menu_ingredients', { customizations: [{ ingredient: { id: id(40), name: 'Extra', price: 1, category_id: id(41) }, quantity: 1, isExtra: true }] }],
-  ['manual_tomikro', { id: 'manual-1794879583843-z0t3gg2w0', menuItemId: null, isManual: true, is_manual: true, fiscalDocumentProfile: 'manual_item' }],
+  ['manual_field', { id: 'manual-1794879583843-z0t3gg2w0', menuItemId: null, isManual: true, is_manual: true, fiscalDocumentProfile: 'manual_item' }],
   ['price_override', { price: 12, originalUnitPrice: 14.5, isPriceOverridden: true }],
   ['combo', { id: 'combo-cart', menuItemId: combo, is_combo: true, combo_id: combo, combo_type: 'fixed', combo_items: [{ subcategory_id: menu, name: 'Item', quantity: 2, unit_price: 7.25 }] }],
   ['deposit', { id: 'manual', menuItemId: null, is_manual: true, line_role: 'deposit' }],

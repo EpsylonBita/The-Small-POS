@@ -42,7 +42,7 @@ test('RoomsView supports embedded hub presets (Round 236)', () => {
   assert.match(viewSource, /if \(hubMode === 'reservation'\) \{[\s\S]*?openReservationModal\(room\);/);
 
   // The internal FAB is hidden when embedded (the hub owns New Order).
-  assert.match(viewSource, /\{!embedded && \(\s*<FloatingActionButton/);
+  assert.match(viewSource, /\{!embedded && canStartStay && \(\s*<FloatingActionButton/);
 });
 
 // Round 236 follow-up (live QA): the embedded rooms grid must hide the native scrollbar without
@@ -335,15 +335,10 @@ test('useRooms localizes the status-change toast and aligns effectiveStatus on s
 });
 
 test('RoomsView status change updates the open modal summary status AND effectiveStatus on success', () => {
-  // handleStatusChange consumes the returned room and syncs both fields, so the modal
-  // summary (getRoomEffectiveStatus(actionRoom)) reflects the new status immediately.
-  assert.match(viewSource, /const updated = await updateStatus\(roomId, newStatus\);/);
-  assert.match(
-    viewSource,
-    /if \(updated && actionRoom\?\.id === roomId\) \{[\s\S]*?setActionRoom\(prev =>[\s\S]*?\{ \.\.\.prev, status: updated\.status, effectiveStatus: updated\.effectiveStatus \}/,
-  );
-  // The stale single-field update (status only, leaving effectiveStatus old) is gone.
-  assert.doesNotMatch(viewSource, /setActionRoom\(prev => prev \? \{ \.\.\.prev, status: newStatus \} : null\)/);
+  assert.match(viewSource, /await updateStatus\(roomId, newStatus\);/);
+  assert.match(viewSource, /setActionRoomId\(room\.id\)/);
+  assert.match(viewSource, /const actionRoom = allRooms\.find\(room => room\.id === actionRoomId\)/);
+  assert.doesNotMatch(viewSource, /setActionRoom\(/);
 
   // The shared Modal still portals with backdrop blur (portal/blur behavior intact).
   assert.match(viewSource, /return renderModalPortal\(/);
@@ -453,11 +448,11 @@ test('RoomsView occupied detail action gate (checkout/add-charge) uses effective
   assert.doesNotMatch(viewSource, /\{actionRoom\.status === 'occupied' && \(/);
 
   // The available/reserved gates and the summary already use the effective status (unchanged).
-  assert.match(viewSource, /\{getRoomEffectiveStatus\(actionRoom\) === 'available' && \(/);
-  assert.match(viewSource, /\{getRoomEffectiveStatus\(actionRoom\) === 'reserved' && \(/);
+  assert.match(viewSource, /\{canStartStay && getRoomEffectiveStatus\(actionRoom\) === 'available' && \(/);
+  assert.match(viewSource, /\{canStartStay && getRoomEffectiveStatus\(actionRoom\) === 'reserved' && \(/);
   assert.match(viewSource, /statusConfig\[getRoomEffectiveStatus\(actionRoom\)\]\.color/);
 
-  // Checkout/add-charge wiring itself is untouched (only the visibility gate changed).
+  assert.match(viewSource, /\{canAddCharge && actionRoom\.activeFolio && \(/);
   assert.match(viewSource, /label=\{t\('roomsView\.actions\.checkout'[\s\S]*?onClick=\{handleCheckout\}/);
   assert.match(viewSource, /onClick=\{\(\) => openFolioChargeModal\(actionRoom\)\}/);
 });

@@ -156,6 +156,7 @@ fn admission_canonical_application_never_reads_credentials_under_writer() {
     let conn = std::rc::Rc::new(Connection::open(db.db_path()).unwrap());
     conn.busy_timeout(Duration::from_millis(5000)).unwrap();
     terminal(&conn);
+    db::set_setting(&conn, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
     let checkout = crate::admission_tests::pause_credentials_for_checkout(
         conn.clone(),
         db.db_path().to_owned(),

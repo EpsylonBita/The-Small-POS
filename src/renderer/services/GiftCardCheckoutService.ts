@@ -192,6 +192,8 @@ export interface GiftCardFreshDebitReadiness {
 }
 
 export interface GiftCardFiscalOutcome {
+  errorKey?: string;
+  rate?: string;
   orderId: string;
   source: GiftCardFiscalSource;
   /** This order's receipt state; for readiness it is read from the nested `order`. */
@@ -500,6 +502,9 @@ function classifyFlat(
   const requiresFinalize = !foreign && record.requiresFinalize === true;
   const requiresReconciliation = !foreign && record.requiresReconciliation === true;
   const retryable = !foreign && record.retryable === true;
+  const vatRefusal = echoed === orderId && source === 'finalize' && status === 'unsupported' &&
+    record.code === 'GIFT_CARD_FISCAL_TAX_UNSUPPORTED' && !requiresReconciliation &&
+    (record.errorKey === 'orderDashboard.registerVatMissing' || record.errorKey === 'orderDashboard.registerVatUnreadable');
   return {
     orderId,
     source,
@@ -510,7 +515,8 @@ function classifyFlat(
     requiresReconciliation,
     retryable,
     certified: !foreign && record.certified === true,
-    nextAction: fiscalNextAction(status, source, requiresFinalize, requiresReconciliation, retryable),
+    ...(vatRefusal ? { errorKey: String(record.errorKey), rate: asString(record.rate) ?? undefined } : {}),
+    nextAction: vatRefusal ? 'recheck' : fiscalNextAction(status, source, requiresFinalize, requiresReconciliation, retryable),
     freshDebit: null,
   };
 }

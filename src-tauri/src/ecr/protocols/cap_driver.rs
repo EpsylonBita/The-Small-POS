@@ -287,12 +287,13 @@ impl CapDriverProtocol {
             }
         }
 
-        if let Some(comment) = request
-            .order_id
-            .as_deref()
-            .or(fiscal.receipt_comment.as_deref())
-        {
-            commands.push(format!("CM/{}/", sanitize_field(comment, 40)));
+        if let Some(order_id) = &request.order_id {
+            commands.push(format!("CM/{}/", sanitize_field(order_id, 40)));
+        }
+        if let Some(comment) = &fiscal.receipt_comment {
+            for line in comment.lines() {
+                commands.push(format!("CM/{}/", sanitize_field(line, 40)));
+            }
         }
 
         let payment_total = fiscal.payments.iter().try_fold(0i64, |total, payment| {
@@ -857,7 +858,7 @@ fn format_decimal(value: f64) -> String {
         .to_string()
 }
 
-fn normalize_payment_method(method: &str) -> &'static str {
+pub(crate) fn normalize_payment_method(method: &str) -> &'static str {
     match method.trim().to_ascii_lowercase().as_str() {
         "cash" | "μετρητά" | "metrita" => "cash",
         "card" | "credit_card" | "debit_card" | "pos" | "eftpos" | "κάρτα" => "card",
@@ -1285,6 +1286,45 @@ mod tests {
                 .any(|command| command == "CR/5/0.02/ΔΩΡΟΚΑΡΤΑ"),
             "{commands:?}"
         );
+    }
+
+    #[test]
+    fn folio_register_preserves_nights_and_full_savings_alongside_order_id() {
+        let rates = [13.0, 0.0].map(|rate| crate::ecr::protocol::TaxRateConfig {
+            rate,
+            code: rate.to_string(),
+            label: rate.to_string(),
+            department: Some(1),
+        });
+        for (discount, total) in [(1000, 9700), (10000, 700)] {
+            let mut sale = request("cash");
+            sale.amount = total;
+            sale.fiscal_data = Some(crate::ecr::fiscal::build_folio_fiscal_data(
+                &[
+                    serde_json::json!({"description":"Room","quantity":2,"grossCents":10000-discount,
+                        "rateBasisPoints":1300,"metadata":{"originalGrossCents":10000,"discountCents":discount}}),
+                    serde_json::json!({"description":"Tax","quantity":1,"grossCents":700,"rateBasisPoints":0}),
+                ],
+                &[serde_json::json!({"status":"completed","method":"cash","amount":total/100})],
+                total, &rates, None,
+            ).unwrap());
+            let commands = adapter().build_receipt_commands(&sale).unwrap();
+            assert!(commands.iter().any(|c| c == "CM/ORDER 1/"));
+            assert!(commands.iter().any(|c| c == "SL/Tax//1.000/7.00/1/0"));
+            if discount == 1000 {
+                assert!(
+                    commands.iter().any(|c| c == "SL/Room//2.000/50.00/1/13"),
+                    "{commands:?}"
+                );
+                assert!(commands.iter().any(|c| c == "DE/10.00"));
+            } else {
+                assert!(
+                    commands.iter().any(|c| c == "CM/-100.00 2 x Room/"),
+                    "{commands:?}"
+                );
+                assert!(!commands.iter().any(|c| c.starts_with("DE/")));
+            }
+        }
     }
 
     #[test]

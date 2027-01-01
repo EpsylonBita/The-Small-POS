@@ -7,7 +7,7 @@ beforeEach(() => {
   invoke.mockReset();
 });
 
-// Founder request (Tomikro 26/10/2026): "Change driver" goes to the native
+// Founder request (field incident): "Change driver" goes to the native
 // `order_change_driver` command with the order and the driver who carried it.
 it('sends the driver change to order_change_driver and keeps a refusal a refusal', async () => {
   invoke.mockResolvedValueOnce({ success: true, data: { driverId: 'driver-right' } });

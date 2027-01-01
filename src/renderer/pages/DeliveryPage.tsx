@@ -1,5 +1,6 @@
 import { isOrderOpenNoticeRefusal, orderNoticeRefusalCode } from '../../lib/order-open-notice';
 import { announceOrderNoticeMoveRefusal } from '../services/OrderNoticeStatusGuard';
+import { isModuleRequiredApiError } from '../utils/api-helpers';
 import { formatCurrency } from '../utils/format';
 /**
  * DeliveryPage - Delivery order management for Desktop POS
@@ -804,7 +805,7 @@ const DeliveryPage: React.FC = () => {
             : t('delivery.statusUpdated', 'Status updated'),
         );
       } else {
-        toast.error(response?.error || t('delivery.statusUpdateFailed', 'Failed to update status'));
+        throw new Error(response.code || response.error);
       }
     } catch (err) {
       if (isOrderOpenNoticeRefusal(err)) {
@@ -812,7 +813,8 @@ const DeliveryPage: React.FC = () => {
         return;
       }
       console.error('[DeliveryPage] Error updating status:', err);
-      toast.error(t('delivery.statusUpdateFailed', 'Failed to update status'));
+      toast.error(isModuleRequiredApiError(String(err))
+        ? t('roomWorkflow.moduleRequired') : t('delivery.statusUpdateFailed', 'Failed to update status'));
     }
   }, [bridge.orders, deliveries, t]);
 
@@ -841,12 +843,12 @@ const DeliveryPage: React.FC = () => {
         );
         return true;
       } else {
-        toast.error(response?.error || t('delivery.assignFailed', 'Failed to assign driver'));
-        return false;
+        throw new Error(response.code || response.error);
       }
     } catch (err) {
       console.error('[DeliveryPage] Error assigning driver:', err);
-      toast.error(t('delivery.assignFailed', 'Failed to assign driver'));
+      toast.error(isModuleRequiredApiError(String(err))
+        ? t('roomWorkflow.moduleRequired') : t('delivery.assignFailed', 'Failed to assign driver'));
       return false;
     }
   }, [bridge.orders, deliveries, drivers, t]);

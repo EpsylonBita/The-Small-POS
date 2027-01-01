@@ -12,12 +12,13 @@
 //! # Queue Semantics
 //!
 //! - FIFO within priority bands (higher priority processed first).
-//! - Max replayable queue size: 20,000 `pending`/`processing` rows
+//! - Generic replayable queue limit: 20,000 `pending`/`processing` rows
 //!   (`MAX_QUEUE_SIZE`, about four busy days offline); `conflict` rows are
 //!   bounded separately by `MAX_CONFLICT_ROWS` because they drain via
-//!   operator resolution, not replay. At either ceiling a write fails
+//!   operator resolution, not replay. At either ceiling a generic write fails
 //!   closed with the typed `SYNC_QUEUE_FULL` / `SYNC_QUEUE_CONFLICTS_FULL`
 //!   refusal; nothing already queued is ever dropped to make room.
+//!   Native sales and payments keep their durable rows beyond both limits.
 //! - Capacity early warning at 80% of either ceiling (`capacity_warning`),
 //!   emitted to the renderer as `sync:queue-capacity-warning`.
 //! - Exponential backoff: initial 1s, doubles per attempt, capped at 60s.
@@ -67,13 +68,13 @@ use crate::{db, storage, sync};
 /// - A busy store: 800 orders/day x 6 rows = 4,800 rows/day; four days =
 ///   19,200, rounded to 20,000. The 80% warning (16,000) then fires on
 ///   day 4.
-/// - Tomikro (300 orders/day, 70% delivery: 0.7 x 5 + 0.3 x 4 = 4.7 rows
+/// - field incident (300 orders/day, 70% delivery: 0.7 x 5 + 0.3 x 4 = 4.7 rows
 ///   per order, ~1,420 rows/day; ~1,720 with one extra tap per order):
 ///   the warning on day 9-11, the cap on day 11-14. With every status
 ///   tapped (~8.9 rows/order, ~2,670 rows/day) still 7 full days.
 ///
 /// The former 5,000 (sized 2026-06-10 on 2-3 rows/order) stopped
-/// checkout on day 3-4 at Tomikro, and on the evening of day 2 with every
+/// checkout on day 3-4 at a live shop, and on the evening of day 2 with every
 /// status tapped.
 ///
 /// Cost at this size, measured 13/10/2026 by the ignored
@@ -94,14 +95,8 @@ use crate::{db, storage, sync};
 /// separately by `MAX_CONFLICT_ROWS`.
 pub const MAX_QUEUE_SIZE: i64 = 20_000;
 
-/// Rows a fiscal receipt may take above `MAX_QUEUE_SIZE`.
-///
-/// A receipt row follows an order this till already saved (the dispatcher
-/// queues it after the order's own transaction commits), so refusing it
-/// for capacity would lose the receipt for good. New sales stop at the cap,
-/// and each order keeps one receipt row (`enqueue_fiscal_row` replaces an
-/// unsent one), so receipts above the cap are bounded by the few orders
-/// saved in its last slots; the reserve only has to cover those.
+/// Reserve for fiscal requests without a retained local order.
+/// Receipts tied to a saved sale can outlive this reserve.
 pub const FISCAL_RECEIPT_RESERVE: i64 = 200;
 
 /// Machine code that leads the refusal of a write at `MAX_QUEUE_SIZE`
@@ -238,15 +233,15 @@ fn monetary_500_since(stored: &str) -> Option<chrono::DateTime<Utc>> {
 /// hours; ten tries at the 5 min cap (under an hour) parked money for good.
 /// It keeps retrying with backoff for 24 h from its first 500, then
 /// dead-letters as before. The first 500 is kept in the stored code, so the
-/// window survives restarts without a migration. `None` for every other
-/// failure, and for every non-monetary row (unchanged).
+/// window survives restarts without a migration. This also covers order
+/// creates, because their payments wait for the parent.
 fn monetary_500_window(
     error_message: &str,
-    module_type: &str,
+    eligible: bool,
     previous_error: Option<&str>,
     now: chrono::DateTime<Utc>,
 ) -> Option<Monetary500Window> {
-    if error_message != HTTP_500_SERVER_ERROR || !is_monetary_module(module_type) {
+    if error_message != HTTP_500_SERVER_ERROR || !eligible {
         return None;
     }
     let since = previous_error
@@ -261,6 +256,37 @@ fn monetary_500_window(
         within: now.signed_duration_since(since)
             < ChronoDuration::hours(MONETARY_500_RETRY_WINDOW_HOURS),
     })
+}
+
+// A transport failure can replace the last error between two server failures.
+pub(crate) fn order_create_500_window(
+    conn: &Connection,
+    key: &str,
+    previous: Option<&str>,
+    is_500: bool,
+) -> Result<Option<(String, bool)>, String> {
+    let saved = crate::db::get_setting(conn, "order_create_500", key);
+    let first = previous
+        .and_then(monetary_500_since)
+        .into_iter()
+        .chain(saved.as_deref().and_then(monetary_500_since))
+        .min();
+    if first.is_none() && !is_500 {
+        return Ok(None);
+    }
+    let now = Utc::now();
+    let since = first.unwrap_or(now);
+    let code = format!(
+        "{HTTP_500_SERVER_ERROR}{MONETARY_500_SINCE_MARKER}{}",
+        since.format(MONETARY_500_SINCE_FORMAT)
+    );
+    if saved.as_deref() != Some(&code) {
+        crate::db::set_setting(conn, "order_create_500", key, &code)?;
+    }
+    Ok(Some((
+        code,
+        now.signed_duration_since(since) < ChronoDuration::hours(MONETARY_500_RETRY_WINDOW_HOURS),
+    )))
 }
 
 /// Compute the next retry delay given the current `retry_delay_ms` base
@@ -489,13 +515,21 @@ pub(crate) const POS_REPLAY_HEADER: &str = "x-pos-replay";
 /// through this queue, and a fresh one leaves on the next 15 s pass, so it stays
 /// live; a row that waited out an outage, a backlog or a failed attempt is a
 /// replay. Catch-up 13/10/2026: none carried the header, so four days of
-/// Tomikro (about 5,600 rows) shared the live 20 per minute and took about 4 h
+/// field incident (about 5,600 rows) shared the live 20 per minute and took about 4 h
 /// (`catch_up_harness_report`); now about 25 minutes.
 const REPLAY_AGE_SECS: i64 = 60;
 
 /// Whether this send of `item` is a replay (see [`REPLAY_AGE_SECS`]).
 fn is_replay_send(item: &SyncQueueItem, now: chrono::DateTime<Utc>) -> bool {
-    if item.attempts > 0 {
+    if item.attempts > 0
+        || (item.table_name == "orders"
+            && item.operation == "UPDATE"
+            && serde_json::from_str::<Value>(&item.data)
+                .ok()
+                .as_ref()
+                .and_then(order_change_status)
+                .is_some())
+    {
         return true;
     }
     parse_queue_timestamp(&item.created_at).is_some_and(|created_at| {
@@ -504,7 +538,7 @@ fn is_replay_send(item: &SyncQueueItem, now: chrono::DateTime<Utc>) -> bool {
 }
 
 /// A queue timestamp: RFC 3339 (`enqueue`) or SQLite's `datetime('now')` in UTC.
-fn parse_queue_timestamp(value: &str) -> Option<chrono::DateTime<Utc>> {
+pub(crate) fn parse_queue_timestamp(value: &str) -> Option<chrono::DateTime<Utc>> {
     let trimmed = value.trim();
     if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
         return Some(parsed.with_timezone(&Utc));
@@ -718,7 +752,7 @@ pub(crate) fn is_shift_conflict_message(message: &str) -> bool {
 /// `customers`). A Z report never reads them (orders carry the customer's
 /// name and phone inline), Android already leaves them out of its Z gate,
 /// and they stay visible and actionable in Sync health. Founder decision
-/// 2026-09-29, after the 2026-09-28 Tomikro incident where one rejected
+/// 2026-09-29, after the 2026-09-28 field incident where one rejected
 /// customer INSERT blocked the Z with PARITY_SYNC_PARTIAL.
 const CLOSEOUT_EXEMPT_ROW_PREDICATE: &str = "(table_name IN ('customers', 'customer_addresses') \
      AND COALESCE(module_type, '') = 'customers')";
@@ -735,7 +769,7 @@ pub(crate) fn is_closeout_exempt_row(table_name: &str, module_type: &str) -> boo
 /// Fiscal rows of a branch the server reports as fiscally inactive
 /// (`GET /api/pos/fiscal/status` → `active: false`) never block the Z: the
 /// server only ever answers them `skipped`, and the fiscal close-day guard
-/// already lets that branch close (29/09/2026, Le Petit Paris: a store with
+/// already lets that branch close (29/09/2026, a live shop: a store with
 /// no fiscal plugin could not close its day over two fiscal rows). They stay
 /// queued and visible in Sync health; nothing deletes them client-side. An
 /// unknown or active verdict keeps them fail-closed.
@@ -1372,6 +1406,12 @@ pub(crate) fn purge_repair_owned_sync_state(
     connection: &Connection,
     include_financial: bool,
 ) -> Result<(), String> {
+    // The Repairs purge is the first deletion in a binding transition.
+    if include_financial
+        && crate::commands::settings::read_terminal_connection_rebind_markers(connection)?
+    {
+        crate::core_helpers::ensure_no_unsent_money(connection)?;
+    }
     let direct_queue = semantic_reserved_repair_owner_predicate("parity_sync_queue");
     let financial_queue = semantic_repair_financial_queue_owner_predicate("parity_sync_queue");
     let direct_audit = semantic_repair_audit_owner_predicate("conflict_audit_log");
@@ -1979,7 +2019,7 @@ fn queue_full_refusal(usage: &QueueCapacityUsage, rows: i64) -> Option<String> {
     if usage.replayable.saturating_add(rows) > MAX_QUEUE_SIZE {
         return Some(format!(
             "{SYNC_QUEUE_FULL}: Sync queue is full ({}/{MAX_QUEUE_SIZE}). \
-             New sales stop until this terminal reconnects and the queue drains; \
+             Reconnect this terminal so the queue drains; \
              nothing already queued is lost.",
             usage.replayable
         ));
@@ -2018,13 +2058,14 @@ fn is_fiscal_receipt_input(input: &EnqueueInput) -> bool {
 /// reached `MAX_CONFLICT_ROWS`. A fiscal receipt of an order already saved
 /// is refused only past `MAX_QUEUE_SIZE + FISCAL_RECEIPT_RESERVE`.
 pub fn enqueue(conn: &Connection, input: &EnqueueInput) -> Result<String, String> {
-    in_own_transaction(conn, |conn| enqueue_with_scope(conn, input, None))
+    in_own_transaction(conn, |conn| enqueue_with_scope(conn, input, None, false))
 }
 
 fn enqueue_with_scope(
     conn: &Connection,
     input: &EnqueueInput,
     queue_id: Option<&str>,
+    sale: bool,
 ) -> Result<String, String> {
     if classify_repair_queue_ownership(input.module_type.as_deref(), &input.table_name)
         != RepairQueueOwnership::Generic
@@ -2037,32 +2078,32 @@ fn enqueue_with_scope(
     // accounting so it cannot permanently consume replayable headroom.
     quarantine_reserved_repair_lookalikes(conn)?;
 
-    // Wave 6 narrowed the capacity COUNT from a full-table COUNT(*) to
-    // ACTIVE rows only, so permanently-failed dead-letters stopped
-    // tripping the guard. Founder decision 2026-06-10 narrows it again:
-    // only REPLAYABLE rows (pending/processing) consume `MAX_QUEUE_SIZE`,
-    // because `conflict` rows never drain offline -- they wait for
-    // operator resolution -- and were squeezing checkout capacity.
-    // Conflicts keep their own fail-closed ceiling below so unbounded
-    // conflict growth still surfaces. `capacity_usage` rides the
-    // `idx_parity_sync_queue_active` partial index, so both gates stay
-    // O(active rows).
-    let usage = capacity_usage(conn)?;
+    // Only native sale writers may exceed the generic backlog ceiling.
+    if !sale {
+        let usage = capacity_usage(conn)?;
 
-    if is_fiscal_receipt_input(input) {
-        // The receipt of an order already saved: never refused at the cap,
-        // only past its bounded reserve (see `FISCAL_RECEIPT_RESERVE`).
-        if usage.replayable >= MAX_QUEUE_SIZE + FISCAL_RECEIPT_RESERVE {
-            return Err(format!(
-                "{SYNC_QUEUE_FULL}: Sync queue is full ({}/{MAX_QUEUE_SIZE}) and its \
+        if is_fiscal_receipt_input(input) {
+            // The receipt of an order already saved: never refused at the cap,
+            // only past its bounded reserve (see `FISCAL_RECEIPT_RESERVE`).
+            if usage.replayable >= MAX_QUEUE_SIZE + FISCAL_RECEIPT_RESERVE
+                && !conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM orders WHERE id=?1)",
+                        [&input.record_id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(|e| e.to_string())?
+            {
+                return Err(format!(
+                    "{SYNC_QUEUE_FULL}: Sync queue is full ({}/{MAX_QUEUE_SIZE}) and its \
                  fiscal receipt reserve is used up.",
-                usage.replayable
-            ));
+                    usage.replayable
+                ));
+            }
+        } else if let Some(refusal) = queue_full_refusal(&usage, 1) {
+            return Err(refusal);
         }
-    } else if let Some(refusal) = queue_full_refusal(&usage, 1) {
-        return Err(refusal);
     }
-
     // Validate operation
     let op = input.operation.to_uppercase();
     if op != "INSERT" && op != "UPDATE" && op != "DELETE" {
@@ -3381,26 +3422,6 @@ fn normalize_order_update_items_for_request(
         return None;
     }
 
-    let has_unidentified_item = normalized.iter().any(|item| {
-        !["menu_item_id", "retail_product_id", "service_id"]
-            .iter()
-            .any(|key| {
-                item.get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|candidate| Uuid::parse_str(candidate).is_ok())
-            })
-            && item.get("is_manual").and_then(bool_from_value) != Some(true)
-    });
-
-    if has_unidentified_item {
-        // Older admin deployments still have a NOT NULL/FK-constrained
-        // order_items.menu_item_id on the PATCH replacement path. Keep the
-        // legacy fallback for untyped manual/stale lines, but explicit retail,
-        // service and manual identities belong to the current line contract.
-        // Their complete snapshots must reach the server, including on PATCH.
-        return None;
-    }
-
     let discount_amount = order_discount_amount.unwrap_or_default().max(0.0);
     if discount_amount <= 0.0 {
         return Some(Value::Array(normalized));
@@ -3433,10 +3454,10 @@ fn normalize_order_update_items_for_request(
     if let Some(expected_subtotal) = order_subtotal.filter(|value| *value > 0.0) {
         let tolerance = (normalized.len() as f64 * 0.01).max(0.02);
         if (pre_discount_subtotal - expected_subtotal).abs() > tolerance {
-            return None;
+            return Some(Value::Array(normalized));
         }
     } else if !has_original_override {
-        return None;
+        return Some(Value::Array(normalized));
     }
 
     let mut adjusted = normalized;
@@ -3633,7 +3654,7 @@ fn load_local_order_insert_fallback(
             ghost_metadata,
             table_id,
             table_session_id,
-            guest_count, currency
+            guest_count, currency, created_at
          FROM orders
          WHERE id = ?1
          LIMIT 1",
@@ -3659,6 +3680,7 @@ fn load_local_order_insert_fallback(
                     }
                 };
 
+            insert_string(&mut object, "created_at", row.get("created_at")?);
             insert_string(
                 &mut object,
                 "plugin",
@@ -4402,6 +4424,7 @@ pub(crate) fn build_order_insert_body(
     };
     let mut body = serde_json::json!({
         "client_order_id": string_field_from_sources(&sources, &["client_order_id", "clientOrderId"])
+            .or_else(|| string_field_from_sources(&sources, &["client_request_id", "clientRequestId"]))
             .unwrap_or_else(|| record_id.to_string()),
         "branch_id": branch_id,
         "items": items,
@@ -4485,6 +4508,15 @@ pub(crate) fn build_order_insert_body(
     });
 
     if let Value::Object(object) = &mut body {
+        if let Some(opened) = string_field_from_sources(&sources, &["created_at", "createdAt"])
+            .as_deref()
+            .and_then(parse_queue_timestamp)
+        {
+            object.insert(
+                "created_at".into(),
+                Value::String(opened.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
+        }
         // The staff compatibility tender is for legacy callers. An audited
         // support create carries no tender, even if a later payment is queued.
         if string_field(payload_root, &["client_request_id", "clientRequestId"]).as_deref()
@@ -4570,66 +4602,10 @@ fn is_rate_limit_error(error: &str) -> bool {
     lower.contains("http 429") || lower.contains("rate limit exceeded")
 }
 
-fn is_payment_total_conflict_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("payment exceeds order total")
-        || (lower.contains("http 422") && lower.contains("existing completed"))
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PaymentTotalConflictServerHint {
-    order_total: f64,
-    existing_completed: f64,
-    payment_amount: f64,
-}
-
-fn extract_payment_total_conflict_metric(error: &str, metric: &str) -> Option<f64> {
-    let error_lower = error.to_ascii_lowercase();
-    let metric_lower = metric.to_ascii_lowercase();
-    let start = error_lower.find(&metric_lower)? + metric_lower.len();
-    let suffix = error.get(start..)?.trim_start();
-    let numeric: String = suffix
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-'))
-        .collect();
-
-    if numeric.is_empty() {
-        return None;
-    }
-
-    numeric.parse::<f64>().ok()
-}
-
-fn parse_payment_total_conflict_server_hint(error: &str) -> Option<PaymentTotalConflictServerHint> {
-    Some(PaymentTotalConflictServerHint {
-        order_total: extract_payment_total_conflict_metric(error, "order total:")?,
-        existing_completed: extract_payment_total_conflict_metric(error, "existing completed:")?,
-        payment_amount: extract_payment_total_conflict_metric(error, "payment:")?,
-    })
-}
-
-fn extract_payment_payload_amount(payload: &Value) -> Option<f64> {
-    payload
-        .get("amount")
-        .or_else(|| payload.get("paymentAmount"))
-        .and_then(Value::as_f64)
-}
-
-fn extract_payment_payload_order_id(payload: &Value) -> Option<String> {
-    payload
-        .get("orderId")
-        .or_else(|| payload.get("order_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string())
-}
-
 fn resolve_payment_total_conflict_parity_row_with_conn(
     conn: &Connection,
     queue_id: &str,
     payment_id: &str,
-    payload_raw: &str,
     error_message: &str,
     resolved_at: &str,
 ) -> Result<bool, String> {
@@ -4638,7 +4614,6 @@ fn resolve_payment_total_conflict_parity_row_with_conn(
             conn,
             queue_id,
             payment_id,
-            payload_raw,
             error_message,
             resolved_at,
         )
@@ -4649,7 +4624,6 @@ fn resolve_payment_total_conflict_parity_row_in_transaction(
     conn: &Connection,
     queue_id: &str,
     payment_id: &str,
-    payload_raw: &str,
     error_message: &str,
     resolved_at: &str,
 ) -> Result<bool, String> {
@@ -4673,7 +4647,7 @@ fn resolve_payment_total_conflict_parity_row_in_transaction(
         return Ok(false);
     }
 
-    if !is_payment_total_conflict_error(error_message) {
+    if !sync::is_payment_total_conflict_error(error_message) {
         return Ok(false);
     }
 
@@ -4701,44 +4675,7 @@ fn resolve_payment_total_conflict_parity_row_in_transaction(
         return Ok(true);
     }
 
-    let Some(server_hint) = parse_payment_total_conflict_server_hint(error_message) else {
-        return Ok(false);
-    };
-
-    if server_hint.existing_completed + 0.01 < server_hint.order_total {
-        return Ok(false);
-    }
-
-    let payload =
-        serde_json::from_str::<Value>(payload_raw).unwrap_or_else(|_| Value::Object(Map::new()));
-    let Some(payload_amount) = extract_payment_payload_amount(&payload) else {
-        return Ok(false);
-    };
-
-    if (payload_amount - server_hint.payment_amount).abs() > 0.02 {
-        return Ok(false);
-    }
-
-    let order_id = extract_payment_payload_order_id(&payload);
-    // Wave 10 H8: same authoritative-actor pattern as the branch above.
-    let current_generation: i64 = conn
-        .query_row(
-            "SELECT claim_generation FROM parity_sync_queue WHERE id = ?1",
-            params![queue_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    mark_success(conn, queue_id, current_generation)?;
-    info!(
-        queue_id = %queue_id,
-        payment_id = %payment_id,
-        order_id = order_id.as_deref().unwrap_or(""),
-        payload_amount = payload_amount,
-        order_total = server_hint.order_total,
-        existing_completed = server_hint.existing_completed,
-        "Resolved stale parity payment conflict from admin-confirmed fully paid order state"
-    );
-    Ok(true)
+    Ok(false)
 }
 
 /// Live-worker variant of payment-total recovery. Unlike the historical
@@ -4751,7 +4688,7 @@ fn resolve_live_payment_total_conflict_with_conn(
     error_message: &str,
     resolved_at: &str,
 ) -> Result<bool, String> {
-    if item.table_name != "payments" || !is_payment_total_conflict_error(error_message) {
+    if item.table_name != "payments" || !sync::is_payment_total_conflict_error(error_message) {
         return Ok(false);
     }
 
@@ -4767,24 +4704,7 @@ fn resolve_live_payment_total_conflict_with_conn(
         return Ok(true);
     }
 
-    let Some(server_hint) = parse_payment_total_conflict_server_hint(error_message) else {
-        return Ok(false);
-    };
-    if server_hint.existing_completed + 0.01 < server_hint.order_total {
-        return Ok(false);
-    }
-    let payload =
-        serde_json::from_str::<Value>(&item.data).unwrap_or_else(|_| Value::Object(Map::new()));
-    let Some(payload_amount) = extract_payment_payload_amount(&payload) else {
-        return Ok(false);
-    };
-    if (payload_amount - server_hint.payment_amount).abs() > 0.02 {
-        return Ok(false);
-    }
-
-    mark_success(conn, &item.id, item.claim_generation)?;
-    info!("Resolved live parity payment conflict from bounded server totals");
-    Ok(true)
+    Ok(false)
 }
 
 fn is_customer_address_not_found_error(error: &str) -> bool {
@@ -4975,6 +4895,84 @@ fn retry_failed_rate_limited_items_limited(
     )
 }
 
+// Older menu creates recorded the full discount but only described the manual
+// part. Repair the description only when the recorded total proves that shape.
+fn queued_reward_discount(payload: &Value) -> Option<Value> {
+    let order = payload.get("orderData").unwrap_or(payload);
+    let mode = string_field(order, &["manual_discount_mode", "manualDiscountMode"]);
+    let manual =
+        number_field_from_sources(&[order], &["manual_discount_value", "manualDiscountValue"])?;
+    let cents = |keys: &[&str]| {
+        number_field_from_sources(&[order], keys).map(|v| Cents::round_half_even(v).as_i64())
+    };
+    let subtotal = cents(&["subtotal"])?;
+    let discount = cents(&["discount_amount", "discountAmount"])?;
+    let coupon = cents(&["coupon_discount_amount", "couponDiscountAmount"]).unwrap_or(0);
+    let total = cents(&["total_amount", "totalAmount", "total"])?;
+    let fees = cents(&["delivery_fee", "deliveryFee"]).unwrap_or(0)
+        + cents(&["service_fee", "serviceFee"]).unwrap_or(0)
+        + cents(&["tip_amount", "tipAmount"]).unwrap_or(0);
+    // Older retail orders supplied a zero manual value with no mode. Without
+    // a mode the server adds the coupon to the recorded discount a second time.
+    if mode.is_none()
+        && manual == 0.0
+        && coupon > 0
+        && discount == coupon
+        && discount <= subtotal
+        && total == subtotal - discount + fees
+        && string_field(order, &["coupon_id", "couponId"]).is_some()
+        && number_field_from_sources(&[order], &["discount_percentage", "discountPercentage"])
+            .unwrap_or(0.0)
+            == 0.0
+    {
+        let mut repaired = payload.clone();
+        let row = if repaired.get("orderData").is_some() {
+            &mut repaired["orderData"]
+        } else {
+            &mut repaired
+        };
+        row["manual_discount_mode"] = serde_json::json!("percentage");
+        row["manual_discount_value"] = serde_json::json!(0);
+        if row.get("manualDiscountMode").is_some() {
+            row["manualDiscountMode"] = serde_json::json!("percentage");
+        }
+        return Some(repaired);
+    }
+    let mode = mode?;
+    if !matches!(mode.as_str(), "percentage" | "fixed")
+        || manual < 0.0
+        || coupon < 0
+        || discount > subtotal
+        || total != subtotal - discount + fees
+        || discount - coupon
+            <= crate::money::discount_cents(&mode, manual, Cents::new(subtotal)).as_i64()
+    {
+        return None;
+    }
+
+    let mut repaired = payload.clone();
+    let row = if repaired.get("orderData").is_some() {
+        &mut repaired["orderData"]
+    } else {
+        &mut repaired
+    };
+    for (mode_key, value_key) in [
+        ("manual_discount_mode", "manual_discount_value"),
+        ("manualDiscountMode", "manualDiscountValue"),
+    ] {
+        if row.get(mode_key).is_some() {
+            row[mode_key] = serde_json::json!("fixed");
+            row[value_key] = serde_json::json!(Cents::new(discount - coupon).to_f64_dp2());
+        }
+    }
+    for key in ["manual_discount_value_cents", "manualDiscountValueCents"] {
+        if row.get(key).is_some() {
+            row[key] = serde_json::json!(discount - coupon);
+        }
+    }
+    Some(repaired)
+}
+
 fn retry_failed_legacy_order_insert_items_limited(
     conn: &Connection,
     limit: usize,
@@ -5014,9 +5012,34 @@ fn retry_failed_legacy_order_insert_items_limited(
         .collect();
 
     let mut queue_ids = Vec::new();
+    let mut repaired = 0;
     for (queue_id, record_id, operation, payload_raw, error_message) in candidates {
-        if queue_ids.len() >= limit {
+        if queue_ids.len() + repaired >= limit {
             break;
+        }
+        if operation == "INSERT"
+            && (error_message == HTTP_500_SERVER_ERROR
+                || monetary_500_since(&error_message).is_some()
+                || error_message
+                    .to_ascii_lowercase()
+                    .contains("total mismatch"))
+        {
+            if let Some(data) = serde_json::from_str::<Value>(&payload_raw)
+                .ok()
+                .as_ref()
+                .and_then(queued_reward_discount)
+            {
+                let not_set_aside = set_aside_exclusion_sql("parity_sync_queue");
+                repaired += conn.execute(
+                    &format!("UPDATE parity_sync_queue SET data=?1, status='pending', attempts=0,
+                              error_message=NULL, next_retry_at=NULL, last_attempt=NULL, retry_delay_ms=?2
+                              WHERE id=?3 AND data=?4 AND status='failed' AND organization_id=?5
+                              AND {generic_owner} AND {not_set_aside}"),
+                    params![data.to_string(), DEFAULT_INITIAL_RETRY_DELAY_MS, queue_id, payload_raw,
+                        runtime_credential(conn, "organization_id")],
+                ).map_err(|e| format!("repair queued sale discount: {e}"))?;
+            }
+            continue;
         }
         if !is_retryable_legacy_order_insert_error(&error_message) {
             continue;
@@ -5036,11 +5059,13 @@ fn retry_failed_legacy_order_insert_items_limited(
         queue_ids.push(queue_id);
     }
 
-    requeue_failed_items(
+    let mut result = requeue_failed_items(
         conn,
         &queue_ids,
         "Requeued order parity rows after canonical request auto-heal",
-    )
+    )?;
+    result.retried += repaired as i64;
+    Ok(result)
 }
 
 fn resolve_failed_payment_total_conflict_items_limited(
@@ -5054,7 +5079,7 @@ fn resolve_failed_payment_total_conflict_items_limited(
     let generic_owner = semantic_generic_nonfinancial_owner_predicate("parity_sync_queue");
     let not_set_aside = set_aside_exclusion_sql("parity_sync_queue");
     let select_sql = format!(
-        "SELECT id, record_id, data, error_message
+        "SELECT id, record_id, error_message
              FROM parity_sync_queue
              WHERE table_name = 'payments'
                AND {generic_owner}
@@ -5068,10 +5093,8 @@ fn resolve_failed_payment_total_conflict_items_limited(
         format!("sync_queue resolve_failed_payment_total_conflict_items prepare: {e}")
     })?;
 
-    let candidates: Vec<(String, String, String, String)> = stmt
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
+    let candidates: Vec<(String, String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .map_err(|e| format!("sync_queue resolve_failed_payment_total_conflict_items query: {e}"))?
         .filter_map(|row| row.ok())
         .collect();
@@ -5079,7 +5102,7 @@ fn resolve_failed_payment_total_conflict_items_limited(
     let mut resolved = 0_i64;
     let resolved_at = Utc::now().to_rfc3339();
 
-    for (queue_id, payment_id, payload_raw, error_message) in candidates {
+    for (queue_id, payment_id, error_message) in candidates {
         if resolved as usize >= limit {
             break;
         }
@@ -5087,7 +5110,6 @@ fn resolve_failed_payment_total_conflict_items_limited(
             conn,
             queue_id.as_str(),
             payment_id.as_str(),
-            payload_raw.as_str(),
             error_message.as_str(),
             resolved_at.as_str(),
         )? {
@@ -5788,7 +5810,14 @@ fn enqueue_payload_item_with_scope(
         version,
     };
     in_own_transaction(conn, |conn| {
-        enqueue_with_scope(conn, &input, support.map(|(_, id)| id))
+        let sale = matches!(
+            (table_name, operation),
+            ("orders" | "payments", "INSERT")
+                | ("driver_earnings" | "staff_shifts", "INSERT" | "UPDATE")
+        ) || (table_name == "orders"
+            && operation == "UPDATE"
+            && payload.get("paymentStatus").is_some());
+        enqueue_with_scope(conn, &input, support.map(|(_, id)| id), sale)
     })
 }
 
@@ -5953,12 +5982,27 @@ pub(crate) fn release_rows_waiting_for_repair_right(conn: &Connection) -> Result
     .map_err(|e| format!("sync_queue release repair rows: {e}"))
 }
 
+// A later close must not make the older revision impossible to prove.
+fn drawer_revision_ready(alias: &str) -> String {
+    format!("({alias}.table_name <> 'staff_shifts' OR {alias}.operation <> 'UPDATE'
+        OR json_type(CASE WHEN json_valid({alias}.data) THEN {alias}.data END, '$.cashDrawer') IS NULL
+        OR NOT EXISTS (
+            SELECT 1 FROM parity_sync_queue prior
+            WHERE prior.table_name='staff_shifts' AND prior.operation='UPDATE'
+              AND prior.organization_id={alias}.organization_id
+              AND prior.record_id={alias}.record_id AND prior.rowid < {alias}.rowid
+              AND prior.status IN ('pending','processing','failed','conflict')
+              AND json_type(CASE WHEN json_valid(prior.data) THEN prior.data END, '$.cashDrawer')='object'
+        ))")
+}
+
 fn claim_next_internal_item(
     conn: &Connection,
     due_by: Option<&str>,
     include_repair: bool,
 ) -> Result<Option<SyncQueueItem>, String> {
     let now = Utc::now().to_rfc3339();
+    let revision_ready = drawer_revision_ready("candidate");
     let candidate_generic = semantic_generic_nonfinancial_owner_predicate("candidate");
     let claim_generic = semantic_generic_nonfinancial_owner_predicate("parity_sync_queue");
     let claim_canonical = canonical_repair_owner_predicate("parity_sync_queue");
@@ -5983,6 +6027,7 @@ fn claim_next_internal_item(
                  WHERE candidate.status = 'pending'
                    AND {table_order}
                    AND {not_set_aside}
+                   AND {revision_ready}
                    AND (
                         candidate.next_retry_at IS NULL
                         OR julianday(candidate.next_retry_at) <= julianday(COALESCE(?2, 'now'))
@@ -6134,6 +6179,7 @@ fn renderer_dequeue_due_by(
 ) -> Result<Option<SyncQueueItem>, String> {
     crate::group_scope::set_aside_unclaimable(conn)?;
     let now = Utc::now().to_rfc3339();
+    let revision_ready = drawer_revision_ready("candidate");
     let candidate_generic = renderer_visible_owner_predicate("candidate");
     let claim_generic = renderer_visible_owner_predicate("parity_sync_queue");
     let candidate_exclusion = renderer_non_repair_owned_predicate("candidate");
@@ -6154,6 +6200,7 @@ fn renderer_dequeue_due_by(
              WHERE candidate.status = 'pending'
                    AND {table_order}
                AND {not_set_aside}
+                   AND {revision_ready}
                AND {candidate_generic}
                AND (
                     candidate.next_retry_at IS NULL
@@ -6257,6 +6304,19 @@ fn renderer_retry_and_dequeue_exact(
             )
             .map_err(|e| e.to_string())?;
         if !eligible {
+            return Ok(None);
+        }
+        let ready: bool = conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM parity_sync_queue WHERE id=?1",
+                    drawer_revision_ready("parity_sync_queue")
+                ),
+                [item_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !ready {
             return Ok(None);
         }
         audit_transient_schedule(conn, item_id, "exact_renderer_retry")?;
@@ -6576,6 +6636,7 @@ fn cleanup_superseded_synced_order_status_updates_in_transaction(
 
 /// Peek at the next item without removing or marking it.
 pub fn peek(conn: &Connection) -> Result<Option<SyncQueueItem>, String> {
+    let revision_ready = drawer_revision_ready("candidate");
     crate::group_scope::set_aside_unclaimable(conn)?;
     quarantine_reserved_repair_lookalikes(conn)?;
     let candidate_generic = semantic_generic_nonfinancial_owner_predicate("candidate");
@@ -6597,6 +6658,7 @@ pub fn peek(conn: &Connection) -> Result<Option<SyncQueueItem>, String> {
                 candidate.version, candidate.claim_generation, candidate.status
            FROM parity_sync_queue AS candidate
           WHERE candidate.status = 'pending' AND {not_set_aside}
+            AND {revision_ready}
                    AND {table_order}
             AND (
                 candidate.next_retry_at IS NULL
@@ -6959,10 +7021,23 @@ pub(crate) fn get_closeout_blocking_status(conn: &Connection) -> Result<QueueSta
     })
 }
 
+// A confirmed gift close remains usable while its own cashier reviews a correction.
+fn confirmed_gift_correction(alias: &str) -> String {
+    format!(
+        "({alias}.table_name='staff_shifts' AND {alias}.operation='UPDATE'
+        AND {alias}.id GLOB 'gift-close-correction:*'
+        AND EXISTS (SELECT 1 FROM gift_financial_closings c
+            WHERE c.shift_id={alias}.record_id AND c.organization_id={alias}.organization_id
+              AND c.state='confirmed' AND (c.closing_key=json_extract(
+                CASE WHEN json_valid({alias}.data) THEN {alias}.data END, '$.idempotencyKey'))))"
+    )
+}
+
 fn closeout_blocking_queue_predicate() -> String {
     format!(
-        "status<>'superseded' AND NOT {} AND {}",
+        "status<>'superseded' AND NOT {} AND NOT {} AND {}",
         closeout_exempt_row_predicate(),
+        confirmed_gift_correction("parity_sync_queue"),
         set_aside_exclusion_sql("parity_sync_queue")
     )
 }
@@ -8765,21 +8840,29 @@ fn mark_failure_in_transaction(
     // Get current attempts, retry delay, and module type. The module
     // type drives the per-class retry cap below (Wave 2a).
     let read_sql = format!(
-        "SELECT attempts, retry_delay_ms, module_type, error_message
+        "SELECT attempts, retry_delay_ms, module_type, error_message,
+                table_name IN ('orders', 'staff_shifts') AND operation='INSERT'
            FROM parity_sync_queue
           WHERE id = ?1
             AND status = 'processing'
             AND claim_generation = ?2
             AND {live_owner}"
     );
-    let Some((attempts, retry_delay_ms, module_type, previous_error)): Option<(
+    let Some((attempts, retry_delay_ms, module_type, previous_error, order_or_shift_create)): Option<(
         i64,
         i64,
         String,
         Option<String>,
+        bool,
     )> = conn
         .query_row(&read_sql, params![item_id, expected_generation], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })
         .optional()
         .map_err(|e| format!("sync_queue mark_failure read: {e}"))?
@@ -8801,19 +8884,35 @@ fn mark_failure_in_transaction(
     let transient = is_safe_transient_retry(error_message, &module_type);
     // Ω9: a 500 on money retries for 24 h from its first 500, then
     // dead-letters as before. The stored code carries that first time.
-    let monetary_500 = monetary_500_window(
-        error_message,
-        &module_type,
-        previous_error.as_deref(),
-        Utc::now(),
-    );
+    let monetary_500 = if order_or_shift_create {
+        order_create_500_window(
+            conn,
+            item_id,
+            previous_error.as_deref(),
+            error_message == HTTP_500_SERVER_ERROR,
+        )?
+        .filter(|_| error_message == HTTP_500_SERVER_ERROR)
+        .map(|(stored_code, within)| Monetary500Window {
+            stored_code,
+            within,
+        })
+    } else {
+        monetary_500_window(
+            error_message,
+            is_monetary_module(&module_type),
+            previous_error.as_deref(),
+            Utc::now(),
+        )
+    };
     let keeps_retrying = transient || monetary_500.as_ref().is_some_and(|window| window.within);
     let stored_error = match monetary_500.as_ref() {
         Some(window) if window.within => window.stored_code.as_str(),
         _ => error_message,
     };
 
-    if new_attempts >= MAX_RETRY_ATTEMPTS && !keeps_retrying {
+    if (new_attempts >= MAX_RETRY_ATTEMPTS && !keeps_retrying)
+        || (order_or_shift_create && monetary_500.as_ref().is_some_and(|window| !window.within))
+    {
         // Max retries exhausted -- mark as permanently failed.
         // Wave 10 H8 sub-follow-up: the guard predicate
         // `claim_generation = ?N` mirrors the `mark_success` shape.
@@ -9228,6 +9327,24 @@ pub(crate) fn waiting_for_shift_open_reason(shift_id: &str) -> String {
 /// staff payment (the paying cashier's shift) or a staff cash return (both
 /// shifts it moves cash between).
 fn shift_ids_named_by(item: &SyncQueueItem, payload: &Value) -> Vec<String> {
+    if item.table_name == "orders" && item.operation == "UPDATE" {
+        let context = &payload["settlement_context"];
+        let payments = context["payments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["metadata"]);
+        let refunds = context["refunds"].as_array().into_iter().flatten();
+        let mut ids = Vec::new();
+        for row in payments.chain(refunds) {
+            if let Some(id) = string_field(row, &["staff_shift_id", "staffShiftId"]) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        return ids;
+    }
     let keys: &[&str] = match item.table_name.as_str() {
         "orders" if item.operation == "INSERT" => &["staffShiftId", "staff_shift_id"],
         "driver_earnings" | "driver_earning" => &["staff_shift_id", "staffShiftId"],
@@ -9320,6 +9437,7 @@ fn earlier_shift_row_in_flight(
     staff_id: &str,
 ) -> Result<bool, String> {
     let not_set_aside = set_aside_exclusion_sql("earlier");
+    let correction = confirmed_gift_correction("earlier");
     let sql = format!(
         "SELECT earlier.id, earlier.table_name, earlier.record_id, earlier.data, earlier.created_at
            FROM parity_sync_queue AS earlier
@@ -9327,6 +9445,7 @@ fn earlier_shift_row_in_flight(
             AND earlier.id <> ?1
             AND earlier.status IN ('pending', 'processing')
             AND COALESCE(earlier.module_type, '') <> 'repairs'
+            AND NOT {correction}
             AND {not_set_aside}"
     );
     let mut statement = conn
@@ -9448,6 +9567,7 @@ fn earlier_z_report_in_flight(
 /// aside. A Z never reaches the server before its own window's money.
 fn window_money_in_flight(conn: &Connection, cutoff: &str) -> Result<bool, String> {
     let not_set_aside = set_aside_exclusion_sql("money");
+    let correction = confirmed_gift_correction("money");
     conn.query_row(
         &format!(
             "SELECT EXISTS(
@@ -9456,6 +9576,7 @@ fn window_money_in_flight(conn: &Connection, cutoff: &str) -> Result<bool, Strin
                  WHERE money.table_name IN {Z_WINDOW_MONEY_TABLES_SQL}
                    AND money.status IN ('pending', 'processing', 'failed', 'conflict')
                    AND {not_set_aside}
+                   AND NOT {correction}
                    AND julianday(money.created_at) <= julianday(?1)
              )"
         ),
@@ -10396,7 +10517,7 @@ impl GiftCloseDispatchOutcome {
 }
 
 /// The one hosted request of a retained original close: its frozen payload
-/// wrapped once, and the original cashier's private staff-session header
+/// wrapped once, and the authorized closer's private staff-session header
 /// value, which is never persisted, logged or returned to the renderer.
 pub(crate) struct GiftCloseRequest {
     pub body: Value,
@@ -10451,6 +10572,32 @@ fn gift_close_claim_is_live(conn: &Connection, item: &SyncQueueItem) -> Result<b
     .map_err(|e| format!("sync_queue gift close claim: {e}"))
 }
 
+pub(crate) fn queue_gift_close_correction(
+    conn: &Connection,
+    original: &gift_closing::ClosingOriginal,
+    body: &Value,
+) -> Result<(), String> {
+    let key = gift_closing::correction_id(&original.closing_key);
+    let id = format!("{key}:{}", Uuid::new_v4());
+    enqueue_with_scope(
+        conn,
+        &EnqueueInput {
+            table_name: "staff_shifts".into(),
+            record_id: original.shift_id.clone(),
+            operation: "UPDATE".into(),
+            data: body.to_string(),
+            organization_id: original.organization_id.clone(),
+            priority: Some(1),
+            module_type: Some("shifts".into()),
+            conflict_strategy: Some("manual".into()),
+            version: Some(1),
+        },
+        Some(&id),
+        false,
+    )?;
+    Ok(())
+}
+
 /// The original close naming `item` by queue id, when the claimed row is its
 /// exact frozen raw `staff_shifts` UPDATE: same shift and organization, and a
 /// payload structurally equal to the stored one whose `idempotencyKey` is the
@@ -10467,6 +10614,12 @@ fn resolve_gift_close_original(
         )
         .optional()
         .map_err(|e| format!("sync_queue gift close original: {e}"))?;
+    let closing_key = closing_key.or_else(|| {
+        item.id
+            .strip_prefix(gift_closing::CORRECTION_PREFIX)
+            .and_then(|id| id.split(':').next())
+            .map(str::to_owned)
+    });
     let Some(closing_key) = closing_key else {
         let other_original: i64 = conn
             .query_row(
@@ -10486,6 +10639,26 @@ fn resolve_gift_close_original(
             "GIFT_CLOSING_ORIGINAL_MISSING",
         ));
     };
+    let mut queued = serde_json::from_str::<Value>(&item.data).ok();
+    let original = if item.id.starts_with(gift_closing::CORRECTION_PREFIX) {
+        if queued
+            .as_ref()
+            .is_some_and(|body| body["cashDrawer"].get("driverCashReturned").is_none())
+        {
+            gift_closing::upgrade_queued_handbacks(conn, &original)?;
+            let raw: String = conn
+                .query_row(
+                    "SELECT data FROM parity_sync_queue WHERE id=?1",
+                    [&item.id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            queued = serde_json::from_str(&raw).ok();
+        }
+        gift_closing::pending_close(conn, original)?
+    } else {
+        original
+    };
     if original.queue_item_id != item.id
         || item.table_name != GIFT_CLOSE_TABLE
         || item.operation != GIFT_CLOSE_OPERATION
@@ -10497,13 +10670,21 @@ fn resolve_gift_close_original(
         return Ok(GiftCloseResolution::Refused("GIFT_CLOSING_QUEUE_MISMATCH"));
     }
     let stored = serde_json::from_str::<Value>(&original.request_body_json).ok();
-    let queued = serde_json::from_str::<Value>(&item.data).ok();
     let frozen = match (stored, queued) {
         (Some(stored), Some(queued)) => {
-            stored.is_object()
-                && stored == queued
-                && stored.get("idempotencyKey").and_then(Value::as_str)
-                    == Some(original.closing_key.as_str())
+            let changed = stored != queued;
+            let matches = gift_closing::matches_closing_body(&original, &stored, queued);
+            if matches && changed {
+                conn.execute(
+                    "UPDATE parity_sync_queue SET data=?1
+                    WHERE id=?2 AND claim_generation=?3 AND status='processing'",
+                    params![stored.to_string(), item.id, item.claim_generation],
+                )
+                .map_err(|e| e.to_string())?
+                    == 1
+            } else {
+                matches
+            }
         }
         _ => false,
     };
@@ -10571,7 +10752,7 @@ fn consume_gift_close_item(
                 AND status = 'processing' AND claim_generation = ?7
                 AND EXISTS (
                     SELECT 1 FROM gift_financial_closings gift_close
-                     WHERE gift_close.queue_item_id = parity_sync_queue.id
+                     WHERE (gift_close.queue_item_id = parity_sync_queue.id OR parity_sync_queue.id=?9)
                        AND gift_close.closing_key = ?8
                        AND gift_close.state = 'confirmed'
                 )",
@@ -10584,6 +10765,11 @@ fn consume_gift_close_item(
                 item.data,
                 item.claim_generation,
                 original.closing_key,
+                if item.id.starts_with(gift_closing::CORRECTION_PREFIX) {
+                    original.queue_item_id.as_str()
+                } else {
+                    ""
+                },
             ],
         )
         .map_err(|e| format!("{GIFT_CLOSE_CONSUME_FAILED}: {e}"))?;
@@ -10654,7 +10840,7 @@ fn retain_gift_close_after_failure(
 
 /// Under the live claim, in one writer transaction and with no network:
 /// resolve the exact original, consume an already adopted original's leftover
-/// row without resending, or take the original cashier's live session and
+/// row without resending, or take the authorized person's live session and
 /// wrap the frozen payload once.
 fn plan_gift_close(
     conn: &Connection,
@@ -10734,8 +10920,14 @@ fn settle_gift_close(
         if !gift_close_claim_is_live(conn, item)? {
             return Ok((GiftCloseDispatchOutcome::stale(), false));
         }
-        let unchanged = gift_closing::load_original(conn, &planned.closing_key)?
-            .is_some_and(|current| same_frozen_gift_close(&current, planned));
+        let correction = item.id.starts_with(gift_closing::CORRECTION_PREFIX);
+        let mut current = gift_closing::load_original(conn, &planned.closing_key)?;
+        if correction {
+            current = current
+                .map(|o| gift_closing::pending_close(conn, o))
+                .transpose()?;
+        }
+        let unchanged = current.is_some_and(|current| same_frozen_gift_close(&current, planned));
         if !unchanged {
             return retained_gift_close(conn, item, "GIFT_CLOSING_ORIGINAL_CHANGED")
                 .map(|outcome| (outcome, false));
@@ -10744,12 +10936,50 @@ fn settle_gift_close(
             return retained_gift_close(conn, item, "CLOSING_SCOPE_CHANGED")
                 .map(|outcome| (outcome, false));
         }
+        if correction {
+            let payload: Value =
+                serde_json::from_str(&planned.request_body_json).map_err(|e| e.to_string())?;
+            let result = response_results(data)
+                .filter(|rows| rows.len() == 1)
+                .map(|rows| &rows[0])
+                .filter(|row| row["shift_id"] == planned.shift_id);
+            let ack = result
+                .map(|row| &row["close_correction"])
+                .unwrap_or(&Value::Null);
+            if gift_closing::rebase_posted_repair(conn, planned, &payload, ack)? {
+                return retained_gift_close(conn, item, GIFT_CLOSE_REPLY_UNPROVEN)
+                    .map(|outcome| (outcome, false));
+            }
+            match gift_closing::judge_closing_response(planned, data, error) {
+                gift_closing::ClosingVerdict::Proof(proof) => {
+                    if result
+                        .is_some_and(|row| matches!(row["status"].as_str(), Some("ok" | "skipped")))
+                        && matches_close_correction(&payload, ack)
+                        && ack["repair_projection_version"] == payload["repair_projection_version"]
+                        && ack["repair_cash_sales_cents"] == payload["repair_cash_sales_cents"]
+                        && gift_closing::accept_correction(conn, planned, proof)?
+                    {
+                        consume_gift_close_item(conn, item, planned)?;
+                        return Ok((GiftCloseDispatchOutcome::consumed(), false));
+                    }
+                    return retained_gift_close(conn, item, GIFT_CLOSE_REPLY_UNPROVEN)
+                        .map(|o| (o, false));
+                }
+                gift_closing::ClosingVerdict::Retain(reason) => {
+                    let code = safe_gift_close_code(&reason.code, GIFT_CLOSE_REPLY_UNPROVEN);
+                    return retained_gift_close(conn, item, code)
+                        .map(|o| (o, reason.status == gift_closing::RetainStatus::AuthRequired));
+                }
+            }
+        }
         let adoption =
             gift_closing::adopt_closing_response(conn, &planned.closing_key, data, error, now)
                 .map_err(|e| format!("{}: {}", e.code, e.message))?;
         match adoption {
             gift_closing::ClosingAdoption::Adopted { .. } => {
                 consume_gift_close_item(conn, item, planned)?;
+                // Keep all receipts that arrived before the first confirmed count.
+                gift_closing::reconcile_first_close(conn, planned)?;
                 Ok((GiftCloseDispatchOutcome::consumed(), false))
             }
             gift_closing::ClosingAdoption::Retained(retained) => {
@@ -10806,6 +11036,12 @@ where
         GiftClosePlan::Send { original, request } => (original, request),
         GiftClosePlan::Done(outcome) => return Ok(outcome),
     };
+    // A refreshed repair component may have been frozen while planning.
+    let mut sent_item = item.clone();
+    if item.id.starts_with(gift_closing::CORRECTION_PREFIX) {
+        sent_item.data = original.request_body_json.clone();
+    }
+    let item = &sent_item;
     let sent_session = request.staff_session_id.clone();
     // No lock or transaction is held across the request.
     let (data, error) = match send(request).await {
@@ -10828,17 +11064,22 @@ where
         Utc::now(),
     ) {
         Ok((outcome, auth_required)) => {
-            if auth_required {
+            let code = outcome.code.as_deref().unwrap_or_default();
+            if auth_required || code == "GIFT_CARD_SCOPE_REJECTED" {
                 // Drop the rejected session unless a renewal already replaced it.
-                let still_installed = crate::gift_financial_opening::closing_hosted_cashier(
+                if let Ok(still_installed) = crate::gift_financial_opening::closing_hosted_cashier(
                     &db,
                     &original.closing_key,
                     &item.id,
                     Utc::now(),
-                )
-                .is_ok_and(|cashier| cashier.staff_session_header() == sent_session);
-                if still_installed {
-                    crate::gift_financial_opening::invalidate_hosted_cashier(&original.opening_key);
+                ) {
+                    if still_installed.staff_session_header() == sent_session {
+                        crate::gift_financial_opening::reject_closing_session(
+                            &original,
+                            still_installed,
+                            code,
+                        );
+                    }
                 }
             }
             Ok(outcome)
@@ -10874,12 +11115,114 @@ fn mark_repair_prerequisite(
     Ok(())
 }
 
+pub(crate) fn release_z_reports_after_auth(
+    conn: &Connection,
+    scope: &crate::support::guards::Scope,
+    reconnected: bool,
+) {
+    // A regular heartbeat can wake a bare 401 only once. Another refusal
+    // waits for a verified reconnection, even across a restart.
+    let not_set_aside = set_aside_exclusion_sql("q");
+    let sql = format!(
+        "SELECT q.id FROM parity_sync_queue AS q
+          WHERE q.organization_id=?1 AND q.table_name='z_reports'
+            AND q.module_type='z_report' AND q.operation='INSERT'
+            AND q.status='failed' AND q.error_message='HTTP_401_CLIENT_ERROR'
+            AND (?4 OR NOT EXISTS (SELECT 1 FROM sync_retry_schedule_audit_v1 a
+                WHERE a.queue_id=q.id AND a.organization_id=q.organization_id
+                  AND a.outcome='z_report_auth_retry'))
+            AND {not_set_aside}
+            AND CASE WHEN json_valid(q.data) THEN
+                json_extract(q.data, '$.branch_id')=?2
+                AND json_extract(q.data, '$.terminal_id')=?3
+                AND json_type(q.data, '$.report_data')='object' END
+            AND EXISTS (SELECT 1 FROM z_reports z WHERE z.id=q.record_id
+                AND z.branch_id=?2 AND z.terminal_id=?3
+                AND COALESCE(z.sync_state, '') <> 'applied')"
+    );
+    let result = (|| -> Result<(), String> {
+        let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let args = params![
+            scope.organization_id,
+            scope.branch_id,
+            scope.terminal_id,
+            reconnected
+        ];
+        if !statement.exists(args).map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        in_own_transaction(conn, |conn| {
+            let ids = statement
+                .query_map(args, |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                audit_transient_schedule(conn, &id, "z_report_auth_retry")?;
+                conn.execute(
+                    "UPDATE parity_sync_queue
+                     SET status='pending', next_retry_at=NULL, error_message=NULL WHERE id=?1",
+                    [&id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    })();
+    // A report retry must never prevent the other queues from resuming.
+    if result.is_err() {
+        warn!("Could not wake refused Z reports after terminal verification");
+    }
+}
+
+pub(crate) fn release_terminal_auth_pending(
+    conn: &Connection,
+    organization_id: &str,
+) -> Result<(), String> {
+    // Use the same bounded wire codes as the refusal handler.
+    let failed = |_| "TERMINAL_AUTH_RETRY_FAILED".to_string();
+    let mut reasons = conn
+        .prepare(
+            "SELECT DISTINCT error_message FROM parity_sync_queue
+             WHERE organization_id = ?1 AND status = 'pending' AND next_retry_at IS NOT NULL
+               AND error_message IS NOT NULL",
+        )
+        .map_err(failed)?;
+    let codes = reasons
+        .query_map([organization_id], |row| row.get::<_, String>(0))
+        .map_err(failed)?
+        .filter_map(|reason| {
+            reason
+                .map(|s| ParityTerminalAuthCode::from_wire(&s))
+                .transpose()
+        })
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(failed)?;
+    for code in codes {
+        conn.execute(
+            "UPDATE parity_sync_queue SET next_retry_at = NULL
+             WHERE organization_id = ?1 AND status = 'pending' AND next_retry_at IS NOT NULL
+               AND error_message = ?2",
+            params![organization_id, code.as_str()],
+        )
+        .map_err(failed)?;
+    }
+    if let Ok(scope) = crate::support::identity::local(conn) {
+        if scope.organization_id == organization_id {
+            release_z_reports_after_auth(conn, &scope, true);
+        }
+    }
+    Ok(())
+}
+
 fn mark_terminal_auth_pending(
     conn: &Connection,
     item: &SyncQueueItem,
     failure: ParityTerminalAuthFailure,
 ) -> Result<(), String> {
-    let next_retry = Utc::now() + ChronoDuration::seconds(MODULE_REQUIRED_RETRY_SECS);
+    // A definitive refusal pauses the entire dispatcher until re-authentication.
+    let next_retry = (!failure.code.is_hard())
+        .then(|| (Utc::now() + ChronoDuration::seconds(MODULE_REQUIRED_RETRY_SECS)).to_rfc3339());
     let bounded_code = failure.code.as_str();
     let rows_affected = conn
         .execute(
@@ -10890,12 +11233,7 @@ fn mark_terminal_auth_pending(
              WHERE id = ?3
                AND status = 'processing'
                AND claim_generation = ?4",
-            params![
-                bounded_code,
-                next_retry.to_rfc3339(),
-                item.id,
-                item.claim_generation,
-            ],
+            params![bounded_code, next_retry, item.id, item.claim_generation,],
         )
         .map_err(|error| format!("sync_queue park bounded terminal auth: {error}"))?;
     if rows_affected != 1 {
@@ -11099,7 +11437,7 @@ pub fn log_conflict(
 /// Only rows that can still sync count. A `superseded` row is terminal: the
 /// till adopted the server's order state and keeps the row only as evidence
 /// (`order_state::adopt`), so it never syncs again. Counting it logged the
-/// warning every cycle on a healthy till (Το Μικρό Παρίσι, 22/11/2026).
+/// warning every cycle on a healthy till (a live shop, 22/11/2026).
 pub fn check_age_warnings(conn: &Connection) -> Result<Vec<String>, String> {
     let threshold = Utc::now() - ChronoDuration::milliseconds(AGE_WARNING_THRESHOLD_MS);
     let threshold_str = threshold.to_rfc3339();
@@ -11258,7 +11596,7 @@ fn remap_synced_appointment(
     Ok(())
 }
 fn prepare_request(conn: &Connection, item: &SyncQueueItem) -> Result<RequestPreparation, String> {
-    let payload =
+    let mut payload =
         serde_json::from_str::<Value>(&item.data).unwrap_or_else(|_| Value::Object(Map::new()));
     if is_store_menu_table(&item.table_name) {
         let scope = store_menu_queue_scope(conn);
@@ -11293,6 +11631,60 @@ fn prepare_request(conn: &Connection, item: &SyncQueueItem) -> Result<RequestPre
 
     if item.module_type == "fiscal" {
         return prepare_fiscal_request(conn, item, &payload, terminal_id);
+    }
+
+    // Older captures predate the opening field. Freeze it before the first send
+    // so a later order refresh cannot move an already dispatched event.
+    let table_open = item.table_name == "restaurant_table_sessions"
+        && matches!(
+            payload.get("action").and_then(Value::as_str),
+            None | Some("open")
+        );
+    if item.operation == "INSERT"
+        && (table_open || item.table_name == "room_checkins")
+        && payload.is_object()
+        && string_field(&payload, &["created_at", "createdAt"]).is_none()
+    {
+        let mut opened = None;
+        if table_open {
+            for key in [
+                "active_order_client_id",
+                "client_order_id",
+                "active_order_id",
+            ] {
+                let Some(reference) = string_field(&payload, &[key]) else {
+                    continue;
+                };
+                let stored: Option<String> = conn
+                    .query_row(
+                        "SELECT created_at FROM orders WHERE organization_id=?1
+                     AND ?2 IN (id,client_request_id,supabase_id) LIMIT 1",
+                        params![item.organization_id, reference],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("read table opening: {e}"))?;
+                opened = stored.as_deref().and_then(parse_queue_timestamp);
+                if opened.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some(at) = opened.or_else(|| parse_queue_timestamp(&item.created_at)) {
+            payload["created_at"] =
+                Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            conn.execute(
+                "UPDATE parity_sync_queue SET data=?1 WHERE id=?2 AND organization_id=?3
+                 AND data=?4 AND status IN ('pending','processing')",
+                params![
+                    payload.to_string(),
+                    item.id,
+                    item.organization_id,
+                    item.data
+                ],
+            )
+            .map_err(|e| format!("retain queued opening: {e}"))?;
+        }
     }
 
     match item.table_name.as_str() {
@@ -11547,7 +11939,7 @@ async fn fetch_reservation_server_row(
     endpoint: &str,
 ) -> Option<Value> {
     let url = format!("{}{}", api_base_url.trim_end_matches('/'), endpoint);
-    let response = client
+    let mut response = client
         .get(&url)
         .header("x-pos-api-key", api_key)
         .header("x-terminal-id", terminal_id)
@@ -11555,6 +11947,7 @@ async fn fetch_reservation_server_row(
         .send()
         .await
         .ok()?;
+    crate::api::observe_account_response(&mut response).await;
     if !response.status().is_success() {
         return None;
     }
@@ -12677,7 +13070,7 @@ pub(crate) fn has_only_order_header_keys(payload: &Value) -> bool {
 }
 
 /// Money still waits for every order write except a parked, identified
-/// customer/delivery correction. Tomikro's refused correction held cash and
+/// customer/delivery correction. the shop's refused correction held cash and
 /// the Z for hours on 17/11/2026 even though it could no longer be sent.
 pub(crate) fn order_write_holds_payment(conn: &Connection, order_id: &str) -> Result<bool, String> {
     let protected: bool = conn
@@ -12685,7 +13078,8 @@ pub(crate) fn order_write_holds_payment(conn: &Connection, order_id: &str) -> Re
             "SELECT EXISTS(SELECT 1 FROM orders WHERE id=?1
              AND lower(trim(COALESCE(order_context,'')))='repair_settlement')
          OR EXISTS(SELECT 1 FROM sync_queue WHERE entity_type='order' AND entity_id=?1
-             AND status IN ('pending','in_progress','queued_remote','deferred','failed'))",
+             AND status IN ('pending','in_progress','queued_remote','deferred','failed')
+             AND NOT (lower(operation)='update' AND CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.status'),'')='cancelled' ELSE 0 END))",
             [order_id],
             |row| row.get(0),
         )
@@ -12717,6 +13111,10 @@ pub(crate) fn order_write_holds_payment(conn: &Connection, order_id: &str) -> Re
     for row in rows {
         let (operation, data, status, error, module, set_aside) = row.map_err(|e| e.to_string())?;
         let payload: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        // Its payment and adjustment must reach the server before the cancellation.
+        if operation == "UPDATE" && order_change_status(&payload).as_deref() == Some("cancelled") {
+            continue;
+        }
         let parked = set_aside
             || status == "conflict"
             || (status == "failed"
@@ -12733,7 +13131,7 @@ pub(crate) fn order_write_holds_payment(conn: &Connection, order_id: &str) -> Re
     Ok(false)
 }
 
-fn is_status_only_order_update_payload(payload: &Value) -> bool {
+pub(crate) fn is_status_only_order_update_payload(payload: &Value) -> bool {
     let Some(object) = payload.as_object() else {
         return false;
     };
@@ -12753,6 +13151,7 @@ fn is_status_only_order_update_payload(payload: &Value) -> bool {
                 | "estimated_time"
                 | "cancellationReason"
                 | "cancellation_reason"
+                | "reason"
                 | "cancelledAt"
                 | "cancelled_at"
                 | "remoteOrderId"
@@ -12874,6 +13273,91 @@ fn superseding_synced_local_order_statuses(
     Ok(Some((queued_status, local_status)))
 }
 
+pub(crate) fn order_change_status(payload: &Value) -> Option<String> {
+    // Older clients also froze the current status in header and money snapshots.
+    let status = string_field(payload, &["status"])?;
+    let assignment = payload["driverId"].is_string()
+        && payload["driverReassigned"] != true
+        && status == "delivered";
+    let pickup = payload["orderType"] == "pickup"
+        && payload.get("driverId") == Some(&Value::Null)
+        && status == "ready";
+    if is_status_only_order_update_payload(payload)
+        || payload["resetToActive"] == true
+        || payload["reset_to_active"] == true
+        || ((assignment || pickup) && !is_identified_order_edit_payload(payload))
+    {
+        return Some(normalize_status_for_storage(&status));
+    }
+    None
+}
+
+pub(crate) fn cancellation_waits_for_adjustment(
+    conn: &Connection,
+    id: &str,
+) -> Result<bool, String> {
+    conn.query_row("WITH parent AS (SELECT id,supabase_id FROM orders WHERE id=?1 OR supabase_id=?1)
+        SELECT EXISTS(
+            SELECT 1 FROM parity_sync_queue q LEFT JOIN payment_adjustments a ON a.id=q.record_id
+            JOIN parent p ON COALESCE(a.order_id,CASE WHEN json_valid(q.data) THEN COALESCE(json_extract(q.data,'$.orderId'),json_extract(q.data,'$.order_id')) END) IN (p.id,p.supabase_id)
+            WHERE q.table_name='payment_adjustments' AND q.status IN ('pending','processing','failed','conflict')
+        ) OR EXISTS(
+            SELECT 1 FROM sync_queue q LEFT JOIN payment_adjustments a ON a.id=q.entity_id
+            JOIN parent p ON COALESCE(a.order_id,CASE WHEN json_valid(q.payload) THEN COALESCE(json_extract(q.payload,'$.orderId'),json_extract(q.payload,'$.order_id')) END) IN (p.id,p.supabase_id)
+            WHERE q.entity_type='payment_adjustment' AND q.status IN ('pending','in_progress','queued_remote','deferred','failed')
+        )",[id],|r|r.get(0)).map_err(|e|format!("read cancellation dependencies: {e}"))
+}
+
+pub(crate) fn adopt_ignored_order_status(
+    conn: &Connection,
+    local_id: &str,
+    sent_status: &str,
+    response: &Value,
+) -> Result<(), String> {
+    let answer = response.get("data").unwrap_or(response);
+    if answer["status_replay_ignored"] != true {
+        return Ok(());
+    }
+    let Some(status) = string_field(answer, &["status"]) else {
+        return Ok(());
+    };
+    // A reset or another transition may have committed while the PATCH was in flight.
+    let current: Option<String> = conn
+        .query_row(
+            "SELECT status FROM orders WHERE id=?1 AND (supabase_id=?2 OR ?2 IS NULL)",
+            params![local_id, answer["id"].as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(current) = current else {
+        return Ok(());
+    };
+    if normalize_status_for_storage(&current) == sent_status {
+        conn.execute(
+            "UPDATE orders SET status=?1,remote_version=0 WHERE id=?2",
+            params![normalize_status_for_storage(&status), local_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    // Pending writes can make a pull skip the order even after the cursor moved.
+    if let Some(updated) = answer["updated_at"]
+        .as_str()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+    {
+        let before = (updated.with_timezone(&Utc) - ChronoDuration::milliseconds(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        crate::db::set_setting(conn, "sync", &format!("order_refresh:{local_id}"), &before)?;
+        let since = crate::db::get_setting(conn, "sync", "orders_since")
+            .and_then(|v| chrono::DateTime::parse_from_rfc3339(&v).ok());
+        if since.is_some_and(|since| updated <= since) {
+            crate::db::set_setting(conn, "sync", "orders_page_cursor", "null")?;
+            crate::db::set_setting(conn, "sync", "orders_since", &before)?;
+        }
+    }
+    Ok(())
+}
+
 fn next_queued_cancellation_status(
     conn: &Connection,
     item: &SyncQueueItem,
@@ -12913,8 +13397,7 @@ fn next_queued_cancellation_status(
         let Ok(payload) = serde_json::from_str::<Value>(&data) else {
             continue;
         };
-        let Some(status) = string_field(&payload, &["status"])
-            .map(|status| normalize_status_for_storage(&status))
+        let Some(status) = order_change_status(&payload)
             .filter(|status| status == "cancelled" && status != queued_status)
         else {
             continue;
@@ -12937,11 +13420,30 @@ fn prepare_order_request(
     terminal_id: &str,
 ) -> Result<RequestPreparation, String> {
     if item.operation == "INSERT" {
-        let body = match build_order_insert_body(conn, item.record_id.as_str(), payload) {
+        let repaired = queued_reward_discount(payload);
+        if let Some(data) = &repaired {
+            conn.execute(
+                "UPDATE parity_sync_queue SET data=?1 WHERE id=?2 AND organization_id=?3
+                 AND data=?4 AND status IN ('pending','processing')",
+                params![data.to_string(), item.id, item.organization_id, item.data],
+            )
+            .map_err(|e| format!("repair pending sale discount: {e}"))?;
+        }
+        let mut body = match build_order_insert_body(
+            conn,
+            item.record_id.as_str(),
+            repaired.as_ref().unwrap_or(payload),
+        ) {
             Ok(body) => body,
             Err(reason) => return Ok(RequestPreparation::Failed { reason }),
         };
 
+        if body.get("created_at").is_none() {
+            if let Some(at) = parse_queue_timestamp(&item.created_at) {
+                body["created_at"] =
+                    Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            }
+        }
         return Ok(RequestPreparation::Ready(RequestSpec {
             endpoint: "/api/pos/orders".to_string(),
             method: Method::POST,
@@ -13003,7 +13505,7 @@ fn prepare_order_request(
     if awaiting_create_base {
         // The server id is already known, so no future create acknowledgement
         // is promised. Keep the correction for review instead of holding its
-        // payment and statuses forever (Tomikro, 17/11/2026).
+        // payment and statuses forever (field incident).
         return Ok(RequestPreparation::Failed {
             reason: ORDER_EDIT_BASE_UNAVAILABLE.into(),
         });
@@ -13105,6 +13607,24 @@ fn prepare_order_request(
     // Atomic edits are identified requests, not hints to hydrate from the latest
     // local order. Changing any input on replay changes the server request hash.
     let identified_edit = is_identified_order_edit_payload(payload);
+    let legacy_items =
+        !identified_edit && payload.get("items").is_some_and(|items| !items.is_null());
+    if legacy_items {
+        if let Some(saved) = crate::db::get_setting(conn, "order_edit_replay", &item.id) {
+            let frozen: Value = serde_json::from_str(&saved).map_err(|e| e.to_string())?;
+            if frozen["id"] != remote_id {
+                return Ok(RequestPreparation::Failed {
+                    reason: ORDER_EDIT_BASE_UNAVAILABLE.into(),
+                });
+            }
+            return Ok(RequestPreparation::Ready(RequestSpec {
+                endpoint: "/api/pos/orders".into(),
+                method: Method::PATCH,
+                body: Some(saved),
+                terminal_id: terminal_id.into(),
+            }));
+        }
+    }
     let explicit_edit_notes = identified_edit
         && payload.get("notes").is_some()
         && payload.get("special_instructions").is_some();
@@ -13118,41 +13638,37 @@ fn prepare_order_request(
         sources.push(local_order_fallback);
     }
     sources.push(payload);
-
-    let mut status = string_field(payload, &["status"]).unwrap_or_default();
-    if status.is_empty() {
-        status = sources
-            .iter()
-            .find_map(|source| string_field(source, &["status"]))
-            .unwrap_or_default();
-    }
-    if status.is_empty() && !identified_edit {
-        status = conn
-            .query_row(
-                "SELECT COALESCE(status, '') FROM orders WHERE id = ?1",
-                params![item.record_id.as_str()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|e| format!("sync_queue prepare_order_request status: {e}"))?
-            .unwrap_or_default();
-    }
-    let normalized_status = normalize_status_for_storage(&status);
-    if !identified_edit {
-        if let Some(newer_status) = next_queued_cancellation_status(conn, item, &normalized_status)?
-        {
-            status = newer_status;
-        }
-    }
-    if status.trim().is_empty() {
-        return Ok(RequestPreparation::Failed {
-            reason: "Order update payload is missing status".to_string(),
-        });
+    if legacy_items {
+        sources.reverse();
     }
 
     let mut body = Map::new();
     body.insert("id".to_string(), Value::String(remote_id));
-    body.insert("status".to_string(), Value::String(status));
+    if let Some(status) = order_change_status(payload) {
+        if status == "cancelled" && cancellation_waits_for_adjustment(conn, &item.record_id)? {
+            return Ok(RequestPreparation::WaitingForParent {
+                reason: "Waiting for order refund or void".into(),
+            });
+        }
+        // A newer cancellation has its own row, including its reason and actor.
+        if next_queued_cancellation_status(conn, item, &status)?.is_none() {
+            copy_payload_field(
+                &mut body,
+                payload,
+                &["cancellation_reason", "cancellationReason", "reason"],
+                "cancellation_reason",
+                true,
+            );
+            copy_payload_field(
+                &mut body,
+                payload,
+                &["cancelled_at", "cancelledAt"],
+                "cancelled_at",
+                true,
+            );
+            body.insert("status".to_string(), Value::String(status));
+        }
+    }
     if identified_edit {
         body.insert(
             "client_event_id".to_string(),
@@ -13438,17 +13954,17 @@ fn prepare_order_request(
             .get("driverReassigned")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let delivered = body
-            .get("status")
-            .and_then(Value::as_str)
-            .map(|status| {
-                matches!(
-                    status.trim().to_ascii_lowercase().as_str(),
-                    "delivered" | "completed" | "out_for_delivery"
+        if driver_changed
+            && body.contains_key("driver_name")
+            && conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM orders WHERE id=?1
+                AND status IN ('delivered','completed','out_for_delivery'))",
+                    [&item.record_id],
+                    |r| r.get::<_, bool>(0),
                 )
-            })
-            .unwrap_or(false);
-        if driver_changed && delivered && body.contains_key("driver_name") {
+                .map_err(|e| e.to_string())?
+        {
             copy_payload_field(
                 &mut body,
                 payload,
@@ -13467,7 +13983,11 @@ fn prepare_order_request(
         ("deliveryFee", "delivery_fee"),
         ("tipAmount", "tip_amount"),
     ] {
-        copy_financial_source_field(&mut body, &sources, &[camel, snake], snake);
+        if legacy_items {
+            copy_source_field(&mut body, &sources, &[camel, snake], snake, false);
+        } else {
+            copy_financial_source_field(&mut body, &sources, &[camel, snake], snake);
+        }
     }
     copy_payload_field(
         &mut body,
@@ -13532,7 +14052,34 @@ fn prepare_order_request(
         ("couponDiscountAmountCents", "coupon_discount_amount_cents"),
         ("manualDiscountValueCents", "manual_discount_value_cents"),
     ] {
-        copy_financial_source_field(&mut body, &sources, &[camel, snake], snake);
+        if legacy_items {
+            // A saved decimal and its cents must come from the same edit.
+            let decimal = snake.trim_end_matches("_cents");
+            let camel_decimal = camel.trim_end_matches("Cents");
+            if let Some(cents) = payload
+                .get(camel)
+                .or_else(|| payload.get(snake))
+                .and_then(Value::as_i64)
+            {
+                body.insert(snake.into(), Value::from(cents));
+                if !payload_has_any(payload, &[decimal, camel_decimal]) {
+                    body.insert(decimal.into(), Value::from(Cents::new(cents).to_f64_dp2()));
+                }
+            } else if let Some(amount) = payload
+                .get(camel_decimal)
+                .or_else(|| payload.get(decimal))
+                .and_then(number_from_value)
+            {
+                body.insert(
+                    snake.into(),
+                    Value::from(Cents::round_half_even(amount).as_i64()),
+                );
+            } else {
+                copy_source_field(&mut body, &sources, &[camel, snake], snake, false);
+            }
+        } else {
+            copy_financial_source_field(&mut body, &sources, &[camel, snake], snake);
+        }
     }
     if identified_edit {
         for (camel, snake) in [
@@ -13623,10 +14170,15 @@ fn prepare_order_request(
         );
     }
 
+    let body = Value::Object(body).to_string();
+    if legacy_items && item.status == "processing" {
+        // The server derives the legacy event identity from this complete request.
+        crate::db::set_setting(conn, "order_edit_replay", &item.id, &body)?;
+    }
     Ok(RequestPreparation::Ready(RequestSpec {
         endpoint: "/api/pos/orders".to_string(),
         method: Method::PATCH,
-        body: Some(Value::Object(body).to_string()),
+        body: Some(body),
         terminal_id: terminal_id.to_string(),
     }))
 }
@@ -13785,6 +14337,298 @@ fn client_occurred_at(
         })
         .or_else(|| parse_queue_timestamp(&item.created_at))
         .map(|occurred_at| occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Collector annotations are disposable at reset and never count as unsent money.
+/// Capture only the original receipt fields, outside both financial queues.
+pub(crate) fn queue_delivery_cash(conn: &Connection, id: &str, previous: Value) {
+    let result = conn.execute(
+        "INSERT INTO local_settings(setting_category,setting_key,setting_value)
+         SELECT 'local','delivery_cash_custody:'||p.id,json_object(
+            'organization',COALESCE(NULLIF(o.organization_id,''),NULLIF(q.organization_id,''),active.organization_id),
+            'branch',o.branch_id,'terminal',COALESCE(NULLIF(active.terminal_id,''),o.terminal_id),
+            'order',o.id,'generation',lower(hex(randomblob(16))),
+            'body',json_object(
+                'order_id',o.supabase_id,
+                'payment_id',CASE WHEN p.sync_state='applied' AND p.sync_status='synced'
+                    AND NULLIF(TRIM(o.supabase_id),'') IS NOT NULL THEN NULLIF(TRIM(p.remote_payment_id),'') END,
+                'payment_method',p.method,'currency',p.currency,
+                'amount_cents',COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER)),
+                'tip_amount_cents',COALESCE(p.tip_amount_cents,CAST(ROUND(p.tip_amount*100) AS INTEGER),0),
+                'idempotency_key',CASE WHEN p.idempotency_key GLOB 'edit:*:payment:[0-9]*'
+                    THEN p.idempotency_key ELSE 'payment:'||p.id END,
+                'metadata',json_object(
+                    'staff_id',p.staff_id,'staff_shift_id',p.staff_shift_id,
+                    'collected_by',CASE WHEN s.role_type='driver' THEN 'driver_shift' ELSE 'cashier_drawer' END,
+                    'delivery_cash_custody',json('true'),
+                    'delivery_cash_origin',json(COALESCE(json_extract(p.metadata,'$.delivery_cash_origin'),?2)),
+                    'delivery_cash_previous',json(COALESCE(json_extract(old.setting_value,'$.body.metadata.delivery_cash_previous'),?2)))))
+         FROM order_payments p JOIN orders o ON o.id=p.order_id
+         JOIN staff_shifts s ON s.id=p.staff_shift_id AND s.staff_id=p.staff_id AND s.branch_id=o.branch_id
+         CROSS JOIN pos_shared_scope active
+         LEFT JOIN local_settings old ON old.setting_category='local' AND old.setting_key='delivery_cash_custody:'||p.id
+         LEFT JOIN parity_sync_queue q ON q.table_name='payments' AND q.record_id=p.id
+         WHERE p.id=?1 AND p.method='cash' AND p.status='completed' AND p.table_session_id IS NULL
+           AND s.role_type IN ('cashier','manager','driver') AND s.status='active' AND s.check_out_time IS NULL
+           AND TRIM(p.currency)<>''
+           AND COALESCE(p.payment_origin,'')<>'sync_reconstructed'
+           AND (NULLIF(TRIM(p.remote_payment_id),'') IS NOT NULL OR q.id IS NOT NULL)
+         ORDER BY q.created_at DESC LIMIT 1
+         ON CONFLICT(setting_category,setting_key) DO UPDATE SET
+            setting_value=excluded.setting_value,updated_at=datetime('now')",
+        params![id, previous.to_string()],
+    );
+    if result.is_err() {
+        warn!("Could not save delivery cash collector annotation");
+    }
+}
+
+/// Only an acknowledgement can supply the two server ids. Keep them through a
+/// confirmed Z sweep, which can remove the local receipt before a retry.
+pub(crate) fn bind_delivery_cash(conn: &Connection, id: &str) {
+    let _ = conn.execute(
+        "UPDATE local_settings AS work SET setting_value=json_set(work.setting_value,
+            '$.body.payment_id',p.remote_payment_id,'$.body.order_id',o.supabase_id)
+         FROM order_payments p JOIN orders o ON o.id=p.order_id
+         WHERE work.setting_category='local' AND work.setting_key='delivery_cash_custody:'||?1 AND p.id=?1
+           AND p.sync_state='applied' AND p.status='completed' AND p.method='cash'
+           AND NULLIF(TRIM(p.remote_payment_id),'') IS NOT NULL AND NULLIF(TRIM(o.supabase_id),'') IS NOT NULL
+           AND json_extract(work.setting_value,'$.order')=p.order_id
+           AND json_extract(work.setting_value,'$.body.payment_id') IS NULL",
+        [id],
+    );
+}
+
+pub(crate) fn next_delivery_cash(
+    conn: &Connection,
+    organization: &str,
+    branch: &str,
+    terminal: &str,
+) -> Result<Option<(String, String, Value)>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT substr(w.setting_key,length('delivery_cash_custody:')+1),w.setting_value FROM local_settings w
+         LEFT JOIN order_payments p ON p.id=substr(w.setting_key,length('delivery_cash_custody:')+1)
+         LEFT JOIN orders o ON o.id=p.order_id
+         WHERE w.setting_category='local' AND w.setting_key GLOB 'delivery_cash_custody:*' AND json_valid(w.setting_value)
+           AND json_extract(w.setting_value,'$.organization')=?1
+           AND json_extract(w.setting_value,'$.branch')=?2
+           AND json_extract(w.setting_value,'$.terminal')=?3
+           AND COALESCE(json_extract(w.setting_value,'$.due'),0)<=?4
+           AND json_extract(w.setting_value,'$.body.payment_id') IS NOT NULL
+           AND ((p.id IS NULL AND EXISTS (
+               SELECT 1 FROM local_settings z WHERE z.setting_category='z_order'
+                 AND z.setting_key IN ('server:'||json_extract(w.setting_value,'$.body.order_id'),
+                                       'client:'||json_extract(w.setting_value,'$.order'))))
+             OR (p.sync_state='applied' AND p.sync_status='synced'
+               AND o.supabase_id=json_extract(w.setting_value,'$.body.order_id')
+               AND o.branch_id=?2 AND COALESCE(NULLIF(o.organization_id,''),?1)=?1
+               AND COALESCE(p.payment_origin,'')<>'sync_reconstructed'
+               AND p.status='completed' AND p.method='cash' AND p.order_id=json_extract(w.setting_value,'$.order')
+               AND p.remote_payment_id=json_extract(w.setting_value,'$.body.payment_id')
+               AND p.staff_shift_id=json_extract(w.setting_value,'$.body.metadata.staff_shift_id')
+               AND p.staff_id=json_extract(w.setting_value,'$.body.metadata.staff_id')
+               AND p.currency=json_extract(w.setting_value,'$.body.currency')
+               AND COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER))=json_extract(w.setting_value,'$.body.amount_cents')
+               AND COALESCE(p.tip_amount_cents,CAST(ROUND(p.tip_amount*100) AS INTEGER),0)=json_extract(w.setting_value,'$.body.tip_amount_cents')))
+         ORDER BY w.setting_key",
+    ).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(params![
+            organization,
+            branch,
+            terminal,
+            Utc::now().timestamp_millis()
+        ])
+        .map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let id: String = row.get(0).map_err(|e| e.to_string())?;
+        let raw: String = row.get(1).map_err(|e| e.to_string())?;
+        let Ok(work) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let mut body = work["body"].clone();
+        let Some(order) = work["order"].as_str() else {
+            continue;
+        };
+        let (Some(amount), Some(tip)) = (
+            body["amount_cents"].as_i64(),
+            body["tip_amount_cents"].as_i64(),
+        ) else {
+            continue;
+        };
+        if !["payment_id", "order_id"].iter().all(|key| {
+            body[*key]
+                .as_str()
+                .is_some_and(|value| Uuid::parse_str(value).is_ok())
+        }) || !["idempotency_key", "currency"].iter().all(|key| {
+            body[*key]
+                .as_str()
+                .is_some_and(|value| !value.trim().is_empty())
+        }) || body["payment_method"] != "cash"
+            || body["metadata"]["delivery_cash_custody"] != true
+            || parent_payment_write_in_flight(conn, &id)
+            || order_write_holds_payment(conn, order)?
+        {
+            continue;
+        }
+        let meta = &mut body["metadata"];
+        let Some(shift) = meta["staff_shift_id"].as_str() else {
+            continue;
+        };
+        let Some(previous) = meta["delivery_cash_previous"]["shiftId"].as_str() else {
+            continue;
+        };
+        if shift_open_in_flight(conn, shift)? || shift_open_in_flight(conn, previous)? {
+            continue;
+        }
+        // Older servers merge aliases. Leave no stale cashier alias behind.
+        meta["staffId"] = meta["staff_id"].clone();
+        meta["staffShiftId"] = meta["staff_shift_id"].clone();
+        meta["collectedBy"] = meta["collected_by"].clone();
+        body["remote_payment_id"] = body["payment_id"].clone();
+        body["amount"] = Value::from(Cents::new(amount).to_f64_dp2());
+        body["tip_amount"] = Value::from(Cents::new(tip).to_f64_dp2());
+        return Ok(Some((id, raw, body)));
+    }
+    Ok(None)
+}
+
+pub(crate) fn finish_delivery_cash(
+    conn: &Connection,
+    id: &str,
+    raw: &str,
+    status: u16,
+) -> Result<(), String> {
+    // The cashier may have changed driver again while the request was away.
+    if (200..300).contains(&status) || matches!(status, 400 | 403 | 404 | 409 | 422) {
+        if status >= 400 {
+            warn!(status, "Delivery cash collector annotation declined");
+        }
+        let removed = conn
+            .execute(
+                "DELETE FROM local_settings WHERE setting_category='local'
+             AND setting_key='delivery_cash_custody:'||?1 AND setting_value=?2",
+                params![id, raw],
+            )
+            .map_err(|e| e.to_string())?;
+        if removed == 0 && status < 300 {
+            // A newer, unsent destination now follows the acknowledged collector.
+            conn.execute(
+                "UPDATE local_settings SET setting_value=json_set(setting_value,
+                    '$.body.metadata.delivery_cash_previous',json_object(
+                        'staffId',json_extract(?2,'$.body.metadata.staff_id'),
+                        'shiftId',json_extract(?2,'$.body.metadata.staff_shift_id'),
+                        'handler',json_extract(?2,'$.body.metadata.collected_by')))
+                 WHERE setting_category='local' AND setting_key='delivery_cash_custody:'||?1
+                   AND json_extract(setting_value,'$.body.payment_id')=json_extract(?2,'$.body.payment_id')
+                   AND json_extract(setting_value,'$.body.metadata.delivery_cash_previous.shiftId')
+                       =json_extract(?2,'$.body.metadata.delivery_cash_previous.shiftId')",
+                params![id,raw],
+            ).map_err(|e| e.to_string())?;
+        }
+    } else {
+        let work: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let delay = compute_next_retry_delay_ms(
+            work["retry_ms"]
+                .as_i64()
+                .unwrap_or(DEFAULT_INITIAL_RETRY_DELAY_MS),
+            "delivery_cash",
+        );
+        conn.execute(
+            "UPDATE local_settings SET setting_value=json_set(setting_value,'$.retry_ms',?3,'$.due',?4),
+                updated_at=datetime('now') WHERE setting_category='local'
+                AND setting_key='delivery_cash_custody:'||?1 AND setting_value=?2",
+            params![id,raw,delay,Utc::now().timestamp_millis()+delay],
+        ).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Only the scheduled sync loop sends these, never a checkout or manual drain.
+pub(crate) async fn drain_delivery_cash(
+    conn: &std::sync::Mutex<Connection>,
+    base: &str,
+    api_key: &str,
+    current: impl Fn() -> bool,
+) -> Option<ParityAuthOutcome> {
+    if rate_limit_pause_remaining(base).is_some() || !current() {
+        return None;
+    }
+    let scope = {
+        let db = conn.try_lock().ok()?;
+        let pending: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_settings WHERE setting_category='local'
+                AND setting_key GLOB 'delivery_cash_custody:*')",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        if !pending {
+            return None;
+        }
+        crate::group_scope::SharedScope::read(&db)
+    };
+    if scope.organization.is_empty() || scope.branch.is_empty() || scope.terminal.is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    for _ in 0..MAX_AUTO_REQUEUE_ITEMS_PER_CYCLE {
+        let (id, raw, body) = {
+            let db = conn.try_lock().ok()?;
+            next_delivery_cash(&db, &scope.organization, &scope.branch, &scope.terminal).ok()??
+        };
+        // Do not keep reset or re-pair waiting on an annotation's HTTP request.
+        if !current() || rate_limit_pause_remaining(base).is_some() {
+            break;
+        }
+        let response = client
+            .post(format!("{}/api/pos/payments", base.trim_end_matches('/')))
+            .header("x-pos-api-key", api_key)
+            .header("x-terminal-id", scope.terminal.as_str())
+            .header(POS_REPLAY_HEADER, "1")
+            .json(&body)
+            .send()
+            .await;
+        let mut auth = None;
+        let status = match response {
+            Ok(reply) => {
+                let status = reply.status().as_u16();
+                if status == 401 {
+                    auth = parse_parity_terminal_auth_failure(
+                        status,
+                        &reply.text().await.unwrap_or_default(),
+                    )
+                    .map(ParityAuthOutcome::terminal);
+                } else if status == 429 {
+                    let seconds = reply
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok()?.trim().parse::<i64>().ok())
+                        .filter(|v| *v > 0)
+                        .unwrap_or(DEFAULT_RATE_LIMIT_RETRY_SECS);
+                    pause_queue_for_rate_limit(base, seconds);
+                }
+                status
+            }
+            Err(_) => 0,
+        };
+        if !current() {
+            return None;
+        }
+        {
+            let db = conn.lock().ok()?;
+            finish_delivery_cash(&db, &id, &raw, status).ok()?;
+        }
+        if matches!(status, 0 | 401 | 429 | 500..=599) {
+            return auth;
+        }
+    }
+    None
 }
 
 fn prepare_payment_request(
@@ -14284,7 +15128,7 @@ fn financial_operation(operation: &str) -> &str {
 /// knows a desktop order by its own id: the order went up under the
 /// renderer's request id (`client_order_id`), so the server answered
 /// "Referenced order ... was not found" for every earning and the Z waited
-/// for them (Tomikro, 07/10/2026). Send the order's server id, as a payment
+/// for them (field incident). Send the order's server id, as a payment
 /// does (`prepare_payment_request`). A local order not on the server yet is
 /// waited for; one this till no longer holds goes as recorded, and the
 /// server resolves it through this till's payments.
@@ -14333,10 +15177,49 @@ fn prepare_financial_request(
     terminal_id: &str,
 ) -> Result<RequestPreparation, String> {
     let mut payload = payload.clone();
-    if financial_entity_type(item.table_name.as_str()) == "driver_earning"
-        && item.operation != "DELETE"
-    {
-        if let Some(waiting) = driver_earning_with_server_order(conn, &mut payload)? {
+    if financial_entity_type(item.table_name.as_str()) == "driver_earning" {
+        let scope = "table_name IN ('driver_earnings','driver_earning') AND record_id=?1
+            AND organization_id=?2 AND module_type<>'repairs'";
+        if item.operation == "DELETE" {
+            let sending: bool = conn
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM parity_sync_queue WHERE {scope}
+                    AND operation<>'DELETE' AND status='processing')"
+                    ),
+                    params![item.record_id, item.organization_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if sending {
+                return Ok(RequestPreparation::WaitingForParent {
+                    reason: "Waiting for driver earning sync".into(),
+                });
+            }
+            // An expired send may have returned to pending after local removal.
+            conn.execute(
+                &format!(
+                    "DELETE FROM parity_sync_queue WHERE {scope}
+                AND operation<>'DELETE' AND status IN ('pending','failed','conflict')"
+                ),
+                params![item.record_id, item.organization_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else if conn
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM parity_sync_queue WHERE {scope}
+                AND operation='DELETE' AND status IN ('pending','processing','failed','conflict'))"
+                ),
+                params![item.record_id, item.organization_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(RequestPreparation::Consumed {
+                reason: "Driver earning removed".into(),
+            });
+        } else if let Some(waiting) = driver_earning_with_server_order(conn, &mut payload)? {
             return Ok(waiting);
         }
     }
@@ -14446,6 +15329,9 @@ fn prepare_room_checkin_request(
         "clientRequestId".to_string(),
         Value::String(client_request_id),
     );
+    if let Some(opened) = string_field(payload, &["created_at", "createdAt"]) {
+        body.insert("createdAt".into(), Value::String(opened));
+    }
     // Null means an explicit walk-in; absence is a legacy capture. Preserve
     // that distinction and never turn a malformed booking ID into a walk-in.
     let mut expected_reservation: Option<Value> = None;
@@ -15053,7 +15939,7 @@ fn prepare_table_session_request(
         return Ok(RequestPreparation::Ready(RequestSpec {
             endpoint: "/api/pos/table-sessions".to_string(),
             method: Method::POST,
-            body: Some(item.data.clone()),
+            body: Some(payload.to_string()),
             terminal_id: terminal_id.to_string(),
         }));
     }
@@ -15285,8 +16171,8 @@ fn apply_header_edit_ack(
         return Ok(false);
     }
     let scope = crate::table_session_cache::current_scope(conn)?;
-    let (remote,org,branch,remote_version,notes,kitchen,status):(Option<String>,Option<String>,Option<String>,Option<i64>,Option<String>,Option<String>,String)=conn.query_row(
-        "SELECT supabase_id,organization_id,branch_id,remote_version,notes,special_instructions,status FROM orders WHERE id=?1",[&item.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(|e|e.to_string())?;
+    let (remote,org,branch,remote_version,notes,kitchen):(Option<String>,Option<String>,Option<String>,Option<i64>,Option<String>,Option<String>)=conn.query_row(
+        "SELECT supabase_id,organization_id,branch_id,remote_version,notes,special_instructions FROM orders WHERE id=?1",[&item.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|e|e.to_string())?;
     if org.as_deref() != Some(&scope.organization)
         || branch.as_deref() != Some(&scope.branch)
         || item.organization_id != scope.organization
@@ -15332,7 +16218,6 @@ fn apply_header_edit_ack(
     let mut local = crate::edit_settlement_recovery::capture_order_headers(conn, &item.record_id)?;
     local["notes"] = serde_json::json!(notes);
     local["special_instructions"] = serde_json::json!(kitchen);
-    local["status"] = serde_json::json!(status);
     // A coordinate is rendered with 15 significant digits by `json_object`
     // while the queued value keeps all 17; an exact compare made this ACK
     // treat its own edit as a newer local change and skip the projection.
@@ -15340,7 +16225,7 @@ fn apply_header_edit_ack(
     // Fix 2 (06/10/2026): the server may link a customer the request named
     // only by name/phone (`customer_id: null`), resolve the address identity
     // or normalize a contact field. That is the canonical header of the same
-    // correction and is adopted; only a different status or fulfillment is a
+    // correction and is adopted; only a different fulfillment is a
     // different outcome. Requiring byte equality failed every such ACK.
     let mut adopted: Vec<(&str, Value)> = Vec::new();
     for (camel, snake) in crate::edit_settlement_recovery::EDIT_HEADER_FIELDS
@@ -15349,7 +16234,6 @@ fn apply_header_edit_ack(
         .chain([
             ("notes", "notes"),
             ("special_instructions", "special_instructions"),
-            ("status", "status"),
         ])
     {
         if let Some(expected) = payload.get(snake).or_else(|| payload.get(camel)) {
@@ -15357,7 +16241,7 @@ fn apply_header_edit_ack(
                 return Ok(true);
             }
             if !equal(&canonical[snake], expected) {
-                if matches!(snake, "status" | "order_type") {
+                if snake == "order_type" {
                     return Err("ORDER_HEADER_ACK_SNAPSHOT_REQUIRED".into());
                 }
                 // A key the answer does not carry is not a NULL.
@@ -15365,9 +16249,9 @@ fn apply_header_edit_ack(
                     adopted.push((snake, value.clone()));
                 }
             }
-        } else if snake != "status" && snake != "order_type" {
+        } else if snake != "order_type" {
             // The server's customer/address resolution may rewrite headers
-            // this edit did not name (Tomikro 25-26/10/2026); nothing newer
+            // this edit did not name (field incident); nothing newer
             // is queued, so its canonical values are the order's.
             if let Some(value) = canonical
                 .get(snake)
@@ -15576,7 +16460,7 @@ fn apply_edit_settlement_ack(
             }
         } else if *snake != "order_type" {
             // Headers this edit did not name but the server resolved
-            // (Tomikro 25-26/10/2026); nothing newer is queued.
+            // (field incident); nothing newer is queued.
             if let Some(value) = canonical
                 .get(*snake)
                 .filter(|value| !same(&local_headers[*snake], value))
@@ -15622,7 +16506,7 @@ fn apply_edit_settlement_ack(
 
 /// The create acknowledgement carries the server's canonical lines. Their
 /// UUIDs replace the renderer's cart ids, each former id kept as
-/// `client_line_id` (Tomikro 25-26/10/2026: a paid order's lines never
+/// `client_line_id` (field incident: a paid order's lines never
 /// learned their UUIDs; the payment acknowledgement then stamps the order
 /// newer than the server, the pull skips it, and every paid correction was
 /// refused). Only the same sale is projected, and never over a newer queued
@@ -16207,6 +17091,9 @@ fn apply_success(
     let now = Utc::now().to_rfc3339();
 
     match item.table_name.as_str() {
+        "staff_shifts" if item.operation == "INSERT" => {
+            crate::db::delete_setting(conn, "order_create_500", &item.id)?;
+        }
         "reservations" => {
             let remote = response
                 .and_then(|v| {
@@ -16270,6 +17157,16 @@ fn apply_success(
             .map_err(|e| e.to_string())?;
         }
         "orders" => {
+            if item.operation == "UPDATE" {
+                if let Ok(payload) = serde_json::from_str::<Value>(&item.data) {
+                    if payload.get("items").is_some() {
+                        crate::db::delete_setting(conn, "order_edit_replay", &item.id)?;
+                    }
+                    if let (Some(answer), Some(sent)) = (response, order_change_status(&payload)) {
+                        adopt_ignored_order_status(conn, &item.record_id, &sent, answer)?;
+                    }
+                }
+            }
             if apply_edit_settlement_ack(conn, item, response, &now)?
                 || apply_header_edit_ack(conn, item, response, &now)?
             {
@@ -16333,11 +17230,8 @@ fn apply_success(
             );
 
             if item.operation == "INSERT" {
+                let remote_id = created_order_id(response).ok_or("ORDER_CREATE_ACK_MISSING")?;
                 acknowledge_created_order_version(conn, &item.record_id, response)?;
-                let remote_id = extract_response_string(
-                    response,
-                    &["data.id", "data.order_id", "order_id", "id"],
-                );
                 conn.execute(
                     "UPDATE orders
                      SET sync_status = 'synced',
@@ -16370,11 +17264,20 @@ fn apply_success(
                 adopt_insert_ack_vat(conn, item, response);
                 project_insert_ack_lines(conn, item, response)?;
                 sync::promote_payments_for_order(conn, item.record_id.as_str());
+                if item.attempts > 0 {
+                    crate::db::delete_setting(conn, "order_create_500", &item.id)?;
+                }
                 wake_rows_waiting_for_order_create(conn, item.record_id.as_str())?;
             } else {
                 conn.execute(
                     "UPDATE orders
-                     SET sync_status = 'synced',
+                     SET sync_status = CASE WHEN EXISTS (
+                            SELECT 1 FROM parity_sync_queue WHERE table_name='orders'
+                            AND record_id=?8 AND id<>?9 AND status IN ('pending','processing','failed','conflict')
+                         ) OR EXISTS (
+                            SELECT 1 FROM sync_queue WHERE entity_type='order' AND entity_id=?8
+                            AND status IN ('pending','in_progress','queued_remote','deferred','failed')
+                         ) THEN 'pending' ELSE 'synced' END,
                          last_synced_at = ?1,
                          customer_id = COALESCE(?2, customer_id),
                          delivery_address_id = COALESCE(?3, delivery_address_id),
@@ -16391,7 +17294,7 @@ fn apply_success(
                         response_delivery_longitude,
                         response_delivery_address_fingerprint,
                         response_delivery_zone_id,
-                        item.record_id.as_str()
+                        item.record_id, item.id.as_str()
                     ],
                 )
                 .map_err(|e| format!("sync_queue apply_success order update: {e}"))?;
@@ -16407,11 +17310,12 @@ fn apply_success(
                 // two local rows (B1, fix review 30/09/2026). The row is set
                 // aside for review instead; the next sync pass mirrors the
                 // order's server payments (`restore_ledgers_after_set_aside`).
-                let outcome = crate::payment_review::set_aside_already_paid_payment(
+                let outcome = sync::acknowledge_already_paid(
                     conn,
                     item.record_id.as_str(),
                     remote_payment_id.as_deref(),
                     now.as_str(),
+                    response.unwrap_or(&Value::Null),
                 )?;
                 if let crate::payment_review::SetAsideOutcome::StatusUnavailable { .. } = outcome {
                     // Never linked, never counted as synced: held failed so
@@ -16635,7 +17539,7 @@ fn is_replay_conflict_response(status: u16, response_body: &str, item: &SyncQueu
         return false;
     }
     if matches!(item.table_name.as_str(), "payments" | "payment_adjustments")
-        && is_payment_total_conflict_error(response_body)
+        && sync::is_payment_total_conflict_error(response_body)
     {
         return false;
     }
@@ -16700,8 +17604,39 @@ impl ItemAcknowledgement {
     }
 }
 
+fn created_order_id(response: Option<&Value>) -> Option<String> {
+    extract_response_string(response, &["data.id", "data.order_id", "order_id", "id"])
+}
+
 fn per_item_acknowledgement(item: &SyncQueueItem, response: Option<&Value>) -> ItemAcknowledgement {
     match item.table_name.as_str() {
+        // An interrupted create can have committed. Replay the original identity.
+        "orders" if item.operation == "INSERT" && created_order_id(response).is_none() => {
+            missing_item_result()
+        }
+        "payments" if crate::payment_review::response_reports_already_paid(response) => {
+            ItemAcknowledgement::Confirmed
+        }
+        "payments" | "payment_adjustments" | "z_reports" => {
+            let success = response
+                .and_then(|body| body.get("success"))
+                .and_then(Value::as_bool);
+            let confirmed = match item.table_name.as_str() {
+                "payments" => {
+                    extract_response_string(response, &["payment_id", "id", "data.id"]).is_some()
+                }
+                "payment_adjustments" => {
+                    extract_response_string(response, &["adjustment_id"]).is_some()
+                }
+                // Older servers confirm a Z with just the success flag.
+                _ => success == Some(true),
+            };
+            if confirmed && success != Some(false) {
+                ItemAcknowledgement::Confirmed
+            } else {
+                missing_item_result()
+            }
+        }
         "driver_earnings" | "driver_earning" | "shift_expenses" | "staff_payments" => {
             financial_item_acknowledgement(item, response)
         }
@@ -16765,8 +17700,189 @@ fn financial_item_acknowledgement(
     )
 }
 
-/// Shift events: every `results[]` entry of this row's shift must be `ok`
-/// or `skipped`.
+// Rebuilt closes carry the frozen cents. The first checkout sends only the decimal fields.
+fn ordinary_drawer_correction(body: &Value) -> bool {
+    body["checkOutTime"].is_string()
+        && body["cashDrawer"].is_object()
+        && body["closingCash"].is_number()
+        && (body["updatedAt"].is_string()
+            || (body["closing_cash_cents"].is_i64() && body["expected_cash_cents"].is_i64()))
+}
+
+// Run under the live claim, after the protected gift dispatcher. Keep all revisions in order.
+fn prepare_drawer_revisions(conn: &Connection, item: &SyncQueueItem) -> Result<String, String> {
+    let sent: Value = serde_json::from_str(&item.data).map_err(|e| e.to_string())?;
+    if !ordinary_drawer_correction(&sent) {
+        return Ok(item.data.clone());
+    }
+    let projection: Option<(i64, i64, i64)> = conn.query_row(
+        "SELECT repair_projection_version, CAST(ROUND(repair_cash_sales*100) AS INTEGER), closing_cash_amount_cents
+         FROM staff_shifts WHERE id=?1 AND status='closed' AND repair_projection_synced_at IS NOT NULL
+           AND repair_projection_version>0 AND closing_cash_amount_cents IS NOT NULL",
+        [&item.record_id], |r| Ok((r.get(0)?, r.get::<_,i64>(1)?, r.get(2)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    let parse = |v: &Value| {
+        v.as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+    };
+    let newer = projection.filter(|(version, _, count)| {
+        sent["repair_projection_version"]
+            .as_i64()
+            .is_some_and(|v| v < *version)
+            && sent["closing_cash_cents"].as_i64() == Some(*count)
+    });
+    let mut stmt = conn.prepare(
+        "SELECT id,data FROM parity_sync_queue
+         WHERE table_name='staff_shifts' AND operation='UPDATE' AND record_id=?1 AND organization_id=?2
+           AND (id=?3 OR status='pending') AND id NOT LIKE 'gift-close-correction:%'
+           AND json_type(CASE WHEN json_valid(data) THEN data END,'$.cashDrawer')='object'
+           AND rowid >= (SELECT rowid FROM parity_sync_queue WHERE id=?3) ORDER BY rowid"
+    ).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query_map(
+            params![item.record_id, item.organization_id, item.id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map_err(|e| e.to_string())?
+        .map(|row| {
+            let (key, raw) = row.map_err(|e| e.to_string())?;
+            Ok((
+                key,
+                serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut result = item.data.clone();
+    let mut previous = parse(&sent["checkOutTime"]);
+    let mut rewrite = false;
+    let latest = rows
+        .iter()
+        .filter_map(|(_, b)| parse(&b["updatedAt"]))
+        .max()
+        .max(chrono::DateTime::parse_from_rfc3339(&item.created_at).ok());
+    for (key, body) in &mut rows {
+        if !ordinary_drawer_correction(body) {
+            continue;
+        }
+        let at = parse(&body["updatedAt"]);
+        rewrite |= newer.is_some()
+            || at.is_none_or(|at| {
+                at.timestamp_subsec_nanos() % 1000 != 0
+                    || previous.is_some_and(|last| at.timestamp_micros() <= last.timestamp_micros())
+            });
+        if !rewrite {
+            previous = at;
+            continue;
+        }
+        if let Some((version, cash, count)) = newer {
+            let prior = body["repair_projection_version"]
+                .as_i64()
+                .ok_or("Missing repair revision")?;
+            let delta = cash
+                - body["repair_cash_sales_cents"]
+                    .as_i64()
+                    .ok_or("Missing repair cash")?;
+            if prior > version
+                || (prior == version && delta != 0)
+                || body["closing_cash_cents"].as_i64() != Some(count)
+            {
+                return Err("Conflicting frozen drawer evidence".into());
+            }
+            let drawer = &mut body["cashDrawer"];
+            let sales = drawer["totalCashSales"]
+                .as_f64()
+                .ok_or("Missing drawer sales")?;
+            let sales = Cents::round_half_even(sales).as_i64() + delta;
+            drawer["totalCashSales"] = Value::from(Cents::new(sales).to_f64_dp2());
+            drawer["total_cash_sales_cents"] = Value::from(sales);
+            let expected = body["expected_cash_cents"]
+                .as_i64()
+                .ok_or("Missing frozen expectation")?
+                + delta;
+            for (decimal, cents, amount) in [
+                ("expectedAmount", "expected_amount_cents", expected),
+                ("varianceAmount", "variance_amount_cents", count - expected),
+            ] {
+                body["cashDrawer"][decimal] = Value::from(Cents::new(amount).to_f64_dp2());
+                body["cashDrawer"][cents] = Value::from(amount);
+            }
+            body["expectedCash"] = Value::from(Cents::new(expected).to_f64_dp2());
+            body["expected_cash_cents"] = Value::from(expected);
+            body["variance"] = Value::from(Cents::new(count - expected).to_f64_dp2());
+            body["cash_variance_cents"] = Value::from(count - expected);
+            body["repair_projection_version"] = Value::from(version);
+            body["repair_cash_sales_cents"] = Value::from(cash);
+        }
+        let next = previous
+            .max(latest)
+            .unwrap_or_else(|| Utc::now().fixed_offset())
+            + ChronoDuration::milliseconds(1);
+        previous = Some(next);
+        body["updatedAt"] = Value::from(next.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        let raw = body.to_string();
+        conn.execute(
+            "UPDATE parity_sync_queue SET data=?1 WHERE id=?2",
+            params![raw, key.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        if key.as_str() == item.id.as_str() {
+            result = raw;
+        }
+    }
+    // A pre-upgrade correction can leave the queue before any new local write.
+    if let Some(last) = previous {
+        let saved = crate::db::read_setting_strict(conn, "drawer_revision", &item.record_id)?
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok());
+        if saved.is_none_or(|at| at < last) {
+            crate::db::set_setting(
+                conn,
+                "drawer_revision",
+                &item.record_id,
+                &last.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            )?;
+        }
+    }
+    Ok(result)
+}
+
+// The same net may be two different drawers. Match both accepted snapshots.
+fn matches_close_correction(payload: &Value, proof: &Value) -> bool {
+    let instant = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+    };
+    let Some(at) = instant(&payload["updatedAt"]) else {
+        return false;
+    };
+    let drawer = &payload["cashDrawer"];
+    let counter = |field: &str| {
+        drawer[field]
+            .as_f64()
+            .map(|amount| Cents::round_half_even(amount).as_i64())
+    };
+    ["close_state_at", "close_drawer_state_at"]
+        .iter()
+        .all(|key| instant(&proof[*key]) == Some(at))
+        && proof["total_cash_sales_cents"]
+            .as_i64()
+            .is_some_and(|sales| Some(sales) == counter("totalCashSales"))
+        && proof["total_refunds_cents"]
+            .as_i64()
+            .is_some_and(|returns| Some(returns) == counter("totalRefunds"))
+        && (drawer.get("driverCashReturned").is_none()
+            || (proof.get("driver_cash_returned_cents").is_none()
+                && counter("driverCashReturned") == Some(0))
+            || proof["driver_cash_returned_cents"]
+                .as_i64()
+                .is_some_and(|returned| Some(returned) == counter("driverCashReturned")))
+        && (payload["repair_projection_version"].is_null()
+            || (proof["repair_projection_version"] == payload["repair_projection_version"]
+                && proof["repair_cash_sales_cents"] == payload["repair_cash_sales_cents"]
+                && proof["expected_cents"] == payload["expected_cash_cents"]))
+}
+
+/// Every result of this shift must be ok or skipped.
 fn shift_item_acknowledgement(
     item: &SyncQueueItem,
     response: Option<&Value>,
@@ -16784,6 +17900,9 @@ fn shift_item_acknowledgement(
     if own.is_empty() {
         return missing_item_result();
     }
+    let correction = ordinary_drawer_correction(&payload);
+    let unconfirmed = correction
+        && (results.len() != 1 || !matches_close_correction(&payload, &own[0]["close_correction"]));
     let refused = own.into_iter().find(|result| {
         !matches!(
             result_text(result, &["status"])
@@ -16793,6 +17912,9 @@ fn shift_item_acknowledgement(
         )
     });
     match refused {
+        None if unconfirmed => ItemAcknowledgement::Retryable {
+            code: format!("{PARITY_ITEM_RETRYABLE}:SHIFT_CLOSE_UNCONFIRMED"),
+        },
         None => ItemAcknowledgement::Confirmed,
         Some(result) => classify_item_failure(
             result.get("retryable").and_then(Value::as_bool),
@@ -17019,7 +18141,7 @@ fn resume_table_opens_waiting_for_parent(conn: &Connection) -> Result<usize, Str
     let Ok(scope) = crate::table_session_cache::current_scope(conn) else {
         return Ok(0);
     };
-    // Tomikro 21/10/2026: this took the file's write lock on every queue pass,
+    // field incident: this took the file's write lock on every queue pass,
     // even on a till without tables, while the checkout waited for it. Without
     // a candidate it now takes no lock at all.
     let candidate: bool = conn
@@ -18042,7 +19164,7 @@ where
             }
         };
 
-        let item = match item {
+        let mut item = match item {
             Some(i) => i,
             None => break,
         };
@@ -18218,7 +19340,19 @@ where
         let request_spec = {
             let db = crate::database_lock::lock(conn, "parity_queue_process")
                 .map_err(|e| format!("lock: {e}"))?;
-            with_live_generic_claim(&db, &item, |db| prepare_request(db, &item))?
+            if item.table_name == "staff_shifts" && item.operation == "UPDATE" {
+                match with_live_generic_claim(&db, &item, |db| prepare_drawer_revisions(db, &item))
+                {
+                    Ok(Some(raw)) => {
+                        item.data = raw;
+                        with_live_generic_claim(&db, &item, |db| prepare_request(db, &item))?
+                    }
+                    Ok(None) => continue,
+                    Err(reason) => Some(RequestPreparation::Failed { reason }),
+                }
+            } else {
+                with_live_generic_claim(&db, &item, |db| prepare_request(db, &item))?
+            }
         };
         let Some(request_spec) = request_spec else {
             continue;
@@ -18457,6 +19591,7 @@ where
 
         match response {
             Ok(resp) => {
+                let received = std::time::Instant::now();
                 let status = resp.status().as_u16();
                 let is_success = resp.status().is_success();
                 let retry_after_secs = resp
@@ -18468,6 +19603,13 @@ where
                     .unwrap_or(DEFAULT_RATE_LIMIT_RETRY_SECS);
                 let response_body = resp.text().await.unwrap_or_default();
                 let response_json = serde_json::from_str::<Value>(&response_body).ok();
+                crate::api::observe_account_reply(
+                    received,
+                    status,
+                    response_json
+                        .as_ref()
+                        .and_then(|body| body["code"].as_str()),
+                );
                 {
                     let db = crate::database_lock::lock(conn, "parity_queue_process")
                         .map_err(|e| format!("lock: {e}"))?;
@@ -19420,6 +20562,25 @@ where
                             )? {
                                 return Ok((true, None));
                             }
+                            // A bare Z 401 waits for the same till to authenticate.
+                            // It neither pauses unrelated work nor spends an attempt.
+                            if item.table_name == "z_reports"
+                                && error_code == "HTTP_401_CLIENT_ERROR"
+                            {
+                                let changed = db
+                                    .execute(
+                                        "UPDATE parity_sync_queue
+                                         SET status='failed', next_retry_at=NULL, error_message=?3
+                                         WHERE id=?1 AND claim_generation=?2 AND status='processing'",
+                                        params![item.id, item.claim_generation, error_code],
+                                    )
+                                    .map_err(|e| format!("hold refused Z: {e}"))?;
+                                let held = MarkFailureOutcome {
+                                    applied: changed == 1,
+                                    ..Default::default()
+                                };
+                                return Ok((false, Some(held)));
+                            }
                             let failure = mark_failure_in_transaction(
                                 db,
                                 &item.id,
@@ -19483,106 +20644,7 @@ where
                     telemetry.record_error(&item, "failed", &error_code, Some(status));
                     errors.push(safe_sync_error(&item, &error_code, Some(status)));
                 } else {
-                    // Server error (retriable)
-                    // Legacy fallbacks intentionally remain available to the
-                    // full/background drain, but an exact renderer retry may
-                    // issue only its one selected request.
-                    let fallback_specs = if exact_renderer_item {
-                        Vec::new()
-                    } else {
-                        legacy_order_update_retry_specs(
-                            &item,
-                            &request_spec,
-                            status,
-                            &response_body,
-                        )
-                    };
-                    let mut fallback_processed = false;
-                    let mut stale_fallback_claim = false;
-                    for (fallback_outcome, fallback_spec) in fallback_specs {
-                        {
-                            let db = crate::database_lock::lock(conn, "parity_queue_process")
-                                .map_err(|e| format!("lock: {e}"))?;
-                            if !is_live_generic_claim(&db, &item)? {
-                                stale_fallback_claim = true;
-                                break;
-                            }
-                        }
-                        let fallback_url = format!(
-                            "{}{}",
-                            api_base_url.trim_end_matches('/'),
-                            fallback_spec.endpoint
-                        );
-                        let mut fallback_request = client
-                            .request(fallback_spec.method.clone(), &fallback_url)
-                            .header("x-pos-api-key", api_key)
-                            .header("x-terminal-id", fallback_spec.terminal_id.as_str())
-                            .header("Content-Type", "application/json");
-                        if replay_send {
-                            fallback_request = fallback_request.header(POS_REPLAY_HEADER, "1");
-                        }
-
-                        if let Some(body) = fallback_spec.body.as_ref() {
-                            fallback_request = fallback_request.body(body.clone());
-                        }
-
-                        match fallback_request.send().await {
-                            Ok(fallback_resp) => {
-                                let fallback_status = fallback_resp.status().as_u16();
-                                let fallback_is_success = fallback_resp.status().is_success();
-                                let fallback_body = fallback_resp.text().await.unwrap_or_default();
-                                let fallback_json =
-                                    serde_json::from_str::<Value>(&fallback_body).ok();
-
-                                if fallback_is_success {
-                                    let applied = {
-                                        let db = crate::database_lock::lock(
-                                            conn,
-                                            "parity_queue_process",
-                                        )
-                                        .map_err(|e| format!("lock: {e}"))?;
-                                        with_live_generic_claim(&db, &item, |db| {
-                                            apply_success(db, &item, fallback_json.as_ref())?;
-                                            mark_success(db, &item.id, item.claim_generation)
-                                        })?
-                                    };
-                                    if applied.is_some() {
-                                        processed += 1;
-                                        telemetry.record_outcome(
-                                            &item,
-                                            "processed",
-                                            fallback_outcome,
-                                        );
-                                        fallback_processed = true;
-                                    } else {
-                                        stale_fallback_claim = true;
-                                    }
-                                    break;
-                                }
-
-                                warn!(
-                                    first_status = status,
-                                    fallback_status = fallback_status,
-                                    fallback_outcome = fallback_outcome,
-                                    "Legacy order update fallback did not succeed"
-                                );
-                            }
-                            Err(_) => {
-                                warn!(
-                                    error_class = "network",
-                                    fallback_outcome = fallback_outcome,
-                                    "Legacy order update fallback hit a network error"
-                                );
-                            }
-                        }
-                    }
-                    if fallback_processed {
-                        continue;
-                    }
-                    if stale_fallback_claim {
-                        continue;
-                    }
-
+                    // Only an acknowledgement of the complete edit can retire it.
                     let error_code = format!("HTTP_{status}_SERVER_ERROR");
                     // Ω2: a 502/503/504 is the transport failing, not this
                     // row: it is marked as before, then the pass ends.
@@ -19745,11 +20807,24 @@ fn parity_fiscal_refusal_code(response_body: &str) -> Option<String> {
 /// Fiscal submissions keep the adapter's refusal code
 /// (`HTTP_422_CLIENT_ERROR:CURRENCY_UNSUPPORTED`): the refused receipt holds
 /// the Z, and the Z blocker and the diagnostics bundle must say why (the
-/// store-currency release-safety check, see `fiscal::currency`). Every other
-/// table keeps the exact `HTTP_{status}_CLIENT_ERROR` code that payment
-/// recovery and diagnostics already match.
+/// store-currency release-safety check, see `fiscal::currency`). Z submissions
+/// distinguish coded refusals from bare 401s that can resume after pairing.
 fn parity_client_error_code(table_name: &str, status: u16, response_body: &str) -> String {
+    if table_name == "payments"
+        && status == 422
+        && sync::is_payment_total_conflict_error(response_body)
+    {
+        return sync::payment_total_conflict_code(response_body);
+    }
     let base = format!("HTTP_{status}_CLIENT_ERROR");
+    if table_name == "z_reports" && status == 401 {
+        // Canonical terminal codes were handled first. Never rearm a coded refusal.
+        if serde_json::from_str::<Value>(response_body)
+            .is_ok_and(|body| !body["code"].is_null() || !body["error"]["code"].is_null())
+        {
+            return format!("{base}:CODED_REFUSAL");
+        }
+    }
     if table_name == "orders" && crate::order_state::transition_refused(status, response_body) {
         return format!("{base}:ORDER_STATUS_TRANSITION_REFUSED");
     }
@@ -19872,87 +20947,6 @@ fn resolve_http_method(item: &SyncQueueItem) -> Method {
         "DELETE" => Method::DELETE,
         _ => Method::POST,
     }
-}
-
-fn is_legacy_order_update_generic_failure(
-    item: &SyncQueueItem,
-    request_spec: &RequestSpec,
-    status: u16,
-    response_body: &str,
-) -> bool {
-    if status != 500
-        || item.table_name != "orders"
-        || item.operation != "UPDATE"
-        || request_spec.method != Method::PATCH
-        || request_spec.endpoint != "/api/pos/orders"
-    {
-        return false;
-    }
-
-    let lower_body = response_body.to_lowercase();
-    lower_body.contains("failed to update order") && !lower_body.contains("\"details\"")
-}
-
-fn legacy_order_update_without_items_retry_spec(request_spec: &RequestSpec) -> Option<RequestSpec> {
-    let body_raw = request_spec.body.as_ref()?;
-    let mut body = serde_json::from_str::<Value>(body_raw).ok()?;
-    let body_obj = body.as_object_mut()?;
-    body_obj.remove("items")?;
-
-    Some(RequestSpec {
-        body: Some(Value::Object(body_obj.clone()).to_string()),
-        ..request_spec.clone()
-    })
-}
-
-fn legacy_order_update_minimal_retry_spec(
-    request_spec: &RequestSpec,
-    include_payment_status: bool,
-) -> Option<RequestSpec> {
-    let body_raw = request_spec.body.as_ref()?;
-    let body = serde_json::from_str::<Value>(body_raw).ok()?;
-    let body_obj = body.as_object()?;
-    let id = body_obj.get("id")?.clone();
-    let status = body_obj.get("status")?.clone();
-
-    let mut minimal = Map::new();
-    minimal.insert("id".to_string(), id);
-    minimal.insert("status".to_string(), status);
-    if include_payment_status {
-        let payment_status = body_obj.get("payment_status")?.clone();
-        if !payment_status.is_null() {
-            minimal.insert("payment_status".to_string(), payment_status);
-        }
-    }
-
-    Some(RequestSpec {
-        body: Some(Value::Object(minimal).to_string()),
-        ..request_spec.clone()
-    })
-}
-
-fn legacy_order_update_retry_specs(
-    item: &SyncQueueItem,
-    request_spec: &RequestSpec,
-    status: u16,
-    response_body: &str,
-) -> Vec<(&'static str, RequestSpec)> {
-    if !is_legacy_order_update_generic_failure(item, request_spec, status, response_body) {
-        return Vec::new();
-    }
-
-    let mut specs = Vec::new();
-    if let Some(spec) = legacy_order_update_without_items_retry_spec(request_spec) {
-        specs.push(("legacy_order_update_without_items_retry", spec));
-    }
-    if let Some(spec) = legacy_order_update_minimal_retry_spec(request_spec, true) {
-        specs.push(("legacy_order_update_minimal_retry", spec));
-    }
-    if let Some(spec) = legacy_order_update_minimal_retry_spec(request_spec, false) {
-        specs.push(("legacy_order_update_status_only_retry", spec));
-    }
-
-    specs
 }
 
 fn resolve_orders_endpoint(item: &SyncQueueItem) -> String {
@@ -20082,7 +21076,7 @@ async fn fetch_server_record(
         item.record_id
     );
 
-    let response = client
+    let mut response = client
         .get(&endpoint)
         .header("x-pos-api-key", api_key)
         .header("x-terminal-id", terminal_id)
@@ -20091,6 +21085,7 @@ async fn fetch_server_record(
         .await
         .ok()?;
 
+    crate::api::observe_account_response(&mut response).await;
     if !response.status().is_success() {
         return None;
     }

@@ -89,6 +89,7 @@ import fr from '../../../../locales/fr.json';
 import it_ from '../../../../locales/it.json';
 import sq from '../../../../locales/sq.json';
 import ZReportModal from '../ZReportModal';
+import { formatCurrency } from '../../../utils/format';
 
 const LOCALES = { en, el, de, fr, it: it_, sq } as const;
 type Lng = keyof typeof LOCALES;
@@ -137,6 +138,7 @@ const reportWith = (findings: unknown[]) => ({
   success: true,
   data: {
     date: '2026-09-30',
+    currency: 'EUR',
     sales: { totalOrders: 1, totalSales: 13, cashSales: 0, cardSales: 13 },
     cashDrawer: {
       totalVariance: 0,
@@ -190,6 +192,110 @@ describe('ZReportModal payments set aside for review', { timeout: 20_000 }, () =
 
   afterEach(() => {
     cleanup();
+  });
+
+  it.each([['digital_wallet', 'mobile'], ['other', 'other']])(
+    'identifies an unnumbered repair by its ID and translated %s tender',
+    async (method, label) => {
+      const report = reportWith([]);
+      mock.generateZReport.mockResolvedValueOnce({ ...report, data: { ...report.data, repairHandChecks: [
+        { operationId: 'op', repairId: 'repair-19', takenAt: '2026-09-30T10:05:00Z', method },
+      ] } });
+      const i18n = await renderModal('en');
+      const row = await screen.findByTestId('repair-hand-check-op');
+      expect(row.textContent).toContain('repair-19');
+      expect(row.textContent).toContain(i18n.t('payment.methods.' + label));
+    },
+  );
+
+  it('checks a damaged repair request offline with the return approval and reloads the day', async () => {
+    const report = reportWith([]);
+    mock.generateZReport.mockResolvedValueOnce({ ...report, data: { ...report.data, repairHandChecks: [
+      { operationId: 'old-operation', takenAt: '2026-09-30T10:05:00Z', repairNumber: 'R-76', amountMinor: 740, method: 'cash', staffName: 'Jo' },
+    ] } }).mockResolvedValue({ ...report, data: { ...report.data, repairCheckedCount: 1 } });
+    mock.resolveSetAsidePayment.mockResolvedValue({ success: true });
+    await renderModal('en');
+    const row = await screen.findByTestId('repair-hand-check-old-operation');
+    expect(row.textContent).toContain('R-76');
+    expect(row.textContent).toContain('Jo');
+    expect(row.textContent).not.toContain('old-operation');
+    fireEvent.click(within(row).getByRole('button'));
+    await waitFor(() => expect(mock.resolveSetAsidePayment).toHaveBeenCalledWith({
+      paymentId: 'old-operation', outcome: 'repair_checked', resolvedBy: 'staff-manager-1',
+    }));
+    await screen.findByTestId('repair-checked-count');
+  });
+
+  it('tells staff to call support about a repair payment that stays unconfirmed', async () => {
+    const report = reportWith([]);
+    mock.generateZReport.mockResolvedValueOnce({ ...report, data: { ...report.data, repairReplayPending: true } });
+    const i18n = await renderModal('el');
+    expect(await screen.findByText(i18n.t('repairs.money.replayPending'))).toBeTruthy();
+    expect(screen.getByText(i18n.t('repairs.money.contactSupport'))).toBeTruthy();
+    expect(i18n.t('repairs.money.contactSupport')).not.toBe('repairs.money.contactSupport');
+  });
+
+  it.each(['changed', 'already resolved'])('does not direct another payout when the quote is %s', async state => {
+    const payment = setAsideFinding('pay-extra', 7.4, 'cash');
+    payment.reviewPayment.reason = 'exceeds_amount_due';
+    const quote = (amountDue: number) => reportWith([{ ...payment, reasonAmounts: { paymentAmount: 740, amountDue } }]);
+    mock.generateZReport.mockResolvedValueOnce(quote(690)).mockResolvedValue(state === 'changed' ? quote(590) : reportWith([]));
+    if (state === 'changed') mock.resolveSetAsidePayment.mockRejectedValue(new Error('BALANCE_CHANGED'));
+    else mock.resolveSetAsidePayment.mockResolvedValue({ success: true, alreadyResolved: true, outcome: 'returned_to_customer' });
+    const i18n = await renderModal('en');
+    fireEvent.click(await screen.findByTestId('return-difference'));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('modals.zReport.setAsideConfirmAction') }));
+    if (state === 'changed') {
+      await screen.findByText(i18n.t('paymentReview.difference.changed'));
+      await waitFor(() => expect(screen.getByTestId('set-aside-payment-pay-extra').textContent).toMatch(/1[.,]50/));
+    } else {
+      await screen.findByText(i18n.t('modals.zReport.setAsideAlreadyResolved'));
+    }
+    expect(document.body.textContent).not.toMatch(/cashHint|BALANCE_CHANGED/);
+  });
+
+  it.each(Object.keys(LOCALES) as Lng[])('shows the saved difference and prior return without another instruction in %s', async lng => {
+    const payment = setAsideFinding('pay-extra', 7.4, 'card');
+    payment.reviewPayment.reason = 'exceeds_amount_due';
+    mock.generateZReport.mockResolvedValueOnce(reportWith([{ ...payment, reasonAmounts: { paymentAmount: 740, amountDue: 690 } }]))
+      .mockResolvedValue(reportWith([]));
+    mock.resolveSetAsidePayment.mockResolvedValue({
+      success: true, alreadyResolved: true, outcome: 'excess_returned', keptCents: 590, returnedCents: 150,
+    });
+    const i18n = await renderModal(lng);
+    fireEvent.click(await screen.findByTestId('return-difference'));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('modals.zReport.setAsideConfirmAction') }));
+    const saved = i18n.t('paymentReview.difference.done', {
+      kept: formatCurrency(5.9, 'EUR'), amount: formatCurrency(1.5, 'EUR'),
+    });
+    await waitFor(() => expect(document.body.textContent).toContain(saved));
+    expect(document.body.textContent).toContain(i18n.t('modals.zReport.setAsideAlreadyResolved'));
+    expect(document.body.textContent).not.toContain(i18n.t('paymentReview.difference.cardHint', { amount: formatCurrency(1.5, 'EUR') }));
+  });
+
+  it.each(['cash', 'card'] as const)('offers only the current difference for %s after confirmation', async (method) => {
+    const payment = setAsideFinding('pay-extra', 7.4, method);
+    payment.reviewPayment.reason = 'exceeds_amount_due';
+    payment.totalAmount = 6.9;
+    payment.settledAmount = 0;
+    payment.paymentStatus = 'pending';
+    mock.generateZReport.mockResolvedValueOnce(reportWith([{ ...payment, reasonAmounts: { paymentAmount: 740, amountDue: 690 } }]))
+      .mockResolvedValue(reportWith([]));
+    mock.resolveSetAsidePayment.mockResolvedValue({ success: true, alreadyResolved: false });
+    const i18n = await renderModal('en');
+    const row = await screen.findByTestId('set-aside-payment-pay-extra');
+    expect(row.textContent).toMatch(/6[.,]90/);
+    expect(row.textContent).toMatch(/0[.,]50/);
+    const instruction = i18n.t('paymentReview.difference.' + method + 'Hint', { amount: formatCurrency(0.5, 'EUR') });
+    expect(row.textContent).not.toContain(instruction);
+    fireEvent.click(within(row).getByTestId('return-difference'));
+    expect(mock.resolveSetAsidePayment).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(instruction);
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('modals.zReport.setAsideConfirmAction') }));
+    await waitFor(() => expect(mock.resolveSetAsidePayment).toHaveBeenCalledWith({
+      paymentId: 'pay-extra', outcome: 'excess_returned', confirmedDueCents: 690, resolvedBy: 'staff-manager-1',
+    }));
+    await screen.findByText(instruction, { exact: false });
   });
 
   it.each(Object.keys(LOCALES) as Lng[])(

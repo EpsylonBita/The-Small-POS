@@ -1056,7 +1056,7 @@ html:not(.dark) .plugin-setup-modal .liquid-glass-modal-secondary {
   background: transparent !important;
 }
 
-/* The title wraps inside the header and may break a word that cannot fit (Tomikro 17/11/2026: a title with no
+/* The title wraps inside the header and may break a word that cannot fit (field incident: a title with no
    break point made the header wider than the shell, and focus on the close button scrolled the whole window
    sideways, so only the keypad's last column showed). */
 .liquid-glass-modal-title {

@@ -25,6 +25,17 @@ function bridgeWith(
 }
 
 describe('RepairService secure native boundary', () => {
+  it('opts into categories only for an explicit intake request', async () => {
+    const settings = vi.fn()
+    const service = new RepairService(bridgeWith({ settings }))
+    await service.settings()
+    await service.settings(true)
+    expect(settings.mock.calls).toEqual([
+      [{ staffSessionId: SESSION_ID }],
+      [{ staffSessionId: SESSION_ID, includeIntakeCategories: true }],
+    ])
+  })
+
   it('injects the current secure staff session into command envelopes', async () => {
     const executeCommand = vi.fn().mockResolvedValue({
       kind: 'applied',

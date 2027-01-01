@@ -10,6 +10,7 @@ import { EditSettlementDeltaModal } from './modals/EditSettlementDeltaModal';
 import { commitMenuOrderEdit, menuEditRefundAction, previewMenuOrderEdit, type MenuOrderEditData, type MenuOrderEditLifecycle } from '../services/MenuOrderEdit';
 import type { OrderEditSettlementPreview } from '../../lib/ipc-adapter';
 import { resolveEditSettlementCollectAmount, resolveEditSettlementRefundAmount } from '../utils/editSettlementFinancials';
+import { couponRedemptionService } from '../services/CouponRedemptionService';
 import { ProductCatalogModal } from './modals/ProductCatalogModal';
 import { CustomerSearchModal } from './modals/CustomerSearchModal';
 import { AddCustomerModal } from './modals/AddCustomerModal';
@@ -70,6 +71,7 @@ import { formatTableDisplayNumber } from '../utils/table-display';
 import { useTerminalSettings } from '../hooks/useTerminalSettings';
 import { useResolvedPosIdentity } from '../hooks/useResolvedPosIdentity';
 import { usePaymentPrintPrompt, type PaymentPrintPromptContext } from '../hooks/usePaymentPrintPrompt';
+import { registerRefusal } from '../utils/registerRefusal';
 import { AlertTriangle, Barcode } from 'lucide-react';
 import TableOrderIcon from './icons/TableOrderIcon';
 import { DeliveryScooterIcon, PickupHandBagIcon } from './icons/OrderTypeGlyphs';
@@ -933,10 +935,10 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
     }
 
     const fiscalResult: any = await bridge.ecr.fiscalPrint(orderId);
-    if (fiscalResult?.skipped) {
-      return;
+    if (fiscalResult?.success === false) {
+      toast.error(registerRefusal(t, fiscalResult));
     }
-  }, [askForPaymentPrint, bridge]);
+  }, [askForPaymentPrint, bridge, t]);
 
   const handleSplitClose = useCallback(async () => {
     const closingSplitPayment = splitPaymentDataRef.current;
@@ -1742,6 +1744,8 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
       // Extract discount information
       const discountPercentage = orderData.discountPercentage || 0;
       const manualDiscountAmount = Number(orderData.discountAmount || 0);
+      const couponDiscountAmount = Math.max(0, Number(orderData.coupon_discount_amount || 0));
+      const couponId = couponDiscountAmount > 0 ? orderData.coupon_id : null;
       const loyaltyRedemption =
         hasLoyaltyModule &&
         orderData.loyalty_redemption &&
@@ -1760,9 +1764,12 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         0,
         Number(
           orderData.total_discount_amount ??
-            manualDiscountAmount + loyaltyDiscountAmount,
+            manualDiscountAmount + couponDiscountAmount + loyaltyDiscountAmount,
         ),
       );
+
+      const nonCouponCents = Math.round(discountAmount * 100) - Math.round(couponDiscountAmount * 100);
+      const includesRewards = loyaltyDiscountAmount > 0 || nonCouponCents > Math.round(manualDiscountAmount * 100);
 
       // Prices are entered gross. The order's VAT is computed natively from its
       // lines, as the server computes it (07/10/2026); the store's checkout
@@ -2007,7 +2014,7 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
         // Use total_amount instead of total (matching shared types)
         total_amount: total_amount,
-        subtotal: orderData.subtotal ?? subtotalAfterDiscount,
+        subtotal: orderData.subtotal ?? (subtotalAfterDiscount + discountAmount),
         // No country here: the native create body names the branch's VAT country (tax.vat_country).
         pricing_mode: 'tax_inclusive',
         delivery_fee: deliveryFee,
@@ -2015,6 +2022,15 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
         // Discount fields (matching shared types)
         discount_percentage: discountPercentage,
         discount_amount: discountAmount,
+        ...(couponId ? {
+          coupon_id: couponId,
+          coupon_code: null,
+          coupon_discount_amount: couponDiscountAmount,
+        } : {}),
+        ...(couponId || includesRewards ? {
+          manual_discount_mode: 'fixed' as const,
+          manual_discount_value: nonCouponCents / 100,
+        } : {}),
         tip_amount: tipAmount,
 
         status: 'pending' as const,
@@ -2112,6 +2128,14 @@ const OrderFlow = memo<OrderFlowProps>(({ className = '', forceRetailMode = fals
 
       if (result.success) {
         orderPersisted = true;
+        if (!isGhostOrder && couponId && result.orderId) {
+          void couponRedemptionService.redeemOrQueue({
+            couponId,
+            couponCode: orderData.coupon_code ?? null,
+            orderId: result.clientOrderId || result.client_order_id || result.clientRequestId || result.client_request_id || clientRequestId || result.orderId,
+            discountAmount: couponDiscountAmount,
+          }).catch(error => console.warn('[OrderFlow] Coupon redemption failed:', error));
+        }
         // The order exists: the next checkout is a new one.
         resetCheckoutRequestId();
         const displayOrderNumber = result.orderNumber || result.orderId || '';

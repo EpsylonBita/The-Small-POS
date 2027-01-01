@@ -1,4 +1,6 @@
 import React from 'react'
+import { toast } from 'react-hot-toast'
+import workflow from '../../../locales/overlays/en.room-workflow-fixes.json'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import DeliveryPage, { DriverAssignmentModal } from '../DeliveryPage'
@@ -7,8 +9,12 @@ import { resetDriverAcceptance, setDriverAssignmentRead } from '../../features/d
 
 vi.mock('react-i18next', async () => {
   const { useTranslationEn } = await import('../../test/en-translate')
-  return { useTranslation: useTranslationEn }
+  return { useTranslation: () => ({
+    t: (key: string, options?: any) => key === 'roomWorkflow.moduleRequired'
+      ? workflow.roomWorkflow.moduleRequired : useTranslationEn().t(key, options),
+  }) }
 })
+vi.mock('react-hot-toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('../../contexts/i18n-context', () => ({
   useI18n: () => ({ language: 'en', setLanguage: vi.fn(), t: (key: string) => key }),
 }))
@@ -24,6 +30,21 @@ afterEach(() => {
 })
 
 describe('delivery page driver assignment', () => {
+  it('shows the existing module message on a refused delivery update', async () => {
+    vi.mocked(getBridge).mockReturnValue({
+      orders: {
+        getAll: async () => [{ id: 'local-order', status: 'out_for_delivery', order_type: 'delivery',
+          driver_id: 'driver', customer_name: 'Maria', order_number: '53' }],
+        updateStatus: async () => ({ success: false, error: 'MODULE_REQUIRED: delivery' }),
+      },
+      terminalConfig: { getBranchId: async () => 'branch' },
+      drivers: { getActive: async () => [] },
+    } as unknown as ReturnType<typeof getBridge>)
+    render(<DeliveryPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /mark.*delivered/i }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(workflow.roomWorkflow.moduleRequired))
+  })
+
   it('reads the acceptance line by the server order ID on the active deliveries card', async () => {
     vi.mocked(getBridge).mockReturnValue({
       orders: { getAll: async () => [{

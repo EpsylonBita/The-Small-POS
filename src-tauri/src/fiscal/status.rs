@@ -2,7 +2,7 @@
 //!
 //! Feeds [`super::active_cache`] from `GET /api/pos/fiscal/status`.
 //!
-//! Field incident 29/09/2026 (Le Petit Paris, Android POS 1.0.12): a store
+//! Field incident 29/09/2026 (a live shop, Android POS 1.0.12): a store
 //! without a fiscal plugin had its Z-report blocked by two fiscal queue rows.
 //! The close-day guard's "plugin inactive → do not block" bypass and the
 //! dispatcher's "inactive → do not enqueue" short-circuit both read the active
@@ -22,6 +22,10 @@
 //! the cache's five-minute TTL; a minute after a failure), right after a
 //! terminal settings sync and a staff login (both mark it due), and right
 //! before a Z-report submission. POS parity: Android's `fiscalActiveStatus.ts`.
+//!
+//! A store without a fiscal plugin is asked about once per start or staff
+//! login (founder, 23/12/2026): after that answer the pass, the settings sync
+//! and the Z ask nothing more ([`active_cache::known_without_plugin`]).
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -292,7 +296,7 @@ pub async fn refresh_if_due(
     api_key: &str,
     branch_id: &str,
 ) -> Option<FiscalStatusRefresh> {
-    if !claim_due_refresh() {
+    if active_cache::known_without_plugin(branch_id.trim()) || !claim_due_refresh() {
         return None;
     }
     Some(refresh_now(admin_url, api_key, branch_id).await)
@@ -305,8 +309,28 @@ pub fn mark_due() {
     NEXT_REFRESH_DUE_MS.store(0, Ordering::Release);
 }
 
-/// Refresh with the terminal's stored credentials and branch (the Z-report
-/// path). A terminal without them keeps its current verdict.
+/// A staff login: a store without a fiscal plugin is asked about once more.
+pub fn mark_signed_in() {
+    active_cache::ask_again();
+    mark_due();
+}
+
+/// Whether this till's store is known to have no fiscal plugin.
+fn stored_branch_without_plugin() -> bool {
+    crate::storage::get_credential("branch_id")
+        .is_some_and(|branch_id| active_cache::known_without_plugin(branch_id.trim()))
+}
+
+/// The Z submission's own refresh, unless the store has no fiscal plugin.
+pub async fn refresh_for_closeout() -> Option<FiscalStatusRefresh> {
+    if stored_branch_without_plugin() {
+        return None;
+    }
+    Some(refresh_from_stored_credentials().await)
+}
+
+/// Refresh with the terminal's stored credentials and branch. A terminal
+/// without them keeps its current verdict.
 pub async fn refresh_from_stored_credentials() -> FiscalStatusRefresh {
     let Some(admin_url) = crate::storage::get_credential("admin_dashboard_url") else {
         return FiscalStatusRefresh::Unknown(UnknownReason::NotConfigured);
@@ -335,7 +359,7 @@ pub async fn refresh_confirms_inactive_for_branch(branch_id: &str) -> bool {
 /// [`refresh_from_stored_credentials`] behind the background throttle (the
 /// Z preview, which re-reads every 30 s while it is open).
 pub async fn refresh_if_due_from_stored_credentials() -> Option<FiscalStatusRefresh> {
-    if !claim_due_refresh() {
+    if stored_branch_without_plugin() || !claim_due_refresh() {
         return None;
     }
     Some(refresh_from_stored_credentials().await)
@@ -408,6 +432,53 @@ mod tests {
                 "{malformed}"
             );
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_store_without_a_fiscal_plugin_is_not_asked_about_again_until_a_sign_in() {
+        active_cache::reset_for_tests();
+        reset_schedule_for_tests();
+        let answer = |branch: &str, active: bool, reason: &str| {
+            apply_fiscal_status_result(branch, Ok(json!({ "active": active, "reason": reason })));
+        };
+        for reason in [
+            "branch_config_missing",
+            "organization_plugin_missing",
+            "organization_plugin_disabled",
+        ] {
+            answer("branch-none", false, reason);
+            assert!(
+                active_cache::known_without_plugin("branch-none"),
+                "{reason}"
+            );
+        }
+        // A bought plugin keeps being asked about, connected or not yet.
+        answer("branch-setup", false, "branch_config_not_connected");
+        answer("branch-register", false, "no_active_plugin");
+        answer("branch-fiscal", true, "active");
+        for branch in [
+            "branch-setup",
+            "branch-register",
+            "branch-fiscal",
+            "branch-new",
+        ] {
+            assert!(!active_cache::known_without_plugin(branch), "{branch}");
+        }
+
+        // The pass and a settings sync ask nothing; no credentials means that
+        // a question would answer `NotConfigured` here instead of `None`.
+        mark_due();
+        assert_eq!(refresh_if_due("", "", "branch-none").await, None);
+        mark_signed_in();
+        assert!(refresh_if_due("", "", "branch-none").await.is_some());
+        // The Z keeps the last confirmed answer either way.
+        assert_eq!(
+            active_cache::closeout_verdict("branch-none"),
+            CacheVerdict::Inactive
+        );
+        active_cache::reset_for_tests();
+        reset_schedule_for_tests();
     }
 
     #[test]
@@ -508,7 +579,7 @@ mod tests {
         reset_schedule_for_tests();
 
         let first = refresh_with("branch-throttle", || async {
-            Ok(json!({ "active": false, "reason": "branch_config_missing" }))
+            Ok(json!({ "active": false, "reason": "branch_config_not_connected" }))
         })
         .await;
         assert!(matches!(first, FiscalStatusRefresh::Inactive(_)));

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GlobalCashierGate } from '../GlobalCashierGate';
 
-// Founder rule R6 (13/10/2026, Tomikro desktop 1.4.127): pressing Z with no
+// Founder rule R6 (13/10/2026, field incident desktop 1.4.127): pressing Z with no
 // cashier on shift opened the check-in instead of the Z, a cashier checked in
 // at 03:45 and that shift survived the Z. The sidebar Z must open a Z modal
 // that is usable — the gate's recovery modal while the cashier day is locked

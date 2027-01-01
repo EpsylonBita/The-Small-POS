@@ -56,6 +56,12 @@ describe('the offline Z refusal', () => {
     }
   });
 
+  it('explains a missing report without asking an online till to reconnect', async () => {
+    const t = await translatorFor('en');
+    expect(formatZReportOfflineMessage({ ...offlineRefusal, localCloseRefused: 'no_report' }, t))
+      .toContain('No day report');
+  });
+
   it('is found inside a thrown native error too', async () => {
     const t = await translatorFor('el');
     expect(formatZReportOfflineMessage({ data: offlineRefusal }, t)).toBe(el.zReportOffline.refusal);

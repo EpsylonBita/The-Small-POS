@@ -17,6 +17,11 @@ const t = (key: string, options?: Record<string, unknown>) =>
   typeof options?.defaultValue === 'string' ? `[${key}] ${options.defaultValue}` : key;
 
 describe('refundVoidErrorMessage', () => {
+  it('asks for an open drawer without exposing the native refusal', () => {
+    expect(refundVoidErrorMessage('REFUND_CASH_DRAWER_REQUIRED', t, 'Refund failed'))
+      .toBe('modals.zReport.nextStep.startCashierShift');
+  });
+
   it('localizes canonical refresh and final-return refusals without exposing technical details', () => {
     expect(refundVoidErrorMessage('PAYMENT_CANONICAL_REFRESH_REQUIRED: HTTP 503', t, 'Refund failed')).toBe('modals.refund.canonicalRefreshRequired');
     expect(refundVoidErrorMessage('PAYMENT_CANONICAL_RETURN_FINAL: already returned', t, 'Refund failed')).toBe('modals.refund.canonicalReturnFinal');

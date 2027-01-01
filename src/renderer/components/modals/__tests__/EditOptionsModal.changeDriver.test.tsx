@@ -44,13 +44,23 @@ const baseProps = {
   onClose: vi.fn(),
 };
 
-// Founder request (Tomikro 26/10/2026): "Edit" on a delivered delivery order
+// Founder request (field incident): "Edit" on a delivered delivery order
 // offers "Change driver" and shows who the driver is now.
 describe('EditOptionsModal actions', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
   });
+
+  it('removes conversions from an already open picker on expiry and leaves payment available', () => {
+    const view = render(<EditOptionsModal {...baseProps} />)
+    expect(screen.getByText('orders.type.delivery')).toBeTruthy()
+    view.rerender(<EditOptionsModal {...baseProps} canConvertToDelivery={false} canConvertToTable={false} />)
+    expect(screen.queryByText('orders.type.delivery')).toBeNull()
+    expect(screen.queryByText('orders.type.dineIn')).toBeNull()
+    fireEvent.click(screen.getByText('modals.editOptions.editPaymentMethod'))
+    expect(baseProps.onEditPayment).toHaveBeenCalledOnce()
+  })
 
   it.each([
     ['editCustomerInfo', baseProps.onEditInfo],

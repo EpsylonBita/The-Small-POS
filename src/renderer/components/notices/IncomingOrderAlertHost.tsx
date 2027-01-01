@@ -193,7 +193,7 @@ export const IncomingOrderAlertHost: React.FC<IncomingOrderAlertHostProps> = ({
   }, [onOrdersScreen, currentView]);
 
   const evaluate = useCallback(() => {
-    // Tomikro 26/10/2026: the alert's own recovery marker must not hide itself.
+    // field incident: the alert's own recovery marker must not hide itself.
     // Recovery wins even when the watchdog has escalated the incoming order.
     setRecoveryDialogOpen(Array.from(document.querySelectorAll('[data-cashier-recovery="true"] [role="dialog"]'))
       .some((dialog) => !overlayRef.current?.contains(dialog)));

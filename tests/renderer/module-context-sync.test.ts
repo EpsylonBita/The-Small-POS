@@ -39,3 +39,13 @@ test('module context treats settings as a shell feature, not a synced module', (
   assert.match(source, /isModuleExcludedFromPos/);
   assert.match(posModulesSource, /POS_EXCLUDED_MODULES[\s\S]*'settings'/);
 });
+
+test('only a successful heartbeat signals a module deadline and only a fresh list carries it', () => {
+  const modules = readFileSync('src-tauri/src/commands/modules.rs', 'utf8');
+  const sync = readFileSync('src-tauri/src/sync.rs', 'utf8');
+  const bridge = readFileSync('src/lib/event-bridge.ts', 'utf8');
+  assert.ok(sync.includes('if response["success"] == true {\n        let _ = crate::main_thread::emit("terminal_heartbeat_sent", ());'));
+  assert.ok(bridge.includes("'terminal_heartbeat_sent': 'terminal:heartbeat-sent'"));
+  assert.ok(modules.includes('"next_change_in_seconds":'));
+  assert.ok(!modules.slice(modules.indexOf('let cache_payload ='), modules.indexOf('let _ = crate::write_module_cache')).includes('next_change_in_seconds'));
+});

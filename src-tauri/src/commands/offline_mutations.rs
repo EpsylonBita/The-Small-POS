@@ -18,7 +18,7 @@ fn now_rfc3339() -> String {
 
 /// Complete unresolved inventory overlays; unlike the queue UI this has no 500-row cap.
 // On the blocking pool, never the window thread or a runtime worker: it reads
-// the main connection and the terminal credentials (Tomikro 20/10/2026, see
+// the main connection and the terminal credentials (field incident, see
 // database_lock.rs).
 #[tauri::command]
 pub async fn inventory_snapshot_overlays(app: tauri::AppHandle) -> Result<Value, String> {
@@ -1718,6 +1718,7 @@ fn capture_room_checkin(db: &db::DbState, payload: &Value) -> Result<Value, Stri
         "party_size": read_i64(payload, &["partySize", "party_size"]),
         "notes": read_string(payload, &["notes"]),
         "client_request_id": client_request_id.clone(),
+        "created_at": read_string(payload, &["createdAt", "created_at"]),
         "expected_reservation_id": expected_reservation_id,
         "organization_id": organization_id(db, payload),
         "branch_id": branch_id(db, payload),
@@ -2492,6 +2493,7 @@ mod offline_room_checkin_tests {
         object.insert("guest_phone".to_string(), json!("+30 694 000 0000"));
         object.insert("guest_email".to_string(), json!("maria@example.com"));
         object.insert("party_size".to_string(), json!(3));
+        object.insert("createdAt".to_string(), json!("2026-06-12T16:22:33Z"));
         object.insert("notes".to_string(), json!("Late arrival"));
 
         let response = capture_room_checkin(&db, &payload).expect("capture check-in");
@@ -2511,6 +2513,7 @@ mod offline_room_checkin_tests {
             queued.get("client_request_id").and_then(Value::as_str),
             Some("5e0e7c6a-9f1d-4d5c-8a3b-2f4f6f8d9a1b")
         );
+        assert_eq!(queued["created_at"], "2026-06-12T16:22:33Z");
         assert_eq!(
             queued.get("guest_phone").and_then(Value::as_str),
             Some("+30 694 000 0000")

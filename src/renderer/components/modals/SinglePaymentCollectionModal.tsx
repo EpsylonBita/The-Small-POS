@@ -52,6 +52,7 @@ import {
   type ManualCardAdmission,
   type ManualCardAdmissionMetadata,
 } from '../../services/ManualCardAdmissionService';
+import { cardProviderConnected } from '../../services/cardProviderMark';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import { UnsavedChargedPaymentBanner } from '../ui/UnsavedChargedPaymentBanner';
 import {
@@ -181,8 +182,7 @@ export const SinglePaymentCollectionModal: React.FC<
   const unsaved = useUnsavedChargedPayments(orderId, isOpen, t, formatCurrency, onUnsavedSaved);
   const unsavedLocked = unsaved.payments.length > 0;
 
-  // An empty provider mark offers a manual card without provider reads.
-  // Confirm starts a new collection claim and checks admission again.
+  // Only a connected provider can require a second press.
   const [manualCardPrompt, setManualCardPrompt] = useState<{ amount: number } | null>(null);
   const manualCardPromptId = useId();
   useEffect(() => {
@@ -200,6 +200,7 @@ export const SinglePaymentCollectionModal: React.FC<
         orderId,
         method,
         amount: amountToCollect,
+        includeOutstandingTip: true,
         cashReceived: method === 'cash' ? amountToCollect : undefined,
         changeGiven: method === 'cash' ? 0 : undefined,
         transactionRef,
@@ -257,8 +258,7 @@ export const SinglePaymentCollectionModal: React.FC<
         return;
       }
       if (method === 'card') {
-        if (manualCardConfirmed) {
-          // Asked again on the confirm that records it.
+        if (manualCardConfirmed || !cardProviderConnected()) {
           const admission = await admitManualCard();
           if (!admission.admitted) {
             toast.error(manualCardRecordRefusalText(t, admission.reason));
@@ -432,6 +432,7 @@ export const SinglePaymentCollectionModal: React.FC<
               // "Save payment again" record (`terminal-card:<sale id>`).
               const recovered = await bridge.payments.recordPayment({
                 orderId, method: 'card', amount: sale.amountCents / 100,
+                includeOutstandingTip: true, ...(sale.tipAllocation ?? {}),
                 currency: sale.currency, transactionRef: sale.id,
                 paymentOrigin: 'terminal', terminalApproved: true, terminalDeviceId: sale.deviceId,
               });
@@ -473,12 +474,10 @@ export const SinglePaymentCollectionModal: React.FC<
         return;
       }
       let terminal: { deviceId: string; name: string } | null = null;
-      // A card is written without a terminal only as the manual card admitted on this very confirm.
       let manualCardAdmitted = false;
       let manualCardAdmission: ManualCardAdmission | null = null;
       if (method === 'card' && !sale) {
-        if (manualCardConfirmed) {
-          // Asked again on the confirm that records it.
+        if (manualCardConfirmed || !cardProviderConnected()) {
           const admission = await admitManualCard();
           if (!isCurrent()) return;
           if (!admission.admitted) {
@@ -527,6 +526,8 @@ export const SinglePaymentCollectionModal: React.FC<
             orderId,
             method,
             amount: amountToCollect,
+            includeOutstandingTip: true,
+            ...(sale?.tipAllocation ?? {}),
             cashReceived: method === 'cash' ? amountToCollect : undefined,
             changeGiven: method === 'cash' ? 0 : undefined,
             transactionRef,
@@ -710,7 +711,7 @@ export const SinglePaymentCollectionModal: React.FC<
       title=""
       onEnterKey={collect}
       enterKeyEnabled={
-        // A manual card is recorded only by its own Confirm button, never by Enter.
+        // Enter cannot accept a pending manual card prompt.
         !isProcessing && amountToCollect > 0.009 && platformHeldNotice === null && !unsavedLocked && manualCardPrompt === null
       }
     >

@@ -10,7 +10,7 @@ import {
 } from '../driverChange';
 import en from '../../../locales/en.json';
 
-// Founder request (Tomikro 26/10/2026): the cashier picked the wrong driver
+// Founder request (field incident): the cashier picked the wrong driver
 // for a delivery that is now in the delivered list. "Change driver" is
 // offered for a delivery order in any non-cancelled status.
 describe('change driver eligibility', () => {

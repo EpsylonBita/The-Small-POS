@@ -59,6 +59,7 @@ pub(crate) async fn fetch_bound_repair_access(
         .send()
         .await
         .map_err(|_| "REPAIR_AUTHORITATIVE_FETCH_FAILED")?;
+    crate::api::observe_account_response(&mut response).await;
     if !response.status().is_success() {
         return Err(format!(
             "REPAIR_AUTHORITATIVE_HTTP_{}",
@@ -138,7 +139,9 @@ fn parse_authoritative_repair_access(
         .ok_or_else(|| "REPAIR_AUTHORITATIVE_MODULES_INVALID".to_string())?;
     let repairs_enabled = modules.iter().any(|module| {
         module.get("module_id").and_then(serde_json::Value::as_str) == Some("repairs")
-    });
+    }) || payload["finish_only"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id == "repairs"));
     Ok(AuthoritativeRepairAccess {
         organization_id,
         branch_id,
@@ -402,6 +405,34 @@ pub(crate) async fn finalize_repair_access_if_signed_in(
     Ok("enabled")
 }
 
+fn remaining_module_seconds(payload: &serde_json::Value, elapsed: f64) -> Option<f64> {
+    payload["next_change_in_seconds"]
+        .as_f64()
+        .filter(|seconds| *seconds >= 0.0)
+        .map(|seconds| (seconds - elapsed).max(0.0))
+}
+
+/// What an ended module may still finish. The dispatch reader takes its open returns and pickups from here.
+fn copy_finishing_work(payload: &serde_json::Value, cache: &mut serde_json::Value) {
+    cache["finish_only"] = serde_json::json!(payload["finish_only"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default());
+    cache["finish_dispatch"] = payload["finish_dispatch"].clone();
+}
+
+fn copy_module_deadline(
+    payload: &serde_json::Value,
+    modules: &mut serde_json::Value,
+    elapsed: f64,
+) {
+    // A legacy reply has no opinion about a previously scheduled change.
+    if payload.get("next_change_in_seconds").is_some() {
+        modules["next_change_in_seconds"] =
+            serde_json::json!(remaining_module_seconds(payload, elapsed));
+    }
+}
+
 #[tauri::command]
 pub async fn modules_fetch_from_admin(
     db: tauri::State<'_, db::DbState>,
@@ -426,7 +457,9 @@ pub async fn modules_fetch_from_admin(
     let access_decision = crate::repairs::start_authoritative_access_decision()?;
     let binding_digest = crate::commands::settings::current_access_binding_digest()?;
 
+    let revision = sync_state.remote_auth_revision();
     let result = crate::admin_fetch_detailed(Some(&db), &path, "GET", None).await;
+    let received = std::time::Instant::now();
     if current_module_identity(&db) != module_identity {
         return Err("MODULE_SCOPE_CHANGED".to_string());
     }
@@ -503,6 +536,12 @@ pub async fn modules_fetch_from_admin(
             };
             let repair_access_state = if pending.is_disabled() {
                 "module_required"
+            } else if payload["finish_only"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == "repairs"))
+            {
+                // Only a repair view or waiting command needs a staff bootstrap.
+                "pending_bootstrap"
             } else {
                 match finalize_repair_access_if_signed_in(&db, &repair_access, &pending).await {
                     Ok(state) => state,
@@ -562,7 +601,7 @@ pub async fn modules_fetch_from_admin(
             if current_module_identity(&db) != module_identity {
                 return Err("MODULE_SCOPE_CHANGED".to_string());
             }
-            let cache_payload = serde_json::json!({
+            let mut cache_payload = serde_json::json!({
                 "storeScopeVersion": 3,
                 "apiModules": api_modules,
                 "organizationId": organization_id,
@@ -572,6 +611,7 @@ pub async fn modules_fetch_from_admin(
                 "timestamp": Utc::now().timestamp_millis(),
                 "apiTimestamp": api_timestamp,
             });
+            copy_finishing_work(payload, &mut cache_payload);
             let _ = crate::write_module_cache(&db, &cache_payload);
             let _ = app.emit(
                 "modules_sync_complete",
@@ -584,10 +624,11 @@ pub async fn modules_fetch_from_admin(
                 }),
             );
 
-            Ok(serde_json::json!({
+            let mut reply = serde_json::json!({
                 "success": true,
                 "modules": {
                     "success": true,
+                    "finish_only": cache_payload.get("finish_only"),
                     "modules": cache_payload.get("apiModules").cloned().unwrap_or_else(|| serde_json::json!([])),
                     "organization_id": cache_payload.get("organizationId").cloned().unwrap_or_else(|| serde_json::json!("")),
                     "branch_id": cache_payload.get("branchId").cloned().unwrap_or_else(|| serde_json::json!("")),
@@ -601,7 +642,13 @@ pub async fn modules_fetch_from_admin(
                 "stale": false,
                 "identityMatch": true
                 ,"repairAccessState": repair_access_state
-            }))
+            });
+            copy_module_deadline(
+                payload,
+                &mut reply["modules"],
+                received.elapsed().as_secs_f64(),
+            );
+            Ok(reply)
         }
         Err(fetch_err) if is_terminal_configuration_error(&fetch_err.to_string()) => {
             let _ = crate::repairs::latch_authoritative_access_pending(access_decision);
@@ -611,25 +658,20 @@ pub async fn modules_fetch_from_admin(
             Ok(payload)
         }
         Err(fetch_err) if crate::is_terminal_auth_failure(&fetch_err.to_string()) => {
+            if sync_state.remote_auth_revision() != revision {
+                return Err("MODULE_SCOPE_CHANGED".to_string());
+            }
             let _ = crate::repairs::latch_authoritative_access_pending(access_decision);
             let fetch_err = fetch_err.to_string();
             let payload = module_terminal_auth_failure_payload(&fetch_err);
-            if crate::sync::terminal_auth_failure_requires_reset(&fetch_err) {
-                crate::handle_invalid_terminal_credentials(
-                    Some(&db),
-                    &app,
-                    "modules_fetch_from_admin",
-                    &fetch_err,
-                );
-            } else {
-                crate::sync::handle_soft_terminal_auth_failure(
-                    &db,
-                    sync_state.inner().as_ref(),
-                    &app,
-                    "modules_fetch_from_admin",
-                    &fetch_err,
-                );
-            }
+            crate::handle_invalid_terminal_credentials(
+                &db,
+                sync_state.inner().as_ref(),
+                &app,
+                "modules_fetch_from_admin",
+                &fetch_err,
+                revision,
+            );
             emit_modules_sync_error(&app, &payload);
             Ok(payload)
         }
@@ -698,6 +740,7 @@ pub async fn modules_fetch_from_admin(
                         "modules": {
                             "success": true,
                             "modules": api_modules,
+                            "finish_only": cache.get("finish_only"),
                             "organization_id": organization_id,
                             "branch_id": current_branch,
                             "terminal_id": terminal_id_cached,
@@ -775,6 +818,7 @@ pub async fn modules_get_cached(app: tauri::AppHandle) -> Result<serde_json::Val
             "modules": {
                 "success": true,
                 "modules": api_modules,
+                "finish_only": cache.get("finish_only"),
                 "organization_id": organization_id,
                 "branch_id": current_branch,
                 "terminal_id": terminal_id,
@@ -843,6 +887,31 @@ pub async fn modules_save_cache(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+
+    #[test]
+    fn module_change_distinguishes_omission_from_cancellation() {
+        let mut modules = serde_json::json!({});
+        copy_module_deadline(&serde_json::json!({}), &mut modules, 1.0);
+        assert!(modules.get("next_change_in_seconds").is_none());
+        for seconds in [serde_json::json!(null), serde_json::json!(4.0)] {
+            let reply = serde_json::json!({ "next_change_in_seconds": seconds });
+            copy_module_deadline(&reply, &mut modules, 0.0);
+            assert_eq!(modules.get("next_change_in_seconds"), Some(&seconds));
+        }
+    }
+
+    #[test]
+    fn module_change_counts_from_receipt_and_never_invents_a_deadline() {
+        let reply = serde_json::json!({"next_change_in_seconds": 10});
+        assert_eq!(remaining_module_seconds(&reply, 3.5), Some(6.5));
+        assert_eq!(remaining_module_seconds(&reply, 12.0), Some(0.0));
+        for empty in [
+            serde_json::json!({}),
+            serde_json::json!({"next_change_in_seconds": null}),
+        ] {
+            assert_eq!(remaining_module_seconds(&empty, 2.0), None);
+        }
+    }
 
     #[test]
     fn parse_modules_save_cache_payload_supports_array_payload() {
@@ -927,6 +996,44 @@ mod dto_tests {
         assert_eq!(payload["recoveryAction"], "refresh_terminal_settings");
         assert_eq!(payload["fromCache"], false);
         assert_eq!(payload["modules"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_saved_modules_keep_the_events_of_an_ended_dispatch() {
+        let events = serde_json::json!({"returns": [{"return_id": "r"}], "pickups": []});
+        let mut cache = serde_json::json!({"apiModules": []});
+        super::copy_finishing_work(
+            &serde_json::json!({"finish_only": ["delivery_dispatch"], "finish_dispatch": events}),
+            &mut cache,
+        );
+        assert_eq!(
+            cache["finish_only"],
+            serde_json::json!(["delivery_dispatch"])
+        );
+        assert_eq!(cache["finish_dispatch"], events);
+
+        super::copy_finishing_work(&serde_json::json!({}), &mut cache);
+        assert_eq!(cache["finish_only"], serde_json::json!([]));
+        assert!(cache["finish_dispatch"].is_null());
+    }
+
+    #[test]
+    fn finish_only_preserves_repair_transport_without_an_enabled_purchase() {
+        let mut reply = serde_json::json!({
+            "organization_id": "11111111-1111-4111-8111-111111111111",
+            "branch_id": "22222222-2222-4222-8222-222222222222",
+            "terminal_id": "terminal-alpha", "modules": [], "success": true
+        });
+        let access = |data: &serde_json::Value| {
+            parse_authoritative_repair_access(data, "terminal-alpha")
+                .unwrap()
+                .repairs_enabled
+        };
+        assert!(!access(&reply));
+        reply["finish_only"] = serde_json::json!(["repairs"]);
+        assert!(access(&reply));
+        reply["finish_only"] = serde_json::json!([]);
+        assert!(!access(&reply));
     }
 
     #[test]

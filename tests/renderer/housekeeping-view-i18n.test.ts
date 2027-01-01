@@ -51,7 +51,7 @@ test('HousekeepingView shows a localized empty state instead of a dead board', (
 });
 
 test('HousekeepingView surfaces cleaning rooms as fallback tasks from shared Rooms data', () => {
-  assert.match(viewSource, /import \{ useRooms \} from '\.\.\/\.\.\/\.\.\/hooks\/useRooms';/);
+  assert.match(viewSource, /import \{ useHotelRefresh, useRooms \} from '\.\.\/\.\.\/\.\.\/hooks\/useRooms';/);
   assert.match(viewSource, /import \{ useResolvedPosIdentity \} from '\.\.\/\.\.\/\.\.\/hooks\/useResolvedPosIdentity';/);
   assert.match(viewSource, /useResolvedPosIdentity\('branch\+organization'\)/);
   assert.match(viewSource, /buildHousekeepingFallbackTasks\(rooms, tasks\)/);

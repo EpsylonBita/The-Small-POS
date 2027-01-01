@@ -62,6 +62,12 @@ const reviewBlocker = (paymentId: string): UnsettledPaymentBlocker => ({
   },
 });
 
+it('uses payment labels supplied by the payment bundle for all blockers', () => {
+  const translate = ((key: string) => key) as never;
+  expect(getLocalizedPaymentMethod('cash', translate)).toBe('paymentIntegrity.methods.cash');
+  expect(getLocalizedPaymentMethod('card', translate)).toBe('paymentIntegrity.methods.card');
+});
+
 describe('payments set aside for review, in every locale', () => {
   it.each(Object.keys(LOCALES) as Lng[])('%s names the payment and the decision', async (lng) => {
     const t = await translatorFor(lng);

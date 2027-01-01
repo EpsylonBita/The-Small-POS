@@ -546,7 +546,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
             "sourceWindow": "active_shift",
         })
     });
-    // Checkouts a manager parked in the last day (Tomikro 21/10/2026): each is
+    // Checkouts a manager parked in the last day (field incident): each is
     // checked against the bank POS. A failed read is reported, never "none".
     let parked_checkouts = db
         .conn
@@ -559,7 +559,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
         });
 
     // The same driver cash check the screen shows, as a count: remote support
-    // said healthy while the store saw red (Tomikro 16/12/2026).
+    // said healthy while the store saw red (field incident).
     let courier_cash = db
         .conn
         .lock()
@@ -573,6 +573,7 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
         });
 
     let recovery_backups_paused = recovery_backups_paused
+        .and_then(|has_repairs| Ok(has_repairs && !crate::repairs::recovery_material_available()?))
         .map_err(|error| {
             warn!(%error, "Failed to check whether scheduled recovery backups can run");
             read_failures.push("recoveryBackupsPaused");
@@ -615,18 +616,56 @@ pub(crate) fn build_system_health(db: &DbState, business: &DbState) -> Result<Va
     Ok(observation)
 }
 
-/// Unsynced rows by queue entity and status, plus the payment and adjustment
-/// sync states. A failed read is an error, never an empty ("clear") backlog
-/// (review 30/09/2026: sync_backlog.json recorded `{}` as "ok").
+/// Count each record once across queue owners and ledger mirrors. Keep the
+/// most actionable status when a record also has an ordinary pending edit.
 fn get_sync_backlog(conn: &rusqlite::Connection) -> Result<Value, String> {
     let mut result = serde_json::Map::new();
+    let scope = crate::group_scope::SharedScope::read(conn);
     let mut stmt = conn
         .prepare(
-            "SELECT entity_type, status, COUNT(*) FROM sync_queue GROUP BY entity_type, status",
+            "WITH waiting(kind, record_id, status) AS (
+                 SELECT entity_type, entity_id, status FROM sync_queue
+                 WHERE status NOT IN ('synced','applied','superseded')
+                 UNION ALL
+                 SELECT q.table_name, q.record_id,
+                        CASE WHEN held.queue_id IS NOT NULL THEN 'set_aside' ELSE q.status END
+                   FROM parity_sync_queue q
+                   LEFT JOIN parity_sync_set_aside held
+                     ON held.queue_id=q.id AND held.organization_id=q.organization_id
+                  WHERE q.organization_id=?1 AND q.status NOT IN ('synced','applied','superseded')
+                 UNION ALL
+                 SELECT 'order_payments', id, sync_state FROM order_payments WHERE sync_state <> 'applied'
+                 UNION ALL
+                 SELECT 'payment_adjustments', id, sync_state FROM payment_adjustments WHERE sync_state <> 'applied'
+             ), canonical AS (
+                 SELECT CASE kind
+                     WHEN 'order' THEN 'orders'
+                     WHEN 'payment' THEN 'order_payments'
+                     WHEN 'payments' THEN 'order_payments'
+                     WHEN 'order_payment' THEN 'order_payments'
+                     WHEN 'payment_adjustment' THEN 'payment_adjustments'
+                     WHEN 'shift' THEN 'staff_shifts'
+                     WHEN 'staff_shift' THEN 'staff_shifts'
+                     WHEN 'shift_expense' THEN 'shift_expenses'
+                     WHEN 'staff_payment' THEN 'staff_payments'
+                     WHEN 'driver_earning' THEN 'driver_earnings'
+                     WHEN 'cash_drawer' THEN 'cash_drawer_sessions'
+                     WHEN 'cash_drawer_session' THEN 'cash_drawer_sessions'
+                     WHEN 'z_report' THEN 'z_reports'
+                     ELSE kind END AS entity, record_id, status
+                 FROM waiting
+             ), ranked AS (
+                 SELECT entity, status, ROW_NUMBER() OVER (
+                     PARTITION BY entity, record_id
+                     ORDER BY CASE status WHEN 'set_aside' THEN 0 WHEN 'conflict' THEN 1
+                         WHEN 'failed' THEN 2 WHEN 'pending' THEN 4 ELSE 3 END, status
+                 ) AS position FROM canonical
+             )
+             SELECT entity, status, COUNT(*) FROM ranked WHERE position=1 GROUP BY entity, status",
         )
         .map_err(|error| format!("sync_queue backlog: {error}"))?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map([scope.organization], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -638,26 +677,6 @@ fn get_sync_backlog(conn: &rusqlite::Connection) -> Result<Value, String> {
     for (entity_type, status, count) in rows {
         let entry = result.entry(entity_type).or_insert_with(|| json!({}));
         entry[&status] = json!(count);
-    }
-
-    // Also check order_payments and payment_adjustments sync states
-    for table in ["order_payments", "payment_adjustments"] {
-        let query = format!(
-            "SELECT sync_state, COUNT(*) FROM {table} WHERE sync_state != 'applied' GROUP BY sync_state"
-        );
-        let mut stmt = conn
-            .prepare(&query)
-            .map_err(|error| format!("{table} sync states: {error}"))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-            .map_err(|error| format!("{table} sync states: {error}"))?;
-        for (state, count) in rows {
-            let entry = result.entry(table).or_insert_with(|| json!({}));
-            entry[&state] = json!(count);
-        }
     }
 
     Ok(Value::Object(result))
@@ -3044,6 +3063,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn support_backlog_counts_parity_delivery_expense_and_shift_once() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        crate::db::set_setting(&conn, "terminal", "organization_id", "org").unwrap();
+        conn.execute_batch(
+            "INSERT INTO orders (id,items,total_amount,total_amount_cents,status,order_type,sync_status)
+             VALUES ('delivery','[]',4,400,'completed','delivery','pending');
+             INSERT INTO order_payments
+                 (id,order_id,method,amount,amount_cents,sync_status,sync_state,created_at,updated_at)
+             VALUES ('payment','delivery','cash',4,400,'pending','pending',datetime('now'),datetime('now'));
+             INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status)
+             VALUES ('payment','payment','INSERT','{}','legacy-payment','pending'),
+                    ('order','delivery','UPDATE','{}','legacy-order','pending');
+             INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status)
+             VALUES ('one','orders','delivery','INSERT','{}','org','pending'),
+                    ('two','shift_expenses','expense','INSERT','{}','org','pending'),
+                    ('three','staff_shifts','shift','INSERT','{}','org','processing'),
+                    ('four','payments','payment','INSERT','{}','org','pending'),
+                    ('five','orders','delivery','UPDATE','{}','org','pending'),
+                    ('six','orders','retired','UPDATE','{}','org','superseded'),
+                    ('seven','orders','foreign','INSERT','{}','other','pending');"
+        ).unwrap();
+        let waiting = json!({
+            "orders":{"pending":1}, "shift_expenses":{"pending":1},
+            "staff_shifts":{"processing":1}, "order_payments":{"pending":1}
+        });
+        assert_eq!(get_sync_backlog(&conn).unwrap(), waiting);
+        conn.execute_batch(
+            "UPDATE parity_sync_queue SET status='conflict' WHERE id='one';
+             UPDATE parity_sync_queue SET status='failed' WHERE id IN ('two','four');
+             INSERT INTO parity_sync_set_aside
+             (queue_id,table_name,record_id,reason_code,set_aside_by_staff_id,set_aside_at,organization_id)
+             VALUES ('two','shift_expenses','expense','review','staff',datetime('now'),'org');"
+        ).unwrap();
+        assert_eq!(
+            get_sync_backlog(&conn).unwrap(),
+            json!({
+                "orders":{"conflict":1}, "shift_expenses":{"set_aside":1},
+                "staff_shifts":{"processing":1}, "order_payments":{"failed":1}
+            })
+        );
+        conn.execute_batch(
+            "DELETE FROM parity_sync_set_aside;
+             DELETE FROM parity_sync_queue WHERE organization_id='org';
+             UPDATE sync_queue SET status='synced';
+             UPDATE orders SET sync_status='synced';
+             UPDATE order_payments SET sync_status='synced', sync_state='applied';",
+        )
+        .unwrap();
+        assert_eq!(get_sync_backlog(&conn).unwrap(), json!({}));
+        conn.execute_batch("DROP TABLE parity_sync_queue").unwrap();
+        assert!(get_sync_backlog(&conn).is_err());
+    }
+
+    #[test]
     fn shared_scope_holds_reach_health_and_bundle_blocker_details_without_payloads() {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let database = crate::tests::harness::TestDb::open();
@@ -3951,7 +4026,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Tomikro 19/10: the refusal reached the bundle as `sync_error` only.
+    /// field incident: the refusal reached the bundle as `sync_error` only.
     #[test]
     fn diagnostics_bundle_keeps_a_listed_native_code_and_nothing_else_of_the_line() {
         let dir = std::env::temp_dir().join(format!("diag_logs_codes_{}", uuid::Uuid::new_v4()));

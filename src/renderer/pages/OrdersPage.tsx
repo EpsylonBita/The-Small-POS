@@ -249,6 +249,7 @@ const recoverRemoteOrdersIntoLocalLedger = async (
   bridge: any,
   localOrders: Order[],
   remoteOrdersRaw: any[],
+  admittedIds: Set<string>,
 ): Promise<Order[]> => {
   if (!bridge?.orders?.saveFromRemote || !bridge?.orders?.getAll || remoteOrdersRaw.length === 0) {
     return localOrders;
@@ -273,6 +274,7 @@ const recoverRemoteOrdersIntoLocalLedger = async (
       const hasAnyLocalMatch = [...remoteKeys].some((key) => localKeys.has(key));
 
       if (hasRemoteIdentityLocally) {
+        admittedIds.add(remoteOrder.id);
         continue;
       }
       if (!hasAnyLocalMatch && recovered >= 50) {
@@ -284,7 +286,8 @@ const recoverRemoteOrdersIntoLocalLedger = async (
         suppressAutoPrint: true,
         recoverySource: 'orders_page_admin_recovery',
       });
-      if (response?.success && !response?.ignored) {
+      if (response?.success && !response.ignored) {
+        admittedIds.add(remoteOrder.id);
         recovered += 1;
         remoteKeys.forEach((key) => localKeys.add(key));
         const localOrderId = asString(response?.orderId) || asString(response?.data?.orderId);
@@ -303,7 +306,7 @@ const recoverRemoteOrdersIntoLocalLedger = async (
       .map((entry: any) => normalizeOrder(entry, 'local'))
       .filter((entry: Order | null): entry is Order => !!entry);
   } catch (error) {
-    console.warn('[OrdersPage] Remote order recovery failed, using local/remote merge only', error);
+    console.warn('[OrdersPage] Remote order recovery stopped, keeping verified orders', error);
     return localOrders;
   }
 };
@@ -456,17 +459,19 @@ const OrdersPage: React.FC = () => {
         if (!current()) return;
         if (remoteResult?.success) {
           const remoteOrdersRaw = extractOrderArray(remoteResult);
+          const admittedIds = new Set<string>();
           localOrders = await recoverRemoteOrdersIntoLocalLedger(
             bridge,
             localOrders,
             remoteOrdersRaw,
+            admittedIds,
           );
           // Once started, the native recovery finishes in its original order.
           // Its late result must not replace the next query's list.
           if (!current()) return;
           const remoteOrders = remoteOrdersRaw
             .map((entry: any) => normalizeOrder(entry, 'remote'))
-            .filter((entry: Order | null): entry is Order => !!entry);
+            .filter((entry: Order | null): entry is Order => !!entry && admittedIds.has(entry.id));
           mergedOrders = mergeHybridOrders(localOrders, remoteOrders);
           filtered = applyFilters(mergedOrders).sort(
             (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),

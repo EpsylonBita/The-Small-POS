@@ -118,10 +118,11 @@ interface PaymentBalance {
   defaultRefundMethod?: RefundTender | null;
   /**
    * Who hands a cash refund back by the rule (shared rule R2): the courier
-   * while their earning on the order is still unsettled, else the drawer.
+   * while on shift with enough cash from this order to cover the return.
    * Shown, never chosen.
    */
   cashHandlerByRule?: "cashier_drawer" | "driver_shift";
+  driverCashAvailableCents?: number;
 }
 
 const readRouteOrNull = (value: unknown): RefundTender | null | undefined =>
@@ -1509,6 +1510,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
                   defaultRefundMethod: readRouteOrNull(
                     (bal as { defaultRefundMethod?: unknown }).defaultRefundMethod,
                   ),
+                  driverCashAvailableCents: (bal as PaymentBalance).driverCashAvailableCents,
                   cashHandlerByRule: readHandlerByRule(
                     (bal as { cashHandlerByRule?: unknown }).cashHandlerByRule,
                   ),
@@ -2206,7 +2208,7 @@ const RefundVoidModal: React.FC<RefundVoidModalProps> = ({
                                     refundRouteForTender(payment.method) === "other"
                                   }
                                   cashHandler={
-                                    refundFormDefaults(payment, balances[payment.id])
+                                    refundFormDefaults(payment, balances[payment.id], Math.round(Number(refundAmount) * 100))
                                       .cashHandler
                                   }
                                   disabled={processing}

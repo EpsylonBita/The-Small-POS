@@ -30,6 +30,9 @@ interface CouponApplyResponse {
 }
 
 class CouponRedemptionService {
+  private draining = false;
+  private localWrite = Promise.resolve(false);
+  private readonly applying = new Set<string>();
   private static instance: CouponRedemptionService;
 
   static getInstance(): CouponRedemptionService {
@@ -39,7 +42,7 @@ class CouponRedemptionService {
     return CouponRedemptionService.instance;
   }
 
-  private readQueue(): CouponRedemptionQueueItem[] {
+  private readQueue(): CouponRedemptionQueueItem[] | null {
     if (typeof window === 'undefined') {
       return [];
     }
@@ -51,7 +54,7 @@ class CouponRedemptionService {
       }
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) {
-        return [];
+        return null;
       }
       return parsed.filter((entry) => {
         if (!entry || typeof entry !== 'object') {
@@ -61,19 +64,21 @@ class CouponRedemptionService {
       }) as CouponRedemptionQueueItem[];
     } catch (error) {
       console.warn('[CouponRedemptionService] Failed to read queue:', error);
-      return [];
+      return null;
     }
   }
 
-  private writeQueue(items: CouponRedemptionQueueItem[]): void {
+  private writeQueue(items: CouponRedemptionQueueItem[]): boolean {
     if (typeof window === 'undefined') {
-      return;
+      return false;
     }
 
     try {
       window.localStorage.setItem(COUPON_REDEMPTION_QUEUE_KEY, JSON.stringify(items));
+      return true;
     } catch (error) {
       console.warn('[CouponRedemptionService] Failed to write queue:', error);
+      return false;
     }
   }
 
@@ -82,29 +87,60 @@ class CouponRedemptionService {
     return Math.min(BASE_RETRY_DELAY_MS * multiplier, MAX_RETRY_DELAY_MS);
   }
 
-  private upsertQueueItem(item: CouponRedemptionQueueItem): void {
+  private async readLocalQueue(): Promise<CouponRedemptionQueueItem[]> {
+    const raw = await getBridge().settings.getLocal('local.' + COUPON_REDEMPTION_QUEUE_KEY);
+    if (raw == null) return [];
+    const rows = JSON.parse(String(raw));
+    if (!Array.isArray(rows)) throw new Error('Unreadable coupon queue');
+    return rows;
+  }
+
+  // A full browser store must not lose a discount. Serialize SQLite changes so
+  // a delayed confirmation cannot overwrite a later sale.
+  private changeLocalQueue(item: CouponRedemptionQueueItem, remove = false): Promise<boolean> {
+    this.localWrite = this.localWrite.then(async () => {
+      const queue = (await this.readLocalQueue()).filter(
+        entry => entry.orderId !== item.orderId || entry.couponId !== item.couponId
+      );
+      if (!remove) queue.push(item);
+      const result = await getBridge().settings.set({
+        category: 'local', key: COUPON_REDEMPTION_QUEUE_KEY, value: JSON.stringify(queue),
+      });
+      return (result as { success?: boolean } | null)?.success === true;
+    }).catch(() => false);
+    return this.localWrite;
+  }
+
+  private upsertQueueItem(item: CouponRedemptionQueueItem): boolean {
     const queue = this.readQueue();
+    if (!queue) return false;
     const existingIndex = queue.findIndex(
       (entry) => entry.orderId === item.orderId && entry.couponId === item.couponId
     );
-
-    if (existingIndex >= 0) {
-      queue[existingIndex] = item;
-    } else {
-      queue.push(item);
-    }
-
-    this.writeQueue(queue);
+    if (existingIndex >= 0) queue[existingIndex] = item;
+    else queue.push(item);
+    return this.writeQueue(queue);
   }
 
   private removeQueueItem(target: CouponRedemptionQueueItem): void {
-    const queue = this.readQueue().filter(
-      (entry) => !(entry.orderId === target.orderId && entry.couponId === target.couponId)
-    );
-    this.writeQueue(queue);
+    const queue = this.readQueue();
+    if (queue) this.writeQueue(queue.filter(
+      entry => entry.orderId !== target.orderId || entry.couponId !== target.couponId
+    ));
   }
 
-  private async applyCoupon(
+  private async applyCoupon(payload: CouponRedemptionPayload) {
+    const key = JSON.stringify([payload.orderId, payload.couponId]);
+    if (this.applying.has(key)) return null;
+    this.applying.add(key);
+    try {
+      return await this.sendCoupon(payload);
+    } finally {
+      this.applying.delete(key);
+    }
+  }
+
+  private async sendCoupon(
     payload: CouponRedemptionPayload
   ): Promise<{ applied: boolean; moduleDenied: boolean }> {
     try {
@@ -145,45 +181,55 @@ class CouponRedemptionService {
   }
 
   async redeemOrQueue(payload: CouponRedemptionPayload): Promise<{ applied: boolean; queued: boolean }> {
-    if (!payload.couponId || !payload.orderId) {
+    if (!payload.couponId || !payload.orderId || !(payload.discountAmount > 0)) {
       return { applied: false, queued: false };
     }
 
-    const { applied, moduleDenied } = await this.applyCoupon(payload);
-    if (applied) {
+    // A restart during the first lookup must leave a retryable intent.
+    const now = Date.now();
+    const item = { ...payload, attempts: 0, createdAt: new Date(now).toISOString(), nextRetryAt: now };
+    const local = !this.upsertQueueItem(item);
+    let queued = !local || await this.changeLocalQueue(item);
+    const result = await this.applyCoupon(payload);
+    if (result?.applied) {
+      if (local) await this.changeLocalQueue(item, true);
+      else this.removeQueueItem(item);
       return { applied: true, queued: false };
     }
-
-    const now = Date.now();
-    this.upsertQueueItem({
-      ...payload,
-      attempts: 0,
-      createdAt: new Date(now).toISOString(),
-      // Module-denied applies keep the slow probe cadence from the start —
-      // the org has to re-acquire coupons before this can ever succeed.
-      nextRetryAt: now + (moduleDenied ? MODULE_REQUIRED_RETRY_DELAY_MS : BASE_RETRY_DELAY_MS),
-    });
-
-    return { applied: false, queued: true };
+    if (result) {
+      const retry = {
+        ...item,
+        nextRetryAt: Date.now() + (result.moduleDenied ? MODULE_REQUIRED_RETRY_DELAY_MS : BASE_RETRY_DELAY_MS),
+      };
+      queued = (local ? await this.changeLocalQueue(retry) : this.upsertQueueItem(retry)) || queued;
+    }
+    return { applied: false, queued };
   }
 
   async processQueue(): Promise<void> {
-    const now = Date.now();
-    const queue = this.readQueue();
-    if (queue.length === 0) {
-      return;
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      await this.retryDueItems(this.readQueue() ?? [], false);
+      await this.retryDueItems(await this.readLocalQueue(), true);
+    } finally {
+      this.draining = false;
     }
+  }
 
-    const updatedQueue: CouponRedemptionQueueItem[] = [];
-
+  private async retryDueItems(queue: CouponRedemptionQueueItem[], local: boolean): Promise<void> {
+    const now = Date.now();
+    const save = (item: CouponRedemptionQueueItem) =>
+      local ? this.changeLocalQueue(item) : this.upsertQueueItem(item);
     for (const item of queue) {
-      if (item.nextRetryAt > now) {
-        updatedQueue.push(item);
-        continue;
-      }
+      if (item.nextRetryAt > now) continue;
 
-      const { applied, moduleDenied } = await this.applyCoupon(item);
+      const result = await this.applyCoupon(item);
+      if (!result) continue;
+      const { applied, moduleDenied } = result;
       if (applied) {
+        if (local) await this.changeLocalQueue(item, true);
+        else this.removeQueueItem(item);
         continue;
       }
 
@@ -195,7 +241,7 @@ class CouponRedemptionService {
           orderId: item.orderId,
           couponId: item.couponId,
         });
-        updatedQueue.push({
+        await save({
           ...item,
           lastAttemptAt: new Date(now).toISOString(),
           nextRetryAt: now + MODULE_REQUIRED_RETRY_DELAY_MS,
@@ -213,7 +259,7 @@ class CouponRedemptionService {
           couponId: item.couponId,
           attempts: nextAttempts,
         });
-        updatedQueue.push({
+        await save({
           ...item,
           attempts: MAX_RETRY_ATTEMPTS,
           lastAttemptAt: new Date(now).toISOString(),
@@ -223,19 +269,17 @@ class CouponRedemptionService {
       }
 
       const delayMs = this.getBackoffDelayMs(nextAttempts);
-      updatedQueue.push({
+      await save({
         ...item,
         attempts: nextAttempts,
         lastAttemptAt: new Date(now).toISOString(),
         nextRetryAt: now + delayMs,
       });
     }
-
-    this.writeQueue(updatedQueue);
   }
 
   getQueueLength(): number {
-    return this.readQueue().length;
+    return this.readQueue()?.length ?? 0;
   }
 }
 

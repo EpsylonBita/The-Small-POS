@@ -122,7 +122,7 @@ test('wave 5 motion on the sale path is CSS or a layout slide, with no timer and
 
   // New order cards fade in through a wrapper; the card's own click is untouched.
   const grid = read('components', 'OrderGrid.tsx');
-  assert.match(grid, /<div key=\{order\.id\} className="pos-enter">\s*<OrderCard/);
+  assert.match(grid, /<div key=\{order\.id\} data-order-id=\{order\.id\} className="pos-enter">\s*<OrderCard/);
 
   for (const source of [changing, tabs, grid]) assert.doesNotMatch(source, /setTimeout|requestAnimationFrame/);
 

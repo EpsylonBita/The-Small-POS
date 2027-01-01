@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildShiftCheckoutPrintSnapshot } from '../staffShiftCheckoutPrint';
 
 describe('cashier checkout physical drawer cash across handovers', () => {
-  it('keeps the issued float deducted on the Tomikro first drawer', () => {
+  it('keeps the issued float deducted on the shop first drawer', () => {
     const snapshot = buildShiftCheckoutPrintSnapshot({
       shift: { role_type: 'cashier', opening_cash_amount: 158.58, calculation_version: 2 },
       shiftSummary: {

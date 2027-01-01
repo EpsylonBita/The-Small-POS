@@ -134,14 +134,12 @@ export function TableAttemptRecoveryNotice({ onReviewEdit }: { onReviewEdit?: (c
     update();
     const timer = window.setInterval(update, 15000);
     onEvent('table_attempt_recovery', update);
-    onEvent('app:reset', reset);
     onEvent('terminal-config-updated', reset);
     return () => {
       ++revision.current;
       ++bindingRevision.current;
       window.clearInterval(timer);
       offEvent('table_attempt_recovery', update);
-      offEvent('app:reset', reset);
       offEvent('terminal-config-updated', reset);
     };
   }, [refresh]);

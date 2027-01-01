@@ -122,3 +122,10 @@ describe('DriverAssignmentModal and the driver’s phone', () => {
     expect(onDriverAssign).toHaveBeenCalledTimes(1);
   });
 });
+
+it('does not announce an assignment before it is saved', async () => {
+  const { default: toast } = await import('react-hot-toast');
+  const { pick } = await open({ onDriverAssign: () => new Promise(() => {}) });
+  pick('giorgos');
+  expect(toast.success).not.toHaveBeenCalled();
+});

@@ -141,36 +141,36 @@ mod tests {
     #[test]
     fn automatic_intent_is_distinct_from_attempted_action_and_scope() {
         use crate::commands::recovery::tests::{
-            order_notice_tomikro_fixture, TOMIKRO_ORDER, TOMIKRO_QUEUE,
+            order_notice_field_fixture, FIELD_ORDER, FIELD_QUEUE,
         };
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = crate::support::critical_op::install_test_gate();
-        let (db, _) = order_notice_tomikro_fixture();
+        let (db, _) = order_notice_field_fixture();
         let conn = db.state.conn.lock().unwrap();
         let put = |id: &str, at: &str, facts: Value| {
             conn.execute(
             "INSERT INTO recovery_action_log(id,action_id,issue_code,issue_id,recipe_id,recipe_version,entity_type,entity_id,order_id,success,created_at,payload_json)
              VALUES(?1,'resendOrderCustomerCorrection','customer_correction_refused',?2,'order-customer-correction.resend',1,'order',?3,?3,0,?4,?5)",
-            params![id,TOMIKRO_QUEUE,TOMIKRO_ORDER,at,facts.to_string()],
+            params![id,FIELD_QUEUE,FIELD_ORDER,at,facts.to_string()],
         ).unwrap()
         };
         put(
             "attempt-intent",
             "2026-11-18T11:11:00.000Z",
             json!({"automaticIntent":true,"automatic":true,
-            "retiredQueueId":TOMIKRO_QUEUE,"retiredRequest":"Sentinel private original", "outcome":"pending"}),
+            "retiredQueueId":FIELD_QUEUE,"retiredRequest":"Sentinel private original", "outcome":"pending"}),
         );
         put(
             "attempt-action",
             "2026-11-18T11:12:00.000Z",
             json!({"nativeOrderCorrection":true,"automatic":true,
-            "retiredQueueId":TOMIKRO_QUEUE,"replacementQueueId":"your-replacement","outcome":"pending"}),
+            "retiredQueueId":FIELD_QUEUE,"replacementQueueId":"your-replacement","outcome":"pending"}),
         );
         let permit = crate::support::critical_op::global()
             .try_begin_support(false, None)
             .unwrap();
         let mut scope = crate::support::identity::local(&conn).unwrap();
-        let history = collect(&conn, &json!({"order_id":TOMIKRO_ORDER}), &scope, &permit).unwrap();
+        let history = collect(&conn, &json!({"order_id":FIELD_ORDER}), &scope, &permit).unwrap();
         let data = history["content"]["attempts"].as_array().unwrap();
         assert_eq!(data.len(), 2);
         assert_eq!(

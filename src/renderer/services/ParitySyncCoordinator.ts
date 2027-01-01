@@ -8,7 +8,7 @@ import {
 } from './pos-module-cache-registry';
 import { getOptionalWarmupModules } from './pos-module-warmup-access';
 import { readModuleSnapshot } from './module-snapshots';
-import { storeLacksModule } from './store-acquisitions';
+import { storeLacksModule, storeLacksPlugin } from './store-acquisitions';
 import { syncPurchaseOrderSnapshot } from './purchase-order-snapshot';
 import type {
   QueueStatus,
@@ -135,10 +135,15 @@ function currentWeekRange(): { start_date: string; end_date: string } {
   }
 }
 
+const MYDATA_CONFIG_PATH = '/api/pos/mydata/config';
+/** The myDATA setup is read ahead only for a store that has bought myDATA. */
+const lacksPluginOf = (path: string): boolean => path.split('?')[0] === MYDATA_CONFIG_PATH &&
+  storeLacksPlugin(row => [row.plugin_id, row.provider, row.id].includes('mydata'));
+
 async function warmAdvisoryPageCaches(config: RuntimeConfigLike, enabledModules: ReadonlySet<string>): Promise<void> {
   const bridge = getBridge();
   const genericModules = new Set([...enabledModules].filter(id => id !== 'inventory' && id !== 'product_catalog'));
-  const cachePaths = getAdvisoryCachePaths(config, genericModules);
+  const cachePaths = getAdvisoryCachePaths(config, genericModules).filter(path => !lacksPluginOf(path));
   await Promise.allSettled([
     ...(enabledModules.has('inventory') ? [readModuleSnapshot('inventory')] : []),
     ...(enabledModules.has('product_catalog') ? [readModuleSnapshot('product_catalog')] : []),
@@ -163,7 +168,7 @@ async function warmAdvisoryPageCaches(config: RuntimeConfigLike, enabledModules:
   if (cachedVerticalPaths.length > 0) {
     await Promise.allSettled(
       [...new Set(cachedVerticalPaths)].filter((path) =>
-        typeof path === 'string' && !cachePaths.includes(path) && canWarmPosModulePath(path, genericModules))
+        typeof path === 'string' && !cachePaths.includes(path) && !lacksPluginOf(path) && canWarmPosModulePath(path, genericModules))
         .map((path) => bridge.adminApi.fetchFromAdmin(path, { method: 'GET' })),
     )
   }

@@ -52,7 +52,21 @@ struct CacheEntry {
     /// the server gave one.
     reason: Option<String>,
     fetched_at: Instant,
+    confirmed_at_ms: i64,
+    /// The server gave this answer in this run, since the last sign-in. An
+    /// answer restored from disk is `false`.
+    answered_now: bool,
 }
+
+/// The server's reasons that say the store has no fiscal plugin here. A bought
+/// plugin whose setup is not finished (`branch_config_not_connected`) or that
+/// issues elsewhere (`no_active_plugin`) is not one of them: it may become
+/// active at any moment.
+const WITHOUT_PLUGIN_REASONS: [&str; 3] = [
+    "branch_config_missing",
+    "organization_plugin_missing",
+    "organization_plugin_disabled",
+];
 
 impl CacheEntry {
     fn is_fresh(&self) -> bool {
@@ -88,7 +102,7 @@ pub const SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS fiscal_branch_status (
 /// Restored answers are deliberately stale for display/printed-VAT purposes.
 pub fn initialize(conn: &Connection, db_path: &Path) -> Result<(), String> {
     let mut stmt = conn
-        .prepare("SELECT branch_id, active, plugin_id, reason FROM fiscal_branch_status")
+        .prepare("SELECT branch_id, active, plugin_id, reason, confirmed_at_ms FROM fiscal_branch_status")
         .map_err(|e| format!("read confirmed fiscal statuses: {e}"))?;
     let entries = stmt
         .query_map([], |row| {
@@ -98,7 +112,9 @@ pub fn initialize(conn: &Connection, db_path: &Path) -> Result<(), String> {
                     active: row.get(1)?,
                     plugin_id: row.get(2)?,
                     reason: row.get(3)?,
+                    confirmed_at_ms: row.get(4)?,
                     fetched_at: Instant::now() - FRESHNESS_TTL,
+                    answered_now: false,
                 },
             ))
         })
@@ -217,6 +233,7 @@ pub fn update_with_status(
     let branch_id = branch_id.into();
     let plugin_id = trimmed(plugin_id);
     let reason = trimmed(reason);
+    let confirmed_at_ms = chrono::Utc::now().timestamp_millis();
     let mut s = state();
     if let Some(path) = &s.db_path {
         let saved = (|| -> rusqlite::Result<()> {
@@ -225,7 +242,7 @@ pub fn update_with_status(
             conn.execute("INSERT INTO fiscal_branch_status(branch_id, active, plugin_id, reason, confirmed_at_ms)
                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(branch_id) DO UPDATE SET
                 active=excluded.active, plugin_id=excluded.plugin_id, reason=excluded.reason, confirmed_at_ms=excluded.confirmed_at_ms",
-                rusqlite::params![branch_id, active, plugin_id, reason, chrono::Utc::now().timestamp_millis()])?;
+                rusqlite::params![branch_id, active, plugin_id, reason, confirmed_at_ms])?;
             Ok(())
         })();
         if let Err(error) = saved {
@@ -239,8 +256,50 @@ pub fn update_with_status(
             plugin_id,
             reason,
             fetched_at: Instant::now(),
+            confirmed_at_ms,
+            answered_now: true,
         },
     );
+}
+
+/// Compare the last branch answer with the saved integrations list, including after restart.
+pub(crate) fn gift_status(branch: &str, listed_at: i64) -> Option<bool> {
+    let cache = state();
+    let entry = cache.by_branch.get(branch)?;
+    if entry.confirmed_at_ms < listed_at {
+        return None;
+    }
+    if entry.active
+        || entry
+            .reason
+            .as_deref()
+            .is_some_and(|reason| WITHOUT_PLUGIN_REASONS.contains(&reason))
+    {
+        return Some(entry.active);
+    }
+    None
+}
+
+/// The server has said, in this run, that this store has no fiscal plugin: the
+/// till asks nothing more about receipts until its next start or sign-in
+/// (founder, 23/12/2026). It only stops the question. Receipts still queue, and
+/// a support action that needs a fresh answer still asks for its own.
+pub fn known_without_plugin(branch_id: &str) -> bool {
+    state().by_branch.get(branch_id).is_some_and(|entry| {
+        !entry.active
+            && entry.answered_now
+            && entry
+                .reason
+                .as_deref()
+                .is_some_and(|reason| WITHOUT_PLUGIN_REASONS.contains(&reason))
+    })
+}
+
+/// A sign-in: the next pass asks again whether the store has a fiscal plugin.
+pub fn ask_again() {
+    for entry in state().by_branch.values_mut() {
+        entry.answered_now = false;
+    }
 }
 
 /// The plugin of a branch whose FRESH verdict is active, when the server
@@ -338,15 +397,19 @@ pub(crate) fn pin_fresh_for_test(branch_id: &str, answer: Option<(bool, Duration
             match answer {
                 Some((active, age)) => CacheEntry {
                     active,
+                    confirmed_at_ms: 0,
                     fetched_at: Instant::now() - age,
                     plugin_id: None,
                     reason: None,
+                    answered_now: true,
                 },
                 None => CacheEntry {
                     active: false,
+                    confirmed_at_ms: 0,
                     fetched_at: Instant::now() - FRESHNESS_TTL,
                     plugin_id: None,
                     reason: None,
+                    answered_now: false,
                 },
             },
         );

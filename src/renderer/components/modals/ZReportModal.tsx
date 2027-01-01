@@ -20,6 +20,7 @@ import type {
   ZReportPhoneShiftHandover,
 } from '../../types/reports';
 import { getSyncQueueBridge } from '../../services/SyncQueueBridge';
+import { TillClockNotice } from '../notices/TillClockNotice';
 import ZReportExportDialog, { type ZReportExportKind } from './ZReportExportDialog';
 import { CardsIcon, CashHandIcon } from '../icons/PaymentMethodIcons';
 import { formatCurrency, formatDate, formatTime } from '../../utils/format';
@@ -110,6 +111,7 @@ import type {
 } from '../../../lib/ipc-contracts';
 import {
   extractPaymentIntegrityPayload,
+  requiresRepairEvidence,
   extractSyncCloseoutPayload,
   getLocalizedPaymentBlockerFix,
   getPaymentBlockerOrderNumber,
@@ -382,6 +384,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   // A payment set aside as a possible duplicate, waiting for the operator to
   // confirm it was given back (always asked, then authorized: 30/09/2026).
   const [setAsideConfirmation, setSetAsideConfirmation] = useState<UnsettledPaymentBlocker | null>(null);
+  const [confirmedDue, setConfirmedDue] = useState<number>();
+  const returnAmount = ((setAsideConfirmation?.reviewPayment?.amountCents ?? 0) - (confirmedDue ?? 0)) / 100;
   const [unsavedConfirmation, setUnsavedConfirmation] = useState<UnsettledPaymentBlocker | null>(null);
   // A cashier-confirmed TWINT receipt that can never be saved, waiting for a
   // manager to record it as returned through TWINT outside the POS, with a
@@ -396,10 +400,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   const [exportDialogIntent, setExportDialogIntent] = useState<ZReportExportKind | null>(null);
   const [reportReloadVersion, setReportReloadVersion] = useState(0);
   const recordReloadScopeRef = useRef<number | null>(null);
-  // The till's own connection (native health probe). Offline the day cannot
-  // close, so the checklist must not read "No sync blocker detected" (offline
-  // audit 07/10/2026). Informational: the native Z refusal decides.
-  const [serverReachable, setServerReachable] = useState<boolean | null>(null);
+  const sendReloadScopeRef = useRef<number | null>(null);
+  // Public health stays online even when the server refuses this till.
+  const [networkOnline, setNetworkOnline] = useState<boolean | null>(null);
+  const [authPaused, setAuthPaused] = useState(false);
+  const [databaseUnavailable, setDatabaseUnavailable] = useState(false);
+  const serverReachable = authPaused || databaseUnavailable ? false : networkOnline;
   // Phone shifts of this Main's unit (founder rule 13/10/2026): the latest
   // server read and the window it was made for. A read made for another
   // window never counts.
@@ -570,6 +576,8 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     const shouldAutoRefresh = isUsingLiveDefaultDate && !lockDate;
     const reloadAfterRecord = recordReloadScopeRef.current === statusScopeRef.current;
     recordReloadScopeRef.current = null;
+    const reloadAfterSend = sendReloadScopeRef.current === statusScopeRef.current;
+    sendReloadScopeRef.current = null;
 
     const logLoadFailure = (failure: unknown) => console.warn(
       reloadAfterRecord
@@ -585,6 +593,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       if (!silent) {
         setLoading(true);
         setError(null);
+        if (reloadAfterSend) setResolveFeedback(null);
         setPaymentBlockers([]);
       }
 
@@ -614,6 +623,14 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         }
 
         if (!silent) {
+          if (reloadAfterSend && report?.date) {
+            setSyncBlocker(null);
+            setSubmitResult(null);
+            // Repair requests are outside the regular sync queue.
+            if (!report.repairReplayPending && !report.repairHandChecks?.length) {
+              setResolveFeedback({ row: 'sync', message: t('modals.zReport.nextStep.syncFinished') });
+            }
+          }
           setPaymentBlockers([]);
           setError(null);
         }
@@ -775,6 +792,26 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   // terminal (cashier or manager shift + PIN). Local only: the server never
   // recorded the payment. The report is read again so the blocker only
   // disappears once a fresh check no longer finds it.
+  const checkRepairPayment = async (paymentId: string) => {
+    setResolvingBlockerKey(paymentId);
+    setSubmitResult(null);
+    try {
+      await runWithPrivilegedConfirmation({
+        scope: 'cash_drawer_control',
+        action: () => bridge.payments.resolveSetAsidePayment({ paymentId, outcome: 'repair_checked', resolvedBy: recordedActor }),
+        title: t('repairs.money.handCheck.action'),
+        subtitle: t('modals.zReport.setAsideApprovalSubtitle'),
+      });
+    } catch (error) {
+      if (!isPrivilegedConfirmationCancelled(error)) {
+        setSubmitResult(t(isPrivilegedShiftRequired(error) ? 'modals.zReport.setAsideShiftRequired' : 'repairs.money.actionFailed'));
+      }
+    } finally {
+      setResolvingBlockerKey(null);
+      setReportReloadVersion(current => current + 1);
+    }
+  };
+
   const handleConfirmSetAsideReturned = useCallback(async () => {
     const blocker = setAsideConfirmation;
     const paymentId = blocker?.reviewPayment?.paymentId;
@@ -792,10 +829,11 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         action: () =>
           bridge.payments.resolveSetAsidePayment({
             paymentId,
-            outcome: 'returned_to_customer',
+            outcome: confirmedDue ? 'excess_returned' : 'returned_to_customer',
+            ...(confirmedDue ? { confirmedDueCents: confirmedDue } : {}),
             resolvedBy,
           }),
-        title: t('modals.zReport.setAsideApprovalTitle', {
+        title: confirmedDue ? t('paymentReview.difference.action') : t('modals.zReport.setAsideApprovalTitle', {
           defaultValue: 'Confirm the money was given back',
         }),
         subtitle: t('modals.zReport.setAsideApprovalSubtitle', {
@@ -803,11 +841,21 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         }),
       });
       setSubmitResult(
-        result?.alreadyResolved
+        result?.alreadyResolved && result.outcome === 'excess_returned' && result.keptCents && result.returnedCents
+          ? [
+            t('modals.zReport.setAsideAlreadyResolved'),
+            t('paymentReview.difference.done', {
+              kept: formatCurrency(result.keptCents / 100, reportCurrency),
+              amount: formatCurrency(result.returnedCents / 100, reportCurrency),
+            }),
+          ].join('\n')
+          : result?.alreadyResolved
           ? t('modals.zReport.setAsideAlreadyResolved', {
             defaultValue: 'This payment was already recorded as given back.',
           })
-          : t('modals.zReport.setAsideResolved', {
+          : confirmedDue ? t(blocker.reviewPayment?.method === 'cash'
+            ? 'paymentReview.difference.cashHint' : 'paymentReview.difference.cardHint',
+            { amount: formatCurrency(result?.returnedCents != null ? result.returnedCents / 100 : returnAmount, reportCurrency) }) : t('modals.zReport.setAsideResolved', {
             defaultValue: 'Recorded as given back to the customer. It stays out of the totals.',
           }),
       );
@@ -823,7 +871,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         // The operator closed the PIN prompt: nothing was recorded.
       } else {
         setSubmitResult(
-          t('modals.zReport.setAsideResolveFailed', {
+          confirmedDue ? t((e instanceof Error ? e.message : e) === 'BALANCE_CHANGED'
+            ? 'paymentReview.difference.changed'
+            : 'paymentReview.difference.refresh') : t('modals.zReport.setAsideResolveFailed', {
             error: extractErrorMessage(e, t('modals.zReport.unknownError'), t),
             defaultValue: 'Could not record it: {{error}}',
           }),
@@ -833,7 +883,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       setResolvingBlockerKey(null);
       setReportReloadVersion((current) => current + 1);
     }
-  }, [recordedActor, bridge, runWithPrivilegedConfirmation, setAsideConfirmation, t]);
+  }, [recordedActor, bridge, runWithPrivilegedConfirmation, setAsideConfirmation, confirmedDue, reportCurrency, returnAmount, t]);
 
   // "Save payment again" for a card charged on this till whose payment is not
   // saved yet: the same write and key, no new charge. The report is read
@@ -1098,19 +1148,49 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     const applyNetworkStatus = (payload: unknown) => {
       if (!current || !payload || typeof payload !== 'object') return;
       const isOnline = (payload as { isOnline?: unknown }).isOnline;
-      if (typeof isOnline === 'boolean') setServerReachable(isOnline);
+      if (typeof isOnline === 'boolean') setNetworkOnline(isOnline);
     };
     onEvent<unknown>('network:status', applyNetworkStatus);
-    const probe = bridge.sync?.getNetworkStatus?.();
+    setDatabaseUnavailable(false);
+    const probe = bridge.sync?.getNetworkStatus?.('closeout');
     if (probe && typeof probe.then === 'function') {
       // Unknown stays unknown: the checklist keeps its report-based line.
-      void probe.then(applyNetworkStatus).catch(() => undefined);
+      void probe.then((status) => {
+        if (current) setDatabaseUnavailable(status?.ready === false);
+        applyNetworkStatus(status);
+      }).catch(() => undefined);
     }
     return () => {
       current = false;
       offEvent<unknown>('network:status', applyNetworkStatus);
     };
   }, [bridge, isOpen, reportReloadVersion]);
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let acceptSnapshot = true;
+    const applyStatus = (status: { remoteAuthPaused?: boolean }) => {
+      if (typeof status?.remoteAuthPaused !== 'boolean') return;
+      acceptSnapshot = false;
+      setAuthPaused(status.remoteAuthPaused);
+    };
+    const pause = () => applyStatus({ remoteAuthPaused: true });
+    const credentialsUpdated = () => applyStatus({ remoteAuthPaused: false });
+    onEvent('terminal-auth-paused', pause);
+    onEvent('terminal-auth-resumed', applyStatus);
+    onEvent('terminal-credentials-updated', credentialsUpdated);
+    onEvent('sync:status', applyStatus);
+    // The local snapshot can arrive after a newer pause or resume.
+    void bridge.sync?.getStatus?.()?.then((status) => {
+      if (acceptSnapshot) applyStatus(status);
+    }).catch(() => undefined);
+    return () => {
+      acceptSnapshot = false;
+      offEvent('terminal-auth-paused', pause);
+      offEvent('terminal-auth-resumed', applyStatus);
+      offEvent('terminal-credentials-updated', credentialsUpdated);
+      offEvent('sync:status', applyStatus);
+    };
+  }, [bridge, isOpen]);
   // TWINT receipts a manager recorded as returned outside the POS during this
   // Z's window: shown for what they are, never in sales, TWINT or drawer cash.
   useEffect(() => {
@@ -1520,6 +1600,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
 
       if (res?.success === false) {
         if (!isInitiatingScope) return;
+        if (requiresRepairEvidence(res)) {
+          setActiveTab('review');
+          setSubmitResult(t('repairs.money.replayPending'));
+          setReportReloadVersion(current => current + 1);
+          return;
+        }
         rememberSyncBlocker(res);
         const paymentIntegrityPayload = extractPaymentIntegrityPayload(res);
         setPaymentBlockers(paymentIntegrityPayload?.blockers || []);
@@ -1582,6 +1668,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     } catch (e: unknown) {
       console.error('[ZReportModal] Submit error caught:', e);
       if (statusScopeRef.current !== statusScope) return;
+      if (requiresRepairEvidence(e)) {
+        setActiveTab('review');
+        setSubmitResult(t('repairs.money.replayPending'));
+        setReportReloadVersion(current => current + 1);
+        return;
+      }
       rememberSyncBlocker(e);
       const fiscalCloseMessage = formatFiscalCloseBlockedError(e, t, formatFiscalBusinessDay);
       if (fiscalCloseMessage) {
@@ -1758,7 +1850,12 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     periodEnd: resolvedPeriod.end,
     receivedAt: zReportReceivedAt,
   });
-  const openPhoneShifts = (phoneShiftsReadiness?.openShifts ?? [])
+  const phoneShiftsLastGood = phoneShiftsKey && phoneShiftsRead?.key === phoneShiftsKey
+    ? phoneShiftsRead.lastGood?.readiness ?? null
+    : null;
+  const rememberedOpen = databaseUnavailable && phoneShiftsResult?.kind === 'unavailable'
+    ? phoneShiftsLastGood?.openShifts : undefined;
+  const openPhoneShifts = (phoneShiftsReadiness?.openShifts ?? rememberedOpen ?? [])
     .filter((shift) => unitShiftHoldsZ(shift, phoneShiftsCutoffMs));
   const pendingPhoneReturns = phoneShiftsReadiness?.pendingReturns ?? [];
   // Phone staff for the Staff tab: the live window lists the phone shifts
@@ -1778,15 +1875,15 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   // A unit without phones (a kiosk is not one) and nothing open or pending
   // shows no phone row at all (review 14/10/2026). When the read fails, the
   // last good read decides that; the native Z stage still checks at commit.
-  const phoneShiftsLastGood = phoneShiftsKey && phoneShiftsRead?.key === phoneShiftsKey
-    ? phoneShiftsRead.lastGood?.readiness ?? null
-    : null;
   const phoneShiftsQuietWithoutPhones = Boolean(phoneShiftsLastGood)
     && !unitHasPhones(phoneShiftsLastGood!)
     && unitIsQuiet(phoneShiftsLastGood!);
   const phoneShiftsUnavailable = phoneShiftsResult?.kind === 'unavailable' && !phoneShiftsQuietWithoutPhones;
-  const phoneShiftsBlockCloseout = phoneShiftsUnavailable || openPhoneShifts.length > 0;
+  const phoneShiftsBlockCloseout = (phoneShiftsUnavailable && !databaseUnavailable) || openPhoneShifts.length > 0;
+  const repairChecks = zReport?.repairHandChecks ?? [];
+  const repairPending = Boolean(zReport?.repairReplayPending);
   const closeoutIssueCount =
+    repairChecks.length + Number(repairPending) +
     blockingPaymentIssues.length +
     (syncBlocker ? 1 : 0) +
     (fiscalQueueBlocking ? 1 : 0) +
@@ -1802,6 +1899,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
     (error ? 1 : 0);
   const closeoutReady = Boolean(zReport) && !loading && !phoneShiftsChecking && closeoutIssueCount === 0;
   const closeoutHasHardSubmitBlocker =
+    repairChecks.length > 0 || repairPending ||
     !Boolean(zReport) ||
     lockedTerminal ||
     loading ||
@@ -2096,9 +2194,13 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       const result = await getSyncQueueBridge().processQueue();
       if (statusScopeRef.current !== scope) return;
       if (result.success && result.failed === 0 && result.conflicts === 0) {
-        setSyncBlocker(null);
-        setSubmitResult(null);
-        showResolveFeedback('sync', t('modals.zReport.nextStep.syncFinished'));
+        const summary = await bridge.sync.getUnsyncedFinancialSummary();
+        if (statusScopeRef.current !== scope) return;
+        if (summary?.closeoutPending !== 0) {
+          showResolveFeedback('sync', t('modals.zReport.nextStep.syncRemaining'));
+          return;
+        }
+        sendReloadScopeRef.current = scope;
         setReportReloadVersion((version) => version + 1);
       } else {
         showResolveFeedback('sync', t('modals.zReport.nextStep.syncRemaining'));
@@ -2310,6 +2412,19 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
   }) | null)?.tenderReconciliation;
   const tenderLines = tenderReconciliation?.version === 1 && Array.isArray(tenderReconciliation.lines)
     ? tenderReconciliation.lines : null;
+  const late = zReport?.lateOrders;
+  const lateLine = late && late.count > 0 && (
+    <p className="mt-2 text-sm">
+      {[
+        t('modals.zReport.lateOrders', {
+          number: late.count,
+          defaultValue: 'Orders that arrived after the day was closed: {{number}}',
+        }),
+        late.cash && `${t('modals.zReport.cash')} ${formatMoney(late.cash)}`,
+        late.card && `${t('modals.zReport.card')} ${formatMoney(late.card)}`,
+      ].filter(Boolean).join(' · ')}
+    </p>
+  );
   const renderTenderLines = () => tenderLines && (
     <div className="z-tender-lines space-y-2">
       {tenderLines.map((line) => (
@@ -2474,6 +2589,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
         data-z-report-workbench
         className="z-report-content flex min-h-0 flex-1 flex-col overflow-hidden"
       >
+        <TillClockNotice className="mb-3 rounded-2xl" />
         <AnimatePresence initial={false}>{(loading || error) && (
           <ZReportReveal as="div" key="z-reveal-1" {...revealMotion} className="mb-3 shrink-0">
             <AnimatePresence initial={false}>{loading && (
@@ -2703,6 +2819,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                     </dl>
                   )}
                   {renderTenderLines()}
+                  {lateLine}
                   <section data-z-report-money-reconciliation className="space-y-3">
                     <div>
                       <h3 className={`text-2xl font-bold ${strongTextClass}`}>{t('modals.zReport.moneyReconciliation')}</h3>
@@ -3193,6 +3310,7 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                                 <div className={`z-review-amount wrap-break-word font-bold tabular-nums ${amountTone(collectedTotal, moneyInTone)}`}>
                                   {formatMoney(collectedTotal)}
                                 </div>
+                                {lateLine}
                                 {tenderLines ? <div className="mt-3">{renderTenderLines()}</div> : <>
                                 <div data-z-report-revenue-split className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
                                   {revenueSplitTiles.map((tile) => (
@@ -3476,6 +3594,35 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                         </ZReportReveal>
                       )}</AnimatePresence>
 
+                      {repairPending && (
+                        <div className="space-y-1">
+                          <p className="font-bold">{t('repairs.money.replayPending')}</p>
+                          <p>{t('repairs.money.contactSupport')}</p>
+                        </div>
+                      )}
+                      {repairChecks.map(entry => (
+                        <section key={entry.operationId} data-testid={`repair-hand-check-${entry.operationId}`}
+                          className={`space-y-2 rounded-2xl border p-4! ${modalInsetClassName}`}>
+                          <h3 className="font-bold">{t('repairs.money.handCheck.title')}</h3>
+                          <p>{t('repairs.money.handCheck.body')}</p>
+                          <p className="font-bold tabular-nums">{[
+                            entry.repairNumber || entry.repairId, entry.staffName, formatWindowDateTime(entry.takenAt),
+                            entry.direction === 'refund' ? t('repairs.money.refundAmount') : null,
+                            entry.amountMinor != null ? formatMoney(entry.amountMinor / 100) : null,
+                            entry.method === 'cash' ? t('modals.zReport.cash') : entry.method === 'card' ? t('modals.zReport.card') : null,
+                            entry.method === 'digital_wallet' ? t('payment.methods.mobile') : entry.method === 'other' ? t('payment.methods.other') : null,
+                          ].filter(Boolean).join(' · ')}</p>
+                          <button type="button" disabled={Boolean(resolvingBlockerKey)}
+                            className="min-h-touch rounded-2xl bg-(--pos-s-yellow) px-3 py-2 font-bold text-black active:scale-[0.98]"
+                            onClick={() => void checkRepairPayment(entry.operationId)}>
+                            {t('repairs.money.handCheck.action')}
+                          </button>
+                        </section>
+                      ))}
+                      {(zReport?.repairCheckedCount ?? 0) > 0 && (
+                        <p data-testid="repair-checked-count">{t('repairs.money.handCheck.reportLine')} · {zReport?.repairCheckedCount}</p>
+                      )}
+
                       <AnimatePresence initial={false}>{effectivePaymentBlockers.length > 0 && (
                         <ZReportReveal as="div" key="payment-blockers" {...revealMotion}><UnsettledPaymentBlockersPanel
                           blockers={effectivePaymentBlockers}
@@ -3488,7 +3635,10 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
                               'Follow the instruction beside each order. Try closing the day again.',
                           })}
                           onResolveBlocker={handleResolveBlocker}
-                          onResolveSetAsidePayment={setSetAsideConfirmation}
+                          onResolveSetAsidePayment={(blocker, due) => {
+                            setConfirmedDue(due);
+                            setSetAsideConfirmation(blocker);
+                          }}
                           onSaveUnsavedPayment={(blocker) => { void handleSaveUnsavedAgain(blocker); }}
                           onResolveUnsavedPayment={setUnsavedConfirmation}
                           onCloseHeldEdit={(blocker) => { void handleCloseHeldEdit(blocker); }}
@@ -3537,8 +3687,9 @@ const ZReportModal: React.FC<ZReportModalProps> = ({
       onClose={() => setSetAsideConfirmation(null)}
       onConfirm={() => { void handleConfirmSetAsideReturned(); }}
       variant="warning"
-      title={t('modals.zReport.setAsideConfirmTitle', { defaultValue: 'Money given back?' })}
-      message={t('modals.zReport.setAsideConfirmMessage', {
+      title={confirmedDue ? t('paymentReview.difference.action') : t('modals.zReport.setAsideConfirmTitle', { defaultValue: 'Money given back?' })}
+      message={confirmedDue ? t('paymentReview.difference.quote', { amount: formatMoney(returnAmount) })
+        : t('modals.zReport.setAsideConfirmMessage', {
         amount: formatMoney(setAsideConfirmation?.reviewPayment?.amount ?? 0),
         method: getLocalizedPaymentMethod(setAsideConfirmation?.reviewPayment?.method ?? '', t),
         order: setAsideConfirmation ? getPaymentBlockerOrderNumber(setAsideConfirmation) : '',

@@ -12,6 +12,7 @@ const store = vi.hoisted(() => ({
 
 vi.mock('../../contexts/theme-context', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }));
 vi.mock('../../hooks/useOrderStore', () => ({ useOrderStore: () => store }));
+vi.mock('../../utils/format', () => ({ formatCurrency: (value: number) => value + ' €' }));
 vi.mock('../../hooks/useAcquiredModules', () => ({ useAcquiredModules: () => ({ hasTablesModule: true }) }));
 vi.mock('../../hooks/useLocalPreparation', () => ({ useLocalPreparationSnapshot: () => null }));
 vi.mock('../order/KitchenStageBadge', () => ({ selectActiveKitchenStage: () => null }));
@@ -65,6 +66,51 @@ afterEach(() => {
 });
 
 describe('active order departures', () => {
+  it('uses the yellow selection and dark foreground for a selected repair', () => {
+    render(<OrderGrid activeTab="orders" orders={[]} selectedOrders={[]} selectedRepairId="ticket"
+      onToggleOrderSelection={vi.fn()} repairs={[{
+        id: 'ticket', reference: '#1028', status: 'received', version: 1, updatedAt: '2026-12-10',
+      }]} />);
+    const card = screen.getByRole('button', { pressed: true });
+    expect(card).toHaveClass('bg-(--pos-s-sel-bg)!', 'text-(--pos-s-sel-fg)!');
+    expect(card.className).not.toMatch(/amber|orange|brown/);
+  });
+
+  it('selects a repair alongside a retail sale without routing it to the sale controls', () => {
+    const selectSale = vi.fn();
+    const selectRepair = vi.fn();
+    render(<OrderGrid activeTab="orders" orders={[order('Retail')]} selectedOrders={[]}
+      onToggleOrderSelection={selectSale} onSelectRepair={selectRepair}
+      repairs={[{
+        id: 'ticket', reference: '#1028', status: 'ready', version: 4,
+        device: 'Samsung Galaxy A54', updatedAt: '2026-12-10',
+      }]} />);
+    expect(screen.getByText('Retail')).toBeInTheDocument();
+    screen.getByText('Samsung Galaxy A54').click();
+    expect(selectRepair).toHaveBeenCalledExactlyOnceWith('ticket');
+    expect(selectSale).not.toHaveBeenCalled();
+  });
+
+  it('keeps a repair alone in Active and opens its ID directly, without a sale selection', () => {
+    const select = vi.fn();
+    const navigate = vi.fn();
+    window.addEventListener('pos:navigate-view', navigate);
+    try {
+      const { container } = render(<OrderGrid activeTab="orders" orders={[]} selectedOrders={[]}
+        onToggleOrderSelection={select} repairs={[{
+          id: 'ticket', reference: '#1028', status: 'waiting_customer_approval', version: 3,
+          device: 'Samsung Galaxy A54', updatedAt: '2026-12-21', price: { total: 100, currency: 'EUR' },
+        }]} />);
+      expect(container.querySelector('[data-empty-orders-pip]')).toBeNull();
+      expect(screen.getByText('100 €')).toBeInTheDocument();
+      screen.getByText('Samsung Galaxy A54').click();
+      expect(navigate.mock.calls[0][0].detail).toEqual({ view: 'repairs', repairId: 'ticket' });
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('pos:navigate-view', navigate);
+    }
+  });
+
   it('preserves an empty lane through refresh but waits for the first result before showing Pip', () => {
     store.orders = [];
     store.isLoading = true;

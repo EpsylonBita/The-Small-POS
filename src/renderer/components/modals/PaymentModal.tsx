@@ -26,7 +26,7 @@ import { ActivityTracker } from '../../services/ActivityTracker';
 import type { GiftCardTenderEvent } from '../../services/GiftCardCheckoutService';
 import type { GiftCardScope } from '../../services/GiftCardsApiService';
 import { GiftCardTender } from '../payment/GiftCardTender';
-import { hasAssignedTwintSticker, useAssignedTwintSticker } from '../../services/store-acquisitions';
+import { currentQrAnswer, hasAssignedTwintSticker, useAssignedTwintSticker, useQrAnswer } from '../../services/store-acquisitions';
 import { twintStickerMetadata } from '../../../../../shared/payments/twint-qr';
 import { TwintManualQrTender } from '../payment/TwintManualQrTender';
 import { loadTwintManualConfiguration, storeHasTwint, twintManualMetadata, type TwintManualConfiguration, type TwintConfirmationAction } from '../../services/TwintManualQrService';
@@ -291,7 +291,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const supportPayment = useSupportPaymentCritical(isOpen);
   const onClose = () => { supportPayment.close(); onPaymentClose(); };
   const { isFeatureEnabled, isMobileWaiter, loading: isFeatureLoading } = useFeatures();
-  const { hasModule } = useAcquiredModules();
+  const { hasModule, isFinishOnly } = useAcquiredModules();
   const [twintConfiguration, setTwintConfiguration] = useState<TwintManualConfiguration | null>(null);
   const twintSendRef = useRef(false);
   const [pendingTwintReceipts,setPendingTwintReceipts] = useState<UnsavedChargedPaymentSummary[]>([]);
@@ -306,18 +306,20 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const twintAdmissionRef = useRef<{ owner?: OrdinaryCollectionOwner } | null>(null);
   const twintModule = hasModule('plugin_integrations');
   const stickerAssigned = useAssignedTwintSticker();
+  const qrAnswer = useQrAnswer();
+  const admittedQr = useRef(qrAnswer);
   const stickerMode = stickerAssigned && (currency ?? getStoreCurrency()) === 'CHF';
   const twintSelecting = useRef(false);
   useEffect(() => {
     // An already presented QR can have a paid receipt to record.
-    if (twintAdmissionRef.current) return;
+    if (isOpen && currentStepRef.current === 'twint' && twintPaymentRef.current) return;
     let current = true;
     setTwintConfiguration(null);
     if (isOpen && twintModule && !stickerAssigned && storeHasTwint()) {
       void loadTwintManualConfiguration().then(value => { if (current) setTwintConfiguration(value); });
     }
     return () => { current = false; };
-  }, [isOpen, twintModule, stickerAssigned]);
+  }, [isOpen, twintModule, stickerAssigned, qrAnswer]);
   useEffect(() => {
     let current = true;
     setPendingTwintReceipts([]); setTwintRecoveryChecked(false);
@@ -359,7 +361,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     giftOutstandingCents > 0;
   const canUseGiftCard =
     Boolean(existingOrder?.giftEnabled) &&
-    hasModule(MODULE_IDS.GIFT_CARDS) &&
+    (hasModule(MODULE_IDS.GIFT_CARDS) || isFinishOnly?.(MODULE_IDS.GIFT_CARDS)) &&
     hasGiftAmount &&
     !roomChargeContext &&
     !roomChargeFallback &&
@@ -595,6 +597,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         hold: owner?.hold ?? null,
       });
       if (stickerExpired()) return;
+      if (!stickerMode && qrAnswer !== currentQrAnswer()) {
+        await onPaymentAdmissionCancelled?.();
+        return;
+      }
       if (!admission.admitted) {
         cancelFrozenSticker = false;
         await onPaymentAdmissionCancelled?.();
@@ -613,6 +619,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         await recordTwintReceipt(null, paymentData.idempotencyKey!);
         return;
       }
+      admittedQr.current = qrAnswer;
       setTwintConfiguration(admission.configuration);
       setCurrentStep('twint');
     } catch {
@@ -633,6 +640,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     releaseTwintAdmission();
     setCurrentStep('payment_selection');
     twintPaymentRef.current = null;
+    if (admittedQr.current !== qrAnswer) {
+      setTwintConfiguration(null);
+      if (!stickerAssigned && storeHasTwint()) void loadTwintManualConfiguration().then(setTwintConfiguration);
+    }
     await onPaymentAdmissionCancelled?.();
   };
 
@@ -1280,7 +1291,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         )}
 
         {pendingTwintReceipts.length===0 && currentStep === 'twint' && twintConfiguration && (
-          <TwintManualQrTender configuration={twintConfiguration} amount={twintPaymentRef.current?.amount ?? payableTotal}
+          <TwintManualQrTender retired={admittedQr.current !== qrAnswer} configuration={twintConfiguration} amount={twintPaymentRef.current?.amount ?? payableTotal}
             idempotencyKey={twintPaymentRef.current?.idempotencyKey}
             externalEnabled={hasModule('customer_display')} onConfirm={recordTwintReceipt}
             onCancel={handleTwintCancel} />

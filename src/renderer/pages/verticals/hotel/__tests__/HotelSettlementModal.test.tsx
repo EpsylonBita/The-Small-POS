@@ -22,8 +22,28 @@ it('hands the server-born order to normal tender collection with native scope, w
  fireEvent.click(screen.getByText('Collect'));await waitFor(()=>expect(onCollected).toHaveBeenCalledTimes(1));
  expect(mock.finish).toHaveBeenCalledWith('folio');expect(mock.cancel).not.toHaveBeenCalled();
 });
+it('never opens tender while refreshing an already collected replay', async () => {
+ mock.prepare.mockResolvedValue({...settlement,total:115,outstanding:0});
+ const onCollected=vi.fn();
+ render(<HotelSettlementModal folioId="folio" onClose={vi.fn()} onCollected={onCollected}/>);
+ await waitFor(()=>expect(onCollected).toHaveBeenCalledTimes(1));
+ expect(mock.finish).toHaveBeenCalledWith('folio');
+ expect(mock.paymentProps).toBeNull();
+ expect(mock.splitProps).toBeNull();
+});
 it('cancels an unpaid original before backing out',async()=>{
  const close=vi.fn();render(<HotelSettlementModal folioId="folio" onClose={close} onCollected={vi.fn()}/>);
  await screen.findByText('Card');fireEvent.click(screen.getByText('Back'));await waitFor(()=>expect(close).toHaveBeenCalledTimes(1));
  expect(mock.cancel).toHaveBeenCalledWith(settlement);
+});
+
+it('warns before showing tender when the server ignored the coupon', async () => {
+ mock.prepare.mockResolvedValue({...settlement,couponUnused:true});
+ render(<HotelSettlementModal folioId="folio" couponId="coupon" amountCents={12700} onClose={vi.fn()} onCollected={vi.fn()}/>);
+ expect(await screen.findByText('menu.cart.couponUnused')).toBeVisible();
+ expect(screen.queryByText('Card')).toBeNull();
+ expect(mock.prepare).toHaveBeenCalledWith('folio',12700,expect.anything(),'coupon');
+ fireEvent.click(screen.getByText('common.actions.continue'));
+ expect(await screen.findByText('Card')).toBeVisible();
+ expect(mock.prepare).toHaveBeenCalledTimes(1);
 });

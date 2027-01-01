@@ -398,7 +398,26 @@ fn terminal_identity_rollback_binding(
     })
 }
 
+fn validate_generic_value(category: &str, key: &str, value: &str) -> Result<(), String> {
+    validate_generic_setting_update(category, key)?;
+    if category.trim().eq_ignore_ascii_case("terminal")
+        && key.trim().eq_ignore_ascii_case("pin_reset_required")
+        && value != "false"
+    {
+        return Err("PROTECTED_TERMINAL_SETTING".into());
+    }
+    Ok(())
+}
+
 fn validate_generic_setting_update(category: &str, key: &str) -> Result<(), String> {
+    let normalized = key.trim().to_ascii_lowercase();
+    if (category.trim().eq_ignore_ascii_case("staff")
+        && (normalized.starts_with("lockout_") || normalized.starts_with("approval_lockout_")))
+        || (category.trim().eq_ignore_ascii_case("local")
+            && matches!(normalized.as_str(), "updater_state" | "pin_upload_pending"))
+    {
+        return Err("PROTECTED_TERMINAL_SETTING".into());
+    }
     if category.trim().eq_ignore_ascii_case("terminal")
         && key.trim().to_ascii_lowercase().starts_with("group_")
     {
@@ -433,11 +452,11 @@ fn normalize_dotted_settings_updates(
                 .split_once('.')
                 .map(|(category, key)| (category.to_string(), key.to_string()))
                 .unwrap_or_else(|| ("general".to_string(), full_key.to_string()));
-            validate_generic_setting_update(&category, &key)?;
             let value = value
                 .as_str()
                 .map(ToString::to_string)
                 .unwrap_or_else(|| value.to_string());
+            validate_generic_value(&category, &key, &value)?;
             Ok((category, key, value))
         })
         .collect()
@@ -448,8 +467,8 @@ fn apply_generic_settings_updates_checked(
     db: &db::DbState,
     updates: &[(String, String, String)],
 ) -> Result<(), String> {
-    for (category, key, _) in updates {
-        validate_generic_setting_update(category, key)?;
+    for (category, key, value) in updates {
+        validate_generic_value(category, key, value)?;
     }
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
     let transaction = crate::db::immediate_transaction(&conn)
@@ -532,8 +551,8 @@ fn apply_generic_settings_and_credentials_under_lock(
     if updates.is_empty() {
         return Ok(());
     }
-    for (category, key, _) in updates {
-        validate_generic_setting_update(category, key)?;
+    for (category, key, value) in updates {
+        validate_generic_value(category, key, value)?;
     }
 
     let sqlite_snapshot = {
@@ -818,6 +837,33 @@ fn normalized_admin_url_for_switch(value: Option<String>) -> Option<String> {
 fn resolve_strict_terminal_authority(
     db: &db::DbState,
 ) -> Result<Option<StrictTerminalAuthority>, String> {
+    let authority = read_strict_terminal_authority()?;
+    if authority.is_none() {
+        let sqlite_binding_present = db
+            .conn
+            .lock()
+            .map_err(|_| "TERMINAL_BINDING_MIRROR_READ_FAILED".to_string())?
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM local_settings
+                    WHERE setting_category = 'terminal'
+                      AND setting_key IN (
+                        'pos_api_key', 'api_key', 'terminal_id', 'admin_dashboard_url',
+                        'admin_url', 'organization_id', 'branch_id'
+                      )
+                )",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| "TERMINAL_BINDING_MIRROR_READ_FAILED".to_string())?;
+        if has_terminal_operational_state(db) || sqlite_binding_present {
+            return Err("TERMINAL_MANAGED_TUPLE_MISSING".to_string());
+        }
+    }
+    Ok(authority)
+}
+
+fn read_strict_terminal_authority() -> Result<Option<StrictTerminalAuthority>, String> {
     let read = |key: &str| {
         storage::get_credential_strict(key)
             .map_err(|_| "TERMINAL_CREDENTIAL_READ_FAILED".to_string())
@@ -841,28 +887,7 @@ fn resolve_strict_terminal_authority(
         branch_id.is_some(),
     ];
     if present.iter().all(|present| !present) {
-        let sqlite_binding_present = db
-            .conn
-            .lock()
-            .map_err(|_| "TERMINAL_BINDING_MIRROR_READ_FAILED".to_string())?
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM local_settings
-                    WHERE setting_category = 'terminal'
-                      AND setting_key IN (
-                        'pos_api_key', 'api_key', 'terminal_id', 'admin_dashboard_url',
-                        'admin_url', 'organization_id', 'branch_id'
-                      )
-                )",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|_| "TERMINAL_BINDING_MIRROR_READ_FAILED".to_string())?;
-        return if has_terminal_operational_state(db) || sqlite_binding_present {
-            Err("TERMINAL_MANAGED_TUPLE_MISSING".to_string())
-        } else {
-            Ok(None)
-        };
+        return Ok(None);
     }
     if !present.iter().all(|present| *present) {
         return Err("TERMINAL_MANAGED_TUPLE_MISSING".to_string());
@@ -898,21 +923,22 @@ fn verify_sqlite_binding_mirror(
     db: &db::DbState,
     authority: &StrictTerminalAuthority,
 ) -> Result<(), String> {
+    verify_sqlite_binding_tuple(db, &authority.binding)
+}
+
+fn verify_sqlite_binding_tuple(
+    db: &db::DbState,
+    binding: &TerminalBindingTuple,
+) -> Result<(), String> {
     let conn = db
         .conn
         .lock()
         .map_err(|_| "TERMINAL_BINDING_MIRROR_READ_FAILED".to_string())?;
     for (key, expected) in [
-        ("terminal_id", authority.binding.terminal_id.as_str()),
-        (
-            "admin_dashboard_url",
-            authority.binding.admin_dashboard_url.as_str(),
-        ),
-        (
-            "organization_id",
-            authority.binding.organization_id.as_str(),
-        ),
-        ("branch_id", authority.binding.branch_id.as_str()),
+        ("terminal_id", binding.terminal_id.as_str()),
+        ("admin_dashboard_url", binding.admin_dashboard_url.as_str()),
+        ("organization_id", binding.organization_id.as_str()),
+        ("branch_id", binding.branch_id.as_str()),
     ] {
         if let Some(actual) = db::get_setting(&conn, "terminal", key) {
             let actual = if key == "admin_dashboard_url" {
@@ -1076,10 +1102,8 @@ fn persist_terminal_transition_intent(
             return DefiniteFailure(error_code.to_string());
         }
     };
-    if candidate.operation == TerminalTransitionOperation::Rebind {
-        if let Err(error) = crate::core_helpers::ensure_no_unsent_money(&transaction) {
-            return DefiniteFailure(error);
-        }
+    if let Err(error) = crate::core_helpers::ensure_no_unsent_money(&transaction) {
+        return DefiniteFailure(error);
     }
     if db::set_setting(
         &transaction,
@@ -1222,11 +1246,98 @@ fn read_terminal_transition_journal(
         .conn
         .lock()
         .map_err(|_| "TERMINAL_TRANSITION_READ_FAILED".to_string())?;
-    let raw = db::get_setting(&conn, "sync", TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY)
+    read_terminal_transition_journal_from_connection(&conn)
+}
+
+fn read_terminal_transition_journal_from_connection(
+    conn: &rusqlite::Connection,
+) -> Result<TerminalRebindCandidateJournal, String> {
+    let raw = db::read_setting_strict(conn, "sync", TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY)?
         .ok_or("TERMINAL_REBIND_CANDIDATE_REQUIRED")?;
     let parsed = serde_json::from_str(&raw)
         .map_err(|_| "TERMINAL_TRANSITION_JOURNAL_INVALID".to_string())?;
     validate_terminal_transition_journal(parsed)
+}
+
+pub(crate) fn validate_restored_clear(conn: &rusqlite::Connection) -> Result<(), String> {
+    if !read_terminal_connection_rebind_markers(conn)? {
+        return Ok(());
+    }
+    let journal = read_terminal_transition_journal_from_connection(conn)?;
+    if journal.operation != TerminalTransitionOperation::Clear
+        || db::read_setting_strict(conn, "sync", TERMINAL_CONNECTION_REBIND_PENDING_KEY)?.as_deref()
+            != Some("1")
+    {
+        return Err("TERMINAL_TRANSITION_CONFLICT".into());
+    }
+    // A replacement credential may identify the same till. The old digest cannot prove that.
+    let authority = read_strict_terminal_authority()?
+        .ok_or_else(|| "TERMINAL_MANAGED_TUPLE_MISSING".to_string())?;
+    let binding = &authority.binding;
+    for (key, expected, original) in [
+        (
+            "terminal_id",
+            binding.terminal_id.as_str(),
+            journal.old_terminal_id.as_deref(),
+        ),
+        (
+            "organization_id",
+            binding.organization_id.as_str(),
+            journal.old_organization_id.as_deref(),
+        ),
+        (
+            "branch_id",
+            binding.branch_id.as_str(),
+            journal.old_branch_id.as_deref(),
+        ),
+        (
+            "admin_dashboard_url",
+            binding.admin_dashboard_url.as_str(),
+            journal.old_admin_dashboard_url.as_deref(),
+        ),
+        (
+            "admin_url",
+            binding.admin_dashboard_url.as_str(),
+            journal.old_admin_dashboard_url.as_deref(),
+        ),
+    ] {
+        if original != Some(expected) {
+            return Err("TERMINAL_TRANSITION_CONFLICT".into());
+        }
+        // Some old points were copied after the mirrors had already been cleared.
+        if let Some(value) = db::read_setting_strict(conn, "terminal", key)? {
+            let actual = if matches!(key, "admin_dashboard_url" | "admin_url") {
+                api::normalize_admin_url(value.trim())
+            } else {
+                value.trim().to_string()
+            };
+            if actual != expected {
+                return Err("TERMINAL_BINDING_MIRRORS_CONFLICT".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Only the authorized restore's private copy may retire a historical clear.
+pub(crate) fn reconcile_restored_clear(conn: &rusqlite::Connection) -> Result<(), String> {
+    if !read_terminal_connection_rebind_markers(conn)? {
+        return Ok(());
+    }
+    let tx = db::immediate_transaction(conn).map_err(|error| error.to_string())?;
+    validate_restored_clear(&tx)?;
+    for key in [
+        TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY,
+        TERMINAL_CONNECTION_REBIND_PENDING_KEY,
+    ] {
+        if db::delete_setting(&tx, "sync", key)? != 1 {
+            return Err("TERMINAL_TRANSITION_FINALIZE_FAILED".into());
+        }
+    }
+    if read_terminal_connection_rebind_markers(&tx)? {
+        return Err("TERMINAL_TRANSITION_FINALIZE_FAILED".into());
+    }
+    tx.commit().map_err(|error| error.to_string())
 }
 
 fn update_terminal_transition_phase(
@@ -1234,6 +1345,18 @@ fn update_terminal_transition_phase(
     phase: TerminalTransitionPhase,
 ) -> Result<(), String> {
     let mut journal = read_terminal_transition_journal(db)?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| "TERMINAL_TRANSITION_PHASE_FAILED".to_string())?;
+    write_terminal_transition_phase(&conn, &mut journal, phase)
+}
+
+fn write_terminal_transition_phase(
+    conn: &rusqlite::Connection,
+    journal: &mut TerminalRebindCandidateJournal,
+    phase: TerminalTransitionPhase,
+) -> Result<(), String> {
     let previous = journal.phase;
     if phase.ordinal() < previous.ordinal() || phase.ordinal() > previous.ordinal() + 1 {
         return Err("TERMINAL_TRANSITION_PHASE_INVALID".to_string());
@@ -1242,25 +1365,21 @@ fn update_terminal_transition_phase(
         return Ok(());
     }
     journal.phase = phase;
-    let encoded = serde_json::to_string(&journal)
-        .map_err(|_| "TERMINAL_TRANSITION_PHASE_FAILED".to_string())?;
-    let conn = db
-        .conn
-        .lock()
+    let encoded = serde_json::to_string(journal)
         .map_err(|_| "TERMINAL_TRANSITION_PHASE_FAILED".to_string())?;
     db::set_setting(
-        &conn,
+        conn,
         "sync",
         TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY,
         &encoded,
     )
     .map_err(|_| "TERMINAL_TRANSITION_PHASE_FAILED".to_string())?;
-    let readback = db::get_setting(&conn, "sync", TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY)
+    let readback = db::get_setting(conn, "sync", TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY)
         .ok_or_else(|| "TERMINAL_TRANSITION_PHASE_FAILED".to_string())?;
     let parsed: TerminalRebindCandidateJournal = serde_json::from_str(&readback)
         .map_err(|_| "TERMINAL_TRANSITION_PHASE_FAILED".to_string())?;
     let parsed = validate_terminal_transition_journal(parsed)?;
-    if parsed != journal || parsed.phase != phase {
+    if parsed != *journal || parsed.phase != phase {
         return Err("TERMINAL_TRANSITION_PHASE_FAILED".to_string());
     }
     Ok(())
@@ -1396,8 +1515,14 @@ fn rollback_clear_before_api_commit(
     api_key: &str,
     code: &str,
 ) -> Result<(), String> {
-    restore_old_authority_from_journal(journal, Some(api_key))?;
-    rollback_terminal_transition_to_old(db, journal)?;
+    let restored = restore_old_authority_from_journal(journal, Some(api_key))
+        .and_then(|()| rollback_terminal_transition_to_old(db, journal));
+    if let Err(error) = restored {
+        if code != "UNSYNCED_QUEUE" {
+            return Err(error);
+        }
+        tracing::warn!("Binding recovery remains pending after refusing to clear unsent money");
+    }
     Err(code.to_string())
 }
 
@@ -1503,7 +1628,7 @@ pub(crate) fn try_terminal_connection_stable(db: &db::DbState) -> bool {
     local_pending.and_then(terminal_connection_rebind_or_recovery_pending) == Ok(false)
 }
 
-pub(super) fn read_terminal_connection_rebind_markers(
+pub(crate) fn read_terminal_connection_rebind_markers(
     conn: &rusqlite::Connection,
 ) -> Result<bool, String> {
     let marker: Option<String> = conn
@@ -1553,32 +1678,48 @@ fn set_terminal_connection_rebind_pending(db: &db::DbState, pending: bool) -> Re
 
 fn clear_terminal_rebind_operational_data(
     db: &db::DbState,
-    _repair_transition: &crate::repairs::RepairTransitionGuard,
+    repair_transition: &crate::repairs::RepairTransitionGuard,
 ) -> Result<(), String> {
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
-    let transaction = crate::db::immediate_transaction(&conn)
-        .map_err(|error| format!("clear operational data: {error}"))?;
-    crate::core_helpers::ensure_no_unsent_money(&transaction)?;
+    let transaction = crate::core_helpers::checked_clear_transaction(&conn)?;
+    crate::repairs::complete_operational_clear_in_transaction(&transaction, repair_transition)?;
     crate::core_helpers::clear_rebind_operational_data_in_transaction(&transaction)?;
     transaction
         .commit()
-        .map_err(|error| format!("clear operational data: {error}"))
+        .map_err(|error| format!("clear operational data: {error}"))?;
+    crate::repairs::cleanup_operational_clear_after_commit(&conn, repair_transition)
 }
 
-fn prepare_terminal_connection_rebind(
-    db: &db::DbState,
-) -> Result<crate::recovery::DestructiveSnapshotDecision, String> {
-    crate::core_helpers::ensure_no_unsent_money(
-        &*db.conn.lock().map_err(|error| error.to_string())?,
-    )?;
-    set_terminal_connection_rebind_pending(db, true)?;
-    let (repair_transition, recovery_decision) = crate::prepare_operational_clear(db)?;
+fn prepare_terminal_connection_rebind(db: &db::DbState) -> Result<(), String> {
+    let journaled = {
+        let conn = db.conn.lock().map_err(|error| error.to_string())?;
+        crate::core_helpers::ensure_no_unsent_money(&conn)?;
+        let pending = read_terminal_connection_rebind_markers(&conn)?;
+        if pending
+            && read_terminal_transition_journal_from_connection(&conn)?.operation
+                != TerminalTransitionOperation::Rebind
+        {
+            return Err("TERMINAL_TRANSITION_CONFLICT".into());
+        }
+        pending
+    };
+    let repair_transition = if journaled {
+        // A copy at this point would associate the old ledger with the new identity.
+        crate::repairs::arm_operational_clear()?
+    } else {
+        let (transition, _) = crate::prepare_operational_clear(db)?;
+        if let Err(error) = set_terminal_connection_rebind_pending(db, true) {
+            crate::repairs::cancel_operational_clear(&transition)?;
+            return Err(error);
+        }
+        transition
+    };
     clear_terminal_rebind_operational_data(db, &repair_transition)?;
     storage::invalidate_terminal_authority()?;
     // Releasing the transition mutex does not reopen repair access: the
     // lifecycle and durable scope stay transition_pending until finish below.
     drop(repair_transition);
-    Ok(recovery_decision)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1595,13 +1736,13 @@ where
     crate::core_helpers::ensure_no_unsent_money(
         &*db.conn.lock().map_err(|error| error.to_string())?,
     )?;
-    set_terminal_connection_rebind_pending(db, true)?;
     let (repair_transition, recovery_decision) =
         crate::core_helpers::prepare_operational_clear_with_recovery(
             db,
             crate::recovery::RecoveryPointKind::PreClearOperationalData,
             recovery_preflight,
         )?;
+    set_terminal_connection_rebind_pending(db, true)?;
     clear_terminal_rebind_operational_data(db, &repair_transition)?;
     storage::invalidate_terminal_authority()?;
     // Releasing the transition mutex does not reopen repair access: the
@@ -1642,7 +1783,24 @@ pub(crate) fn publish_terminal_binding_checked(
         .lock()
         .map_err(|_| "SETTINGS_DURABILITY_UNAVAILABLE".to_string())?;
     pause_settings_durability_owner_for_test();
-    publish_terminal_binding_under_lock(db, payload, true)
+    let publication = publish_terminal_binding_under_lock(db, payload, true)?;
+    if !publication.1 {
+        // The new code is already verified. A second settings request can go offline.
+        let organization_id =
+            payload_scope_value_for_switch(payload, "organizationId", "organization_id")
+                .ok_or("Terminal binding is incomplete")?;
+        let release = db
+            .conn
+            .lock()
+            .map_err(|error| error.to_string())
+            .and_then(|conn| {
+                crate::sync_queue::release_terminal_auth_pending(&conn, &organization_id)
+            });
+        if release.is_err() {
+            tracing::warn!("Could not wake refused rows after terminal verification");
+        }
+    }
+    Ok(publication)
 }
 
 fn restore_binding_credentials(snapshot: &[(&str, Option<String>)]) -> Result<(), String> {
@@ -1760,12 +1918,6 @@ fn publish_terminal_binding_under_lock(
     finalize: bool,
 ) -> Result<(Value, bool), String> {
     let pending_before = terminal_connection_rebind_pending_fail_closed(db);
-    let previous = resolve_strict_terminal_authority(db)?;
-    if !pending_before {
-        if let Some(previous) = previous.as_ref() {
-            verify_sqlite_binding_mirror(db, previous)?;
-        }
-    }
     let next_terminal_id = payload_terminal_id_for_switch(payload);
     let next_admin_url = payload_admin_url_for_switch(payload);
     let next_organization_id =
@@ -1791,8 +1943,56 @@ fn publish_terminal_binding_under_lock(
         branch_id: next_branch_id.clone().expect("checked branch ID"),
     };
 
-    let recovering_existing = if pending_before {
-        let journal = read_terminal_transition_journal(db)?;
+    let pending = pending_before
+        .then(|| read_terminal_transition_journal(db))
+        .transpose()?;
+    let interrupted_clear = pending
+        .as_ref()
+        .filter(|journal| journal.operation == TerminalTransitionOperation::Clear);
+    let previous = if let Some(journal) = interrupted_clear {
+        // Only the verified original binding can reclaim a journal whose key was erased.
+        if !finalize
+            || journal.old_terminal_id.as_deref() != Some(target_binding.terminal_id.as_str())
+            || journal.old_admin_dashboard_url.as_deref()
+                != Some(target_binding.admin_dashboard_url.as_str())
+            || journal.old_organization_id.as_deref()
+                != Some(target_binding.organization_id.as_str())
+            || journal.old_branch_id.as_deref() != Some(target_binding.branch_id.as_str())
+        {
+            return Err("TERMINAL_TRANSITION_CONFLICT".into());
+        }
+        for (key, expected) in [
+            ("terminal_id", target_binding.terminal_id.as_str()),
+            (
+                "admin_dashboard_url",
+                target_binding.admin_dashboard_url.as_str(),
+            ),
+            ("organization_id", target_binding.organization_id.as_str()),
+            ("branch_id", target_binding.branch_id.as_str()),
+        ] {
+            if storage::get_credential_strict(key)?.is_some_and(|value| value.as_str() != expected)
+            {
+                return Err("TERMINAL_TRANSITION_CONFLICT".into());
+            }
+        }
+        let conn = db.conn.lock().map_err(|error| error.to_string())?;
+        match crate::core_helpers::ensure_no_unsent_money(&conn) {
+            Err(error) if error == "UNSYNCED_QUEUE" => {}
+            Err(error) => return Err(error),
+            Ok(()) => return Err("TERMINAL_TRANSITION_CONFLICT".into()),
+        }
+        drop(conn);
+        verify_sqlite_binding_tuple(db, &target_binding)?;
+        None
+    } else {
+        resolve_strict_terminal_authority(db)?
+    };
+    if !pending_before {
+        if let Some(previous) = previous.as_ref() {
+            verify_sqlite_binding_mirror(db, previous)?;
+        }
+    }
+    let recovering_existing = if let Some(journal) = pending.as_ref() {
         journal.operation == TerminalTransitionOperation::Rebind
             && journal.terminal_id == target_binding.terminal_id
             && journal.admin_dashboard_url == target_binding.admin_dashboard_url
@@ -1804,7 +2004,7 @@ fn publish_terminal_binding_under_lock(
     } else {
         false
     };
-    if pending_before && !recovering_existing {
+    if pending_before && !recovering_existing && interrupted_clear.is_none() {
         return Err("TERMINAL_TRANSITION_CONFLICT".to_string());
     }
     let current_matches_target = previous.as_ref().is_some_and(|authority| {
@@ -1813,7 +2013,7 @@ fn publish_terminal_binding_under_lock(
                 api_key_digest(value) == api_key_digest(authority.api_key.as_str())
             })
     });
-    let binding_changed = previous.as_ref().map_or(true, |previous| {
+    let identity_changed = previous.as_ref().map_or(true, |previous| {
         terminal_connection_changed(
             Some(previous.binding.terminal_id.as_str()),
             next_terminal_id.as_deref(),
@@ -1826,7 +2026,8 @@ fn publish_terminal_binding_under_lock(
             Some(previous.binding.branch_id.as_str()),
             next_branch_id.as_deref(),
         )
-    }) || pending_before;
+    });
+    let binding_changed = interrupted_clear.is_none() && (identity_changed || pending_before);
 
     if binding_changed {
         let conn = db.conn.lock().map_err(|error| error.to_string())?;
@@ -1839,6 +2040,12 @@ fn publish_terminal_binding_under_lock(
             arm_terminal_identity_rollback_if_needed(&journal)?;
             journal
         } else {
+            if previous.is_some() {
+                crate::recovery::snapshot_before_destructive_action(
+                    db,
+                    crate::recovery::RecoveryPointKind::PreClearOperationalData,
+                )?;
+            }
             persist_terminal_rebind_candidate(db, payload, previous.as_ref())?
         };
         Some(journal)
@@ -1856,7 +2063,7 @@ fn publish_terminal_binding_under_lock(
         return Err("TERMINAL_TRANSITION_RECOVERY_FAILED".to_string());
     }
 
-    let result = if credentials_already_committed {
+    let mut result = if credentials_already_committed {
         serde_json::json!({ "success": true })
     } else {
         match write_binding_credentials_checked(payload) {
@@ -1914,6 +2121,29 @@ fn publish_terminal_binding_under_lock(
         advance_terminal_transition_phase(db, TerminalTransitionPhase::MirrorsCommitted)?;
     }
 
+    if let Some(journal) = interrupted_clear {
+        // Older clears could finish the Repairs purge before touching the sales ledger.
+        if journal.phase.ordinal() >= TerminalTransitionPhase::MirrorsCommitted.ordinal()
+            && journal.repair_scope_rollback.is_some()
+            && storage::get_credential_strict(storage::KEY_REPAIR_QUEUE_AES_KEY_V1)?.is_none()
+        {
+            let transition = crate::repairs::arm_operational_clear()?;
+            let conn = db.conn.lock().map_err(|error| error.to_string())?;
+            if crate::recovery::pre_migration_contains_native_repair_data(&conn)?
+                || crate::repairs::has_any_pending_money(&conn)?
+            {
+                return Err("REPAIR_TERMINAL_ROLLBACK_REQUIRED".into());
+            }
+            crate::repairs::finish_operational_clear(&conn, &transition)?;
+            drop(conn);
+            clear_terminal_transition_journal_verified(db)?;
+        } else {
+            let publication = prepare_terminal_identity_rollback_publication(journal)?;
+            clear_terminal_transition_journal_verified(db)?;
+            crate::repairs::finish_terminal_identity_rollback(publication)?;
+        }
+        result["recoveredInterruptedClear"] = Value::Bool(true);
+    }
     if binding_changed && finalize {
         prepare_terminal_connection_rebind(db)?;
         advance_terminal_transition_phase(db, TerminalTransitionPhase::OperationalPrepared)?;
@@ -2220,7 +2450,18 @@ fn reconcile_startup_terminal_binding_under_lock(
                 rollback_terminal_transition_to_old(db, &journal)?;
                 return Ok(journal.old_terminal_id);
             }
-            TerminalTransitionOperation::Clear if current_api_key.is_none() => {
+            TerminalTransitionOperation::Clear => {
+                let conn = db.conn.lock().map_err(|error| error.to_string())?;
+                let money = crate::core_helpers::ensure_no_unsent_money(&conn);
+                drop(conn);
+                if matches!(&money, Err(error) if error == "UNSYNCED_QUEUE") {
+                    // Keep the intent for a verified reconnect, without a startup failure latch.
+                    return Ok(None);
+                }
+                money?;
+                if current_api_key.is_some() {
+                    return Err("TERMINAL_TRANSITION_RECOVERY_FAILED".into());
+                }
                 clear_terminal_connection_lifecycle_under_lock(db)?;
                 return Ok(None);
             }
@@ -2814,6 +3055,12 @@ where
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "SETTINGS_DURABILITY_UNAVAILABLE".to_string())?;
+    // A newer connection may have been verified while this request was in flight.
+    let current = storage::get_credential_strict("pos_api_key")
+        .map_err(|_| "TERMINAL_CREDENTIAL_READ_FAILED".to_string())?;
+    if current.as_ref().map(|key| key.as_str()) != Some(raw_api_key.as_str()) {
+        return Err("REMOTE_AUTH_REVISION_CHANGED".into());
+    }
     let (_, binding_changed) = publish_terminal_binding_under_lock(db, &candidate, false)?;
     let mut secondary_updates = Vec::new();
     let mut push_terminal = |key: &str, value: Option<String>| {
@@ -2876,9 +3123,23 @@ where
         prepare_terminal_connection_rebind(db)?;
         finish_terminal_connection_rebind(db)?;
     }
-    crate::cache_terminal_settings_snapshot(db, &resp)
+    let updated = crate::cache_terminal_settings_snapshot(db, &resp)
         .map_err(|_| "SETTINGS_DURABLE_WRITE_FAILED".to_string())?;
+    // Startup also downloads settings, independently of the runtime config events.
+    if updated.iter().any(|key| {
+        matches!(
+            key.as_str(),
+            "terminal.pin_reset_required" | "terminal.pin_reset_requested_at"
+        )
+    }) {
+        let _ = crate::main_thread::emit("settings_update", serde_json::json!({"type":"terminal"}));
+    }
     completion()?;
+
+    if !binding_changed {
+        let conn = db.conn.lock().map_err(|error| error.to_string())?;
+        crate::sync_queue::release_terminal_auth_pending(&conn, &organization_id)?;
+    }
 
     Ok(())
 }
@@ -2889,29 +3150,26 @@ fn build_terminal_auth_failure_response(
     app: &tauri::AppHandle,
     source: &str,
     error: &str,
+    revision: u64,
 ) -> Result<Value, String> {
-    if crate::sync::terminal_auth_failure_requires_reset(error) {
-        crate::terminal_helpers::handle_invalid_terminal_credentials_checked(
-            Some(db),
-            app,
-            source,
-            error,
-        )?;
-        Ok(serde_json::json!({
-            "success": false,
-            "errorCode": "invalid_terminal_credentials",
-            "reason": "terminal_credentials_rejected",
-            "source": source
-        }))
-    } else {
-        crate::sync::handle_soft_terminal_auth_failure(db, sync_state, app, source, error);
-        Ok(serde_json::json!({
-            "success": false,
-            "errorCode": "terminal_auth_paused",
-            "reason": "terminal_auth_paused",
-            "source": source
-        }))
+    if sync_state.remote_auth_revision() != revision {
+        return Err("REMOTE_AUTH_REVISION_CHANGED".into());
     }
+    if crate::sync::terminal_auth_failure_requires_reset(error) {
+        crate::sync::handle_terminal_auth_failure_from_sync(
+            sync_state, app, source, error, revision,
+        );
+    } else {
+        crate::sync::handle_soft_terminal_auth_failure(
+            db, sync_state, app, source, error, revision,
+        );
+    }
+    Ok(serde_json::json!({
+        "success": false,
+        "errorCode": "terminal_auth_paused",
+        "reason": "terminal_auth_paused",
+        "source": source
+    }))
 }
 
 #[tauri::command]
@@ -2990,6 +3248,9 @@ pub async fn settings_get(
             }
 
             let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            if cat == "local" && k == "factory_reset_unsent_count" {
+                return factory_reset_unsent_count(&conn).map(Value::from);
+            }
             // A local-only, derived read for cart previews. Never persist or sync
             // this verdict: the receipt uses this same fresh native fiscal gate.
             if cat == "tax" && k == "vat_receipt_fiscal_active" {
@@ -3106,9 +3367,14 @@ pub async fn settings_get_local(
 }
 
 fn prepare_repair_process_reset(
-    _db: &db::DbState,
+    db: &db::DbState,
 ) -> Result<crate::repairs::RepairTransitionGuard, String> {
-    crate::repairs::arm_process_reset()
+    let check = || {
+        let conn = db.conn.lock().map_err(|_| "UNSYNCED_QUEUE".to_string())?;
+        crate::core_helpers::ensure_reset_is_safe(&conn)
+    };
+    check()?;
+    crate::repairs::arm_process_reset_after_drain(check)
 }
 
 fn run_process_reset_with_recovery<D, L>(
@@ -3146,6 +3412,11 @@ where
     outcome.into_command_result()
 }
 
+fn factory_reset_unsent_count(conn: &rusqlite::Connection) -> Result<i64, String> {
+    Ok(crate::core_helpers::unsent_money_count(conn)?
+        + crate::core_helpers::unsent_repair_count(conn)?)
+}
+
 #[tauri::command]
 pub async fn settings_factory_reset(
     db: tauri::State<'_, db::DbState>,
@@ -3159,8 +3430,14 @@ pub async fn settings_factory_reset(
         &db,
         &auth_state,
     )?;
+    run_blocking_command("settings_factory_reset", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let conn = db.conn.lock().map_err(|_| "UNSYNCED_QUEUE".to_string())?;
+        crate::core_helpers::ensure_reset_is_safe(&conn)
+    })
+    .await?;
     crate::lan_transport::prepare_reset(&app).await?;
-    run_process_reset_with_recovery(
+    let result = run_process_reset_with_recovery(
         &db,
         crate::recovery::RecoveryPointKind::PreFactoryReset,
         crate::recovery::preflight_snapshot_before_destructive_action,
@@ -3172,8 +3449,15 @@ pub async fn settings_factory_reset(
                 device_manager.inner(),
             )
         },
-    )
-    .map_err(Into::into)
+    );
+    if matches!(&result, Err(error) if error == "UNSYNCED_QUEUE")
+        && crate::lan_transport::resume_after_refused_reset(&app)
+            .await
+            .is_err()
+    {
+        tracing::warn!("LAN receiver could not resume after a refused reset");
+    }
+    result.map_err(Into::into)
 }
 
 #[tauri::command]
@@ -3186,13 +3470,26 @@ pub async fn settings_update_terminal_credentials(
     let payload = arg0.ok_or("Missing credentials payload")?;
     let validated_payload = validate_terminal_binding_candidate(&payload).await?;
     let (result, _binding_changed) = publish_terminal_binding_checked(&db, &validated_payload)?;
+    sync_state.clear_remote_auth_pause();
+    let recovered = result["recoveredInterruptedClear"] == true;
+    let emit_credentials = || {
+        let mut credentials = build_terminal_runtime_config(&db);
+        credentials["success"] = Value::Bool(true);
+        if recovered {
+            credentials["recoveredInterruptedClear"] = Value::Bool(true);
+        }
+        let _ = app.emit("terminal_credentials_updated", credentials);
+    };
+    if recovered {
+        // Let the cashier return even if the next settings download goes offline.
+        emit_credentials();
+    }
 
     // After saving credentials, fetch terminal config from admin API
     // to populate branch_id, organization_id, and feature flags.
+    let revision = sync_state.remote_auth_revision();
     match refresh_terminal_context_from_admin(&db).await {
-        Ok(()) => {
-            sync_state.clear_remote_auth_pause();
-        }
+        Ok(()) => {}
         Err(e) => {
             tracing::warn!(error = %e, "Failed to fetch terminal config from admin");
             if crate::is_terminal_auth_failure(&e) {
@@ -3202,6 +3499,7 @@ pub async fn settings_update_terminal_credentials(
                     &app,
                     "settings_update_terminal_credentials",
                     &e,
+                    revision,
                 )?;
                 let message = failure
                     .get("errorCode")
@@ -3214,11 +3512,9 @@ pub async fn settings_update_terminal_credentials(
         }
     }
 
-    let mut credentials_payload = build_terminal_runtime_config(&db);
-    if let Some(map) = credentials_payload.as_object_mut() {
-        map.insert("success".to_string(), serde_json::json!(true));
+    if !recovered {
+        emit_credentials();
     }
-    let _ = app.emit("terminal_credentials_updated", credentials_payload);
     let _ = app.emit("terminal_enabled", serde_json::json!({ "success": true }));
     emit_terminal_runtime_update(&app, &db, "settings_update_terminal_credentials", None);
     crate::scrub_sensitive_local_settings(&db);
@@ -3358,16 +3654,38 @@ fn merged_settings(db: tauri::State<'_, db::DbState>) -> Result<Value, String> {
 #[tauri::command]
 pub async fn settings_clear_connection(
     app: tauri::AppHandle,
-    db: tauri::State<'_, db::DbState>,
-    auth_state: tauri::State<'_, auth::AuthState>,
 ) -> Result<Value, auth::GuardedCommandError> {
-    auth::authorize_privileged_action(
-        auth::PrivilegedActionScope::SystemControl,
-        &db,
-        &auth_state,
-    )?;
+    run_blocking_command("settings_clear_connection", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let auth_state = crate::main_thread::state::<auth::AuthState>();
+        auth::authorize_privileged_action(
+            auth::PrivilegedActionScope::SystemControl,
+            &db,
+            &auth_state,
+        )?;
+        let conn = db.conn.lock().map_err(|error| error.to_string())?;
+        crate::core_helpers::ensure_no_unsent_money(&conn)?;
+        Ok::<_, auth::GuardedCommandError>(())
+    })
+    .await?;
     crate::lan_transport::prepare_reset(&app).await?;
-    clear_terminal_connection_lifecycle(&db)?;
+    let (result, intact) = run_blocking_command("settings_clear_connection", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let result = clear_terminal_connection_lifecycle(&db);
+        let intact = result.is_err()
+            && !terminal_connection_rebind_pending_fail_closed(&db)
+            && matches!(resolve_strict_terminal_authority(&db), Ok(Some(_)));
+        Ok::<_, String>((result, intact))
+    })
+    .await?;
+    if intact
+        && crate::lan_transport::resume_after_refused_reset(&app)
+            .await
+            .is_err()
+    {
+        tracing::warn!("LAN receiver could not resume after a refused disconnect");
+    }
+    result?;
     app.emit(
         "terminal_disabled",
         serde_json::json!({ "reason": "connection_cleared" }),
@@ -3390,6 +3708,9 @@ pub(crate) fn clear_terminal_connection_lifecycle(db: &db::DbState) -> Result<()
 }
 
 fn clear_terminal_connection_lifecycle_under_lock(db: &db::DbState) -> Result<(), String> {
+    crate::core_helpers::ensure_no_unsent_money(
+        &*db.conn.lock().map_err(|error| error.to_string())?,
+    )?;
     let existing_journal = match read_terminal_transition_journal(db) {
         Ok(journal) => Some(journal),
         Err(error) if error == "TERMINAL_REBIND_CANDIDATE_REQUIRED" => None,
@@ -3407,6 +3728,11 @@ fn clear_terminal_connection_lifecycle_under_lock(db: &db::DbState) -> Result<()
         let previous = previous
             .as_ref()
             .ok_or_else(|| "TERMINAL_MANAGED_TUPLE_MISSING".to_string())?;
+        verify_sqlite_binding_mirror(db, previous)?;
+        crate::recovery::snapshot_before_destructive_action(
+            db,
+            crate::recovery::RecoveryPointKind::PreClearOperationalData,
+        )?;
         let mut journal = TerminalRebindCandidateJournal {
             version: 3,
             operation_id: Some(uuid::Uuid::new_v4().to_string()),
@@ -3472,28 +3798,29 @@ fn clear_terminal_connection_lifecycle_under_lock(db: &db::DbState) -> Result<()
             _ => return Err("TERMINAL_CLEAR_READBACK_FAILED".to_string()),
         }
     }
-    if !api_committed && delete_terminal_credential_under_owner("pos_api_key").is_err() {
-        return rollback_clear_before_api_commit(
-            db,
-            &journal,
-            api_before.as_deref().expect("checked old API key"),
-            "TERMINAL_CLEAR_WRITE_FAILED",
-        );
-    }
-    if storage::get_credential_strict("pos_api_key")
-        .map_err(|_| "TERMINAL_CLEAR_READBACK_FAILED".to_string())?
-        .is_some()
-    {
-        return Err("TERMINAL_CLEAR_READBACK_FAILED".to_string());
-    }
-    advance_terminal_transition_phase(db, TerminalTransitionPhase::CredentialsCommitted)?;
-    {
+    let repair_transition = match crate::repairs::arm_operational_clear() {
+        Ok(guard) => guard,
+        Err(error) => {
+            if let Some(api_key) = api_before.as_deref() {
+                return rollback_clear_before_api_commit(db, &journal, api_key, &error);
+            }
+            return Err(error);
+        }
+    };
+    let mut key_deleted = api_committed;
+    let cleared = (|| -> Result<(), String> {
         let conn = db
             .conn
             .lock()
             .map_err(|_| "TERMINAL_CLEAR_SQLITE_FAILED".to_string())?;
-        let transaction = crate::db::immediate_transaction(&conn)
-            .map_err(|_| "TERMINAL_CLEAR_SQLITE_FAILED".to_string())?;
+        // Writers without a binding lease must also finish before the last check.
+        let transaction = db::immediate_transaction(&conn).map_err(|error| error.to_string())?;
+        crate::core_helpers::ensure_no_unsent_money(&transaction)?;
+        crate::repairs::complete_operational_clear_in_transaction(
+            &transaction,
+            &repair_transition,
+        )?;
+        crate::core_helpers::clear_generic_operational_data_in_transaction(&transaction)?;
         for key in [
             "pos_api_key",
             "api_key",
@@ -3505,27 +3832,48 @@ fn clear_terminal_connection_lifecycle_under_lock(db: &db::DbState) -> Result<()
         ] {
             db::delete_setting(&transaction, "terminal", key)
                 .map_err(|_| "TERMINAL_CLEAR_SQLITE_FAILED".to_string())?;
+            if db::get_setting(&transaction, "terminal", key).is_some() {
+                return Err("TERMINAL_CLEAR_SQLITE_FAILED".to_string());
+            }
+        }
+        // A restart after credential cleanup must not need the already removed repair key.
+        let mut committed = journal.clone();
+        for phase in [
+            TerminalTransitionPhase::CredentialsCommitted,
+            TerminalTransitionPhase::MirrorsCommitted,
+        ] {
+            if committed.phase.ordinal() < phase.ordinal() {
+                write_terminal_transition_phase(&transaction, &mut committed, phase)?;
+            }
+        }
+        if !key_deleted {
+            delete_terminal_credential_under_owner("pos_api_key")
+                .map_err(|_| "TERMINAL_CLEAR_WRITE_FAILED".to_string())?;
+            key_deleted = true;
+        }
+        if storage::get_credential_strict("pos_api_key")
+            .map_err(|_| "TERMINAL_CLEAR_READBACK_FAILED".to_string())?
+            .is_some()
+        {
+            return Err("TERMINAL_CLEAR_READBACK_FAILED".to_string());
         }
         transaction
             .commit()
             .map_err(|_| "TERMINAL_CLEAR_SQLITE_FAILED".to_string())?;
-        for key in [
-            "pos_api_key",
-            "api_key",
-            "terminal_id",
-            "admin_dashboard_url",
-            "admin_url",
-            "organization_id",
-            "branch_id",
-        ] {
-            if db::get_setting(&conn, "terminal", key).is_some() {
-                return Err("TERMINAL_CLEAR_SQLITE_FAILED".to_string());
-            }
+        crate::repairs::cleanup_operational_clear_after_commit(&conn, &repair_transition)
+    })();
+    if let Err(error) = cleared {
+        drop(repair_transition);
+        if !key_deleted {
+            return rollback_clear_before_api_commit(
+                db,
+                &journal,
+                api_before.as_deref().expect("checked old API key"),
+                &error,
+            );
         }
+        return Err(error);
     }
-    advance_terminal_transition_phase(db, TerminalTransitionPhase::MirrorsCommitted)?;
-    let (repair_transition, _recovery) = crate::prepare_operational_clear(db)?;
-    crate::clear_operational_data_while_repair_blocked(db, &repair_transition)?;
     storage::invalidate_terminal_authority()?;
     storage::delete_repair_identity_uncoordinated()?;
     for key in [
@@ -3918,6 +4266,7 @@ pub async fn terminal_config_sync_from_admin(
     app: tauri::AppHandle,
     sync_state: tauri::State<'_, std::sync::Arc<crate::sync::SyncState>>,
 ) -> Result<Value, String> {
+    let revision = sync_state.remote_auth_revision();
     if let Err(error) = refresh_terminal_context_from_admin(&db).await {
         if crate::is_terminal_auth_failure(&error) {
             return build_terminal_auth_failure_response(
@@ -3926,11 +4275,12 @@ pub async fn terminal_config_sync_from_admin(
                 &app,
                 "terminal_config_sync_from_admin",
                 &error,
+                revision,
             );
         }
         return Err(error);
     }
-    sync_state.clear_remote_auth_pause();
+    sync_state.clear_remote_auth_pause_at_revision(revision);
     let config = build_terminal_runtime_config(&db);
     emit_terminal_runtime_update(&app, &db, "terminal_config_sync_from_admin", None);
     Ok(serde_json::json!({
@@ -3945,9 +4295,10 @@ pub async fn terminal_config_refresh(
     app: tauri::AppHandle,
     sync_state: tauri::State<'_, std::sync::Arc<crate::sync::SyncState>>,
 ) -> Result<Value, String> {
+    let revision = sync_state.remote_auth_revision();
     match refresh_terminal_context_from_admin(&db).await {
         Ok(()) => {
-            sync_state.clear_remote_auth_pause();
+            sync_state.clear_remote_auth_pause_at_revision(revision);
         }
         Err(error) => {
             if crate::is_terminal_auth_failure(&error) {
@@ -3957,11 +4308,13 @@ pub async fn terminal_config_refresh(
                     &app,
                     "terminal_config_refresh",
                     &error,
+                    revision,
                 );
             }
             return Err(error);
         }
     }
+    let revision = sync_state.remote_auth_revision();
     let result = match menu::sync_menu(&db).await {
         Ok(value) => value,
         Err(error) => {
@@ -3972,6 +4325,7 @@ pub async fn terminal_config_refresh(
                     &app,
                     "terminal_config_refresh",
                     &error,
+                    revision,
                 );
             }
             return Err(error);
@@ -4176,7 +4530,7 @@ mod dto_tests {
             .join(format!("{REPAIR_FILE_KEY}.bin"));
         std::fs::create_dir_all(staged_path.parent().expect("staging parent"))
             .expect("create staging directory");
-        std::fs::write(&staged_path, b"staged encrypted bytes").expect("seed staged ciphertext");
+        std::fs::write(&staged_path, [0x42; 23 + 28]).expect("seed staged ciphertext");
         (
             NativeRepairFixtureGuard {
                 _keyring: keyring,
@@ -4185,6 +4539,94 @@ mod dto_tests {
             database,
             staged_path,
         )
+    }
+
+    #[test]
+    fn factory_reset_skips_superseded_order_work() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO orders(id,sync_status) VALUES('sent','synced');
+            INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status)
+            VALUES('q','orders','sent','UPDATE','{}','org','financial','superseded');").unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn factory_reset_counts_orphaned_journals_and_unreadable_charges() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,check_in_time,sync_status,created_at,updated_at)
+             VALUES('s','a','b','t','cashier','now','synced','now','now');
+             INSERT INTO z_reports(id,shift_id,branch_id,terminal_id,report_date,generated_at,created_at,updated_at,close_state,sync_state)
+             VALUES('z','s','b','t','today','now','now','now','closed_local','failed');
+             INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status)
+             VALUES('q','z_reports','z','INSERT','{}','org','financial','conflict');",
+        ).unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 1);
+        conn.execute_batch("DELETE FROM parity_sync_queue").unwrap();
+        assert_eq!(
+            crate::core_helpers::ensure_no_unsent_money(&conn).unwrap_err(),
+            "UNSYNCED_QUEUE"
+        );
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 1);
+        conn.execute_batch("UPDATE z_reports SET sync_state='applied'")
+            .unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 0);
+        crate::db::set_setting(&conn, "unsaved_charged_payment", "broken", "{").unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 1);
+        // A stale marker for a saved receipt must not inflate the warning.
+        conn.execute_batch(
+            "INSERT INTO orders(id,sync_status) VALUES('saved','synced');
+             INSERT INTO order_payments(id,order_id,method,amount,amount_cents,idempotency_key,sync_status,sync_state,created_at,updated_at)
+             VALUES('receipt','saved','card',10,1000,'saved','synced','applied','now','now')",
+        ).unwrap();
+        crate::db::set_setting(&conn, "unsaved_charged_payment", "saved",
+            r#"{"idempotencyKey":"saved","orderId":"saved","amount":10,"amountCents":1000,"capturedAt":"now","method":"card","kind":"single","request":{}}"#,
+        ).unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 1);
+        crate::db::set_setting(&conn, "repair_money_pending", "repair", "unreadable").unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 2);
+        conn.execute_batch("DROP TABLE gift_financial_closings")
+            .unwrap();
+        assert!(super::factory_reset_unsent_count(&conn).is_err());
+        assert_eq!(
+            crate::core_helpers::ensure_no_unsent_money(&conn).unwrap_err(),
+            "UNSYNCED_QUEUE"
+        );
+    }
+
+    #[test]
+    fn factory_reset_unsent_count_includes_repairs_without_double_counting() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO orders(id,sync_status) VALUES('o','pending'),('sent','synced');
+            INSERT INTO order_payments(id,order_id,method,amount,sync_status,sync_state,created_at,updated_at) VALUES('p','o','cash',1,'pending','pending','now','now');
+            INSERT INTO payment_adjustments(id,order_id,payment_id,adjustment_type,amount,reason,sync_state,created_at,updated_at) VALUES('a','o','p','refund',1,'return','pending','now','now');
+            INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status) VALUES('q','order_payments','p','INSERT','{}','org','financial','pending'),('r','repairs','job','UPDATE','{}','org','repairs','conflict');").unwrap();
+        assert_eq!(super::factory_reset_unsent_count(&conn).unwrap(), 4);
+    }
+
+    #[test]
+    fn generic_writes_cannot_reset_native_security_state() {
+        for key in [
+            "staff.lockout_attempts",
+            "STAFF.approval_lockout_last_attempt",
+            "local.updater_state",
+            "terminal.pin_reset_required",
+        ] {
+            assert!(
+                super::normalize_dotted_settings_updates(&serde_json::json!({(key):true})).is_err(),
+                "{key}"
+            );
+        }
+        assert!(super::normalize_dotted_settings_updates(
+            &serde_json::json!({"terminal.pin_reset_required":false})
+        )
+        .is_ok());
     }
 
     #[test]
@@ -4496,7 +4938,7 @@ mod dto_tests {
 
     #[test]
     #[serial_test::serial]
-    fn hard_auth_reset_blocks_and_emits_nothing_while_publisher_owns_durability() {
+    fn refusal_does_not_wait_for_or_clear_a_binding_being_published() {
         struct Sink(std::sync::Arc<std::sync::atomic::AtomicUsize>);
         impl crate::terminal_helpers::TerminalEventSink for Sink {
             fn emit_json(&self, _event: &str, _payload: serde_json::Value) {
@@ -4528,39 +4970,41 @@ mod dto_tests {
                 "adminDashboardUrl": "https://replacement.example.com",
                 "apiKey": "replacement-key",
             });
-            let _ = super::publish_terminal_binding_checked(&publisher_db, &candidate);
+            let (_, changed) = super::publish_terminal_binding_checked(&publisher_db, &candidate)
+                .expect("publish the replacement binding");
+            assert!(changed);
+            let authority = resolve_strict_terminal_authority(&publisher_db)
+                .expect("read published credentials")
+                .expect("published terminal");
+            assert!(authority.api_key.as_str() == "replacement-key");
+            assert!(!terminal_connection_rebind_pending(&publisher_db).unwrap());
+            authority.binding
         });
         entered.wait();
         let emitted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let reset_db = std::sync::Arc::clone(&database);
-        let reset_emitted = std::sync::Arc::clone(&emitted);
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let resetter = std::thread::spawn(move || {
-            let _keyring = crate::tests::fake_keyring::install_seeded([("pos_api_key", "old-key")]);
-            let sink = Sink(reset_emitted);
-            crate::handle_invalid_terminal_credentials(
-                Some(&reset_db),
-                &sink,
-                "round7",
-                "API key is invalid or expired",
-            );
-            let _ = done_tx.send(());
-        });
-        let completed_while_owned = done_rx
-            .recv_timeout(std::time::Duration::from_millis(100))
-            .is_ok();
-        let premature_events = emitted.load(std::sync::atomic::Ordering::SeqCst);
+        let sink = Sink(std::sync::Arc::clone(&emitted));
+        let state = crate::sync::SyncState::new();
+        crate::sync::handle_terminal_auth_failure_from_sync(
+            &state,
+            &sink,
+            "sync_loop",
+            r#"{"code":"invalid_terminal_api_key"}"#,
+            state.remote_auth_revision(),
+        );
         release.wait();
-        publisher.join().expect("publisher worker");
-        resetter.join().expect("reset worker");
-        assert!(
-            !completed_while_owned,
-            "hard auth reset bypassed durability owner"
-        );
+        let binding = publisher.join().expect("publisher worker");
+        assert_eq!(binding.terminal_id, REBIND_NEW_TERMINAL);
+        assert_eq!(binding.organization_id, REBIND_NEW_ORG);
+        assert_eq!(binding.branch_id, REBIND_NEW_BRANCH);
         assert_eq!(
-            premature_events, 0,
-            "hard auth reset emitted before ownership"
+            binding.admin_dashboard_url,
+            "https://replacement.example.com"
         );
+        super::verify_complete_sqlite_binding_mirror(&database, &binding).unwrap();
+        let conn = database.conn.lock().unwrap();
+        assert!(!super::read_terminal_connection_rebind_markers(&conn).unwrap());
+        assert!(state.is_remote_auth_paused());
+        assert_eq!(emitted.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -5634,7 +6078,7 @@ mod dto_tests {
         drop(connection);
         assert_eq!(
             std::fs::read(staged_path).expect("read preserved staged ciphertext"),
-            b"staged encrypted bytes"
+            [0x42; 23 + 28]
         );
         assert_eq!(
             crate::storage::get_credential(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1).as_deref(),
@@ -6154,7 +6598,16 @@ mod dto_tests {
         const NEW_BRANCH: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
         const NEW_TERMINAL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let scope = serde_json::json!({
+            "version": 1, "organization_id": OLD_ORG, "branch_id": OLD_BRANCH,
+            "terminal_id": OLD_TERMINAL, "scope_token": REPAIR_SCOPE_TOKEN,
+            "scope_epoch": 1, "transition_pending": false, "reset_pending": false,
+        })
+        .to_string();
         let _keyring = crate::tests::fake_keyring::install_seeded([
+            (crate::storage::KEY_REPAIR_SCOPE_V1, scope.as_str()),
+            (crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1, REPAIR_AES_KEY),
             ("organization_id", OLD_ORG),
             ("branch_id", OLD_BRANCH),
             ("terminal_id", OLD_TERMINAL),
@@ -6170,7 +6623,7 @@ mod dto_tests {
                      id, items, total_amount, total_amount_cents, status,
                      sync_status, created_at, updated_at
                  ) VALUES (
-                     'old-tenant-order', '[]', 5.0, 500, 'pending', 'pending',
+                     'old-tenant-order', '[]', 5.0, 500, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -6823,29 +7276,34 @@ mod dto_tests {
         .expect_err("snapshot failure must stop terminal rebind before purge");
 
         assert!(error.contains("injected generic snapshot failure"));
-        assert!(terminal_connection_rebind_pending(&database.state).expect("read marker"));
+        assert!(!terminal_connection_rebind_pending(&database.state).expect("read marker"));
         assert_native_repair_fixture_intact(&database, &staged_path);
         _keyring._lifecycle.reset();
     }
 
     #[test]
     #[serial_test::serial]
-    fn native_repair_rebind_skips_generic_artifact_then_purges_and_waits_for_finish() {
+    fn native_repair_rebind_preserves_private_point_then_purges_and_waits_for_finish() {
         let (_keyring, database, staged_path) = install_native_repair_fixture();
 
-        let decision = prepare_terminal_connection_rebind(&database.state)
-            .expect("native repair rebind should explicitly skip generic snapshot");
-
-        assert!(matches!(
-            decision,
-            crate::recovery::DestructiveSnapshotDecision::SkippedNativeRepairState
-        ));
-        assert!(
-            crate::recovery::list_recovery_points(&database.state)
-                .expect("list recovery points")
-                .is_empty(),
-            "native repair rebind manufactured a generic recovery artifact"
+        prepare_terminal_connection_rebind(&database.state)
+            .expect("native repair rebind should leave a private snapshot");
+        let points = crate::recovery::list_recovery_points(&database.state).unwrap();
+        assert_eq!(points.len(), 1);
+        let snapshot = rusqlite::Connection::open_with_flags(
+            &points[0].snapshot_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert!(!super::read_terminal_connection_rebind_markers(&snapshot).unwrap());
+        assert_eq!(
+            snapshot
+                .query_row("SELECT COUNT(*) FROM repair_cache", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
         );
+        drop(snapshot);
         assert!(terminal_connection_rebind_pending(&database.state).expect("read marker"));
         {
             let connection = database
@@ -6886,6 +7344,577 @@ mod dto_tests {
             .expect("durable pending rebind should finish retryably");
         assert!(!terminal_connection_rebind_pending(&database.state).expect("read marker"));
         _keyring._lifecycle.reset();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn refusal_preserves_pending_and_confirmed_repairs() {
+        struct Sink;
+        impl crate::terminal_helpers::TerminalEventSink for Sink {
+            fn emit_json(&self, event: &str, _: serde_json::Value) {
+                assert_eq!(event, "terminal_auth_paused");
+            }
+        }
+        for pending in [true, false] {
+            let (_keyring, database, staged_path) = install_native_repair_fixture();
+            let key = crate::storage::KEY_REPAIR_SCOPE_V1;
+            let mut scope: serde_json::Value =
+                serde_json::from_str(&crate::tests::fake_keyring::get(key).unwrap()).unwrap();
+            scope["transition_pending"] = serde_json::json!(pending);
+            let saved = scope.to_string();
+            assert!(crate::tests::fake_keyring::set(key, &saved));
+            let state = crate::sync::SyncState::new();
+            crate::sync::handle_terminal_auth_failure_from_sync(
+                &state,
+                &Sink,
+                "sync_loop",
+                r#"{"code":"terminal_inactive"}"#,
+                state.remote_auth_revision(),
+            );
+            assert!(state.is_remote_auth_paused());
+            assert!(crate::tests::fake_keyring::get(key).as_deref() == Some(saved.as_str()));
+            assert_native_repair_fixture_intact(&database, &staged_path);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn restored_preclear_point_never_replays_deletion() {
+        for replacement in [false, true] {
+            let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let database = crate::tests::harness::TestDb::open();
+            let db = &database.state;
+            let journal = TerminalRebindCandidateJournal {
+                version: 3,
+                operation_id: Some(uuid::Uuid::new_v4().to_string()),
+                repair_scope_rollback: None,
+                operation: TerminalTransitionOperation::Clear,
+                phase: TerminalTransitionPhase::MirrorsCommitted,
+                organization_id: String::new(),
+                branch_id: String::new(),
+                terminal_id: String::new(),
+                admin_dashboard_url: String::new(),
+                api_key_digest: api_key_digest(""),
+                old_terminal_id: Some(REPAIR_TERMINAL.into()),
+                old_admin_dashboard_url: Some("https://old.example.com".into()),
+                old_organization_id: Some(REPAIR_ORG.into()),
+                old_branch_id: Some(REPAIR_BRANCH.into()),
+                old_api_key_digest: Some(api_key_digest("old-api-key")),
+                old_api_key_present: true,
+            };
+            let conn = db.conn.lock().unwrap();
+            crate::db::set_setting(&conn, "sync", TERMINAL_CONNECTION_REBIND_PENDING_KEY, "1")
+                .unwrap();
+            crate::db::set_setting(
+                &conn,
+                "sync",
+                TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY,
+                &serde_json::to_string(&journal).unwrap(),
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO orders(id, items, total_amount, status, sync_status, created_at, updated_at)
+                 VALUES ('sale', '[]', 4, 'completed', 'pending', datetime('now'), datetime('now'));
+                 INSERT INTO order_payments(id, order_id, method, amount, sync_status, sync_state, created_at, updated_at)
+                 VALUES ('tender', 'sale', 'cash', 4, 'pending', 'pending', datetime('now'), datetime('now'));
+                 INSERT INTO sync_queue(entity_type, entity_id, operation, payload, idempotency_key, status)
+                 VALUES ('order', 'sale', 'INSERT', '{}', 'original-sale', 'pending');",
+            ).unwrap();
+            assert!(super::reconcile_restored_clear(&conn).is_err());
+            for (key, value) in [
+                ("terminal_id", REPAIR_TERMINAL),
+                ("organization_id", REPAIR_ORG),
+                ("branch_id", REPAIR_BRANCH),
+                ("admin_dashboard_url", "https://old.example.com"),
+                (
+                    "pos_api_key",
+                    if replacement {
+                        "replacement-key"
+                    } else {
+                        "old-api-key"
+                    },
+                ),
+            ] {
+                super::set_terminal_credential_under_owner(key, value).unwrap();
+            }
+            for (key, wrong, expected) in [
+                ("terminal_id", REBIND_NEW_TERMINAL, REPAIR_TERMINAL),
+                ("organization_id", REBIND_NEW_ORG, REPAIR_ORG),
+                ("branch_id", REBIND_NEW_BRANCH, REPAIR_BRANCH),
+                (
+                    "admin_dashboard_url",
+                    "https://other.example.com",
+                    "https://old.example.com",
+                ),
+            ] {
+                super::set_terminal_credential_under_owner(key, wrong).unwrap();
+                assert!(super::reconcile_restored_clear(&conn).is_err());
+                super::set_terminal_credential_under_owner(key, expected).unwrap();
+                crate::db::set_setting(&conn, "terminal", key, wrong).unwrap();
+                assert!(super::reconcile_restored_clear(&conn).is_err());
+                crate::db::delete_setting(&conn, "terminal", key).unwrap();
+            }
+            assert!(super::read_terminal_connection_rebind_markers(&conn).unwrap());
+            super::validate_restored_clear(&conn).unwrap();
+            assert!(super::read_terminal_connection_rebind_markers(&conn).unwrap());
+            super::reconcile_restored_clear(&conn).unwrap();
+            assert!(!super::read_terminal_connection_rebind_markers(&conn).unwrap());
+            drop(conn);
+            assert_eq!(
+                reconcile_startup_terminal_binding(db).unwrap().as_deref(),
+                Some(REPAIR_TERMINAL)
+            );
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                conn.query_row(
+                    "SELECT COUNT(*) FROM orders o JOIN order_payments p ON p.order_id=o.id
+                 JOIN sync_queue q ON q.entity_id=o.id
+                 WHERE o.id='sale' AND p.id='tender' AND p.amount=4 AND p.sync_state='pending'
+                   AND q.idempotency_key='original-sale' AND q.status='pending'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn restored_clear_rejects_orphaned_markers_and_rebinds_without_mutation() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let database = crate::tests::harness::TestDb::open();
+        let db = &database.state;
+        let conn = db.conn.lock().unwrap();
+        super::reconcile_restored_clear(&conn).unwrap();
+        crate::db::set_setting(&conn, "sync", TERMINAL_CONNECTION_REBIND_PENDING_KEY, "1").unwrap();
+        assert!(super::reconcile_restored_clear(&conn).is_err());
+        drop(conn);
+        seed_legacy_v2_rebind_intent(&database);
+        let before = read_terminal_transition_journal(db).unwrap();
+        assert!(super::reconcile_restored_clear(&db.conn.lock().unwrap()).is_err());
+        assert!(read_terminal_transition_journal(db).unwrap() == before);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn explicit_clear_and_rebind_snapshot_the_original_binding_before_intent() {
+        for rebind in [false, true] {
+            let (_keyring, database, _) = install_native_repair_fixture();
+            let db = &database.state;
+            super::set_terminal_credential_under_owner(
+                "admin_dashboard_url",
+                "https://old.example.com",
+            )
+            .unwrap();
+            super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+            if rebind {
+                publish_terminal_binding_checked(db, &serde_json::json!({
+                    "terminalId": REBIND_NEW_TERMINAL, "organizationId": REBIND_NEW_ORG,
+                    "branchId": REBIND_NEW_BRANCH, "adminDashboardUrl": "https://replacement.example.com",
+                    "apiKey": "replacement-key",
+                })).unwrap();
+            } else {
+                clear_terminal_connection_lifecycle(db).unwrap();
+            }
+            let points = crate::recovery::list_recovery_points(db).unwrap();
+            assert_eq!(points.len(), 1);
+            let point = &points[0];
+            assert_eq!(point.terminal_id.as_deref(), Some(REPAIR_TERMINAL));
+            assert_eq!(point.organization_id.as_deref(), Some(REPAIR_ORG));
+            assert_eq!(point.branch_id.as_deref(), Some(REPAIR_BRANCH));
+            let snapshot = rusqlite::Connection::open_with_flags(
+                &point.snapshot_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert!(!super::read_terminal_connection_rebind_markers(&snapshot).unwrap());
+            assert_eq!(
+                snapshot
+                    .query_row("SELECT COUNT(*) FROM repair_cache", [], |row| row
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn missing_repair_attachment_stops_clear_and_rebind_before_any_identity_change() {
+        for rebind in [false, true] {
+            let (_keyring, database, staged) = install_native_repair_fixture();
+            let db = &database.state;
+            super::set_terminal_credential_under_owner(
+                "admin_dashboard_url",
+                "https://old.example.com",
+            )
+            .unwrap();
+            super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+            std::fs::remove_file(staged).unwrap();
+            let result = if rebind {
+                publish_terminal_binding_checked(db, &serde_json::json!({
+                    "terminalId": REBIND_NEW_TERMINAL, "organizationId": REBIND_NEW_ORG,
+                    "branchId": REBIND_NEW_BRANCH, "adminDashboardUrl": "https://replacement.example.com",
+                    "apiKey": "replacement-key",
+                })).map(|_| ())
+            } else {
+                clear_terminal_connection_lifecycle(db)
+            };
+            assert!(result.is_err());
+            assert!(!terminal_connection_rebind_pending(db).unwrap());
+            let authority = resolve_strict_terminal_authority(db).unwrap().unwrap();
+            assert_eq!(authority.binding.terminal_id, REPAIR_TERMINAL);
+            assert!(authority.api_key.as_str() == "old-api-key");
+            drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
+            assert_eq!(
+                db.conn
+                    .lock()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM repair_cache", [], |row| row
+                        .get::<_, i64>(0),)
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn connection_clear_refuses_unsent_money_before_intent_or_repair_purge() {
+        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        super::set_terminal_credential_under_owner(
+            "admin_dashboard_url",
+            "https://old.example.com",
+        )
+        .unwrap();
+        super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+        let db = &database.state;
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO sync_queue (entity_type, entity_id, operation, payload, idempotency_key, status)
+             VALUES ('payment', 'payment-local', 'INSERT', '{}', 'payment-local', 'conflict')", [],
+        ).unwrap();
+        assert_eq!(
+            clear_terminal_connection_lifecycle(db),
+            Err("UNSYNCED_QUEUE".into())
+        );
+        assert!(!terminal_connection_rebind_pending(db).unwrap());
+        assert_native_repair_fixture_intact(&database, &staged_path);
+        assert!(crate::storage::get_credential("pos_api_key").is_some());
+        assert_eq!(
+            crate::storage::get_credential("terminal_id").as_deref(),
+            Some(REPAIR_TERMINAL)
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn verified_same_binding_rekey_releases_rows_before_the_settings_refresh() {
+        let (_keyring, database, _staged_path) = install_native_repair_fixture();
+        let db = &database.state;
+        super::set_terminal_credential_under_owner(
+            "admin_dashboard_url",
+            "https://old.example.com",
+        )
+        .unwrap();
+        super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO parity_sync_queue
+                 (id,table_name,record_id,operation,data,organization_id,status,error_message,next_retry_at)
+                 VALUES ('sale-q','orders','sale','INSERT','{}',?1,'pending',
+                         'terminal_inactive','2099-01-01T00:00:00Z')",
+                [REPAIR_ORG],
+            )
+            .unwrap();
+        let verified = serde_json::json!({
+            "terminalId": REPAIR_TERMINAL, "organizationId": REPAIR_ORG,
+            "branchId": REPAIR_BRANCH, "adminDashboardUrl": "https://old.example.com",
+            "apiKey": "replacement-key",
+        });
+        let (result, changed) = publish_terminal_binding_checked(db, &verified).unwrap();
+        assert!(!changed);
+        assert!(result.get("recoveredInterruptedClear").is_none());
+        let count: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM parity_sync_queue WHERE id='sale-q' AND record_id='sale'
+                 AND status='pending' AND next_retry_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn connection_clear_reports_unsent_money_even_if_identity_restore_fails() {
+        let (_keyring, database, _) = install_native_repair_fixture();
+        let db = &database.state;
+        super::set_terminal_credential_under_owner(
+            "admin_dashboard_url",
+            "https://old.example.com",
+        )
+        .unwrap();
+        super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+        crate::tests::fake_keyring::after_next_delete("branch_id", || {
+            crate::tests::fake_keyring::fail_writes_for("branch_id", "restore failed");
+            crate::db::BEFORE_WRITE_ADMISSION.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|conn| {
+                    conn.execute_batch(
+                        "INSERT INTO orders (id, items, total_amount, status, sync_status, created_at, updated_at)
+                         VALUES ('late-sale', '[]', 1, 'completed', 'pending', datetime('now'), datetime('now'));",
+                    )
+                    .unwrap();
+                }));
+            });
+        });
+        assert_eq!(
+            clear_terminal_connection_lifecycle(db),
+            Err("UNSYNCED_QUEUE".into())
+        );
+        assert!(terminal_connection_rebind_pending(db).unwrap());
+        assert!(crate::repairs::acquire_terminal_binding_lease().is_err());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn connection_clear_rolls_back_late_money_before_deleting_the_key() {
+        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        let db = &database.state;
+        super::set_terminal_credential_under_owner(
+            "admin_dashboard_url",
+            "https://old.example.com",
+        )
+        .unwrap();
+        super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+        let scope = crate::storage::get_credential(crate::storage::KEY_REPAIR_SCOPE_V1).unwrap();
+        let deleted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let observed = deleted.clone();
+        crate::tests::fake_keyring::after_next_delete("pos_api_key", move || observed.set(true));
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER late_sale_after_intent AFTER INSERT ON local_settings
+                 WHEN NEW.setting_category='sync'
+                  AND NEW.setting_key='terminal_connection_rebind_pending'
+                 BEGIN
+                   INSERT INTO orders (id, items, total_amount, status, sync_status, created_at, updated_at)
+                   VALUES ('late-sale', '[]', 1, 'completed', 'pending', datetime('now'), datetime('now'));
+                 END;",
+            )
+            .unwrap();
+        assert_eq!(
+            clear_terminal_connection_lifecycle(db),
+            Err("UNSYNCED_QUEUE".into())
+        );
+        assert!(!deleted.get());
+        assert!(!terminal_connection_rebind_pending(db).unwrap());
+        drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
+        let authority = resolve_strict_terminal_authority(db).unwrap().unwrap();
+        assert_eq!(authority.binding.terminal_id, REPAIR_TERMINAL);
+        assert!(authority.api_key.as_str() == "old-api-key");
+        assert!(crate::storage::get_credential(crate::storage::KEY_REPAIR_SCOPE_V1) == Some(scope));
+        assert_native_repair_fixture_intact(&database, &staged_path);
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM orders WHERE id='late-sale' AND sync_status='pending'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn interrupted_clear_with_money_accepts_only_the_verified_original_binding() {
+        for (phase, repairs_purged) in [
+            (TerminalTransitionPhase::Intent, false),
+            (TerminalTransitionPhase::CredentialsCommitted, false),
+            (TerminalTransitionPhase::MirrorsCommitted, false),
+            (TerminalTransitionPhase::MirrorsCommitted, true),
+            (TerminalTransitionPhase::OperationalPrepared, true),
+        ] {
+            let (_keyring, database, staged_path) = install_native_repair_fixture();
+            let db = &database.state;
+            let mut journal = TerminalRebindCandidateJournal {
+                version: 3,
+                operation_id: Some(uuid::Uuid::new_v4().to_string()),
+                repair_scope_rollback: None,
+                operation: TerminalTransitionOperation::Clear,
+                phase,
+                organization_id: String::new(),
+                branch_id: String::new(),
+                terminal_id: String::new(),
+                admin_dashboard_url: String::new(),
+                api_key_digest: api_key_digest(""),
+                old_terminal_id: Some(REPAIR_TERMINAL.into()),
+                old_admin_dashboard_url: Some("https://old.example.com".into()),
+                old_organization_id: Some(REPAIR_ORG.into()),
+                old_branch_id: Some(REPAIR_BRANCH.into()),
+                old_api_key_digest: Some(api_key_digest("old-api-key")),
+                old_api_key_present: true,
+            };
+            let binding = super::terminal_identity_rollback_binding(&journal).unwrap();
+            crate::repairs::prepare_and_arm_terminal_identity_transition(&binding, |envelope| {
+                journal.repair_scope_rollback = envelope.cloned();
+                super::persist_terminal_transition_intent(db, &journal, "fixture")
+            })
+            .unwrap();
+            for key in ["terminal_id", "organization_id", "branch_id"] {
+                super::delete_terminal_credential_under_owner(key).unwrap();
+            }
+            if repairs_purged {
+                // The previous release committed the Repairs purge before the sales purge.
+                let guard = crate::repairs::arm_operational_clear().unwrap();
+                let conn = db.conn.lock().unwrap();
+                let tx = crate::core_helpers::checked_clear_transaction(&conn).unwrap();
+                crate::repairs::complete_operational_clear_in_transaction(&tx, &guard).unwrap();
+                tx.commit().unwrap();
+                crate::repairs::cleanup_operational_clear_after_commit(&conn, &guard).unwrap();
+                if phase == TerminalTransitionPhase::OperationalPrepared {
+                    crate::repairs::finish_operational_clear(&conn, &guard).unwrap();
+                }
+            }
+            {
+                let conn = db.conn.lock().unwrap();
+                if phase.ordinal() < TerminalTransitionPhase::MirrorsCommitted.ordinal() {
+                    crate::db::set_setting(&conn, "terminal", "terminal_id", REPAIR_TERMINAL)
+                        .unwrap();
+                }
+                conn.execute_batch(
+                    "INSERT INTO orders(id,items,total_amount,status,sync_status,created_at,updated_at)
+                     VALUES ('sale','[]',4,'completed','pending',datetime('now'),datetime('now'));
+                     INSERT INTO order_payments(id,order_id,method,amount,sync_status,sync_state,created_at,updated_at)
+                     VALUES ('tender','sale','cash',4,'pending','pending',datetime('now'),datetime('now'));
+                     INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status)
+                     VALUES ('order','sale','INSERT','{}','original-sale','pending');",
+                )
+                .unwrap();
+            }
+            _keyring._lifecycle.reset();
+            if !repairs_purged {
+                crate::repairs::latch_startup_repair_maintenance_failure();
+            }
+            crate::reconcile_native_startup(db, || panic!("no receiver before verification"))
+                .await
+                .expect("leave onboarding available")
+                .unwrap();
+            assert!(terminal_connection_rebind_pending(db).unwrap());
+            let verified = serde_json::json!({
+                "terminalId": REPAIR_TERMINAL, "organizationId": REPAIR_ORG,
+                "branchId": REPAIR_BRANCH, "adminDashboardUrl": "https://old.example.com",
+                "apiKey": "replacement-key",
+            });
+            for (field, other) in [
+                ("terminalId", REBIND_NEW_TERMINAL),
+                ("organizationId", REBIND_NEW_ORG),
+                ("branchId", REBIND_NEW_BRANCH),
+                ("adminDashboardUrl", "https://other.example.com"),
+            ] {
+                let mut wrong = verified.clone();
+                wrong[field] = serde_json::json!(other);
+                assert!(publish_terminal_binding_checked(db, &wrong).is_err());
+                assert!(crate::storage::get_credential("pos_api_key").is_none());
+                assert!(read_terminal_transition_journal(db).unwrap() == journal);
+            }
+            let (result, changed) = publish_terminal_binding_checked(db, &verified).unwrap();
+            assert!(!changed);
+            assert_eq!(result["recoveredInterruptedClear"], serde_json::json!(true));
+            assert!(!terminal_connection_rebind_pending(db).unwrap());
+            let authority = resolve_strict_terminal_authority(db).unwrap().unwrap();
+            assert!(authority.api_key.as_str() == "replacement-key");
+            super::verify_complete_sqlite_binding_mirror(db, &authority.binding).unwrap();
+            drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
+            if !repairs_purged {
+                assert_native_repair_fixture_intact(&database, &staged_path);
+            }
+            let conn = db.conn.lock().unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM orders o JOIN order_payments p ON p.order_id=o.id
+                     JOIN sync_queue q ON q.entity_id=o.id
+                     WHERE o.id='sale' AND p.id='tender' AND p.amount=4 AND p.sync_state='pending'
+                       AND q.idempotency_key='original-sale' AND q.status='pending'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn connection_clear_commits_mirror_phase_before_repair_key_cleanup() {
+        let (_keyring, database, _staged_path) = install_native_repair_fixture();
+        let db = &database.state;
+        super::set_terminal_credential_under_owner(
+            "admin_dashboard_url",
+            "https://old.example.com",
+        )
+        .unwrap();
+        super::set_terminal_credential_under_owner("pos_api_key", "old-api-key").unwrap();
+        crate::tests::fake_keyring::fail_deletes_for(
+            crate::storage::KEY_REPAIR_ENTITLEMENT_V1,
+            "interrupted repair cleanup",
+        );
+        assert!(clear_terminal_connection_lifecycle(db).is_err());
+        assert!(crate::storage::get_credential("pos_api_key").is_none());
+        assert!(
+            crate::storage::get_credential(crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1).is_none()
+        );
+        assert_eq!(
+            read_terminal_transition_journal(db).unwrap().phase,
+            TerminalTransitionPhase::MirrorsCommitted
+        );
+        crate::tests::fake_keyring::clear_failures_for(crate::storage::KEY_REPAIR_ENTITLEMENT_V1);
+        _keyring._lifecycle.reset();
+        assert_eq!(reconcile_startup_terminal_binding(db).unwrap(), None);
+        assert!(!terminal_connection_rebind_pending(db).unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn connection_clear_rechecks_money_inside_repair_purge() {
+        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        {
+            let conn = database.state.conn.lock().unwrap();
+            let tx = crate::db::immediate_transaction(&conn).unwrap();
+            crate::db::set_setting(
+                &tx,
+                "sync",
+                super::TERMINAL_CONNECTION_REBIND_PENDING_KEY,
+                "1",
+            )
+            .unwrap();
+            tx.execute("INSERT INTO orders (id, items, total_amount, status, sync_status, created_at, updated_at)
+                        VALUES ('late-sale', '[]', 1, 'completed', 'pending', datetime('now'), datetime('now'))", []).unwrap();
+            assert_eq!(
+                crate::sync_queue::purge_repair_owned_sync_state(&tx, true),
+                Err("UNSYNCED_QUEUE".into())
+            );
+            assert_eq!(
+                tx.query_row("SELECT COUNT(*) FROM parity_sync_queue", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+        assert_native_repair_fixture_intact(&database, &staged_path);
     }
 
     #[test]
@@ -7386,11 +8415,122 @@ mod dto_tests {
         _keyring._lifecycle.reset();
     }
 
+    fn install_sent_repair_fixture() -> (
+        NativeRepairFixtureGuard,
+        crate::tests::harness::TestDb,
+        std::path::PathBuf,
+    ) {
+        let fixture = install_native_repair_fixture();
+        fixture
+            .1
+            .state
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE parity_sync_queue SET status='superseded';
+             UPDATE repair_cache SET dirty=0;
+             UPDATE repair_attachment_staging SET state='confirmed', server_version=1;",
+            )
+            .unwrap();
+        fixture
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn factory_reset_refuses_unsent_repairs_before_snapshot_or_shutdown() {
+        let _reset_tracking = reset_tracking_guard();
+        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        let before = crate::repairs::lifecycle_snapshot_for_test();
+        let result = run_process_reset_with_recovery(
+            &database.state,
+            crate::recovery::RecoveryPointKind::PreFactoryReset,
+            |_, _| panic!("unsent repairs must stay on the running till"),
+            || panic!("must not start the helper"),
+        );
+        assert_eq!(result.unwrap_err(), "UNSYNCED_QUEUE");
+        assert_eq!(before, crate::repairs::lifecycle_snapshot_for_test());
+        assert_native_repair_fixture_intact(&database, &staged_path);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn factory_reset_rechecks_after_drain_and_reopens_the_till() {
+        let _reset_tracking = reset_tracking_guard();
+        let (_keyring, database, staged_path) = install_sent_repair_fixture();
+        let read_scope = || {
+            let raw = crate::storage::get_credential(crate::storage::KEY_REPAIR_SCOPE_V1).unwrap();
+            let mut scope: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            if scope.get("disabled_with_quarantine").is_none() {
+                scope["disabled_with_quarantine"] = serde_json::json!(false);
+            }
+            scope
+        };
+        let prior = read_scope();
+        assert_late_sale_refuses_reset_and_reopens_binding(&database.state);
+        assert!(prior == read_scope());
+        assert_native_repair_fixture_intact(&database, &staged_path);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn factory_reset_reopens_an_unconfigured_till_after_a_late_sale() {
+        let _reset_tracking = reset_tracking_guard();
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let database = crate::tests::harness::TestDb::open();
+        assert_late_sale_refuses_reset_and_reopens_binding(&database.state);
+        assert!(!crate::repairs::operational_clear_transition_pending().unwrap());
+    }
+
+    fn assert_late_sale_refuses_reset_and_reopens_binding(db: &crate::db::DbState) {
+        let lease = crate::repairs::acquire_terminal_binding_lease().unwrap();
+        let generation = lease.generation();
+        crate::device_admission::snapshot(&db.conn.lock().unwrap());
+        assert!(crate::device_admission::register_absent());
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                let _lease = lease;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !crate::repairs::lifecycle_snapshot_for_test().binding_blocked {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                db.conn
+                    .lock()
+                    .unwrap()
+                    .execute_batch(
+                        "INSERT INTO orders(id,sync_status) VALUES('in-flight','pending')",
+                    )
+                    .unwrap();
+            });
+            let result = run_process_reset_with_recovery(
+                db,
+                crate::recovery::RecoveryPointKind::PreFactoryReset,
+                |_, _| panic!("must refuse before snapshot"),
+                || panic!("must not start the helper"),
+            );
+            assert_eq!(result.unwrap_err(), "UNSYNCED_QUEUE");
+        });
+        assert!(!crate::repairs::lifecycle_snapshot_for_test().reset_latched);
+        assert_eq!(
+            crate::repairs::acquire_terminal_binding_lease()
+                .unwrap()
+                .generation(),
+            generation
+        );
+        assert!(crate::device_admission::register_absent());
+        assert_eq!(
+            super::factory_reset_unsent_count(&db.conn.lock().unwrap()).unwrap(),
+            1
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn accepted_reset_ownership_is_idempotent_across_two_orchestrations() {
         let _reset_tracking = reset_tracking_guard();
-        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        let (_keyring, database, staged_path) = install_sent_repair_fixture();
         let preflights = std::cell::Cell::new(0_u32);
         let launches = std::cell::Cell::new(0_u32);
         let handoffs = std::cell::Cell::new(0_u32);
@@ -7447,7 +8587,7 @@ mod dto_tests {
     #[serial_test::serial]
     fn accepted_reset_warning_returns_success_without_second_helper_launch() {
         let _reset_tracking = reset_tracking_guard();
-        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        let (_keyring, database, staged_path) = install_sent_repair_fixture();
         let launches = std::cell::Cell::new(0_u32);
 
         let response = run_process_reset_with_recovery(
@@ -7487,43 +8627,52 @@ mod dto_tests {
 
     #[test]
     #[serial_test::serial]
-    fn reset_preflight_with_native_repairs_leaves_deletion_to_the_helper() {
-        let _reset_tracking = reset_tracking_guard();
-        let (_keyring, database, staged_path) = install_native_repair_fixture();
+    fn emergency_reset_retains_unanswered_repair_money() {
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let db = crate::tests::harness::TestDb::open();
+        crate::db::set_setting(
+            &db.state.conn.lock().unwrap(),
+            "repair_money_pending",
+            "id",
+            "sealed",
+        )
+        .unwrap();
+        assert!(
+            matches!(super::prepare_repair_process_reset(&db.state), Err(reason) if reason == "UNSYNCED_QUEUE")
+        );
+    }
 
+    #[test]
+    #[serial_test::serial]
+    fn factory_reset_preserves_unanswered_repair_money_and_credentials() {
+        let _reset_tracking = reset_tracking_guard();
+        let (_keyring, database, staged_path) = install_sent_repair_fixture();
+        crate::db::set_setting(
+            &database.state.conn.lock().unwrap(),
+            "repair_money_pending",
+            "id",
+            "sealed",
+        )
+        .unwrap();
         let result = run_process_reset_with_recovery(
             &database.state,
             crate::recovery::RecoveryPointKind::PreFactoryReset,
             crate::recovery::preflight_snapshot_before_destructive_action,
-            || crate::reset::ResetLaunchOutcome::Accepted {
-                operation_id: RESET_TEST_OPERATION_ID.to_string(),
-                response: serde_json::json!({
-                    "success": true,
-                    "started": true,
-                    "operationId": RESET_TEST_OPERATION_ID,
-                    "mode": "factory_reset"
-                }),
-                post_spawn_warning: None,
-            },
-        )
-        .expect("simulated helper accepts reset");
-
-        assert_eq!(
-            result.get("started").and_then(serde_json::Value::as_bool),
-            Some(true)
+            || panic!("unanswered money must never reach the helper"),
         );
+        assert_eq!(result.unwrap_err(), "UNSYNCED_QUEUE");
         assert_native_repair_fixture_intact(&database, &staged_path);
         assert!(crate::recovery::list_recovery_points(&database.state)
             .expect("list recovery points")
             .is_empty());
-        _keyring._lifecycle.reset();
+        drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
     }
 
     #[test]
     #[serial_test::serial]
     fn reset_snapshot_failure_preserves_native_repairs_and_never_launches_helper() {
         let _reset_tracking = reset_tracking_guard();
-        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        let (_keyring, database, staged_path) = install_sent_repair_fixture();
         let launched = std::cell::Cell::new(false);
 
         let error = run_process_reset_with_recovery(
@@ -7555,7 +8704,7 @@ mod dto_tests {
     #[serial_test::serial]
     fn reset_helper_launch_failure_is_fail_closed_without_parent_side_purge() {
         let _reset_tracking = reset_tracking_guard();
-        let (_keyring, database, staged_path) = install_native_repair_fixture();
+        let (_keyring, database, staged_path) = install_sent_repair_fixture();
 
         let error = run_process_reset_with_recovery(
             &database.state,
@@ -7615,7 +8764,7 @@ mod dto_tests {
                     "INSERT INTO orders (
                          id, items, total_amount, total_amount_cents, status,
                          sync_status, created_at, updated_at
-                     ) VALUES ('clean-reset-order', '[]', 1.0, 100, 'pending', 'pending',
+                     ) VALUES ('clean-reset-order', '[]', 1.0, 100, 'completed', 'synced',
                                datetime('now'), datetime('now'))",
                     [],
                 )

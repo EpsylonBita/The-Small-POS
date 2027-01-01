@@ -15,6 +15,8 @@ vi.mock('framer-motion', async (importOriginal) => {
 
 const messagingMocks = vi.hoisted(() => ({
   assignment: 1 as number | null,
+  shift: null as string | null,
+  shiftHistory: vi.fn(),
   history: vi.fn(),
   preference: vi.fn(),
 }))
@@ -24,7 +26,17 @@ vi.mock('../../../services/store-acquisitions', () => ({
   useCustomerMessagingAssignment: () => messagingMocks.assignment,
 }))
 
+vi.mock('../../../contexts/shift-context', () => ({
+  useOptionalShift: () => messagingMocks.shift
+    ? { isShiftActive: true, activeShift: { staff_id: messagingMocks.shift, id: 'active' } }
+    : null,
+}))
+
 vi.mock('../../customer-messaging/service', () => ({
+  CustomerMessagingService: class {
+    constructor(_bridge: unknown, private readonly staffId: string) {}
+    history(id: string) { return messagingMocks.shiftHistory(this.staffId, id) }
+  },
   customerMessagingService: {
     history: messagingMocks.history,
     preference: messagingMocks.preference,
@@ -32,6 +44,7 @@ vi.mock('../../customer-messaging/service', () => ({
 }))
 
 import en from '../../../../locales/en.json'
+import workflow from '../../../../locales/overlays/en.room-workflow-fixes.json'
 import { emitCompatEvent } from '../../../../lib/event-bridge'
 import type {
   RepairCustomerSnapshot,
@@ -94,7 +107,13 @@ const secondDevice: RepairDeviceSnapshot = {
   label: 'Blair phone',
 }
 
+const phoneCategory = {
+  id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Phone', icon: 'mobile' as const,
+  models: ['Model A'], fields: [{ label: 'IMEI', kind: 'imei' as const }, { label: 'Color', kind: 'color' as const }],
+  issues: ['Broken display'],
+}
 const settings: RepairSettingsProjection = {
+  intakeCategories: [phoneCategory],
   source: 'server',
   numberPrefix: 'R',
   currency: 'EUR',
@@ -130,7 +149,7 @@ const messagingWorkspace = {
 
 function renderDialog(overrides: Partial<React.ComponentProps<typeof RepairIntakeDialog>> = {}) {
   const instance = i18next.createInstance()
-  void instance.init({ lng: 'en', resources: { en: { translation: en } } })
+  void instance.init({ lng: 'en', resources: { en: { translation: { ...en, ...workflow } } } })
   const props: React.ComponentProps<typeof RepairIntakeDialog> = {
     isOpen: true,
     intent: 'new_repair',
@@ -162,15 +181,56 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof RepairIntak
 beforeEach(() => {
   vi.clearAllMocks()
   messagingMocks.assignment = 1
+  messagingMocks.shift = null
   messagingMocks.history.mockResolvedValue(messagingWorkspace)
   messagingMocks.preference.mockResolvedValue({})
 })
 afterEach(() => cleanup())
 
 describe('RepairIntakeDialog', () => {
+  it('explains a module refusal without showing the server message', async () => {
+    renderDialog({ onSubmit: vi.fn().mockRejectedValue(new Error('REPAIR_MODULE_REQUIRED')) })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(workflow.roomWorkflow.moduleRequired)
+  })
+
+  it('keeps notes through Back and a device correction, then resumes only in the same shift', async () => {
+    const onLater = vi.fn()
+    const { props } = renderDialog({ draftScope: 'shift-A', onLater, onLoadDevices: vi.fn().mockResolvedValue([device, secondDevice]) })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Intake notes' }), { target: { value: 'Cracked display' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(screen.getByRole('button', { name: /Blair phone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
+    expect(screen.getByDisplayValue('Cracked display')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume later' }))
+    expect(onLater).toHaveBeenCalledOnce()
+    expect(props.onSubmit).not.toHaveBeenCalled()
+    cleanup()
+    renderDialog({ draftScope: 'shift-B', onLater })
+    expect(screen.queryByDisplayValue('Cracked display')).not.toBeInTheDocument()
+    expect(screen.getByRole('searchbox')).toBeVisible()
+    cleanup()
+    const resumed = renderDialog({ draftScope: 'shift-A', onLater })
+    expect(screen.getByDisplayValue('Cracked display')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
+    await waitFor(() => expect(resumed.props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      command: expect.objectContaining({ payload: expect.objectContaining({ customer_device_id: secondDevice.id }) }),
+    })))
+  })
+
   it('requires a selected canonical customer and device for a standard repair', async () => {
     const { props } = renderDialog()
 
+    expect(screen.getByRole('searchbox')).toHaveAttribute('placeholder', en.repairs.intake.findCustomer)
     fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), {
       target: { value: 'Alex' },
     })
@@ -179,11 +239,13 @@ describe('RepairIntakeDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /Alex Customer/ }))
     expect(await screen.findByRole('button', { name: /Work phone/ })).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Select a customer and device')
+    expect(screen.queryByRole('button', { name: 'Create repair' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Intake notes' })).not.toBeInTheDocument()
     expect(props.onSubmit).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: /Work phone/ }))
+    expect(screen.getByRole('button', { name: 'Create repair' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(en.repairs.intake.fault), { target: { value: 'Screen turns off' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
 
     await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(1))
@@ -206,6 +268,18 @@ describe('RepairIntakeDialog', () => {
 
     expect(screen.getByRole('button', { name: 'Create repair' })).toBeDisabled()
     expect(screen.getByRole('status')).toHaveTextContent(/disabled until authoritative or cached settings/i)
+  })
+
+  it('hides customer search and creation when Quick Service loses intake access', () => {
+    const { props, rerender } = renderDialog({ intent: 'quick_service' })
+    fireEvent.click(screen.getByRole('radio', { name: en.repairs.intake.linked }))
+    fireEvent.click(screen.getByRole('button', { name: en.repairs.intake.newCustomer }))
+    expect(screen.getByTestId('add-customer-form')).toBeInTheDocument()
+    rerender({ ...props, settings: null })
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('add-customer-form')).not.toBeInTheDocument()
+    expect(props.onSubmit).not.toHaveBeenCalled()
   })
 
   it('caps intake notes at the shared 5,000-character limit', () => {
@@ -259,6 +333,20 @@ describe('RepairIntakeDialog', () => {
     expect(messagingMocks.history).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes the preference for the current shift without resetting the guided intake', async () => {
+    const { props, rerender } = renderDialog()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    expect(await screen.findByRole('button', { name: 'No automated updates' })).toBeVisible()
+    messagingMocks.shiftHistory.mockResolvedValue({ ...messagingWorkspace, operationalLocked: true })
+    messagingMocks.shift = secondCustomer.id
+    rerender(props)
+    await waitFor(() => expect(messagingMocks.shiftHistory).toHaveBeenCalledWith(secondCustomer.id, customer.id))
+    expect(screen.queryByRole('button', { name: 'No automated updates' })).toBeNull()
+    expect(screen.getByRole('button', { name: /Work phone/ })).toBeVisible()
+  })
+
   it('asks for an explicit transactional preference after canonical customer selection', async () => {
     renderDialog()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), {
@@ -297,6 +385,19 @@ describe('RepairIntakeDialog', () => {
     await act(async () => resolvePreference?.())
   })
 
+  it('withdraws the controls after staff access is refused and keeps intake open', async () => {
+    messagingMocks.preference.mockRejectedValueOnce('CUSTOMER_MESSAGING_ACCESS_DENIED')
+    renderDialog()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'No automated updates' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.customerMessaging.preferenceFailed)
+    expect(screen.queryByRole('button', { name: 'No automated updates' })).toBeNull()
+    expect(screen.getByRole('button', { name: /Work phone/ })).toBeVisible()
+    expect(messagingMocks.history).toHaveBeenCalledTimes(1)
+  })
+
   it('does not let a failed preference write block repair intake', async () => {
     messagingMocks.preference.mockRejectedValueOnce(new Error('provider unavailable'))
     const { props } = renderDialog()
@@ -307,6 +408,7 @@ describe('RepairIntakeDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'No automated updates' }))
     fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
     fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
 
     await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(1))
@@ -360,7 +462,10 @@ describe('RepairIntakeDialog', () => {
 
     rerender({ ...props, connectivity: 'offline' })
     expect(screen.getByRole('status')).toHaveTextContent(/Without a connection you cannot search for or add a customer/i)
-    expect(screen.getByRole('searchbox', { name: 'Customer search' })).toBeDisabled()
+    expect(screen.queryByRole('searchbox', { name: 'Customer search' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Alex Customer/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Work phone/ })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
     expect(screen.queryByRole('button', { name: 'No automated updates' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
 
@@ -411,17 +516,112 @@ describe('RepairIntakeDialog', () => {
     expect(screen.queryByRole('button', { name: /Offline Person/ })).not.toBeInTheDocument()
   })
 
-  // #149: the device type started as the English word «phone» on every till language.
-  it('starts the device type with the till language word', async () => {
-    renderDialog()
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Customer search' }), { target: { value: 'Alex' } })
+  it.each([{ intakeCategories: [] }, { intakeCategories: undefined }])('allows manual intake without categories (%j)', async ({ intakeCategories }) => {
+    const onCreateDevice = vi.fn(async (draft: { deviceId: string }) => [{ ...device, id: draft.deviceId }])
+    const { props } = renderDialog({ settings: { ...settings, intakeCategories }, onCreateDevice })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Alex' } })
     fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
     fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /New device/ }))
+    expect(await screen.findByRole('button', { name: /Work phone/ })).toBeVisible()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Cam X1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Cam X1/ }))
+    fireEvent.change(screen.getByLabelText(en.repairs.intake.fault), { target: { value: 'Lens' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce())
+    expect(onCreateDevice).toHaveBeenCalledWith(expect.objectContaining({ deviceType: en.repairs.fields.device, model: 'Cam X1' }))
+  })
 
-    const typeField = screen.getByLabelText(en.repairs.intake.deviceType) as HTMLInputElement
-    expect(typeField.value).toBe(en.repairs.intake.defaultDeviceType)
-    expect(typeField.value).not.toBe('phone')
+  it('cannot resume a disabled category even when its old customer item was selected', async () => {
+    const onLater = vi.fn()
+    const draftScope = 'shift-catalog-change'
+    renderDialog({ onLater, draftScope })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Resume later' }))
+    cleanup()
+    renderDialog({ onLater, draftScope, settings: { ...settings, intakeCategories: [] } })
+    expect(await screen.findByPlaceholderText(en.repairs.intake.findModel)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Broken display' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Create repair' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+  })
+
+  it('keeps the customer but asks for a new model after the same category ID changes type', async () => {
+    const onLater = vi.fn()
+    const draftScope = 'shift-catalog-rename'
+    renderDialog({ onLater, draftScope })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Resume later' }))
+    cleanup()
+    const renamed = { ...phoneCategory, name: 'Camera', models: ['Cam X1'] }
+    renderDialog({ onLater, draftScope, settings: { ...settings, intakeCategories: [renamed] } })
+    expect(await screen.findByRole('button', { name: /Cam X1/ })).toBeVisible()
+    expect(screen.getByText('Alex Customer')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Work phone/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Create repair' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+  })
+
+  it('uses the existing settings catalog for quick service only when attaching an item', async () => {
+    renderDialog({ intent: 'quick_service' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Link customer' }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    const attach = await screen.findByRole('button', { name: 'New device' })
+    expect(screen.queryByRole('button', { name: 'Model A' })).toBeNull()
+    fireEvent.click(attach)
+    expect(await screen.findByRole('button', { name: 'Model A' })).toBeVisible()
+  })
+
+  it('skips the single category, captures model, color, masked suffix and issue, and never modifies the catalog', async () => {
+    const onCreateDevice = vi.fn(async (draft: { deviceId: string }) => [{ ...device, id: draft.deviceId }])
+    const { props } = renderDialog({ onCreateDevice })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Alex' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model A' }))
+    expect(screen.getByLabelText(/IMEI/)).toHaveAttribute('maxlength', '4')
+    fireEvent.change(screen.getByLabelText(/IMEI/), { target: { value: '12345678' } })
+    fireEvent.change(screen.getByLabelText('Color'), { target: { value: 'Blue' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
+    expect(onCreateDevice).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(1))
+    expect(onCreateDevice).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'Model A', label: 'Model A', deviceType: 'Phone', color: 'Blue',
+    }))
+    expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      command: expect.objectContaining({ payload: expect.objectContaining({
+        title: 'Broken display', intake_notes: 'IMEI: •••• 5678',
+      }) }),
+    }))
+  })
+
+  it('shows only active categories, filters customer history by category and accepts an unlisted model for this ticket', async () => {
+    const camera = { ...phoneCategory, id: secondDevice.id, name: 'Cameras', icon: 'camera' as const, models: [] }
+    const onCreateDevice = vi.fn(async (draft: { deviceId: string }) => [{ ...device, id: draft.deviceId }])
+    const { props } = renderDialog({ settings: { ...settings, intakeCategories: [camera, phoneCategory] }, onCreateDevice })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '555123456' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search customers' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
+    expect(props.onSearchCustomers).toHaveBeenCalledWith('555123456')
+    fireEvent.click(await screen.findByRole('button', { name: 'Cameras' }))
+    expect(screen.queryByRole('button', { name: /Work phone/ })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Cam X1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Cam X1/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(1))
+    expect(onCreateDevice).toHaveBeenCalledWith(expect.objectContaining({ deviceType: 'Cameras', model: 'Cam X1' }))
+    expect(camera.models).toEqual([])
   })
 
   // #150: Windows left the due date empty; Android uses the store SLA.
@@ -432,6 +632,7 @@ describe('RepairIntakeDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Alex Customer/ }))
     fireEvent.click(await screen.findByRole('button', { name: /Work phone/ }))
     expect(screen.getByText(en.repairs.intake.dueDefault.replace('{{hours}}', '48'))).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Broken display' }))
 
     const before = Date.now()
     fireEvent.click(screen.getByRole('button', { name: 'Create repair' }))

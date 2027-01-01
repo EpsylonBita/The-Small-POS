@@ -169,7 +169,7 @@ async fn parity_g13_refund_void_offline_restart_sync_exactly_once() {
     }
 
     // ---------- Step 5/6: spawn MockServer, drive process_queue ----------
-    let server = MockServer::new(r#"{"success":true}"#);
+    let server = MockServer::new(r#"{"success":true,"adjustment_id":"remote-adj-g13"}"#);
     let _kr = fake_keyring::install_seeded([
         ("admin_url", server.url.as_str()),
         ("api_key", "test-api-key-g13"),

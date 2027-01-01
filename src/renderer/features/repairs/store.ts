@@ -58,7 +58,7 @@ export interface RepairStoreState {
 
   loadRepairs(input: RepairListQuery): Promise<boolean>
   loadWorkspace(repairId: string): Promise<boolean>
-  loadSettings(): Promise<boolean>
+  loadSettings(includeIntakeCategories?: boolean): Promise<boolean>
   loadAttachments(repairId: string): Promise<boolean>
   loadConflicts(): Promise<boolean>
   executeCommand(input: RepairExecuteCommandRequest): Promise<RepairCommandSnapshot | null>
@@ -257,9 +257,9 @@ export function createRepairStore(
         return true
       },
 
-      async loadSettings() {
+      async loadSettings(includeIntakeCategories = false) {
         const generation = captureGeneration()
-        const snapshot = await service.settings()
+        const snapshot = includeIntakeCategories ? await service.settings(true) : await service.settings()
         if (!acceptScopeResponse(generation, snapshot.scopeToken)) return false
         set({ settings: snapshot })
         return true

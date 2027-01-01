@@ -124,7 +124,7 @@ const renderModal = async (lng: Lng) => {
   const i18n = await createI18n(lng);
   render(
     <I18nextProvider i18n={i18n}>
-      <ZReportModal isOpen onClose={() => {}} branchId="branch-tomikro" date="2026-10-21" />
+      <ZReportModal isOpen onClose={() => {}} branchId="branch-field" date="2026-10-21" />
     </I18nextProvider>,
   );
   return i18n;
@@ -149,6 +149,15 @@ describe('ZReportModal: a Z closed on this till without a connection', () => {
   afterEach(() => {
     cleanup();
     Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+  });
+
+  it('shows both tender amounts on the late orders line', async () => {
+    mock.generateZReport.mockResolvedValue({ ...report, data: {
+      ...report.data, currency: 'EUR', lateOrders: { count: 2, cash: 7.5, card: 3.25 },
+    } });
+    await renderModal('en');
+    const rows = await screen.findAllByText(/Orders that arrived after the day was closed: 2/);
+    expect(rows[0].textContent).toMatch(/7[.,]50.*3[.,]25/);
   });
 
   it.each(Object.keys(LOCALES) as Lng[])(

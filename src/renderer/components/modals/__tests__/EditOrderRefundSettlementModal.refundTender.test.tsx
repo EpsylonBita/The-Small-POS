@@ -120,6 +120,19 @@ describe('refund tender (R5)', () => {
     expect('cashHandler' in refunds[0]).toBe(false)
   })
 
+  it('spends only the cash selected on earlier refund legs', () => {
+    render(<EditOrderRefundSettlementModal isOpen preview={preview('cash', {
+      driverCashAvailableCents: 700, cashHandlerByRule: 'cashier_drawer',
+      completedPayments: ['a', 'b'].map(id => ({ id, method: 'cash', amount: 7, remainingRefundable: 7 })),
+    })} onConfirm={vi.fn()} />)
+    const amounts = screen.getAllByRole('textbox', { name: 'Amount' })
+    fireEvent.change(amounts[0], { target: { value: '500' } })
+    fireEvent.change(amounts[1], { target: { value: '400' } })
+    const handlers = screen.getAllByTestId('refund-cash-handler')
+    expect(handlers[0].textContent).toContain('Driver Cash')
+    expect(handlers[1].textContent).toContain('Cashier Cash')
+  })
+
   it('never allocates the refund to the platform settlement row (R1)', async () => {
     const onConfirm = vi.fn(async () => {})
     const settled = preview('cash')

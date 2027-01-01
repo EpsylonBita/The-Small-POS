@@ -11,7 +11,8 @@ const { bridge, translation } = vi.hoisted(() => ({
     settings: { get: vi.fn(), updateLocal: vi.fn() },
     staffAuth: { refreshDirectory: vi.fn(), verifyCheckInPin: vi.fn() },
     staffSchedule: { list: vi.fn() },
-    shifts: { getActive: vi.fn(), getActiveForBranch: vi.fn(), getCheckInEligibility: vi.fn(), getActiveCashierByTerminal: vi.fn(), open: vi.fn() },
+    shifts: { getActive: vi.fn(), getActiveForBranch: vi.fn(), getCheckInEligibility: vi.fn(), getActiveCashierByTerminal: vi.fn(), open: vi.fn(),
+      getExpenses: vi.fn(async () => []), getSummary: vi.fn(async () => null), canLendAuthority: vi.fn(async () => false) },
   },
 }));
 
@@ -271,6 +272,67 @@ describe('StaffShiftModal staff loading', { timeout: SLOW_RUNNER_TEST_TIMEOUT_MS
     view.rerender(<StaffShiftModal {...props} />);
     expect(await screen.findByRole('searchbox')).toHaveValue('');
     await screen.findByText('Cached Bob');
+  });
+
+  it('a locally open shift remains checkout-only when the refreshed directory omits its employee', async () => {
+    const refresh = deferred();
+    bridge.staffAuth.refreshDirectory.mockReturnValue(refresh.promise);
+    const shift = { id: 'shift-b', staff_id: 'b', staff_name: 'Local operator', status: 'active',
+      branch_id: 'branch-a', terminal_id: 'terminal-a', role_type: 'kitchen',
+      check_in_time: '2026-12-30T08:00:00Z', notes: '[OPENED_BY_SUPPORT]' };
+    bridge.shifts.getActiveForBranch.mockResolvedValue([
+      shift, { ...shift, id: 'phone', staff_id: 'phone', terminal_id: 'terminal-b' },
+      { ...shift, id: 'away', staff_id: 'away', branch_id: 'branch-b' },
+      { ...shift, id: 'closed', staff_id: 'closed', status: 'closed' },
+    ]);
+    render(<StaffShiftModal {...props} />);
+    expect(within(await screen.findByTestId('checkin-active-shifts')).getAllByRole('button')).toHaveLength(1);
+    await act(async () => refresh.resolve({ success: true, branchId: 'branch-a', currentTerminalId: 'terminal-a', staff: [] }));
+    expect(screen.queryByText('Cached Alice')).toBeNull();
+    expect(screen.queryByTestId('checkin-ready-staff')).toBeNull();
+    const active = within(screen.getByTestId('checkin-active-shifts'));
+    fireEvent.click(active.getByRole('button', { name: /Local operator/ }));
+    await screen.findByTestId('staff-checkout-shell');
+    expect(bridge.shifts.getSummary).toHaveBeenCalledWith(shift.id, { skipBackfill: true });
+    expect(bridge.shifts.getActiveForBranch).toHaveBeenCalledOnce();
+    expect(bridge.shifts.canLendAuthority).not.toHaveBeenCalled();
+    expect(bridge.staffAuth.verifyCheckInPin).not.toHaveBeenCalled();
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('keeps distinct local shifts by ID when the staff directory is unavailable', async () => {
+    bridge.settings.get.mockResolvedValue('');
+    bridge.staffAuth.refreshDirectory.mockRejectedValue(new Error('offline'));
+    bridge.staffSchedule.list.mockResolvedValue(schedule([]));
+    const local = { id: 'first', staff_id: 'b', staff_name: 'Local operator', status: 'active',
+      branch_id: 'branch-a', terminal_id: 'terminal-a', role_type: 'kitchen', check_in_time: '2026-12-30T08:00:00Z' };
+    bridge.shifts.getActiveForBranch.mockResolvedValue([
+      { ...local, id: 'phone', terminal_id: 'phone-a' }, local, { ...local, id: 'second', staff_name: null }, local,
+    ]);
+    render(<StaffShiftModal {...props} />);
+    await screen.findByText('common.retry');
+    const buttons = within(screen.getByTestId('checkin-active-shifts')).getAllByRole('button');
+    expect(buttons).toHaveLength(2);
+    expect(buttons[1]).toHaveTextContent('Unknown staff');
+    fireEvent.click(buttons[1]);
+    await screen.findByTestId('staff-checkout-shell');
+    expect(bridge.shifts.getSummary).toHaveBeenCalledWith('second', { skipBackfill: true });
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
+  });
+
+  it('shows local checkout while an empty cache is waiting for the directory', async () => {
+    bridge.settings.get.mockResolvedValue('');
+    bridge.staffAuth.refreshDirectory.mockReturnValue(deferred().promise);
+    bridge.shifts.getActiveForBranch.mockResolvedValue([
+      { id: 'local', staff_id: 'b', staff_name: 'Local operator', status: 'active', branch_id: 'branch-a',
+        terminal_id: 'terminal-a', role_type: 'kitchen', check_in_time: '2026-12-30T08:00:00Z' },
+    ]);
+    render(<StaffShiftModal {...props} />);
+    await waitFor(() => expect(bridge.staffAuth.refreshDirectory).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: /Local operator/ }));
+    await screen.findByTestId('staff-checkout-shell');
+    expect(bridge.shifts.getSummary).toHaveBeenCalledWith('local', { skipBackfill: true });
+    expect(bridge.shifts.open).not.toHaveBeenCalled();
   });
 
   it('renders offline cache immediately and shares one active-shift snapshot with the network refresh', async () => {

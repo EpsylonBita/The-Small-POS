@@ -72,6 +72,40 @@ describe('DesktopRealtimeLifecycleCoordinator', () => {
     vi.useRealTimers()
   })
 
+  it('resumes unchanged channels once after authorization returns, never after reset', async () => {
+    const requestToken = vi.fn().mockResolvedValue(tokenResponse('jwt-1'))
+    const auth = new RealtimeAuthService(
+      { realtime: { setAuth: vi.fn() } },
+      { requestToken },
+    )
+    const manager = new RecordingRuntime()
+    const unsubscribe = vi.fn()
+    const subscribe = vi.fn(() => unsubscribe)
+    const coordinator = new DesktopRealtimeLifecycleCoordinator({
+      authService: auth,
+      resolveIdentity: vi.fn().mockResolvedValue(identity()),
+      createManager: () => manager,
+      subscribeAuthenticatedFeatures: subscribe,
+    })
+    await coordinator.start()
+    coordinator.pauseForTerminalAuth()
+    await coordinator.refreshIdentity()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(manager.connect).toHaveBeenCalledTimes(1)
+
+    await coordinator.resumeAfterTerminalAuth()
+    await coordinator.resumeAfterTerminalAuth()
+    expect(manager.connect).toHaveBeenCalledTimes(2)
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    expect(requestToken).toHaveBeenCalledTimes(2)
+
+    coordinator.pauseForTerminalAuth()
+    coordinator.stop()
+    await coordinator.resumeAfterTerminalAuth()
+    expect(manager.connect).toHaveBeenCalledTimes(2)
+    coordinator.dispose()
+  })
+
   it('rebinds a running terminal when only its trusted group changes', async () => {
     const auth = new RealtimeAuthService(
       { realtime: { setAuth: vi.fn() } },

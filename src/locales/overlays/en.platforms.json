@@ -58,6 +58,7 @@
         "refused": "Wolt declined this change.",
         "scheduleUnavailable": "Wolt weekly hours are unavailable. Refresh to check again.",
         "openRequestUnconfirmed": "Wolt received the request to open at {{time}}. The next check did not confirm that the store had opened.",
+        "checkMerchant": "Check the store status and any special hours in the Wolt Merchant app. Then select Refresh here.",
         "closeRequestUnconfirmed": "Wolt received the request to close at {{time}}. The next check did not confirm that the store had closed.",
         "unavailable": "Could not load the current Wolt settings. Refresh to check again."
       },

@@ -705,6 +705,31 @@ function normalizeDeliveryValidation(raw: any, fallbackSource: 'online' | 'offli
   };
 }
 
+// A bulk correction may cover unrelated streets. Only reuse an exact local match.
+export async function resolveLocalEditDestination(
+  destination: { address: string; city?: string; postal_code?: string },
+  branchId: string | undefined,
+  checkZone: boolean,
+): Promise<DeliveryValidationResult | null> {
+  const address = destination.address.trim();
+  if (!address || parseSpecialAddressInput(address).shouldSkipZoneValidation) return null;
+  const matches = (await fetchLocalSuggestions(address, { branchId })).filter(row =>
+    getSuggestionStreetLabel(row).trim() === address &&
+    (row.city || '').trim() === (destination.city || '').trim() &&
+    (row.postal_code || '').trim() === (destination.postal_code || '').trim() && row.location);
+  if (matches.length !== 1) return null;
+  const [row] = matches;
+  const coordinates = row.location;
+  const fingerprint = row.address_fingerprint || buildAddressFingerprint(address, coordinates);
+  const verdict = checkZone ? await getBridge().deliveryZones.validateLocal({
+    address, branchId, coordinates, orderAmount: 0, validation_source: 'offline_cache',
+    input_street_number: extractStreetNumber(address), resolved_street_number: row.resolved_street_number,
+    address_fingerprint: fingerprint, [ZONE_VALIDATION_CONTRACT_FIELD]: ZONE_VALIDATION_CONTRACT_VERSION,
+  }) : { validation_status: 'module_disabled' };
+  if (!verdict) return null;
+  return { ...normalizeDeliveryValidation(verdict, 'offline_cache'), coordinates, address_fingerprint: fingerprint };
+}
+
 export async function validateAddressForDelivery(
   address: string,
   options: ValidateOptions = {}

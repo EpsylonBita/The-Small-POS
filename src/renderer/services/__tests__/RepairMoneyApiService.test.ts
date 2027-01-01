@@ -189,23 +189,12 @@ describe('RepairMoneyApiService repair VAT', () => {
     })
   })
 
-  it('hands native the VAT of the answer with its tender projection', async () => {
-    mocks.moneyRequest.mockResolvedValue({ reporting_projection: tender, reporting_vat_projection: vat })
-    await expect(service.recordPayment(payment)).resolves.toMatchObject({ success: true })
-    expect(mocks.invoke).toHaveBeenCalledWith('repair_reporting_projection_apply', {
-      projection: tender,
-      vatProjection: vat,
-    })
-  })
-
-  it('hands native null when the answer carries no VAT', async () => {
-    mocks.moneyRequest.mockResolvedValue({ reporting_projection: tender })
-    await service.recordPayment(payment)
-    expect(mocks.invoke).toHaveBeenCalledWith('repair_reporting_projection_apply', {
-      projection: tender,
-      vatProjection: null,
-    })
-    expect(mocks.invoke).not.toHaveBeenCalledWith('repair_reporting_projection_invalidate', expect.anything())
+  it('leaves tender, VAT and invalidation to the durable native request', async () => {
+    for (const result of [{ reporting_projection: tender, reporting_vat_projection: vat }, {}]) {
+      mocks.moneyRequest.mockResolvedValue(result)
+      await expect(service.recordPayment(payment)).resolves.toMatchObject({ success: true })
+      expect(mocks.invoke).not.toHaveBeenCalled()
+    }
   })
 })
 

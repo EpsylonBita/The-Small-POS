@@ -47,7 +47,7 @@ use tracing::{error, info, warn};
 /// A Tauri command that locks this mutex must be an `async fn` that locks it
 /// on the blocking pool (`database_lock::run_blocking_command`): a plain `fn`
 /// command runs on the main thread, where a wait here froze the whole till
-/// (Tomikro 20/10/2026), and a `fn` marked `#[tauri::command(async)]` runs on a
+/// (field incident), and a `fn` marked `#[tauri::command(async)]` runs on a
 /// Tokio runtime worker, where such waits stall the runtime. Sites that may
 /// wait or hold long use `DbState::lock_traced` (`database_lock.rs`), which
 /// names the waiter and the holder in the support bundle.
@@ -59,14 +59,9 @@ pub struct DbState {
 /// Current schema version. Bump when adding new migrations.
 pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 110;
 
-/// Initialize the database at `{app_data_dir}/pos.db`.
-///
-/// Creates the directory if needed, opens the connection, sets pragmas,
-/// and runs any pending migrations. On corruption or open failure,
-/// deletes the file and retries once.
 /// Acquire the writer reservation before any read in a write transaction.
 /// A DEFERRED snapshot cannot wait when upgraded (SQLITE_BUSY_SNAPSHOT),
-/// even with busy_timeout: Tomikro 21/10/2026. Business callers retain their
+/// even with busy_timeout: field incident. Business callers retain their
 /// existing timeout; remote support uses its own bounded connection.
 pub(crate) fn immediate_transaction(
     conn: &Connection,
@@ -106,6 +101,8 @@ pub(crate) fn with_immediate_admission<T>(
     Ok(value)
 }
 
+/// Open and migrate the till database. Only confirmed corruption permits
+/// a retry after preserving the original database and sidecars in quarantine.
 pub fn init(app_data_dir: &Path) -> Result<DbState, String> {
     fs::create_dir_all(app_data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
 
@@ -115,12 +112,24 @@ pub fn init(app_data_dir: &Path) -> Result<DbState, String> {
     let mut conn = match open_and_configure(&db_path) {
         Ok(c) => c,
         Err(first_err) => {
+            if !matches!(
+                first_err.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ) {
+                return Err(format!(
+                    "Could not open pos.db. The file was left in place: {first_err}"
+                ));
+            }
             warn!(
                 "Database open failed ({}), quarantining and retrying once",
                 first_err
             );
-            crate::recovery::quarantine_database_files(app_data_dir, &db_path, &first_err)
-                .map_err(|error| format!("Database open failed and quarantine failed: {error}"))?;
+            crate::recovery::quarantine_database_files(
+                app_data_dir,
+                &db_path,
+                &first_err.to_string(),
+            )
+            .map_err(|error| format!("Database open failed and quarantine failed: {error}"))?;
             open_and_configure(&db_path)
                 .map_err(|e| format!("Database open failed after retry: {e}"))?
         }
@@ -212,8 +221,8 @@ pub(crate) fn open_existing_for_recovery(app_data_dir: &Path) -> Result<Option<D
 }
 
 /// Open the database file and apply pragmas.
-fn open_and_configure(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open(path).map_err(|e| format!("sqlite open: {e}"))?;
+fn open_and_configure(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
 
     // Match Electron better-sqlite3 config
     conn.execute_batch(
@@ -221,8 +230,7 @@ fn open_and_configure(path: &Path) -> Result<Connection, String> {
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
          PRAGMA synchronous = FULL;",
-    )
-    .map_err(|e| format!("pragma setup: {e}"))?;
+    )?;
 
     Ok(conn)
 }
@@ -2588,13 +2596,19 @@ where
         crate::recovery::pre_migration_contains_native_repair_data(conn)
             .map_err(|error| format!("REPAIR_MIGRATION_REPAIR_STATE_CHECK_FAILED: {error}"))?;
 
-    if !contains_native_repair_data {
-        let snapshot = create_snapshot(&db_path, conn)
-            .map_err(|error| format!("pre-migration recovery snapshot failed: {error}"))?;
-        if snapshot.is_none() {
-            return Err("MIGRATION_GENERIC_SNAPSHOT_MISSING: pre-migration recovery snapshot returned no artifact".to_string());
+    // An unconfigured legacy till can still run the bounded atomic migrations.
+    if !contains_native_repair_data
+        || crate::repairs::recovery_material_available().unwrap_or(false)
+    {
+        match create_snapshot(&db_path, conn) {
+            Ok(Some(_)) => return Ok(PreMigrationRecoveryMode::GenericSnapshot),
+            _ if contains_native_repair_data && native_repair_atomic_only_allowed(current, pending_migrations) => {
+                warn!("Private recovery copy unavailable before an atomic Repairs upgrade");
+                return Ok(PreMigrationRecoveryMode::NativeRepairAtomicOnly);
+            }
+            Ok(None) => return Err("MIGRATION_GENERIC_SNAPSHOT_MISSING: pre-migration recovery snapshot returned no artifact".to_string()),
+            Err(error) => return Err(format!("pre-migration recovery snapshot failed: {error}")),
         }
-        return Ok(PreMigrationRecoveryMode::GenericSnapshot);
     }
 
     if !native_repair_atomic_only_allowed(current, pending_migrations) {
@@ -7741,7 +7755,7 @@ fn migrate_v75(conn: &Connection) -> Result<(), String> {
     // ever existed in the fresh-install CREATE TABLE, no migration added it
     // to upgraded databases, and platform_settlement_kind's SELECT errored —
     // silently classifying every platform order as non-platform (live
-    // diagnosis at Το Μικρό Παρίσι, 31/08/2026: efood orders kept their
+    // diagnosis at a live shop, 31/08/2026: efood orders kept their
     // balance open and blocked the Z). Additive and idempotent.
     ensure_orders_external_plugin_order_id(conn)
         .map_err(|e| format!("migration v75 add external_plugin_order_id: {e}"))?;
@@ -10457,7 +10471,67 @@ mod tests {
     }
 
     #[test]
+    fn native_repair_migration_takes_a_private_copy_before_upgrade() {
+        use base64::Engine;
+        let org = "11111111-1111-4111-8111-111111111111";
+        let branch = "22222222-2222-4222-8222-222222222222";
+        let scope = serde_json::json!({
+            "version":1, "organization_id":org, "branch_id":branch, "terminal_id":"terminal-alpha",
+            "scope_token":"33333333-3333-4333-8333-333333333333", "scope_epoch":1,
+            "transition_pending":false, "reset_pending":false
+        });
+        let _keys = crate::tests::fake_keyring::install_seeded([
+            ("organization_id", org.to_string()),
+            ("branch_id", branch.to_string()),
+            ("terminal_id", "terminal-alpha".to_string()),
+            (crate::storage::KEY_REPAIR_SCOPE_V1, scope.to_string()),
+            (
+                crate::storage::KEY_REPAIR_QUEUE_AES_KEY_V1,
+                base64::engine::general_purpose::STANDARD.encode([7_u8; 32]),
+            ),
+        ]);
+        let (_tmp, conn) = current_file_fixture();
+        conn.execute_batch(
+            "DROP TABLE support_payment_receipt_commits;
+                            DELETE FROM schema_version WHERE version=110;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO parity_sync_queue
+             (id, table_name, record_id, operation, data, organization_id, module_type, status)
+             VALUES ('repair-op', 'repairs', 'repair-case', 'INSERT', '{}', ?1, 'repairs', 'pending')",
+            [org],
+        ).unwrap();
+        let copied = std::cell::Cell::new(false);
+        let path = query_main_database_path(&conn).unwrap();
+        let failed = |_: &Path,
+                      _: &Connection|
+         -> Result<Option<crate::recovery::RecoveryPointMetadata>, String> {
+            Err("snapshot unavailable".into())
+        };
+        assert_eq!(
+            prepare_pre_migration_recovery_with_snapshot(&path, &conn, 109, &[110], &failed)
+                .unwrap(),
+            PreMigrationRecoveryMode::NativeRepairAtomicOnly,
+        );
+        assert!(
+            prepare_pre_migration_recovery_with_snapshot(&path, &conn, 74, &[75], &failed).is_err()
+        );
+        run_migrations_with_preflight(&conn, &query_main_database_path, &|path, source| {
+            let point = crate::recovery::create_pre_migration_snapshot(path, source)?.unwrap();
+            assert_eq!(point.schema_version, 109);
+            assert_eq!(point.sync_backlog["repairs"]["pending"], 1);
+            copied.set(true);
+            Ok(Some(point))
+        })
+        .unwrap();
+        assert!(copied.get());
+        assert_eq!(max_schema_version(&conn), 110);
+    }
+
+    #[test]
     fn migration_v110_upgrades_v109_with_native_repair_data() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let (_tmp, conn) = current_file_fixture();
         conn.execute_batch(
             "DROP TABLE support_payment_receipt_commits;

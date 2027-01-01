@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(), patch: vi.fn(), invoke: vi.fn(), emit: vi.fn(), orders: vi.fn(), payments: vi.fn(),
   updateItems: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn(), nativeFetch: vi.fn(), retained: vi.fn(), outcome: vi.fn(),
   post: vi.fn(), enqueueTransfer: vi.fn(), enqueueBatch: vi.fn(), retryable: vi.fn(),
-  recordPayment: vi.fn(), enqueueUpdate: vi.fn(), enqueuePayment: vi.fn(),
+  snapshot: vi.fn(), recordPayment: vi.fn(), enqueueUpdate: vi.fn(), enqueuePayment: vi.fn(),
   ecr: { getDefaultTerminal: vi.fn(), getDeviceStatus: vi.fn(), getDeviceAdmission: vi.fn(), processPayment: vi.fn() },
   t: vi.fn((_key: string, options: any) => String(options?.defaultValue || _key).replace(/\{\{(\w+)\}\}/g, (_match, name) => String(options[name] ?? ''))),
   directory: vi.fn().mockResolvedValue({ staff: [] }),
@@ -19,7 +19,7 @@ vi.mock('../../../contexts/i18n-context', () => ({ useI18n: () => ({ t: mocks.t 
 vi.mock('../../../utils/api-helpers', () => ({ posApiGet: mocks.get, posApiPatch: mocks.patch, posApiPost: mocks.post }));
 vi.mock('../../../../lib', () => ({ getBridge: () => ({
   invoke: mocks.invoke, orders: { getAll: mocks.orders, updateItems: mocks.updateItems },
-  payments: { getOrderPayments: mocks.payments, getPaidItems: async () => [], recordPayment: mocks.recordPayment },
+  payments: { getSettlementSnapshot: mocks.snapshot, getOrderPayments: mocks.payments, getPaidItems: async () => [], recordPayment: mocks.recordPayment },
   staffAuth: { refreshDirectory: mocks.directory },
   adminApi: { fetchFromAdmin: mocks.nativeFetch },
   ecr: mocks.ecr,
@@ -91,6 +91,16 @@ describe('table check workflow ownership', () => {
     mocks.enqueueBatch.mockResolvedValue(['first','second']);
     mocks.recordPayment.mockResolvedValue({ success: true, paymentId: 'recorded-payment' });
     mocks.enqueueUpdate.mockResolvedValue('queued-close');
+  });
+
+  it('keeps payment but hides additions and moves for a finishing table', async () => {
+    mocks.get.mockResolvedValue({success:true,data:{success:true,session:makeSession(sourceId,'T01',3)}});
+    render(<TableCheckManagerModal {...props} finishOnly />);
+    expect(await screen.findByText('Coffee')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pay' })).toBeEnabled();
+    for (const name of ['Add Items', 'Move', 'Merge', 'Assign']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
   });
 
   it('offers only available tables and compatible checks as merge destinations',async()=>{
@@ -538,8 +548,84 @@ describe('table check workflow ownership', () => {
     fireEvent.click(screen.getByRole('button', { name: action }));
   };
 
+  it.each([false, true])('records one gross card approval with the table tip, recovered=%s', async recovered => {
+    const scope = { organizationId: 'org', branchId: 'branch', terminalId: 'terminal' };
+    updateTerminalCredentialCache(scope);
+    applyCardProviderSnapshot({ success: true, cardTerminal: { ...scope, admitted: true, fetchedAt: '2026-11-06T08:00:00Z' } });
+    mocks.payments.mockResolvedValue([]);
+    mocks.snapshot.mockResolvedValue({ success: true, unresolvedDirectSale: recovered ? {
+      id: 'sale-held', deviceId: 'pax', recoverable: true, amountCents: 2465, currency: 'EUR',
+      tipAllocation: { tipAmount: 1 }, tableSessionId: sourceId, tableAllocation: { seatNumber: null, items: [] },
+    } : null });
+    mocks.ecr.getDefaultTerminal.mockResolvedValue({ device: { id: 'pax' } });
+    mocks.ecr.getDeviceStatus.mockResolvedValue({ connected: true, ready: true });
+    mocks.ecr.processPayment.mockResolvedValue({ success: true, transaction: { status: 'approved', transactionId: 'sale-held' } });
+    mocks.get.mockResolvedValue({ success: true, data: { success: true, session: makeSession(sourceId, 'T01', 3) } });
+    try {
+      render(<TableCheckManagerModal {...props} />);
+      await screen.findByText('Coffee');
+      fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
+      const sheet = within(screen.getAllByRole('dialog').at(-1)!);
+      fireEvent.change(sheet.getAllByRole('textbox')[0], { target: { value: '2365' } });
+      fireEvent.change(sheet.getAllByRole('textbox')[1], { target: { value: '100' } });
+      await act(async () => { fireEvent.click(sheet.getByRole('button', { name: 'Card' })); });
+      expect(mocks.recordPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        amount: 24.65, tipAmount: 1, transactionRef: 'sale-held', terminalApproved: true, terminalDeviceId: 'pax', paymentOrigin: 'terminal',
+      }));
+      expect(mocks.ecr.processPayment).toHaveBeenCalledTimes(recovered ? 0 : 1);
+      if (!recovered) expect(mocks.ecr.processPayment).toHaveBeenCalledWith(24.65, expect.objectContaining({
+        orderId: 'remote-order', deviceId: 'pax', tableAllocation: { seatNumber: null, items: [] },
+      }));
+    } finally {
+      clearCardProviderMark();
+      clearTerminalCredentialCache();
+    }
+  });
+
+  it.each(['new', 'exact', 'other item', 'other seat', 'legacy'])('keeps the approved table allocation for %s', async scenario => {
+    const scope = { organizationId: 'org', branchId: 'branch', terminalId: 'terminal' };
+    updateTerminalCredentialCache(scope);
+    applyCardProviderSnapshot({ success: true, cardTerminal: { ...scope, admitted: true, fetchedAt: '2026-11-06T08:00:00Z' } });
+    const allocation = {
+      seatNumber: scenario === 'other seat' ? 2 : null,
+      items: [{ orderItemId: scenario === 'other item' ? 'line-2' : 'line-1', quantity: 1, amountCents: 1000 }],
+    };
+    mocks.payments.mockResolvedValue([]);
+    mocks.snapshot.mockResolvedValue({ success: true, unresolvedDirectSale: scenario === 'new' ? null : {
+      id: 'original', deviceId: 'pax', recoverable: true, amountCents: 1000, currency: 'EUR',
+      tipAllocation: { tipAmount: 0 }, tableSessionId: sourceId,
+      tableAllocation: scenario === 'legacy' ? undefined : allocation,
+    } });
+    mocks.ecr.getDefaultTerminal.mockResolvedValue({ device: { id: 'pax' } });
+    mocks.ecr.getDeviceStatus.mockResolvedValue({ connected: true, ready: true });
+    mocks.ecr.processPayment.mockResolvedValue({ success: true, transaction: { status: 'approved', transactionId: 'original' } });
+    mocks.get.mockResolvedValue({ success: true, data: { success: true, session: makeSession(sourceId, 'T01', 3) } });
+    try {
+      render(<TableCheckManagerModal {...props} />);
+      await openItemAction('Pay Item');
+      const sheet = within(screen.getAllByRole('dialog').at(-1)!);
+      await act(async () => { fireEvent.click(sheet.getByRole('button', { name: 'Card' })); });
+      if (scenario === 'new') {
+        expect(mocks.ecr.processPayment).toHaveBeenCalledExactlyOnceWith(10, expect.objectContaining({ tableAllocation: allocation }));
+      } else {
+        expect(mocks.ecr.processPayment).not.toHaveBeenCalled();
+      }
+      if (scenario === 'new' || scenario === 'exact') {
+        expect(mocks.recordPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          transactionRef: 'original', items: [expect.objectContaining({ order_item_id: 'line-1', quantity: 1, item_amount_cents: 1000 })],
+        }));
+      } else {
+        expect(mocks.recordPayment).not.toHaveBeenCalled();
+        expect(mocks.toastError).toHaveBeenCalled();
+      }
+    } finally {
+      clearCardProviderMark();
+      clearTerminalCredentialCache();
+    }
+  });
+
   describe.each(['unknown', 'none'])('with the %s card mark', mark => {
-    it.each(['full table', 'per seat', 'one item', 'selected items'])('records a %s card without provider reads', async target => {
+    it.each(['full table', 'with a tip', 'per seat', 'one item', 'selected items'])('records a %s card without provider reads', async target => {
       const scope = { organizationId: 'org', branchId: 'branch', terminalId: 'terminal' };
       updateTerminalCredentialCache(scope);
       clearCardProviderMark();
@@ -570,6 +656,9 @@ describe('table check workflow ownership', () => {
           fireEvent.click(screen.getByRole('button', { name: 'Pay' }));
         }
         const sheet = within(screen.getAllByRole('dialog').at(-1)!);
+        if (target === 'with a tip') {
+          fireEvent.change(sheet.getAllByRole('textbox')[1], { target: { value: '100' } });
+        }
         if (target === 'per seat') {
           fireEvent.click(sheet.getByRole('button', { name: 'Per Person' }));
           fireEvent.change(sheet.getByPlaceholderText('All'), { target: { value: '2' } });
@@ -577,7 +666,7 @@ describe('table check workflow ownership', () => {
 
         await act(async () => { fireEvent.click(sheet.getByRole('button', { name: 'Card' })); });
 
-        const amounts: Record<string, number> = { 'full table': 30, 'per seat': 15, 'one item': 10, 'selected items': 30 };
+        const amounts: Record<string, number> = { 'full table': 30, 'with a tip': 31, 'per seat': 15, 'one item': 10, 'selected items': 30 };
         expect(mocks.recordPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           orderId: 'remote-order', method: 'card', paymentOrigin: 'manual', amount: amounts[target],
         }));
@@ -585,6 +674,7 @@ describe('table check workflow ownership', () => {
         if (target === 'one item' || target === 'selected items') {
           expect(payment.items).toEqual([expect.objectContaining({ order_item_id: 'line-1' })]);
         }
+        if (target === 'with a tip') expect(payment.tipAmount).toBe(1);
         if (target === 'per seat') expect(payment.seat_number).toBe(2);
         reads.forEach(read => expect(read).not.toHaveBeenCalled());
         expect(mocks.toastError).not.toHaveBeenCalled();

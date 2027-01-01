@@ -2,7 +2,7 @@
  * The boundary used to set only `hasError` when a child threw, so its retry
  * rendered the children again, they threw again and the error escaped: a
  * crashing page took the whole register down — the incoming-order alert
- * beside the page included (Tomikro watchdog work, 30/09/2026).
+ * beside the page included (field incident watchdog work, 30/09/2026).
  */
 import React from 'react'
 import { cleanup, render, screen } from '@testing-library/react'

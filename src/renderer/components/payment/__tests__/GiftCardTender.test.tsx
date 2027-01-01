@@ -2,13 +2,13 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ hasModule: vi.fn() }));
+const mocks = vi.hoisted(() => ({ hasModule: vi.fn(), isFinishOnly: vi.fn() }));
 
 // The API singleton needs a bridge at import; every call here goes through injected fakes.
 vi.mock('../../../../lib', () => ({ getBridge: () => ({}) }));
 vi.mock('../../../hooks/useAcquiredModules', () => ({
   MODULE_IDS: { GIFT_CARDS: 'gift_cards' },
-  useAcquiredModules: () => ({ hasModule: mocks.hasModule }),
+  useAcquiredModules: () => ({ hasModule: mocks.hasModule, isFinishOnly: mocks.isFinishOnly }),
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -249,8 +249,19 @@ describe('GiftCardTender', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.hasModule.mockReturnValue(true);
+    mocks.isFinishOnly.mockReturnValue(false);
   });
   afterEach(cleanup);
+
+  it('offers redemption of a sold card during completion only', async () => {
+    mocks.hasModule.mockReturnValue(false);
+    mocks.isFinishOnly.mockReturnValue(true);
+    const h = setup();
+    h.api.getStatus.mockResolvedValue({ ok: true, data: { ...STATUS, moduleEnabled: false } });
+    render(view(h));
+    fireEvent.click(await enterCard());
+    expect(await screen.findByRole('button', { name: 'Charge gift card' })).toBeEnabled();
+  });
 
   it('recovers before the debit, lets native book the payment and keeps no card number', async () => {
     const h = setup();
@@ -321,6 +332,31 @@ describe('GiftCardTender', () => {
     expect(JSON.stringify(h.events)).not.toContain(CARD_NUMBER);
     expect(document.body.innerHTML).not.toContain(CARD_NUMBER);
     expect(storedText()).not.toContain(CARD_NUMBER);
+  });
+
+  it('rechecks a corrected VAT table and issues only the receipt after a gift debit', async () => {
+    const h = setup();
+    const ready = { status: 'ready', orderId: 'order-1', requiresFinalize: true };
+    h.bridge.giftCardCheckout.redeemForOrder.mockImplementation(async () => {
+      h.settle(20);
+      return { success: true, orderId: 'order-1', payment: PAYMENT, fiscal: ready, reconciliationPending: false };
+    });
+    h.bridge.giftCardCheckout.fiscalFinalize.mockResolvedValueOnce({
+      success: false, status: 'unsupported', code: 'GIFT_CARD_FISCAL_TAX_UNSUPPORTED', orderId: 'order-1',
+      errorKey: 'orderDashboard.registerVatMissing', rate: '17', error: 'raw refusal',
+    }).mockResolvedValueOnce(RECEIPT_REPLAYED);
+    h.bridge.giftCardCheckout.fiscalReadiness.mockResolvedValueOnce({ ...ready, order: ready });
+    render(view(h));
+    fireEvent.click(await enterCard());
+    fireEvent.click(await screen.findByRole('button', { name: 'Charge gift card' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Issue receipt' }));
+    expect(await screen.findByText('orderDashboard.registerVatMissing')).toBeInTheDocument();
+    expect(screen.queryByText('raw refusal')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Check receipt' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Issue receipt' }));
+    expect(await screen.findByText('Receipt approved · Register support not certified')).toBeInTheDocument();
+    expect(h.bridge.giftCardCheckout.redeemForOrder).toHaveBeenCalledTimes(1);
+    expectNoGenericWrites(h);
   });
 
   it('adopts a lost-reply gift once from the exact native row and only probes its pending receipt', async () => {

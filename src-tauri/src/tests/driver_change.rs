@@ -1,4 +1,4 @@
-//! Changing the driver of a delivery (founder request, Tomikro 26/10/2026).
+//! Changing the driver of a delivery (founder request, field incident).
 //!
 //! Symptom: the cashier picked the wrong driver; the order went to the
 //! delivered list and another driver carried it. Nothing could correct it:
@@ -197,9 +197,9 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
     {
         let conn = td.state.conn.lock().unwrap();
         seed_till(&conn);
-        seed_cash_delivery(&conn, "tomikro-00042");
-        assign_wrong_driver(&conn, "tomikro-00042");
-        let wrong = earning(&conn, "tomikro-00042");
+        seed_cash_delivery(&conn, "field-00042");
+        assign_wrong_driver(&conn, "field-00042");
+        let wrong = earning(&conn, "field-00042");
         assert_eq!(
             (wrong.0.as_str(), wrong.1.as_str()),
             (WRONG_DRIVER, WRONG_SHIFT)
@@ -211,7 +211,7 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
     assert_eq!(amount_to_return(&td, WRONG_SHIFT), OPENING + 14.0);
     assert_eq!(amount_to_return(&td, RIGHT_SHIFT), OPENING);
 
-    let outcome = change_driver(&td, "tomikro-00042", RIGHT_DRIVER).expect("change the driver");
+    let outcome = change_driver(&td, "field-00042", RIGHT_DRIVER).expect("change the driver");
     assert_eq!(outcome["corrected"], true);
     assert_eq!(outcome["previousDriverId"], WRONG_DRIVER);
     assert_eq!(outcome["driverId"], RIGHT_DRIVER);
@@ -220,8 +220,8 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
     {
         let conn = td.state.conn.lock().unwrap();
         // One earning, same id, same money, now the right driver's.
-        assert_eq!(earnings_of_order(&conn, "tomikro-00042"), 1);
-        let moved = earning(&conn, "tomikro-00042");
+        assert_eq!(earnings_of_order(&conn, "field-00042"), 1);
+        let moved = earning(&conn, "field-00042");
         assert_eq!(
             (moved.0.as_str(), moved.1.as_str()),
             (RIGHT_DRIVER, RIGHT_SHIFT)
@@ -233,7 +233,7 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
         // The order and its receipt follow; the status stays delivered.
         let (driver, name, shift, status): (String, String, String, String) = conn
             .query_row(
-                "SELECT driver_id, driver_name, staff_shift_id, status FROM orders WHERE id = 'tomikro-00042'",
+                "SELECT driver_id, driver_name, staff_shift_id, status FROM orders WHERE id = 'field-00042'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -249,7 +249,7 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
         );
         let receipt_shift: String = conn
             .query_row(
-                "SELECT staff_shift_id FROM order_payments WHERE order_id = 'tomikro-00042'",
+                "SELECT staff_shift_id FROM order_payments WHERE order_id = 'field-00042'",
                 [],
                 |row| row.get(0),
             )
@@ -264,7 +264,7 @@ fn a_delivered_cash_order_moves_its_earning_and_cash_to_the_driver_who_carried_i
         let (actor, payload): (String, String) = conn
             .query_row(
                 "SELECT actor_staff_id, payload_json FROM recovery_action_log
-                 WHERE action_id = 'order_driver_change' AND order_id = 'tomikro-00042'",
+                 WHERE action_id = 'order_driver_change' AND order_id = 'field-00042'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -290,14 +290,14 @@ fn the_server_gets_the_same_earning_and_the_order_under_the_new_driver() {
     {
         let conn = td.state.conn.lock().unwrap();
         seed_till(&conn);
-        seed_cash_delivery(&conn, "tomikro-00043");
-        assign_wrong_driver(&conn, "tomikro-00043");
+        seed_cash_delivery(&conn, "field-00043");
+        assign_wrong_driver(&conn, "field-00043");
     }
-    change_driver(&td, "tomikro-00043", RIGHT_DRIVER).expect("change the driver");
+    change_driver(&td, "field-00043", RIGHT_DRIVER).expect("change the driver");
     let conn = td.state.conn.lock().unwrap();
     let earning_id: String = conn
         .query_row(
-            "SELECT id FROM driver_earnings WHERE order_id = 'tomikro-00043'",
+            "SELECT id FROM driver_earnings WHERE order_id = 'field-00043'",
             [],
             |row| row.get(0),
         )
@@ -327,7 +327,7 @@ fn the_server_gets_the_same_earning_and_the_order_under_the_new_driver() {
     let update: String = conn
         .query_row(
             "SELECT data FROM parity_sync_queue
-             WHERE table_name = 'orders' AND record_id = 'tomikro-00043'
+             WHERE table_name = 'orders' AND record_id = 'field-00043'
              ORDER BY created_at DESC, rowid DESC LIMIT 1",
             [],
             |row| row.get(0),
@@ -338,6 +338,65 @@ fn the_server_gets_the_same_earning_and_the_order_under_the_new_driver() {
     assert_eq!(update["driverName"], "Giorgos");
     assert_eq!(update["driverReassigned"], true);
     assert_eq!(update["previousDriverId"], WRONG_DRIVER);
+}
+
+#[test]
+#[serial_test::serial]
+fn reset_queues_deletion_even_without_an_earning_ack() {
+    let _keyring = keyring();
+    let td = TestDb::open();
+    let mut conn = td.state.conn.lock().unwrap();
+    seed_till(&conn);
+    seed_cash_delivery(&conn, "delivery");
+    assign_wrong_driver(&conn, "delivery");
+    let id: String = conn
+        .query_row(
+            "SELECT id FROM driver_earnings WHERE supabase_id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    crate::commands::orders::reset_order_to_active_locally(&mut conn, "delivery", NOW).unwrap();
+    let operations:Vec<String>=conn.prepare("SELECT operation FROM parity_sync_queue WHERE table_name='driver_earnings' AND record_id=?1").unwrap().query_map([id],|r|r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(operations, ["DELETE"]);
+}
+
+#[test]
+#[serial_test::serial]
+fn reset_keeps_finalized_driver_earnings() {
+    let _keyring = keyring();
+    for state in ["closed", "settled", "transferred"] {
+        let td = TestDb::open();
+        let mut conn = td.state.conn.lock().unwrap();
+        seed_till(&conn);
+        seed_cash_delivery(&conn, "delivery");
+        assign_wrong_driver(&conn, "delivery");
+        let status = if state == "settled" {
+            "completed"
+        } else {
+            "delivered"
+        };
+        conn.execute("UPDATE orders SET status=?1", [status])
+            .unwrap();
+        match state {
+            "closed" => conn.execute(
+                "UPDATE staff_shifts SET status='closed',check_out_time=?1 WHERE id=?2",
+                [NOW, WRONG_SHIFT],
+            ),
+            "settled" => conn.execute("UPDATE driver_earnings SET settled=1", []),
+            _ => conn.execute("UPDATE driver_earnings SET is_transferred=1", []),
+        }
+        .unwrap();
+        let before = conn.total_changes();
+        let error =
+            crate::commands::orders::reset_order_to_active_locally(&mut conn, "delivery", NOW)
+                .unwrap_err();
+        assert!(
+            error.starts_with(DRIVER_CHANGE_SHIFT_CLOSED),
+            "{state}: {error}"
+        );
+        assert_eq!(conn.total_changes(), before);
+    }
 }
 
 #[test]
@@ -501,7 +560,7 @@ fn a_delivered_order_without_a_driver_is_given_one_as_an_assignment() {
     assert_eq!(given.5, 1500);
 }
 
-/// The Tomikro flow end to end: shifts opened and the order taken with its
+/// The shop flow end to end: shifts opened and the order taken with its
 /// cash payment through the till's own code, the wrong driver assigned, then
 /// changed. The money each driver hands in follows the order, the total does
 /// not change, and the old driver can check out with only their float.
@@ -557,7 +616,7 @@ fn the_tills_own_checkout_payment_follows_the_driver_change() {
             "organizationId": ORGANIZATION,
             "branchId": BRANCH,
             "terminalId": TERMINAL,
-            "clientRequestId": "tomikro-checkout-1",
+            "clientRequestId": "field-checkout-1",
             "items": [{
                 "menu_item_id": "menu-crepe",
                 "name": "Crepe",
@@ -579,7 +638,7 @@ fn the_tills_own_checkout_payment_follows_the_driver_change() {
                 "method": "cash",
                 "amount": 15.0,
                 "currency": "EUR",
-                "idempotencyKey": "tomikro-checkout-1-pay",
+                "idempotencyKey": "field-checkout-1-pay",
                 "cashReceived": 20.0,
                 "changeGiven": 5.0
             }

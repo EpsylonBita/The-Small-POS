@@ -1,32 +1,44 @@
 import type {
+  CustomerMessagingInterestEventType,
+  CustomerMessagingInterestListResponse,
+  CustomerMessagingInterestRegisterRequest,
+  CustomerMessagingInterestRegisterResponse,
+  CustomerMessagingInterestRevokeRequest,
+  CustomerMessagingInterestRevokeResponse,
+  CustomerMessagingInterestCatalogResponse,
   CustomerMessagingManualSendResponse,
   CustomerMessagingPosWorkspace,
   CustomerMessagingRetryResponse,
 } from '../../../shared/types/customer-messaging'
 
-export interface CustomerMessagingHistoryInput {
-  staffSessionId: string
+export type StaffRequest = { staffSessionId: string; shiftStaffId?: string }
+
+export function messagingRefusalText(error: unknown) {
+  const code = error instanceof Error ? error.message : error
+  if (code === 'CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED') return 'customerMessaging.sessionRequired'
+  if (code === 'CUSTOMER_MESSAGING_ACCESS_DENIED') return 'customerMessaging.unavailable'
+  return null
+}
+
+export interface CustomerMessagingHistoryInput extends StaffRequest {
   customerId: string
   before?: string
   limit: number
 }
 
-export interface CustomerMessagingSendInput {
-  staffSessionId: string
+export interface CustomerMessagingSendInput extends StaffRequest {
   customerId: string
   repairId: string
   repairVersion: number
   idempotencyKey: string
 }
 
-export interface CustomerMessagingRetryInput {
-  staffSessionId: string
+export interface CustomerMessagingRetryInput extends StaffRequest {
   messageId: string
   idempotencyKey: string
 }
 
-export interface CustomerMessagingLinkInput {
-  staffSessionId: string
+export interface CustomerMessagingLinkInput extends StaffRequest {
   customerId: string
   connectionId: string
   expiresInSeconds?: number
@@ -38,8 +50,7 @@ export interface CustomerMessagingLinkResponse {
   expiresAt: string
 }
 
-export interface CustomerMessagingPreferenceInput {
-  staffSessionId: string
+export interface CustomerMessagingPreferenceInput extends StaffRequest {
   customerId: string
   decision: 'allow' | 'deny' | 'no_preference'
   channel: 'sms' | 'whatsapp' | null
@@ -61,6 +72,10 @@ export interface CustomerMessagingPreferenceResponse {
 }
 
 export interface CustomerMessagingBridge {
+  interests(input: StaffRequest & { customerId: string }): Promise<CustomerMessagingInterestListResponse>
+  catalog(input: StaffRequest & { eventType: CustomerMessagingInterestEventType; query: string; page: number }): Promise<CustomerMessagingInterestCatalogResponse>
+  registerInterest(input: StaffRequest & CustomerMessagingInterestRegisterRequest): Promise<CustomerMessagingInterestRegisterResponse>
+  revokeInterest(input: StaffRequest & CustomerMessagingInterestRevokeRequest): Promise<CustomerMessagingInterestRevokeResponse>
   history(input: CustomerMessagingHistoryInput): Promise<CustomerMessagingPosWorkspace>
   preference(input: CustomerMessagingPreferenceInput): Promise<CustomerMessagingPreferenceResponse>
   send(input: CustomerMessagingSendInput): Promise<CustomerMessagingManualSendResponse>

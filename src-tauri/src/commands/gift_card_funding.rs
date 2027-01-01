@@ -17,9 +17,8 @@
 //! issued card number of a completed same-scope reply, returned once.
 //!
 //! Funding is stored value, not merchandise revenue: this module writes no
-//! order, payment, fiscal, EFT or local drawer row. Cash drawer figures come
-//! only from the server's pinned drawer projection, read by deliberately
-//! replaying the original opening through `/api/pos/shifts/sync`.
+//! order, payment, fiscal, EFT or local drawer row. Funding uses the server's
+//! pinned drawer projection. A local close may also show completed cash credits.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -176,6 +175,7 @@ END;
 struct FundingError {
     code: String,
     message: String,
+    transport_failure: bool,
 }
 
 impl FundingError {
@@ -183,6 +183,7 @@ impl FundingError {
         Self {
             code: code.into(),
             message: message.into(),
+            transport_failure: false,
         }
     }
 
@@ -2185,6 +2186,41 @@ impl DrawerView {
     }
 }
 
+/// The last funding can be newer than the opening replay. Both totals cover
+/// this same drawer, so a completion already in the projection counts once.
+pub(crate) fn local_closing_drawer(
+    conn: &Connection,
+    intent: &opening::OpeningIntent,
+) -> Option<opening::DrawerState> {
+    let mut drawer = intent.drawer.clone()?;
+    let completed: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM gift_card_funding_attempts
+          WHERE state='completed' AND mode='cash_confirmed'
+            AND organization_id=?1 AND branch_id=?2 AND terminal_id=?3
+            AND staff_id=?4 AND shift_id=?5 AND drawer_id=?6
+            AND authority_opening_key=?7 AND currency=?8 AND owner_terminal_db_id=?9",
+            params![
+                intent.organization_id,
+                intent.branch_id,
+                intent.terminal_id,
+                intent.staff_id,
+                intent.shift_id,
+                intent.drawer_id,
+                intent.opening_key,
+                intent.currency,
+                intent.owner_terminal_db_id
+            ],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if completed > drawer.gift_cash_cents {
+        drawer.gift_cash_cents = completed;
+        drawer.expected_cents = drawer.ordinary_expected_cents.checked_add(completed)?;
+    }
+    Some(drawer)
+}
+
 struct ReadPlan {
     opening_key: String,
     cashier: HostedCashierScope,
@@ -2244,10 +2280,12 @@ fn finish_current_read(
             ))
         }
         DispatchOutcome::Retained { code } => {
-            return Err(FundingError::new(
+            let mut error = FundingError::new(
                 "CURRENT_READ_UNCONFIRMED",
                 format!("The current drawer read was not confirmed ({code})"),
-            ))
+            );
+            error.transport_failure = reply.is_err_and(AdminFetchError::is_transport_failure);
+            return Err(error);
         }
     }
     if !funding_auth().admits(plan.fence) {
@@ -2520,10 +2558,18 @@ async fn refresh_drawer(db: &db::DbState, payload: &Value) -> Result<Value, Stri
     else {
         return Ok(FundingError::new("INVALID_STAFF_ID", "staffId must be a UUID").to_value(None));
     };
-    Ok(match current_read(db, &staff_id).await? {
+    Ok(drawer_response(current_read(db, &staff_id).await?))
+}
+
+fn drawer_response(result: Result<DrawerView, FundingError>) -> Value {
+    match result {
         Ok(drawer) => json!({ "success": true, "drawer": drawer.to_value() }),
+        Err(error) if error.transport_failure => {
+            crate::auth::begin_gift_close_refresh();
+            json!({ "success": false, "code": "GIFT_DRAWER_OFFLINE" })
+        }
         Err(error) => error.to_value(None),
-    })
+    }
 }
 
 /// Nonsecret attempts of the current trusted scope: one by key, or the

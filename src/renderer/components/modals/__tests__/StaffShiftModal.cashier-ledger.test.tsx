@@ -235,7 +235,7 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
     expect(screen.queryByRole('button', { name: /Ο διανομέας έφερε|modals\.staffShift\.platformCash/ })).toBeNull();
   });
 
-  // Founder 23/11 (Το Μικρό Παρίσι): six BOX orders the customers had paid online showed
+  // Founder 23/11 (a live shop): six BOX orders the customers had paid online showed
   // on the driver's checkout as cash. The checkout now marks them `online`.
   it('shows a delivery the customer paid online as a card order, never as cash', async () => {
     const i18n = i18next.createInstance();
@@ -271,7 +271,7 @@ describe('StaffShiftModal ordinary cashier ledger and confirmation', { timeout: 
     expect(row('Μαρία')).not.toHaveTextContent(card);
   });
 
-  // Founder 20/12 (Το Μικρό Παρίσι): the driver's checkout said cash twice and card twice, with
+  // Founder 20/12 (a live shop): the driver's checkout said cash twice and card twice, with
   // different amounts. Every card is one line now, whoever took it, and each amount stands once.
   it('shows a driver each amount once, with every card in one line', async () => {
     const i18n = i18next.createInstance();

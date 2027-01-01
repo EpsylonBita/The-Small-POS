@@ -1,7 +1,7 @@
 /**
  * The incoming-order alert loop is a module, not a component: it keeps the
  * store listening and rings on its own, so nothing that happens to the alert
- * dialog (a render error, a route change) can silence it. Tomikro, desktop
+ * dialog (a render error, a route change) can silence it. field incident, desktop
  * 1.4.119, 30/09/2026 — see services/incomingOrderAlert.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

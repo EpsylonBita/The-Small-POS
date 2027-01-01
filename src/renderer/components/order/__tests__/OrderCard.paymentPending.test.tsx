@@ -156,7 +156,7 @@ describe('OrderCard payment state', () => {
   });
 });
 
-// Founder 09/11/2026 (Le Petit Paris kiosk orders «ακόμη λένε pay pending»): an unpaid kiosk order names the
+// Founder 09/11/2026 (a live shop kiosk orders «ακόμη λένε pay pending»): an unpaid kiosk order names the
 // tender its customer chose, in the pending chip, until Complete records it. Android parity: getPaymentBadgeMeta.
 describe('OrderCard kiosk tender while unpaid', () => {
   const kioskOrder = (method: string, overrides: Record<string, unknown> = {}) => makeOrder({

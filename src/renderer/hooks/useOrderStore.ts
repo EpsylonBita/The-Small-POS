@@ -158,10 +158,7 @@ export type OrdinaryCollectionRun<T> =
   | { status: 'refused'; code: string }
   | { status: OrdinaryCollectionVerdict; value: T | undefined; code: string | null };
 
-export type OrdinaryTerminalVerdict =
-  | { verdict: 'approved'; transactionId: string; message: string | null }
-  | { verdict: 'not_sent'; transactionId: string; message: string | null }
-  | { verdict: 'unknown'; transactionId: string | null; message: string | null };
+export { classifyOrdinaryTerminalReply, type OrdinaryTerminalVerdict } from '../../lib/payment-integrity';
 
 export type OrdinaryCollectionProbe<T> = {
   status: 'completed' | 'unknown' | 'not_current';
@@ -527,37 +524,6 @@ function ledgerHasEveryUncertainWrite(
   });
 }
 
-/**
- * A direct EFT reply proves approval only with an exact transaction ID and an
- * approved status, and proves no money moved only with that ID and a final
- * declined or cancelled status. A thrown call, a generic failure or any other
- * status may hide a charge and stays unknown.
- */
-export function classifyOrdinaryTerminalReply(raw: unknown, threw = false): OrdinaryTerminalVerdict {
-  const reply = !threw && raw && typeof raw === 'object' ? (raw as Record<string, any>) : null;
-  if (!reply) return { verdict: 'unknown', transactionId: null, message: null };
-  const tx = reply.transaction ?? reply.data?.transaction ?? reply.data ?? reply;
-  const transactionId =
-    trimmedText(tx?.transactionId) ||
-    trimmedText(tx?.id) ||
-    trimmedText(reply.transactionId) ||
-    trimmedText(reply.id) ||
-    null;
-  const status = trimmedText(tx?.status ?? reply.status).toLowerCase();
-  const message = trimmedText(tx?.errorMessage ?? reply.error ?? reply.data?.error) || null;
-  if (transactionId && reply.success === true && status === 'approved') {
-    return { verdict: 'approved', transactionId, message };
-  }
-  if (
-    transactionId &&
-    typeof reply.success === 'boolean' &&
-    (status === 'declined' || status === 'cancelled' || status === 'canceled')
-  ) {
-    return { verdict: 'not_sent', transactionId, message };
-  }
-  return { verdict: 'unknown', transactionId, message };
-}
-
 /** Records the exact EFT transaction ID of the original send; never replaced. */
 export function noteOrdinaryTerminalTransaction(
   owner: OrdinaryCollectionOwner,
@@ -824,6 +790,7 @@ interface OrderStore {
     success: boolean;
     orderId?: string;
     orderNumber?: string;
+    created_at?: string;
     clientRequestId?: string;
     client_request_id?: string;
     clientOrderId?: string;
@@ -1883,6 +1850,7 @@ export const useOrderStore = create<OrderStore>()((set, get) => ({
         return {
           success: true,
           orderId: newOrder.id,
+          created_at: newOrder.created_at || newOrder.createdAt,
           orderNumber: getVisibleOrderNumber(newOrder) || newOrder.id,
           clientRequestId: (newOrder as any).clientRequestId,
           client_request_id: (newOrder as any).client_request_id,

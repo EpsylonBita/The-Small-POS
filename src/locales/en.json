@@ -232,6 +232,51 @@
     }
   },
   "repairs": {
+    "guide": {
+      "restricted": "The next step requires a staff member with the appropriate permission.",
+      "byName": "Search by name",
+      "open": "Open ticket",
+      "repair": "Repair",
+      "handover": "Device handover",
+      "issue": "Fault",
+      "draft": "Resuming your intake draft",
+      "startOver": "Start over",
+      "later": "Resume later",
+      "noDevice": "Without device",
+      "backToGuide": "Back to guide",
+      "all": "All actions",
+      "manual": "Add manually",
+      "approve": "Approved in store",
+      "progress": "Repair progress",
+      "intake": "Intake",
+      "cost": "Pricing",
+      "decision": "Approval",
+      "take": "Assign to me and start diagnosis",
+      "diagnose": "Start diagnosis",
+      "lineSum": "Line total before discount",
+      "quote": "Estimate #{{version}}",
+      "revise": "Revise estimate",
+      "start": "Start repair",
+      "resume": "Resume repair",
+      "check": "Start quality check",
+      "result": "Check result or reason for rework",
+      "ready": "Ready for pickup",
+      "rework": "Return for rework",
+      "steps": {
+        "received": "Take over repair",
+        "diagnosis": "Diagnosis",
+        "lines": "Parts and labour",
+        "estimate": "Pricing and estimate",
+        "approval": "Customer decision",
+        "approved": "Start repair",
+        "waiting_parts": "Waiting for parts",
+        "repairing": "Finish repair",
+        "consume": "Fit parts",
+        "quality_check": "Quality check",
+        "payments": "Payment and handover",
+        "closed": "Ticket history"
+      }
+    },
     "title": "Repairs",
     "subtitle": "Track intake, diagnosis, estimates and collection from one workspace.",
     "newRepair": "New repair",
@@ -277,8 +322,26 @@
       "urgent": "Urgent"
     },
     "intake": {
+      "category": "What are we taking in?",
+      "chooseModel": "Choose a model",
+      "findModel": "Search or enter a model",
+      "history": "Customer history",
+      "ticketOnly": "For this ticket only",
+      "details": "Details and fault",
+      "fault": "Fault or work requested",
+      "lastFour": "Last 4 characters",
+      "noCategories": "Set up intake categories for this store under Repairs in the Admin Dashboard.",
+      "findCustomer": "Customer phone or name",
+      "notesTooLong": "The details and notes exceed 5,000 characters.",
+      "correct": "Correct",
+      "correction": "Intake correction",
+      "correctionInfo": "The correction is saved as an internal note in the history. The original details stay on the ticket.",
+      "cancelTicket": "Cancel ticket",
+      "cancelReason": "Reason for cancellation",
+      "confirmCancel": "I confirm cancellation of this ticket",
+      "resumeIntake": "Resume intake",
       "newCustomer": "New customer",
-      "noCustomerFound": "No customer found with this name.",
+      "noCustomerFound": "No customer found.",
       "customerSavedOffline": "The customer was saved on this till and will be sent when the connection returns. Search for them then to record the repair.",
       "defaultDeviceType": "Phone",
       "dueDefault": "Without a date, the repair is due in {{hours}} hours.",
@@ -337,7 +400,7 @@
       "approval_recorded": "Approval recorded",
       "attachment_added": "Attachment added",
       "attachment_retention_changed": "Attachment retention changed",
-      "settlement_linked": "Settlement linked",
+      "settlement_linked": "Payment details updated",
       "branch_transferred": "Branch transferred",
       "reopened": "Repair reopened",
       "unknown": "Repair activity"
@@ -444,7 +507,7 @@
       "invalidState": "This action is not possible in the repair’s current status."
     },
     "locked": {
-      "communication": "Customer Messaging is not enabled in this private-beta build.",
+      "communication": "Assign Customer Messaging to this till in the Admin Dashboard to send repair updates.",
       "money": "Repair payments, refunds, fiscalization and delivery remain locked until the typed native money transport is available.",
       "approvalTransition": "Approved status is reached only through the audited approval action in Estimate & approval.",
       "assignment": "Assignment changes remain locked until a scoped, repair-safe staff projection is available.",
@@ -468,11 +531,15 @@
       "title": "Repair payments",
       "onlineRequired": "Payments require an online connection.",
       "activeShiftRequired": "Open a shift to perform repair money actions.",
-      "loading": "Loading settlement…",
+      "loading": "Loading payments…",
       "total": "Total",
       "paid": "Paid",
       "balance": "Balance",
-      "createSettlement": "Create settlement",
+      "payment": "Payment",
+      "fullPayment": "Pay in full",
+      "partialPayment": "Partial payment",
+      "remainingAfter": "Balance after payment",
+      "applyQuote": "Update from quote",
       "fiscalize": "Issue fiscal document",
       "collect": "Collect payment",
       "refund": "Refund payment",
@@ -490,7 +557,15 @@
       "terminalNotProvisioned": "This till is not set up for repair payments. Ask the manager: admin → POS → Terminals → Terminal Settings → “Repair payments on this till”.",
       "balanceDue": "The repair still has a balance to pay. Collect it before handing the device over.",
       "loadFailed": "The repair payments could not be loaded. Try again.",
-      "actionFailed": "The payment action did not finish. Check the balance before trying again."
+      "actionFailed": "The payment action did not finish. Check the balance before trying again.",
+      "handCheck": {
+        "title": "A repair payment needs a check",
+        "body": "The till can no longer read this payment. Open the repair and see whether it is recorded there.",
+        "action": "I checked this payment in the repair",
+        "reportLine": "Repair payments checked by hand"
+      },
+      "replayPending": "A repair payment is waiting for confirmation. Check the connection and try again.",
+      "contactSupport": "This repair payment is still unconfirmed. If it stays pending, contact support before taking or returning money again."
     },
     "a11y": {
       "resultsUpdated": "{{count}} repair results available.",
@@ -1319,7 +1394,8 @@
       "ghostModeBanner": "Ghost order armed. This cart will print only, stay hidden in POS, and be saved as a ghost reference order.",
       "ghostModeHint": "Enter name X and price 1 to arm ghost mode for the current cart only.",
       "manualDeliveryFeePlaceholder": "0.00",
-      "unitPrice": "Unit price"
+      "unitPrice": "Unit price",
+      "couponUnused": "The coupon saved nothing. Keep it for another sale."
     },
     "emptyState": {
       "title": "No Menu Items",
@@ -2693,7 +2769,11 @@
       "syncDeletedOrdersHelp": "Removes orders deleted from admin dashboard",
       "syncButton": "Sync",
       "deletedOrdersSynced": "Synced: removed {{deleted}} deleted orders (checked {{checked}})",
-      "syncDeletedOrdersFailed": "Failed to sync deleted orders"
+      "syncDeletedOrdersFailed": "Failed to sync deleted orders",
+      "unsentMoney": "Some payments have not reached the server. Sync before deleting any data.",
+      "factoryResetBlocked": "You cannot reset this till yet. Connect to the internet and wait for the pending entries ({{count}}) to be sent. If any remain, open Health or call support.",
+      "factoryResetUnknown": "You cannot reset this till yet. We could not check whether all entries were sent. Open Health or call support.",
+      "factoryResetRecovery": "Check cash handovers from phones. Review payments and receipts in the Z report. If a card terminal or gift card charge is unclear, call support. Do not charge again."
     },
     "actions": {
       "save": "Save Settings",
@@ -3619,7 +3699,11 @@
       "restoreFailed": "Failed to stage recovery restore",
       "exportSelected": "Export selected",
       "restoreSelected": "Restore selected",
-      "selectPoint": "Select a recovery point to inspect or restore it."
+      "selectPoint": "Select a recovery point to inspect or restore it.",
+      "paymentCounts": "Payments recorded · {{payments}}",
+      "unsentWork": "Includes unsent changes",
+      "keepNewerSales": "This till has unsent sales or payments. Sync them before restoring a copy.",
+      "originalTill": "Reconnect this till to its original store before restoring this copy."
     },
     "peripherals": {
       "actionFailed": "Action failed",
@@ -3940,6 +4024,14 @@
           "stopped": "Stopped"
         }
       }
+    },
+    "privacyPolicy": "Privacy policy",
+    "termsOfUse": "Terms of use",
+    "businessAccountClosed": "The business account is closed. Data stays on this till. For questions, email support@the-small.ai.",
+    "businessAccountInactive": "The business account is disabled. Data stays on this till. For questions, email support@the-small.ai.",
+    "uninstall": {
+      "unsentSales": "Unsent sales · {{count}}\nPaid · {{paid}}\nStill open · {{open}}\n\nKeep the app data to avoid losing unsent sales.",
+      "unreadable": "The till data could not be read. Keep the app data to avoid losing unsent sales."
     }
   },
   "callerid": {
@@ -5531,7 +5623,8 @@
         "released": "Released. The satellite cash was not added to this drawer. You can close the shift now."
       },
       "netCollections": "Net collections",
-      "ofWhichTips": "of which tips"
+      "ofWhichTips": "of which tips",
+      "terminalAuthInvalid": "Terminal authentication is invalid. Reconnect this terminal with the latest connection code."
     },
     "zReport": {
       "activity": {
@@ -5959,7 +6052,8 @@
         "received": "Received",
         "refunded": "Refunded",
         "kept": "Kept"
-      }
+      },
+      "lateOrders": "Orders that arrived after the day was closed: {{number}}"
     },
     "expense": {
       "title": "Drawer Outflows",
@@ -6345,7 +6439,9 @@
       "phoneRequired": "Phone number is required",
       "floorRequired": "Floor number is required",
       "nameOnRingerRequired": "Name on ringer is required",
-      "saveFailed": "Failed to save customer information"
+      "saveFailed": "Failed to save customer information",
+      "mixed": "Different values",
+      "checkSeparately": "An address could not be verified. Edit that order separately."
     },
     "editAddress": {
       "title": "Edit Address",
@@ -7057,7 +7153,14 @@
         "moneyChanged": "The driver's money would have changed, so nothing was moved. Try again.",
         "failed": "The driver could not be changed."
       }
-    }
+    },
+    "registerCardAlreadyTaken": "The card payment is already recorded. Issue the receipt on the cash register.",
+    "registerVatMissing": "The cash register has no {{rate}}% VAT rate. Add it to the VAT table in the cash register settings.",
+    "registerVatUnreadable": "The VAT table could not be read. Check the cash register settings.",
+    "registerManualIssue": "The receipt was not sent. Issue it on the cash register.",
+    "registerCardPending": "The register did not charge {{amount}}. Check the terminal, charge this amount only if unpaid and issue the receipt without the tip.",
+    "registerCardChecked": "I checked the payment",
+    "registerCardTip": "The register did not charge the card. Charge the total including the tip once on the terminal and issue the receipt without the tip."
   },
   "bulkActions": {
     "driver": "Driver",
@@ -8809,7 +8912,8 @@
     "toast": {
       "readyToDownload": "Version {{version}} is ready to download",
       "clickToView": "Click to view details"
-    }
+    },
+    "downloadFailed": "The update could not be downloaded. Try again."
   },
   "giftCardCheckout": {
     "title": "Gift card",
@@ -9788,7 +9892,17 @@
       "adminManagedSetup": "Wolt is connected in the Admin Dashboard with your Wolt account; there's no API key to enter on the POS. This screen only shows its status."
     },
     "invalidCommission": "Enter a commission from 0 to 100.",
-    "missingFields": "Complete the required fields: {{fields}}"
+    "missingFields": "Complete the required fields: {{fields}}",
+    "problem": {
+      "credentials": "The connection could not sign in. Check the account in the dashboard.",
+      "network": "The service did not respond. Check your connection and try again.",
+      "setup": "Setup is incomplete. Finish it in the dashboard.",
+      "activation": "Activation is pending. Check with the provider.",
+      "other": "The connection reported a problem. Check its settings in the dashboard.",
+      "efoodOpening": "Opening could not be confirmed. Check the shop in efood before trying again.",
+      "woltReconnect": "Wolt could not save the renewed connection. Reconnect this shop before the session expires.",
+      "signature": "The webhook signature did not match. Check the signing key in the dashboard."
+    }
   },
   "errorBoundary": {
     "whatCanYouDo": "What can you do?",
@@ -10976,6 +11090,8 @@
     "guestCount": "{{count}} guests"
   },
   "customerMessaging": {
+    "assignedHere": "Assigned to this till",
+    "notAssignedHere": "Not assigned to this till",
     "title": "Customer messages",
     "customerRequired": "Link a customer to use messaging.",
     "onlineOnly": "Messaging actions require an online connection.",
@@ -11013,7 +11129,53 @@
       "failed": "Failed",
       "skipped": "Skipped",
       "dead_lettered": "Retry limit reached",
-      "unknown": "Outcome unknown"
+      "unknown": "Outcome unknown",
+      "rate_limited": "Rate limited"
+    },
+    "action": "Messages",
+    "refresh": "Refresh",
+    "empty": "No messages yet.",
+    "loadMore": "Load more",
+    "currentChannel": "Updates via {{channel}}",
+    "replay": "Existing message ({{status}}). No duplicate sent.",
+    "preferenceSaved": "Communication preference saved.",
+    "events": {
+      "repair_ready": "Repair ready for collection",
+      "reservation_reminder": "Reservation reminder",
+      "order_ready": "Order ready for collection",
+      "order_out_for_delivery": "Out for delivery",
+      "appointment_confirmed": "Appointment confirmed",
+      "appointment_cancelled": "Appointment cancelled",
+      "appointment_completed": "Service completed",
+      "room_booking_confirmed": "Room booking confirmed",
+      "room_booking_cancelled": "Room booking cancelled",
+      "room_booking_checked_in": "Checked in",
+      "room_booking_checked_out": "Checked out",
+      "product_available": "Back in stock",
+      "service_available": "Service reactivated"
+    },
+    "interests": {
+      "title": "Availability requests",
+      "empty": "No availability requests recorded for this customer.",
+      "product": "Products",
+      "service": "Services",
+      "search": "Search by name or SKU",
+      "noResults": "No matching items.",
+      "disclaimer": "This request does not change the customer’s messaging consent.",
+      "confirm": "Did the customer ask to be notified when “{{name}}” becomes available?",
+      "confirmRevoke": "Withdraw the request for “{{name}}”?",
+      "recorded": "The availability request was registered.",
+      "alreadyAvailable": "This item is already available, so no new request was registered.",
+      "revoke": "Revoke",
+      "revoked": "Request withdrawn.",
+      "failed": "Could not process the availability request. Try again.",
+      "status": {
+        "active": "Active",
+        "queued": "Queued",
+        "fulfilled": "Fulfilled",
+        "skipped": "Skipped",
+        "revoked": "Revoked"
+      }
     }
   },
   "driveThru": {
@@ -11148,7 +11310,8 @@
     "refusal": "The day can't be closed without a connection. Keep selling: the day stays open and you close it once the connection is back. To count the drawer now, use the cashier checkout, which prints without internet, and the preview on this screen.",
     "status": "No connection: the Z closes the day on this till and sends it later",
     "checklist": "No connection to the server. The Z closes the day on this till and sends it once the connection is back. A store with an active fiscal service closes the day once the connection is back.",
-    "localCloseDone": "The day of {{date}} is closed on this till without a connection. Its Z is sent to the server once the connection is back; nothing is deleted before the server has it. You can start the next day."
+    "localCloseDone": "The day of {{date}} is closed on this till without a connection. Its Z is sent to the server once the connection is back; nothing is deleted before the server has it. You can start the next day.",
+    "noReport": "No day report was saved. Check the shifts and try again."
   },
   "salonStaff": {
     "pickerTitle": "Who does this service?",
@@ -11467,6 +11630,36 @@
           "recorded": "The unsaved payment was recorded as returned to the customer."
         }
       }
+    }
+  },
+  "support": {
+    "refundDrawerRequired": "The cash refund was not recorded. Keep exactly one drawer open in the payment currency."
+  },
+  "paymentReview": {
+    "difference": {
+      "quote": "The estimated difference is {{amount}}. Wait for approval before giving money back.",
+      "refresh": "The return was not confirmed. Check the latest amounts before giving any money back.",
+      "changed": "The amount due changed. Refresh and check it again before giving money back.",
+      "action": "Give back the difference",
+      "received": "Received",
+      "forOrder": "For the order",
+      "giveBack": "To give back",
+      "cashHint": "Give {{amount}} back in cash from the drawer.",
+      "cardHint": "Give {{amount}} back to the card on the card terminal.",
+      "done": "{{kept}} recorded for the order, {{amount}} given back."
+    }
+  },
+  "tillClock": {
+    "title": "Check the till's clock",
+    "body": "The last Z has the time {{time}}, which is later than the till's time now. Correct the date and time of this device. What you sell until then may be missing from the next Z. If the time is right, call support."
+  },
+  "shifts": {
+    "giftClose": {
+      "closerPin": "Enter your own PIN to confirm this shift close.",
+      "localAmounts": "The expected cash amount comes from this till’s records.",
+      "pending": "The shift is closed and the count is saved on this till. Once online, open the staff list so the till can confirm the close.",
+      "closerDenied": "This shift close couldn’t be confirmed. Ask someone at this store who can close another person’s shift to sign in here.",
+      "countMismatch": "The saved count doesn’t match the recorded close. Ask the manager to check the saved count."
     }
   }
 }

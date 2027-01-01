@@ -227,7 +227,7 @@ it('writes a freeze that never committed back as the editable cart, so a restart
   expect(await new CheckoutDraftStore(scope, database(file).transport).load()).toEqual(editing);
 });
 
-// Tomikro 22/10/2026: native read 40.658475344543604 back as 40.6584753445436
+// field incident: native read 40.658475344543604 back as 40.6584753445436
 // (serde_json without float_roundtrip), so the cash confirmation of a frozen
 // delivery never matched and the order could not be completed for 12 minutes.
 describe('a native readback that differs from the renderer', () => {
@@ -367,7 +367,7 @@ it.each(['write-fails', 'release-fails', 'ok'])('invalidates a cancelled admissi
   } else expect(saved.submission).toBeUndefined();
 });
 
-// Tomikro 21/10/2026: a manager parks a frozen checkout recovery cannot
+// field incident: a manager parks a frozen checkout recovery cannot
 // settle. Only the native park command may free the slot, only for the exact
 // frozen attempt, and a later save of that cart or identity stays fenced.
 describe('CheckoutDraftStore park', () => {
@@ -424,7 +424,7 @@ describe('CheckoutDraftStore park', () => {
   });
 });
 
-// Tomikro 21/10/2026: a failed freeze left no trace in the support log. A
+// field incident: a failed freeze left no trace in the support log. A
 // refusal raised in the renderer reaches the native log as one fixed class;
 // native errors (strings) are already logged natively and are not repeated.
 describe('CheckoutDraftStore failure reporting', () => {
@@ -450,7 +450,7 @@ describe('CheckoutDraftStore failure reporting', () => {
   });
 });
 
-// Tomikro 21/10/2026: each cart change queued its own write, and the checkout
+// field incident: each cart change queued its own write, and the checkout
 // waited behind the whole queue. Only the newest editable snapshot is written.
 describe('CheckoutDraftStore editable save coalescing', () => {
   it('writes only the newest of queued editable snapshots and never skips a freeze', async () => {

@@ -75,11 +75,76 @@ pub(crate) fn pos_capabilities_for(method: &str, path: &str) -> Option<&'static 
 /// propagate the error instead of panicking.
 static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 
+#[derive(Default)]
+struct AccountNotice {
+    received: Option<Instant>,
+    state: Option<&'static str>,
+}
+
+impl AccountNotice {
+    fn observe(&mut self, received: Instant, status: u16, code: Option<&str>) -> bool {
+        // A slow denial body must not undo a later acceptance.
+        if self.received.is_some_and(|last| last > received) {
+            return false;
+        }
+        let state = match (status, code) {
+            (401, Some("organization_pending_deletion")) => Some("closed"),
+            (401, Some("organization_inactive")) => Some("inactive"),
+            (200..=299, _) => None,
+            _ => return false,
+        };
+        self.received = Some(received);
+        let changed = self.state != state;
+        self.state = state;
+        changed
+    }
+}
+
+static ACCOUNT: std::sync::Mutex<AccountNotice> = std::sync::Mutex::new(AccountNotice {
+    received: None,
+    state: None,
+});
+
+pub(crate) fn business_account() -> Option<&'static str> {
+    ACCOUNT.lock().ok()?.state
+}
+
+pub(crate) fn observe_account_reply(received: Instant, status: u16, code: Option<&str>) {
+    if let Ok(mut account) = ACCOUNT.lock() {
+        if account.observe(received, status, code) {
+            let _ = crate::main_thread::emit("business_account_changed", account.state);
+        }
+    }
+}
+
+// These callers discard failures but still need the body on success.
+pub(crate) async fn observe_account_response(response: &mut reqwest::Response) {
+    let received = Instant::now();
+    let status = response.status().as_u16();
+    if status == 401 {
+        let body = read_capped_error_body(response).await;
+        observe_account_body(received, status, body.as_bytes());
+    } else {
+        observe_account_reply(received, status, None);
+    }
+}
+
+pub(crate) fn observe_account_body(received: Instant, status: u16, body: &[u8]) {
+    let denial = (status == 401)
+        .then(|| serde_json::from_slice::<Value>(body).ok())
+        .flatten();
+    observe_account_reply(
+        received,
+        status,
+        denial.as_ref().and_then(|v| v["code"].as_str()),
+    );
+}
+
 /// Unix milliseconds of the latest reply from the admin server (any HTTP
 /// status below 500), process-wide; 0 until the first one.
 ///
 /// A reply proves the terminal was online at that moment, so the incident
-/// reporter never calls an outage across it. Tomikro, 14/10/2026: the till
+/// reporter never calls an outage across it. field incident: the till
 /// paged "offline" from two failed `/api/health` probes while its order sync
 /// was answered every 16 seconds (`incident_reporting::advance_network_outage`).
 static LAST_SERVER_REPLY_MS: AtomicI64 = AtomicI64::new(0);
@@ -161,18 +226,6 @@ fn pos_request(client: &Client, method: Method, url: &str) -> reqwest::RequestBu
     client
         .request(method, url)
         .header(POS_CLIENT_VERSION_HEADER, POS_CLIENT_VERSION)
-}
-
-/// Redact a sensitive string for log output: shows only the last 4 characters.
-/// Returns `"****"` for strings shorter than 5 chars, `"...XXXX"` otherwise.
-pub fn redact(s: &str) -> String {
-    let mut tail = s.chars().rev().take(4).collect::<Vec<_>>();
-    if tail.len() < 4 {
-        "****".to_string()
-    } else {
-        tail.reverse();
-        format!("...{}", tail.into_iter().collect::<String>())
-    }
 }
 
 fn is_local_plain_http_url(url: &str) -> bool {
@@ -636,6 +689,29 @@ pub(crate) async fn probe_health(admin_url: &str, resolved_api_key: &str) -> Con
     }
 }
 
+// Only a Z uses this probe. Older servers have liveness but no readiness route.
+fn closeout_readiness(status: StatusCode, body: &str) -> Option<bool> {
+    match status {
+        StatusCode::NOT_FOUND => Some(true),
+        StatusCode::SERVICE_UNAVAILABLE => Some(false),
+        StatusCode::OK => serde_json::from_str::<Value>(body).ok()?["ready"].as_bool(),
+        _ => None,
+    }
+}
+
+pub(crate) async fn probe_closeout_readiness(admin_url: &str) -> Option<bool> {
+    let base = resolve_admin_base(admin_url).ok()?;
+    let url = format!("{base}/api/health/ready");
+    let mut response = pos_request(shared_client().ok()?, Method::GET, &url)
+        .timeout(CONNECTIVITY_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    let status = response.status();
+    note_server_reply(status);
+    closeout_readiness(status, &read_capped_error_body(&mut response).await)
+}
+
 async fn health_get(
     client: &Client,
     admin_url: &str,
@@ -996,6 +1072,12 @@ async fn fetch_from_admin_with_retry_after(
         .header("x-terminal-id", &terminal_id)
         .header("Content-Type", "application/json");
 
+    if path == "/api/pos/orders"
+        && method == "PATCH"
+        && body.as_ref().is_some_and(|data| data["status"].is_string())
+    {
+        req = req.header(crate::sync_queue::POS_REPLAY_HEADER, "1");
+    }
     if let Some(staff_session_id) = staff_session_id {
         req = req.header("x-staff-session-id", staff_session_id);
     }
@@ -1020,13 +1102,17 @@ async fn fetch_from_admin_with_retry_after(
         .await
         .map_err(|e| AdminFetchError::from_send_error(&base, &e))?;
     let status = resp.status();
+    let received = Instant::now();
     note_server_reply(status);
 
     if !status.is_success() {
         let retry_after = response_retry_after(&resp);
         let body_text = read_capped_error_body(&mut resp).await;
-        return Err(admin_http_error_from_body(status, &body_text).with_retry_after(retry_after));
+        let error = admin_http_error_from_body(status, &body_text).with_retry_after(retry_after);
+        observe_account_reply(received, status.as_u16(), error.code());
+        return Err(error);
     }
+    observe_account_reply(received, status.as_u16(), None);
 
     let retry_after = response_retry_after(&resp);
     read_success_json(resp)
@@ -1098,9 +1184,11 @@ pub(crate) async fn post_admin_json_with_staff_session_reply(
         .await
         .map_err(|e| AdminFetchError::from_send_error(&base, &e))?;
     let status = resp.status();
+    let received = Instant::now();
     note_server_reply(status);
 
     if status.is_success() {
+        observe_account_reply(received, status.as_u16(), None);
         let body = match read_success_json(resp).await {
             Ok(body) => Some(body),
             Err(error) if error.is_transport_failure() => return Err(error),
@@ -1114,10 +1202,12 @@ pub(crate) async fn post_admin_json_with_staff_session_reply(
     }
 
     let body_text = read_capped_error_body(&mut resp).await;
+    let code = admin_http_error_from_body(status, &body_text).code;
+    observe_account_reply(received, status.as_u16(), code.as_deref());
     Ok(AdminJsonReply {
         status: status.as_u16(),
         body: serde_json::from_str::<Value>(&body_text).ok(),
-        code: admin_http_error_from_body(status, &body_text).code,
+        code,
     })
 }
 
@@ -1233,13 +1323,17 @@ pub async fn fetch_raw_from_admin_detailed(
         .await
         .map_err(|e| AdminFetchError::from_send_error(&base, &e))?;
     let status = resp.status();
+    let received = Instant::now();
     note_server_reply(status);
 
     if !status.is_success() {
         let retry_after = response_retry_after(&resp);
         let body_text = read_capped_error_body(&mut resp).await;
-        return Err(admin_http_error_from_body(status, &body_text).with_retry_after(retry_after));
+        let error = admin_http_error_from_body(status, &body_text).with_retry_after(retry_after);
+        observe_account_reply(received, status.as_u16(), error.code());
+        return Err(error);
     }
+    observe_account_reply(received, status.as_u16(), None);
 
     read_success_json(resp).await
 }
@@ -1248,6 +1342,41 @@ pub async fn fetch_raw_from_admin_detailed(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn business_account_observer_only_consumes_unauthorized_bodies() {
+        for status in [401u16, 403, 200] {
+            let body = r#"{"code":"organization_inactive"}"#;
+            let mut response = reqwest::Response::from(
+                tauri::http::Response::builder()
+                    .status(status)
+                    .body(body)
+                    .unwrap(),
+            );
+            observe_account_response(&mut response).await;
+            let remaining = response.text().await.unwrap();
+            assert_eq!(remaining, if status == 401 { "" } else { body });
+        }
+    }
+
+    #[test]
+    fn business_account_notice_follows_only_typed_denials_and_later_acceptances() {
+        let mut account = AccountNotice::default();
+        let first = Instant::now();
+        let second = first + Duration::from_secs(1);
+        let closed = Some("organization_pending_deletion");
+        assert!(account.observe(first, 401, closed));
+        assert_eq!(account.state, Some("closed"));
+        assert!(!account.observe(first, 403, Some("organization_inactive")));
+        assert!(!account.observe(first, 401, Some("terminal_inactive")));
+        assert!(!account.observe(first, 503, None));
+        assert_eq!(account.state, Some("closed"));
+        assert!(account.observe(first, 401, Some("organization_inactive")));
+        assert_eq!(account.state, Some("inactive"));
+        assert!(account.observe(second, 204, None));
+        assert!(!account.observe(first, 401, closed));
+        assert_eq!(account.state, None);
+    }
 
     #[tokio::test]
     async fn health_get_reuses_one_socket_with_fresh_keys_and_bounded_body_reads() {
@@ -1291,6 +1420,24 @@ mod tests {
         })
         .await
         .expect("two health probes on the same socket");
+    }
+
+    #[test]
+    fn closeout_readiness_distinguishes_an_outage_from_an_older_server() {
+        assert_eq!(
+            closeout_readiness(StatusCode::OK, r#"{"ready":true}"#),
+            Some(true)
+        );
+        assert_eq!(
+            closeout_readiness(StatusCode::OK, r#"{"ready":false}"#),
+            Some(false)
+        );
+        assert_eq!(
+            closeout_readiness(StatusCode::SERVICE_UNAVAILABLE, r#"{"ready":false}"#),
+            Some(false)
+        );
+        assert_eq!(closeout_readiness(StatusCode::NOT_FOUND, ""), Some(true));
+        assert_eq!(closeout_readiness(StatusCode::OK, "{}"), None);
     }
 
     #[test]

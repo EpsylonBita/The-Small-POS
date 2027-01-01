@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   checkIn: vi.fn(),
+  repairActor: vi.fn(),
+  finishing: [] as string[],
   integrationMounts: 0,
   integrationUnmounts: 0,
   loadedPages: [] as string[],
@@ -13,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   getBundleStatus: vi.fn(),
   network: undefined as ((status: { isOnline: boolean }) => void) | undefined,
 }))
+
+vi.mock('../../hooks/useEfoodPartner', () => ({ useEfoodPartner: () => ({ available: false, settings: { muted: false } }) }))
 
 vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -57,8 +61,15 @@ vi.mock('../../contexts/i18n-context', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
+vi.mock('../../features/repairs/RepairsView', () => ({
+  default: ({ initialIntent, finishOnly, intakeOverlay }: { initialIntent?: string; finishOnly?: boolean; intakeOverlay?: boolean }) =>
+    <div>{initialIntent || intakeOverlay ? 'Repair intake' : finishOnly ? 'Old repairs' : 'Repairs'}</div>,
+}))
+
+vi.mock('../../features/repairs/useRepairShiftActor', () => ({ useRepairShiftActor: mocks.repairActor }))
+
 vi.mock('../../contexts/shift-context', () => ({
-  useShift: () => ({ staff: mocks.branch ? { branchId: mocks.branch } : null, isShiftActive: true }),
+  useShift: () => ({ staff: mocks.branch ? { branchId: mocks.branch } : null, isShiftActive: true, activeShift: { staff_id: '9c8b5321-71a2-4c41-b2a7-099781e253d1' } }),
 }))
 
 vi.mock('../../contexts/module-context', () => ({
@@ -66,6 +77,7 @@ vi.mock('../../contexts/module-context', () => ({
   useModuleAccess: () => ({ isLocked: false, requiredPlan: undefined }),
   useModules: () => ({
     enabledModules: [],
+    finishOnly: mocks.finishing,
     isModuleEnabled: () => false,
     lockedModules: [],
   }),
@@ -168,11 +180,34 @@ describe('Integrations view stability', () => {
   afterEach(cleanup)
   beforeEach(() => {
     mocks.branch = ''
+    mocks.finishing = []
     mocks.getNetworkStatus.mockReset().mockResolvedValue({ isOnline: true })
     mocks.getBundleStatus.mockReset().mockResolvedValue({ success: false })
     mocks.checkIn.mockClear()
     mocks.integrationMounts = 0
     mocks.integrationUnmounts = 0
+  })
+
+  it('does not publish a repair actor when this store has no Repairs module', () => {
+    render(<RefactoredMainLayout />)
+    expect(mocks.repairActor).toHaveBeenLastCalledWith(expect.anything(), null, undefined, false)
+  })
+
+  it('publishes the finish-only repair actor away from Repairs', () => {
+    mocks.finishing = ['repairs']
+    render(<RefactoredMainLayout />)
+    expect(mocks.repairActor).toHaveBeenLastCalledWith(expect.anything(), '9c8b5321-71a2-4c41-b2a7-099781e253d1', undefined, true)
+  })
+
+  it('does not restore a new repair intent after finish-only access ends', async () => {
+    mocks.finishing = ['repairs']
+    const view = render(<RefactoredMainLayout />)
+    act(() => { window.dispatchEvent(new CustomEvent('pos:navigate-view', { detail: { view: 'repairs', repairIntent: 'new_repair' } })) })
+    await screen.findByText('Old repairs')
+    mocks.finishing = []
+    view.rerender(<RefactoredMainLayout className="renewed" />)
+    expect(screen.queryByText('Repair intake')).toBeNull()
+    expect(screen.getByText('Repairs')).toBeInTheDocument()
   })
 
   it('loads offline status only when needed and ignores stale native replies and old branches', async () => {

@@ -90,6 +90,19 @@ export const EditOrderRefundSettlementModal: React.FC<EditOrderRefundSettlementM
     setDrafts(nextDrafts);
   }, [isOpen, preview, refundablePayments, totalRequired]);
 
+  const cashHandlers = new Map<string, CashRefundHandler>();
+  let available = preview?.driverCashAvailableCents;
+  if (available != null) {
+    for (const payment of refundablePayments) {
+      const leg = drafts[payment.id];
+      if (leg?.refundMethod !== 'cash') continue;
+      const cents = Math.round(Number(leg.amount) * 100);
+      const driver = cents > 0 && cents <= available;
+      cashHandlers.set(payment.id, driver ? 'driver_shift' : 'cashier_drawer');
+      if (driver) available -= cents;
+    }
+  }
+
   const allocatedTotal = useMemo(() => round2(
     Object.values(drafts).reduce((sum, draft) => sum + (Number.parseFloat(draft.amount) || 0), 0),
   ), [drafts]);
@@ -356,7 +369,7 @@ export const EditOrderRefundSettlementModal: React.FC<EditOrderRefundSettlementM
                       refundMethod={draft.refundMethod}
                       onRefundMethodChange={(value) => setDraft(payment.id, (current) => ({ ...current, refundMethod: value }))}
                       allowOtherTender={refundRouteForTender(payment.method) === 'other'}
-                      cashHandler={cashHandlerByRule}
+                      cashHandler={cashHandlers.get(payment.id) ?? cashHandlerByRule}
                       disabled={isSubmitting}
                     />
                   ) : (

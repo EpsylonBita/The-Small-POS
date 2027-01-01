@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { confirmPaymentAdmission as confirmedAdmissionDraft, createCheckoutDraft, getCheckoutDraftStore, type CheckoutDraft, type CheckoutDraftStore, type SupportCheckoutRefresh } from '../services/CheckoutDraftStore';
 
 // Native refuses with this exact code on the binding lease, before touching
-// SQLite, while a terminal binding decision drains. Tomikro's windows lasted
+// SQLite, while a terminal binding decision drains. the shop's windows lasted
 // 0.1–3 s (18–19/10/2026), so retry for about 10 s with the same body and CAS.
 const PREWRITE_SCOPE_RETRY_DELAYS_MS = [100, 250, 500, 1000, 2000, 3000, 3000] as const;
 
@@ -212,7 +212,7 @@ export function useCheckoutDraftPersistence(enabled: boolean, canInstallSupportD
     return draft.checkoutRequestId;
   }, []);
 
-  // Tomikro 21/10/2026: a failed freeze is before any collection. When native
+  // field incident: a failed freeze is before any collection. When native
   // proves it never committed, the cart is editable again; Pay retries it.
   const abandonFailedFreeze = useCallback(async () => {
     const draft = current.current;

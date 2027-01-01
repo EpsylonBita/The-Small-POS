@@ -21,8 +21,19 @@ it('closes a cancelled order editor archived by native recovery without showing 
   expect(draftStorage.draft).toBeNull();
 });
 
+it.each([false, true])('offers a coupon only where the store has the module (lacks it: %s)', async lacks => {
+  mocks.lacksCoupons = lacks;
+  try {
+    renderMenu(vi.fn());
+    expect(await screen.findByTestId('menu-cart')).toBeTruthy();
+    expect(screen.queryByText('Apply coupon') === null).toBe(lacks);
+  } finally {
+    mocks.lacksCoupons = false;
+  }
+});
+
 describe('MenuModal recovery after a failed durable freeze', () => {
-  // Tomikro 21/10/2026: a freeze whose write failed comes before any
+  // field incident: a freeze whose write failed comes before any
   // collection. With native proof that it never committed, the cart is
   // editable again and Pay retries it. While storage stays unreadable the
   // original is kept, nothing is collected and nothing is dispatched.
@@ -98,7 +109,7 @@ describe('MenuModal recovery after a failed durable freeze', () => {
     expect(draftStorage.draft.state.paymentAdmission).toBe('admitted');
   });
 
-  // Tomikro 22/10/2026: native read full-precision floats back a bit off, so
+  // field incident: native read full-precision floats back a bit off, so
   // every cash confirmation of a delivery was refused after the money was
   // taken, for 12 minutes. Float noise is no change to the checkout.
   it('a cash checkout whose floats native reads back a bit off completes once', async () => {
@@ -229,7 +240,7 @@ describe('MenuModal paid edit lifecycle', () => {
     expect(draftStorage.draft?.submission).toBeUndefined();
   });
 
-  // Tomikro 25-26/10/2026: "Refresh the order" never re-read the server and
+  // field incident: "Refresh the order" never re-read the server and
   // every retry was refused the same way. The refusal now offers a real refresh.
   it.each(['EDIT_CANONICAL_ORIGINAL_CHANGED', 'ORDER_VERSION_CONFLICT'])('a refused correction (%s) offers a refresh from the server, then reopens the order', async (code) => {
     mocks.refreshFromServer.mockClear();
@@ -970,13 +981,13 @@ it('recovers the confirmed original TWINT receipt after confirmation persistence
 });
 
 
-// Tomikro 21/10/2026: the till closed during a card payment. The draft stayed
+// field incident: the till closed during a card payment. The draft stayed
 // `checkout_pending` with the admission `admitted`, and the till had no order,
 // no terminal row and no held payment for it. "Check original checkout" only
 // said "needs reconciliation", and the single draft slot reopened that frozen
 // checkout for every new order. The cashier now answers what the bank POS
 // shows; whatever recovery still cannot settle, a manager parks.
-describe('a card admission frozen across a restart (Tomikro 21/10/2026)', () => {
+describe('a card admission frozen across a restart (field incident)', () => {
   const cardChargeConfirmable = { success: true, outcome: 'not_found', canCollect: false, cashierCanConfirmCard: true };
 
   async function freezeAdmittedCard(complete: any) {
@@ -1101,11 +1112,11 @@ describe('a card admission frozen across a restart (Tomikro 21/10/2026)', () => 
   });
 });
 
-// Tomikro 21/10/2026, the first half: the order write failed before anything
+// field incident, the first half: the order write failed before anything
 // existed and the admitted checkout stayed frozen. Money no provider collects
 // returns to the editable cart under the same identity; a provider's attempt
 // stays protected for recovery.
-describe('an order write that fails before anything exists (Tomikro 21/10/2026)', () => {
+describe('an order write that fails before anything exists (field incident)', () => {
   const notSaved = 'The order was not saved and no payment was recorded. The cart is kept: press Pay again. If you already took the money, do not take it again.';
 
   async function payAndFail(button: string, complete: any) {
@@ -1572,4 +1583,13 @@ describe('edit draft isolation and order-level held correction exit', () => {
     expect(draftStorage.draft.phase).toBe('editing');
     expect(screen.queryByText('Confirm cash')).toBeNull();
   });
+});
+
+it('does not quote a menu offer on a table with discounts disabled', async () => {
+  const { validateCatalogOffers } = await import('../../../utils/catalog-offers');
+  vi.mocked(validateCatalogOffers).mockClear();
+  render(<MenuModal isOpen onClose={vi.fn()} orderType="dine-in" tableDiscounts={false} />);
+  fireEvent.click(await screen.findByText('Add espresso'));
+  await act(async () => { await Promise.resolve(); });
+  expect(validateCatalogOffers).not.toHaveBeenCalled();
 });

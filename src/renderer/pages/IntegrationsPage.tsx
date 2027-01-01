@@ -11,6 +11,7 @@
  * @since 2.4.0
  */
 
+import { useSupportSession } from '../hooks/useSupportSession';
 import React, { useState, useEffect, useMemo, useCallback, memo, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -63,7 +64,8 @@ import { getOfflineActionState } from '../services/offline-page-capabilities';
 import { getPluginLogo } from '../utils/plugin-icons';
 import { pageMotionContainer, pageMotionItem } from '../components/ui/page-motion';
 import { getBridge } from '../../lib';
-import { rememberStorePlugins } from '../services/store-acquisitions';
+import { pluginReadScope, rememberStorePlugins } from '../services/store-acquisitions';
+import { assignedCustomerMessaging } from '../../../../shared/pos/terminal-plugin-assignment';
 import { getCachedTerminalCredentials } from '../services/terminal-credentials';
 import { useIntegrationRefresh } from '../hooks/useIntegrationRefresh';
 import {
@@ -100,7 +102,7 @@ interface Integration {
 // 'unknown' is used only where the till cannot observe the real state (today:
 // the terminal-owned Caller ID card while its local status cannot be read). It
 // is never counted as connected, disconnected or pending.
-type IntegrationStatus = 'connected' | 'disconnected' | 'pending' | 'unknown';
+type IntegrationStatus = 'error' | 'connected' | 'disconnected' | 'pending' | 'unknown';
 
 interface IntegrationWithStatus extends Integration {
   status: IntegrationStatus;
@@ -359,7 +361,7 @@ const ALL_INTEGRATIONS: Integration[] = [
   },
   {
     id: 'customer_messaging',
-    name: 'Customer Messaging (Private Beta)',
+    name: 'Customer Messaging',
     description: 'Transactional customer messaging managed in the Admin Dashboard',
     icon: <Phone className="w-6 h-6" />,
     category: 'communications',
@@ -630,6 +632,7 @@ const mapRemoteStatus = (integration: RemoteIntegrationPayload): IntegrationWith
     return integration.status === 'connected' && integration.is_active !== false
       ? 'connected' : 'disconnected';
   }
+  if (getRemoteIntegrationId(integration) === 'efood' && integration.onboarding_status === 'error') return 'error';
   if (integration.is_active === false) return 'disconnected';
   if (getRemoteIntegrationId(integration) === 'fiscalization_gr') {
     return integration.is_enabled === true && integration.status === 'connected'
@@ -681,7 +684,9 @@ const readCallerIdServerHints = (remote: RemoteIntegrationPayload): CallerIdServ
   };
 };
 
-const mapPurchasedIntegration = (remote: RemoteIntegrationPayload, branchId: string): IntegrationWithStatus | null => {
+const mapPurchasedIntegration = (
+  remote: RemoteIntegrationPayload, branchId: string, messagingAssigned: boolean,
+): IntegrationWithStatus | null => {
   const id = getRemoteIntegrationId(remote);
   if (!id) return null;
 
@@ -691,6 +696,8 @@ const mapPurchasedIntegration = (remote: RemoteIntegrationPayload, branchId: str
   // this terminal shows calls, so they are never read. The page overlays the
   // terminal-local state instead (see resolveCallerIdCardState).
   const isCallerId = id === 'caller_id';
+  const isMessaging = id === 'customer_messaging';
+  const hasGenericHealth = !isCallerId && !isMessaging && id !== 'ai_receptionist';
   const fallback = INTEGRATION_CATALOG_BY_ID.get(id);
   const readOnlyAdminSetup = usesAdminDashboardSetup(id, remote.read_only_admin_setup === true);
   // An admin-managed plugin is never "locked behind partner credentials" on the
@@ -704,25 +711,26 @@ const mapPurchasedIntegration = (remote: RemoteIntegrationPayload, branchId: str
 
   return {
     id,
-    name: remote.name || fallback?.name || id.replace(/_/g, ' '),
-    description: remote.description || fallback?.description || '',
+    name: isMessaging ? 'Customer Messaging' : remote.name || fallback?.name || id.replace(/_/g, ' '),
+    description: isMessaging ? fallback?.description || '' : remote.description || fallback?.description || '',
     icon: fallback?.icon || <Plug className="w-6 h-6" />,
-    category: paymentSetup ? 'payment' : id === 'ai_receptionist' ? 'communications'
+    category: paymentSetup ? 'payment' : isMessaging || id === 'ai_receptionist' ? 'communications'
       : normalizeIntegrationCategory(remote.category, fallback?.category || 'other'),
     requiredModule: fallback?.requiredModule,
     requiresPartnerCredentials,
     status: isCallerId
       ? 'unknown'
+      : isMessaging ? (messagingAssigned ? 'connected' : 'disconnected')
       : requiresPartnerCredentials ? 'pending' : mapRemoteStatus(remote),
     environment: environment === 'test' || environment === 'production' ? environment : undefined,
-    lastSyncedAt: !isCallerId && id !== 'ai_receptionist' && typeof remote.last_sync_at === 'string'
+    lastSyncedAt: hasGenericHealth && typeof remote.last_sync_at === 'string'
       ? remote.last_sync_at : undefined,
     settings: remote.settings || undefined,
     onboardingStatus: remote.onboarding_status || undefined,
     sandboxStatus: remote.sandbox_status || undefined,
     productionStatus: remote.production_status || undefined,
     diagnostics: remote.diagnostics || undefined,
-    lastError: isCallerId ? null : id === 'ai_receptionist' ? null : remote.last_error || null,
+    lastError: hasGenericHealth ? remote.last_error || null : null,
     readOnlyAdminSetup,
     paymentSetup,
     ...(isCallerId ? { callerIdHints: readCallerIdServerHints(remote) } : {}),
@@ -1302,12 +1310,33 @@ const IntegrationCard = memo<IntegrationCardProps>(({
 }) => {
   const { t } = useTranslation();
   const isLocked = integration.requiresPartnerCredentials;
+  const support = useSupportSession()?.snapshot;
+  const activeSupport = support?.session_id && (support.state === 'connected' || support.state === 'executing');
+  const environmentLabel = (state?: string) => {
+    if (!state || state === 'not_configured') return t('integrations.mydata.notConfigured', 'Not configured');
+    if (state === 'disabled') return t('integrations.status.disconnected', 'Not Connected');
+    if (state === 'error') return t('common.error', 'Error');
+    if (['connected', 'sandbox_connected', 'production_connected'].includes(state)) return t('integrations.status.connected', 'Connected');
+    return t('integrations.status.pending', 'Pending');
+  };
+
+  const connectionProblem = (error: string) => {
+    if (/efood day-start open is in progress or its outcome is unknown/i.test(error)) return t('integrations.problem.efoodOpening', 'Opening could not be confirmed. Check the shop in efood before trying again.');
+    if (/Wolt token rotation could not be saved/i.test(error)) return t('integrations.problem.woltReconnect', 'Wolt could not save the renewed connection. Reconnect this shop before the session expires.');
+    if (/webhook signature mismatch/i.test(error)) return t('integrations.problem.signature', 'The webhook signature did not match. Check the signing key in the dashboard.');
+    if (/\b(401|403|unauthori[sz]ed|forbidden|credentials?|authentication)\b/i.test(error)) return t('integrations.problem.credentials', 'The connection could not sign in. Check the account in the dashboard.');
+    if (/timeout|timed out|offline|network|unreachable|ECONN/i.test(error)) return t('integrations.problem.network', 'The service did not respond. Check your connection and try again.');
+    if (/not.configured|missing|incomplete|setup/i.test(error)) return t('integrations.problem.setup', 'Setup is incomplete. Finish it in the dashboard.');
+    if (/pending|activation|approval/i.test(error)) return t('integrations.problem.activation', 'Activation is pending. Check with the provider.');
+    return t('integrations.problem.other', 'The connection reported a problem. Check its settings in the dashboard.');
+  };
 
   const getStatusColor = (status: IntegrationWithStatus['status']) => {
     switch (status) {
       case 'connected': return 'var(--pos-s-ok)';
       case 'pending': return 'var(--pos-s-warn)';
       case 'disconnected': return 'var(--pos-s-muted)';
+      case 'error':
       case 'unknown': return 'var(--pos-s-muted)';
     }
   };
@@ -1315,6 +1344,7 @@ const IntegrationCard = memo<IntegrationCardProps>(({
   const getStatusIcon = (status: IntegrationWithStatus['status']) => {
     switch (status) {
       case 'connected': return CheckCircle;
+      case 'error':
       case 'pending': return AlertCircle;
       case 'disconnected': return XCircle;
       case 'unknown': return HelpCircle;
@@ -1331,6 +1361,12 @@ const IntegrationCard = memo<IntegrationCardProps>(({
   // A card from the till's saved copy of the list: no status, readiness or
   // switch is claimed from it (see asSavedCopyCard).
   const statusUnknown = integration.status === 'unknown' && !callerIdCard;
+  const isMessaging = integration.id === 'customer_messaging';
+  const assignmentLabel = isMessaging && !statusUnknown
+    ? integration.status === 'connected'
+      ? t('customerMessaging.assignedHere', 'Assigned to this till')
+      : t('customerMessaging.notAssignedHere', 'Not assigned to this till')
+    : null;
   const paymentSetup = integration.paymentSetup;
   const paymentSetupLabel = paymentSetup && !statusUnknown
     ? t(`integrations.paymentSetup.state.${paymentSetup.state}`, PAYMENT_SETUP_COPY[paymentSetup.state].label)
@@ -1339,6 +1375,7 @@ const IntegrationCard = memo<IntegrationCardProps>(({
     isLocked ||
     integration.readOnlyAdminSetup === true ||
     integration.status === 'pending' ||
+    integration.status === 'error' ||
     statusUnknown ||
     Boolean(toggleDisabledMessage);
   const isEnabled = integration.status === 'connected';
@@ -1363,8 +1400,10 @@ const IntegrationCard = memo<IntegrationCardProps>(({
     ? callerIdShortLabel(t, callerIdCard.state)
     : statusUnknown
     ? t('integrations.status.unknownShort', 'Unknown')
+    : integration.status === 'error'
+    ? t('common.error', 'Error')
     : isAdminDashboardSetup
-    ? paymentSetupLabel || (integration.status === 'connected'
+    ? assignmentLabel || paymentSetupLabel || (integration.status === 'connected'
       ? t('integrations.status.connected', 'Connected')
       : integration.status === 'pending'
       ? t('integrations.status.pending', 'Pending')
@@ -1392,7 +1431,8 @@ const IntegrationCard = memo<IntegrationCardProps>(({
         {/* Info */}
         <div className="flex-1 min-w-0">
           <h3 className={`font-semibold text-sm ${isDark ? 'text-white' : 'text-gray-900'}`}>
-            {integration.id === 'ai_receptionist' ? t('aiReceptionist.title') : integration.name}
+            {isMessaging ? t('customerMessaging.title', 'Customer messages')
+              : integration.id === 'ai_receptionist' ? t('aiReceptionist.title') : integration.name}
           </h3>
           {integration.id !== 'ai_receptionist' && <p className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
             {t(paymentSetup ? `integrations.paymentSetup.${integration.id}Description` : `integrations.plugins.${integration.id}.description`, integration.description)}
@@ -1410,18 +1450,12 @@ const IntegrationCard = memo<IntegrationCardProps>(({
               <span data-testid={callerIdCard ? 'caller-id-card-state' : undefined}>
                 {isLocked && t('integrations.status.partnerRequired', 'Partner credentials required')}
                 {!isLocked && paymentSetupLabel}
+                {!isLocked && assignmentLabel}
                 {!isLocked && callerIdCard && callerIdStateLabel(t, callerIdCard.state)}
-                {!isLocked && !callerIdCard && !paymentSetup && integration.status === 'connected' && (
-                  integration.id === 'efood'
-                    ? integration.onboardingStatus || t('integrations.status.connected', 'Connected')
-                    : t('integrations.status.connected', 'Connected')
-                )}
-                {!isLocked && !callerIdCard && !paymentSetup && integration.status === 'pending' && (
-                  integration.id === 'efood'
-                    ? integration.onboardingStatus || t('integrations.status.pending', 'Pending')
-                    : t('integrations.status.pending', 'Pending')
-                )}
-                {!isLocked && !callerIdCard && !paymentSetup && integration.status === 'disconnected' && t('integrations.status.disconnected', 'Not Connected')}
+                {!isLocked && !callerIdCard && !paymentSetup && !isMessaging && integration.status === 'connected' && t('integrations.status.connected', 'Connected')}
+                {!isLocked && !callerIdCard && !paymentSetup && !isMessaging && integration.status === 'pending' && t('integrations.status.pending', 'Pending')}
+                {!isLocked && !callerIdCard && !paymentSetup && !isMessaging && integration.status === 'error' && t('common.error', 'Error')}
+                {!isLocked && !callerIdCard && !paymentSetup && !isMessaging && integration.status === 'disconnected' && t('integrations.status.disconnected', 'Not Connected')}
                 {!isLocked && statusUnknown && t('integrations.status.unknown', 'Status unknown')}
               </span>
             </div>
@@ -1499,25 +1533,29 @@ const IntegrationCard = memo<IntegrationCardProps>(({
                 : t('integrations.adminConnectionPreparation', 'Complete provider setup in the Admin Dashboard. This screen shows the connection status for this branch.')}
             </p>
           )}
-          {isAdminDashboardSetup && integration.id !== 'efood' && integration.lastError && (
-            <p className={`mt-2 text-xs ${isDark ? 'text-red-300' : 'text-red-600'}`}>
-              {t('integrations.efood.lastError', 'Last error')}: {integration.lastError}
-            </p>
+          {integration.lastError && (
+            <div className="mt-2 text-sm">
+              <p>{connectionProblem(integration.lastError)}</p>
+              {activeSupport && <details>
+                <summary className="min-h-11 cursor-pointer py-3 active:opacity-70">
+                  {t('settings.peripherals.callerId.supportDetails', 'Support details')}
+                </summary>
+                <p className="break-words">{integration.lastError}</p>
+              </details>}
+            </div>
           )}
           {integration.id === 'efood' && (
             <div data-page-part="inset" className={`mt-3 grid grid-cols-2 gap-1 rounded-xl p-2 text-[11px] ${
               isDark ? 'bg-white/5 text-gray-300' : 'bg-gray-50 text-gray-600'
             }`}>
-              <span>{t('integrations.efood.sandbox')}</span><strong>{!integration.sandboxStatus || integration.sandboxStatus === 'not_configured' ? t('integrations.mydata.notConfigured', 'Not configured') : integration.sandboxStatus.replace(/_/g, ' ')}</strong>
-              <span>{t('integrations.efood.production')}</span><strong>{!integration.productionStatus || integration.productionStatus === 'not_configured' ? t('integrations.mydata.notConfigured', 'Not configured') : integration.productionStatus.replace(/_/g, ' ')}</strong>
+              <span>{t('integrations.efood.sandbox')}</span><strong>{environmentLabel(integration.sandboxStatus)}</strong>
+              <span>{t('integrations.efood.production')}</span><strong>{environmentLabel(integration.productionStatus)}</strong>
               <span>{t('integrations.efood.targetTerminal', 'Target terminal')}</span>
               <strong>
                 {(integration.diagnostics as { target_terminal_configured?: boolean } | undefined)?.target_terminal_configured
                   ? t('common.yes', 'Yes')
                   : t('common.no', 'No')}
               </strong>
-              <span>{t('integrations.efood.lastError', 'Last error')}</span>
-              <strong className="truncate">{integration.lastError || '—'}</strong>
             </div>
           )}
         </div>
@@ -1939,18 +1977,19 @@ export const IntegrationsPage: React.FC = () => {
 
       // isCurrent() pins the scope (which includes this branch) across the request.
       const terminalBranchId = readTerminalBranchId(getSetting('terminal', 'branch_id'));
+      const readScope = pluginReadScope();
       const [integrationsResult] = await Promise.all([
         posApiGet<{ branch_id?: string | null; integrations?: RemoteIntegrationPayload[] }>('/pos/integrations'),
         refreshMyDataReportingFlag(isCurrent),
       ]);
       if (!isCurrent()) return false;
       if (!integrationsResult.success) {
-        if (integrationsResult.status === 401 || integrationsResult.status === 403) rememberStorePlugins(null);
+        if (integrationsResult.status === 401 || integrationsResult.status === 403) rememberStorePlugins(null, readScope);
         throw new Error(integrationsResult.error || 'Failed to fetch integrations');
       }
       const verifiedIntegrations = verifyBranchScopedIntegrations(integrationsResult.data, terminalBranchId);
       if (!terminalBranchId || !verifiedIntegrations) {
-        if (!integrationsResult.stale) rememberStorePlugins(null);
+        if (!integrationsResult.stale) rememberStorePlugins(null, readScope);
         // Fail closed: a list not proven to be this branch's licences shows
         // nothing, and no configuration form opened from the previous list
         // stays open or keeps its values.
@@ -1960,13 +1999,15 @@ export const IntegrationsPage: React.FC = () => {
         throw new Error('Failed to fetch integrations');
       }
 
-      if (!integrationsResult.stale) rememberStorePlugins(integrationsResult.data?.integrations);
+      if (!integrationsResult.stale) rememberStorePlugins(integrationsResult.data?.integrations, readScope);
 
+      const messagingAssigned = !integrationsResult.stale
+        && assignedCustomerMessaging(verifiedIntegrations, getCachedTerminalCredentials());
       const seenIds = new Set<string>();
       const integrationsWithStatus = verifiedIntegrations
         // Only an explicit licence counts; configured/active status never does.
         .filter((integration) => integration?.is_purchased === true)
-        .map((integration) => mapPurchasedIntegration(integration, terminalBranchId))
+        .map((integration) => mapPurchasedIntegration(integration, terminalBranchId, messagingAssigned))
         .filter((integration): integration is IntegrationWithStatus => {
           if (!integration || seenIds.has(integration.id)) return false;
           seenIds.add(integration.id);
@@ -2241,7 +2282,7 @@ export const IntegrationsPage: React.FC = () => {
           toast.success(t('integrations.disconnectSuccess', '{{name}} disconnected', { name: integration.name }));
         } catch (err: any) {
           if (!isRequestCurrent()) return;
-          toast.error(err?.message || t('integrations.disconnectError', 'Failed to disconnect {{name}}', { name: integration.name }));
+          toast.error(t('integrations.disconnectError', 'Failed to disconnect {{name}}', { name: integration.name }));
         }
       } else {
         setMyDataModalOpen(true);
@@ -2267,7 +2308,7 @@ export const IntegrationsPage: React.FC = () => {
         toast.success(t('integrations.disconnectSuccess', '{{name}} disconnected', { name: integration.name }));
       } catch (err: any) {
         if (!isRequestCurrent()) return;
-        toast.error(err?.message || t('integrations.disconnectError', 'Failed to disconnect {{name}}', { name: integration.name }));
+        toast.error(t('integrations.disconnectError', 'Failed to disconnect {{name}}', { name: integration.name }));
       }
     } else {
       const defaults: PluginFormState = {
@@ -2519,7 +2560,7 @@ export const IntegrationsPage: React.FC = () => {
       void fetchIntegrations();
     } catch (err: any) {
       if (!isSaveCurrent()) return;
-      toast.error(err?.message || 'Failed to save MyData configuration');
+      toast.error(t('integrations.saveError', 'Failed to save configuration'));
     } finally {
       if (isSaveCurrent()) setMyDataSaving(false);
     }
@@ -2686,7 +2727,7 @@ export const IntegrationsPage: React.FC = () => {
       setActivePlugin(null);
     } catch (err: any) {
       if (!isFormScopeCurrent()) return;
-      toast.error(err?.message || t('integrations.saveError', 'Failed to save configuration'));
+      toast.error(t('integrations.saveError', 'Failed to save configuration'));
     } finally {
       // After an identity reset the busy flag belongs to the new identity.
       if (isRequestCurrent()) setPluginSaving(false);
@@ -2834,7 +2875,7 @@ export const IntegrationsPage: React.FC = () => {
               {t('integrations.error', 'Error loading plugins')}
                 </p>
                 <p className={`text-sm ${isDark ? 'text-red-400' : 'text-red-600'}`}>
-                  {error}
+                  {t('integrations.problem.other', 'The connection reported a problem. Check its settings in the dashboard.')}
                 </p>
               </div>
             </div>
@@ -2939,7 +2980,7 @@ export const IntegrationsPage: React.FC = () => {
                   ? (isDark ? 'bg-(--pos-s-surface-2) text-amber-800 dark:text-amber-200' : 'bg-(--pos-s-surface-2) text-amber-700')
                   : (isDark ? 'bg-(--pos-s-surface-2) text-red-800 dark:text-red-200' : 'bg-(--pos-s-surface-2) text-red-700')
               }`}>
-                {myDataConfigError}
+                {isMyDataMissing ? t('integrations.mydata.notConfigured', 'Not configured') : t('integrations.problem.other', 'The connection reported a problem. Check its settings in the dashboard.')}
                 {isMyDataMissing && (
                   <div className={`mt-1 text-xs ${isDark ? 'text-amber-200' : 'text-amber-600'}`}>
                     {t('integrations.mydata.saveToCreate', 'Create the MyData configuration in Admin Dashboard first.')}
@@ -3399,7 +3440,7 @@ export const IntegrationsPage: React.FC = () => {
                           </div>
                         )}
                         {terminalsError && (
-                          <div className="mt-2 text-xs text-red-500">{terminalsError}</div>
+                          <div className="mt-2 text-xs text-red-500">{t('integrations.problem.other', 'The connection reported a problem. Check its settings in the dashboard.')}</div>
                         )}
                         {!terminalsLoading && !terminalsError && availableTerminals.length === 0 && (
                           <div className={`mt-2 text-xs ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>

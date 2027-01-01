@@ -385,14 +385,10 @@ pub(crate) fn apply_correction(
     let new_id = if recipe == CorrectionRecipe::Resend {
         payload["client_event_id"] = json!(event);
         payload["expected_version"] = canonical["version"].clone();
-        // Status is the new request's envelope, not a customer correction.
-        // Delivery may have progressed while the original was parked. Use
-        // the freshly verified till/server status, never replay the old one.
-        payload["status"] = canonical["status"].clone();
-        payload
-            .as_object_mut()
-            .ok_or("REMEDY_NOT_APPLICABLE")?
-            .remove("base_before_create");
+        // Delivery can progress independently of the customer correction.
+        let fields = payload.as_object_mut().ok_or("REMEDY_NOT_APPLICABLE")?;
+        fields.remove("status");
+        fields.remove("base_before_create");
         payload["header_edit_original"] =
             json!({"version":1,"canonicalVersion":canonical["version"],"original":before});
         let intended: Vec<(&str, Value)> = crate::edit_settlement_recovery::EDIT_HEADER_FIELDS
@@ -2016,7 +2012,7 @@ mod tests {
         assert_eq!(notices(&conn, None).unwrap(), json!([]));
     }
     #[test]
-    fn order_notice_recovery_resend_keeps_the_current_delivery_status_and_original_headers() {
+    fn order_notice_recovery_resend_keeps_the_headers_without_sending_delivery_status() {
         let (conn, row, _, mut answer) = setup(false);
         conn.execute(
             "UPDATE parity_sync_queue SET data=json_set(data,'$.status','pending') WHERE id=?1",
@@ -2040,7 +2036,7 @@ mod tests {
             )
             .unwrap();
         let data: Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(data["status"], "delivered");
+        assert!(data.get("status").is_none());
         assert_eq!(data["customer_name"], "Corrected");
         assert_eq!(
             crate::edit_settlement_recovery::capture_order_headers(&conn, fixture::ORDER).unwrap()

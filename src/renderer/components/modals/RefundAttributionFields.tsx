@@ -30,25 +30,29 @@ export interface RefundBalanceHints {
   defaultRefundMethod?: RefundTender | null;
   /** Who hands a cash refund back by the rule (R2). */
   cashHandlerByRule?: CashRefundHandler;
+  driverCashAvailableCents?: number;
 }
 
 /**
  * What the refund form starts from for one payment (shared rules R2 and R5,
  * round 3 review 01/10/2026): the till's tender when it gave one, else the
  * payment's own, and who hands a cash refund back by the rule (the courier
- * while their earning on the order is still unsettled, else the drawer).
+ * while on shift with enough cash from this order, else the drawer).
  * The handler is shown, never chosen: the till records it by the rule, as
  * Android does. `null` when the till could not say.
  */
 export const refundFormDefaults = (
   payment: { method?: unknown },
   balance: RefundBalanceHints | undefined,
+  refundCents?: number,
 ): {
   refundMethod: RefundTender;
   cashHandler: CashRefundHandler | null;
 } => ({
   refundMethod: balance?.defaultRefundMethod ?? refundRouteForTender(payment.method),
-  cashHandler: balance?.cashHandlerByRule ?? null,
+  cashHandler: refundCents && balance?.driverCashAvailableCents != null
+    ? refundCents <= balance.driverCashAvailableCents ? 'driver_shift' : 'cashier_drawer'
+    : balance?.cashHandlerByRule ?? null,
 });
 
 export interface RefundAttributionFieldsProps {

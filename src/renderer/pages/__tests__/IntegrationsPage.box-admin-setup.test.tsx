@@ -11,7 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // honours that flag data-driven and keeps a local id set as the fallback for
 // older servers that do not send it yet.
 
+vi.mock('../../hooks/useSupportSession', () => ({
+  useSupportSession: () => mocks.support ? { snapshot: { state: 'connected', session_id: 'support' } } : null,
+}))
+
 const mocks = vi.hoisted(() => ({
+  support: true,
   getSetting: vi.fn((_section: string, key: string) => {
     if (key === 'branch_id') return 'branch-1'
     if (key === 'organization_id') return 'org-1'
@@ -169,6 +174,7 @@ const expectNoCredentialSurface = () => {
 
 describe('BOX card is Admin-Dashboard-managed on the till', () => {
   beforeEach(() => {
+    mocks.support = true
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     localStorage.clear()
     localStorage.setItem('admin_dashboard_url', 'https://admin.example/')
@@ -214,6 +220,22 @@ describe('BOX card is Admin-Dashboard-managed on the till', () => {
     expect(mocks.posApiPost).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['Network timeout. efood day-start open is in progress or its outcome is unknown. Automatic retry is disabled; check the shop in efood.',
+      'Opening could not be confirmed. Check the shop in efood before trying again.'],
+    ['401 Unauthorized', 'The connection could not sign in. Check the account in the dashboard.'],
+    ['ECONNRESET', 'The service did not respond. Check your connection and try again.'],
+    ['missing setup', 'Setup is incomplete. Finish it in the dashboard.'],
+    ['pending approval', 'Activation is pending. Check with the provider.'],
+  ])('explains %s and keeps the provider text in support details', async (error, sentence) => {
+    serve([boxItem({ status: 'connected', last_error: error })])
+    render(<IntegrationsPage />)
+    await screen.findByText('BOX')
+    const card = cardInfo('BOX')
+    expect(card.getByText(sentence)).toBeVisible()
+    expect(card.getByText(error).closest('details')).not.toHaveAttribute('open')
+  })
+
   it('shows connected state plus the server-reported last error read-only', async () => {
     serve([boxItem({ status: 'connected', last_error: 'Webhook signature mismatch' })])
     render(<IntegrationsPage />)
@@ -221,7 +243,11 @@ describe('BOX card is Admin-Dashboard-managed on the till', () => {
     await screen.findByText('BOX')
     const card = cardInfo('BOX')
     expect(card.getByText('Connected')).toBeInTheDocument()
-    expect(card.getByText('Last error: Webhook signature mismatch')).toBeInTheDocument()
+    expect(card.getByText('The webhook signature did not match. Check the signing key in the dashboard.')).toBeVisible()
+    const details = card.getByText('Webhook signature mismatch').closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(card.getByText('Support details'))
+    expect(details).toHaveAttribute('open')
     expectNoCredentialSurface()
     expect(screen.getByRole('button', { name: 'Open Admin Dashboard' })).toBeInTheDocument()
   })

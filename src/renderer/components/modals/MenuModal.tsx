@@ -13,7 +13,7 @@ import '../menu/menu-customer.css';
 import { MenuCategoryTabs } from '../menu/MenuCategoryTabs';
 import { MenuItemGrid } from '../menu/MenuItemGrid';
 import { MenuCart } from '../menu/MenuCart';
-import type { AppliedCoupon, AppliedLoyaltyRedemption } from '../menu/MenuCart';
+import type { AppliedLoyaltyRedemption } from '../menu/MenuCart';
 import { MenuItemModal } from '../menu/MenuItemModal';
 import { ComboChoiceModal } from '../menu/ComboChoiceModal';
 import { OrderContextChip } from '../menu/OrderContextChip';
@@ -27,7 +27,7 @@ import { LoyaltyRedeemModal } from './LoyaltyRedeemModal';
 // SplitPaymentModal is rendered in OrderDashboard (survives MenuModal close)
 import { useCheckoutDraftPersistence } from '../../hooks/useCheckoutDraftPersistence';
 import { usePrivilegedActionConfirmation } from '../../hooks/usePrivilegedActionConfirmation';
-import { deriveMenuEditChanges, MENU_EDIT_MAX_LINES, RendererEditRefusal, type MenuEditHeaders, type MenuOrderEditData, type MenuEditPreflight } from '../../services/MenuOrderEdit';
+import { deriveMenuEditChanges, isReductionOnlyEdit, MENU_EDIT_MAX_LINES, RendererEditRefusal, type MenuEditHeaders, type MenuOrderEditData, type MenuEditPreflight } from '../../services/MenuOrderEdit';
 import { DiscardEditConfirmation } from './DiscardEditConfirmation';
 import { extractPrivilegedActionError, isPrivilegedConfirmationCancelled, privilegedActionFeedback } from '../../utils/privileged-actions';
 import { editRefusalMessageKey } from '../../utils/editRefusalMessage';
@@ -44,6 +44,7 @@ import { useTheme } from '../../contexts/theme-context';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
 import toast from 'react-hot-toast';
 import { priceMenuCartLine } from '../../utils/menu-cart-price';
+import { storeLacksCoupons, useStoreLacks } from '../../services/store-acquisitions';
 import { menuService, type Ingredient, type MenuCategory, type MenuItem } from '../../services/MenuService';
 import { resolveCartLineUnitPrice, reconcileHydratedUnitPrice } from '../../utils/edit-order-pricing';
 import { formatCompactOrderNumberForDisplay } from '../../utils/orderNumberUtils';
@@ -78,9 +79,9 @@ import {
 import { isLegacyFallbackAddress } from '../../utils/customer-addresses';
 import { resolvePersistedCustomerId } from '../../utils/persisted-customer-id';
 import { buildPickupOrderDetails, pickupCustomerIdentity, readPickupCustomerDraft } from '../../utils/pickup-customer';
-import { couponEligibilityError, resolveCouponErrorKey, COUPON_ERROR_FALLBACKS } from '../../utils/couponErrors';
+import { couponEligibilityError, COUPON_ERROR_FALLBACKS } from '../../utils/couponErrors';
 import { shouldBypassPaymentForTableOrder } from '../../utils/tableOrderFlow';
-import { posApiPost } from '../../utils/api-helpers';
+import { useCartCoupon } from '../../hooks/useCartCoupon';
 import { getBridge, isBrowser } from '../../../lib';
 import { subscribeToMenuSnapshot } from '../../services/menuSnapshot';
 import { getCachedTerminalCredentials, refreshTerminalCredentialCache } from '../../services/terminal-credentials';
@@ -454,6 +455,7 @@ interface MenuModalProps {
   onCheckoutParked?: () => void;
   selectedCustomer?: any;
   selectedAddress?: any;
+  tableDiscounts?: boolean;
   orderType?: 'pickup' | 'delivery' | 'dine-in';
   isProcessingOrder?: boolean;
   deliveryZoneInfo?: DeliveryBoundaryValidationResponse | null;
@@ -503,6 +505,7 @@ interface MenuModalProps {
   onPickSavedCustomer?: () => void;
   // Edit mode props
   editMode?: boolean;
+  reductionsOnly?: boolean;
   editOrderId?: string;
   editSupabaseId?: string;
   editOrderNumber?: string;
@@ -530,6 +533,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   onCheckoutParked,
   selectedCustomer,
   selectedAddress,
+  tableDiscounts = true,
   orderType = 'delivery',
   isProcessingOrder = false,
   deliveryZoneInfo,
@@ -540,6 +544,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   onPickSavedCustomer,
   // Edit mode props
   editMode = false,
+  reductionsOnly = false,
   editOrderId,
   editSupabaseId,
   editOrderNumber,
@@ -591,6 +596,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   const hasDeliveryZonesModule = hasModule(MODULE_IDS.DELIVERY_ZONES);
   const hasDeliveryPro = hasDeliveryModule && hasDeliveryZonesModule;
   const hasLoyaltyModule = hasModule(MODULE_IDS.LOYALTY);
+  const lacksCoupons = useStoreLacks(storeLacksCoupons);
   const bridge = getBridge();
   const [selectedCategory, setSelectedCategory] = useState<string>("featured");
   const [selectedSubcategory, setSelectedSubcategory] = useState<string>("");
@@ -621,7 +627,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   // without recording money. Neither collects or returns anything again.
   const [refusedEdit, setRefusedEdit] = useState<{ event: string; orderId: string } | null>(null);
   const [heldEditOrderId, setHeldEditOrderId] = useState<string | null>(null);
-  // Tomikro 25-26/10/2026: "Refresh the order" never re-read the server. A
+  // field incident: "Refresh the order" never re-read the server. A
   // refused correction now offers a real refresh of the order from the
   // server; the cashier then opens it again. Nothing was charged.
   const [staleEdit, setStaleEdit] = useState(false);
@@ -631,7 +637,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     staleRefreshGeneration.current += 1;
     setStaleRefreshBusy(false);
   }, [isOpen, editOrderId]);
-  // Tomikro 21/10/2026: a card admitted before the till closed, with no order,
+  // field incident: a card admitted before the till closed, with no order,
   // terminal row or held payment anywhere, used to end in "needs
   // reconciliation" for good. The cashier now answers what the bank POS shows
   // (`chargeConfirmable` is false where the till's own cash register charges
@@ -644,7 +650,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   const [legacyCurrencyPin, setLegacyCurrencyPin] = useState('');
   const [legacyCurrencyBusy, setLegacyCurrencyBusy] = useState(false);
   const [legacyCurrencyError, setLegacyCurrencyError] = useState('');
-  const [offerEvaluation, setOfferEvaluation] = useState<CatalogOfferEvaluationResult | null>(null);
+  const [quotedOffers, setOfferEvaluation] = useState<CatalogOfferEvaluationResult | null>(null);
+  // A live table order sends the offer as a discount and needs that permission.
+  const offersAllowed = editMode || tableDiscounts ||
+    (orderType !== 'dine-in' && !draftContext?.selectedTable && !draftContext?.tableNumber?.trim());
+  const offerEvaluation = offersAllowed ? quotedOffers : null;
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>('editing');
   // Split payment state managed by OrderDashboard (SplitPaymentModal renders there)
@@ -820,9 +830,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   });
 
   // Coupon state
-  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null);
-  const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
-  const [couponError, setCouponError] = useState<string | null>(null);
+  const cartSubtotal = cartItems.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
+  const { appliedCoupon, setAppliedCoupon, isValidatingCoupon, couponError, setCouponError, handleApplyCoupon, handleRemoveCoupon } =
+    useCartCoupon(cartSubtotal, staff?.branchId);
 
   // Loyalty redemption state. This is a pending cart discount until the order
   // has been created; points are deducted only after a real order_id exists.
@@ -1931,66 +1941,6 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     toast.success(t('menu.combos.addedToCart', 'Combo added to cart'));
   };
 
-  // Coupon handlers
-  const handleApplyCoupon = async (code: string) => {
-    setIsValidatingCoupon(true);
-    setCouponError(null);
-    try {
-      const orderTotal = cartItems.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
-      const branchId = staff?.branchId || getCachedTerminalCredentials().branchId || undefined;
-      const result = isBrowser()
-        ? await posApiPost<{
-            valid: boolean;
-            coupon?: AppliedCoupon;
-            error?: string;
-          }>('pos/coupons/validate', { code, order_total: orderTotal })
-        : await bridge.branchData.validateCoupon({
-            code,
-            order_total: orderTotal,
-            ...(branchId ? { branch_id: branchId } : {}),
-          });
-
-      const couponPayload = (result.data ?? null) as {
-        valid: boolean;
-        coupon?: AppliedCoupon;
-        error?: string;
-      } | null;
-
-      if (!result.success) {
-        // Transport/system failure (coupon validation reasons come back as
-        // success:true with valid:false). Keep the generic localized message and
-        // log the raw server detail for diagnostics instead of leaking English.
-        if (result.error) {
-          console.warn('Coupon validation request failed:', result.error);
-        }
-        setCouponError(t('menu.cart.couponError', 'Failed to validate coupon'));
-        return;
-      }
-
-      if (couponPayload?.valid && couponPayload?.coupon) {
-        setAppliedCoupon(couponPayload.coupon);
-        setCouponError(null);
-        toast.success(t('menu.cart.couponApplied', 'Coupon applied!'));
-      } else {
-        // Localize the validation reason at the source: map the server's machine
-        // code (browser) or English sentence (desktop bridge) to a locale key so
-        // Greek UI shows Greek instead of "Coupon not found" / "COUPON_NOT_FOUND".
-        const reasonKey = resolveCouponErrorKey(couponPayload?.error);
-        setCouponError(t(reasonKey, COUPON_ERROR_FALLBACKS[reasonKey]));
-      }
-    } catch (error) {
-      console.error('Error validating coupon:', error);
-      setCouponError(t('menu.cart.couponError', 'Failed to validate coupon'));
-    } finally {
-      setIsValidatingCoupon(false);
-    }
-  };
-
-  const handleRemoveCoupon = () => {
-    setAppliedCoupon(null);
-    setCouponError(null);
-  };
-
   const handleOpenLoyaltyRedeem = () => {
     if (!hasLoyaltyModule) {
       toast.error(t('loyalty.moduleUnavailable', 'Loyalty module is not enabled for this terminal'));
@@ -2147,7 +2097,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     const requestId = offerValidationRequestIdRef.current + 1;
     offerValidationRequestIdRef.current = requestId;
 
-    if (menuOfferValidationItems.length === 0) {
+    if (reductionsOnly) return;
+    if (!offersAllowed || menuOfferValidationItems.length === 0) {
       setOfferEvaluation(null);
       if (cartItems.some((item) => isOfferRewardLine(item))) {
         setCartItems(paidCartItems);
@@ -2193,7 +2144,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [createMenuRewardLine, isOpen, menuOfferValidationSignature]);
+  }, [createMenuRewardLine, isOpen, menuOfferValidationSignature, offersAllowed, reductionsOnly]);
 
   // Add manual item to cart (or toggle ghost mode via secret code)
   const handleAddManualItem = (price: number, name?: string) => {
@@ -2296,7 +2247,6 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 : isValidatingDeliveryFee
                   ? 'loading'
                   : 'requires_selection';
-  const cartSubtotal = cartItems.reduce((sum, item) => sum + (item.totalPrice || 0), 0);
   const checkAppliedCoupon = () => {
     if (admittedCheckoutRef.current || draftPersistence.isPending() || !appliedCoupon) return true;
     const reasonKey = couponEligibilityError(appliedCoupon, cartSubtotal);
@@ -2997,6 +2947,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   };
 
   const handleCheckout = async () => {
+    if (appliedCoupon && !currentCouponDiscountAmount && !couponEligibilityError(appliedCoupon, cartSubtotal)) {
+      handleRemoveCoupon();
+      toast(t('menu.cart.couponUnused', 'The coupon saved nothing. Keep it for another sale.'));
+    }
     if (!checkAppliedCoupon()) return;
     if (draftPersistence.status !== 'ready' || draftPersistence.isPending() || editSubmissionInFlight.current ||
       checkoutSaveInFlight.current) return;
@@ -3036,6 +2990,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         const originalResponse: any = editOriginalOrderRef.current ? null : await bridge.orders.getById(editOrderId);
         const original = editOriginalOrderRef.current ?? originalResponse?.data ?? originalResponse;
         if (!original) throw new Error('EDIT_CANONICAL_SNAPSHOT_INVALID');
+        if (reductionsOnly && !isReductionOnlyEdit(original, cartItems, orderType)) {
+          toast.error(t('common.moduleNotAvailable'));
+          return;
+        }
         const changes = deriveMenuEditChanges(original, normalizedItems, orderType, editHeaders);
         if (orderType === 'pickup' && pickupCustomerEditedRef.current) Object.assign(changes.orderUpdates, {
           customerName: pickupCustomerDraft.name.trim(), customerPhone: pickupCustomerDraft.phone.trim(),
@@ -3383,7 +3341,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       ghost_metadata: ghostMetadata,
       deliveryFee: resolvedDeliveryFee,
       deliveryZoneInfo: effectiveDeliveryZoneInfo, // Pass delivery zone info to OrderDashboard for correct fee calculation
-      ...(appliedCoupon ? {
+      ...(appliedCoupon && currentCouponDiscountAmount > 0 ? {
         coupon_id: appliedCoupon.id,
         coupon_code: appliedCoupon.code,
         coupon_discount_amount: currentCouponDiscountAmount,
@@ -3427,7 +3385,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       await draftPersistence.freeze({ ...draftSnapshot, state: { ...draftSnapshot.state, paymentAdmission: 'admitted' } }, submission);
       return true;
     } catch (cause) {
-      // No QR or terminal operation was started. Tomikro 21/10/2026: when
+      // No QR or terminal operation was started. field incident: when
       // native proves the frozen write never committed, the cart is editable
       // again and Pay retries it; otherwise the retained draft owns recovery.
       setShowPaymentModal(false);
@@ -3438,9 +3396,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   };
 
   // `confirmed`: the cashier says a card the app had confirmed, whose order
-  // was never written, was not charged (Tomikro 21/10/2026).
+  // was never written, was not charged (field incident).
   // `readback`: native kept the frozen request differently from this cart
-  // (Tomikro 22/10/2026), so the same Pay would fail the same way.
+  // (field incident), so the same Pay would fail the same way.
   const returnFailedFreezeToCart = async (readback = false): Promise<boolean> => {
     try {
       await draftPersistence.abandonFailedFreeze();
@@ -3475,14 +3433,14 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     } finally { draftRecoveryInFlight.current = false; setDraftRecoveryBusy(false); }
   };
 
-  // Tomikro 21/10/2026: an order write that failed before anything existed
+  // field incident: an order write that failed before anything existed
   // left the admitted checkout frozen, and a card had no way back. When native
   // proves nothing names the attempt and no provider collected the money (cash,
   // split, a card this till records by hand), the admission ends and the cart
   // is editable again under the same identity, as before 20/10. A provider's
   // attempt (TWINT, a register that charges cards) stays for recovery.
   // `confirmationRefused`: the saved checkout refused this payment's
-  // confirmation, so pressing Pay again would fail the same way (Tomikro
+  // confirmation, so pressing Pay again would fail the same way (field incident
   // 22/10/2026).
   const releaseUnwrittenAdmission = async (confirmationRefused = false): Promise<boolean> => {
     const admission = admittedCheckoutRef.current;
@@ -3842,7 +3800,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         )}</AnimatePresence>
         <div className="menu-workspace flex flex-col sm:flex-row flex-1 overflow-hidden min-h-0" style={draftPersistence.status !== 'ready' || draftPersistence.isPending() ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
           {/* Left Panel - Menu */}
-          <div className="menu-products flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          {!reductionsOnly && <div className="menu-products flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
             {salonMode ? <SalonCatalogPicker branchId={staff?.branchId || ''} organizationId={getCachedTerminalCredentials()?.organizationId || ''}
               search={menuSearchQuery} menuItems={menuItemsForCategoryTabs} cartItems={cartItems}
               onAdd={line => setCartItems(previous => [...previous, line])} /> : <>
@@ -3874,7 +3832,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
               searchQuery={menuSearchQuery}
             />
             </>}
-          </div>
+          </div>}
 
           {/* Right Panel - Cart - Flex layout for proper height inheritance */}
           <div className="menu-cart-pane shrink-0 min-h-0 bg-transparent">
@@ -3884,7 +3842,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
               completeLabel={salonMode ? t('salonSale.complete') : undefined}
               onCheckout={handleCheckout}
               onUpdateCart={setCartItems}
-              onEditItem={handleEditCartItem}
+              reductionsOnly={reductionsOnly}
+              onEditItem={reductionsOnly ? undefined : handleEditCartItem}
               onRemoveItem={handleRemoveCartItem}
               discountPercentage={manualDiscountMode === 'percentage' ? manualDiscountValue : 0}
               manualDiscountMode={manualDiscountMode}
@@ -3916,7 +3875,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
               manualDeliveryFeeValue={manualDeliveryFee}
               onManualDeliveryFeeChange={editMode ? undefined : value => {manualDeliveryFeeEditedRef.current = true; setManualDeliveryFee(value)}}
               appliedCoupon={appliedCoupon}
-              onApplyCoupon={editMode ? undefined : handleApplyCoupon}
+              // A coupon already on the cart stays visible, so it can still be removed.
+              onApplyCoupon={editMode || (lacksCoupons && !appliedCoupon) ? undefined : handleApplyCoupon}
               onRemoveCoupon={handleRemoveCoupon}
               couponDiscount={currentCouponDiscountAmount}
               isValidatingCoupon={isValidatingCoupon}
@@ -3945,7 +3905,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       </LiquidGlassModal>
 
       {/* Menu Item Customization Modal */}
-      {isOpen && selectedMenuItem && (
+      {isOpen && !reductionsOnly && selectedMenuItem && (
         <MenuItemModal
           isOpen={!!selectedMenuItem}
           menuItem={selectedMenuItem}
@@ -3965,7 +3925,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       )}
 
       {/* Combo Choice Modal */}
-      {isOpen && selectedCombo && (
+      {isOpen && !reductionsOnly && selectedCombo && (
         <ComboChoiceModal
           isOpen={!!selectedCombo}
           combo={selectedCombo}

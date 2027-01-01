@@ -11,9 +11,8 @@ import {
   offlineUpdateHousekeepingStatus,
 } from '../../../services/offline-mutations';
 import { toLocalDateString } from '../../../utils/date';
-import { offEvent, onEvent } from '../../../../lib';
 import { pageMotionContainer, pageMotionItem } from '../../../components/ui/page-motion';
-import { useRooms } from '../../../hooks/useRooms';
+import { useHotelRefresh, useRooms } from '../../../hooks/useRooms';
 import { useResolvedPosIdentity } from '../../../hooks/useResolvedPosIdentity';
 import {
   applyHousekeepingStatusOverrides,
@@ -32,7 +31,6 @@ interface StaffMember {
   name: string;
 }
 
-const HOUSEKEEPING_REFRESH_MIN_MS = 30000;
 
 // Safe, readable label for unknown/custom task types when no locale key exists
 // (e.g. "deep_clean" -> "Deep Clean"). Display only; the raw value is preserved
@@ -52,7 +50,6 @@ export const HousekeepingView: React.FC = memo(() => {
   const { rooms } = useRooms({
     branchId: branchId || '',
     organizationId: organizationId || '',
-    enableRealtime: true,
   });
 
   const [tasks, setTasks] = useState<HousekeepingTask[]>([]);
@@ -193,7 +190,7 @@ export const HousekeepingView: React.FC = memo(() => {
     }
 
     if (!result.ok) {
-      const errorMessage = result.error || t('housekeepingView.toasts.loadFailed', { defaultValue: 'Failed to load housekeeping tasks' });
+      const errorMessage = t('housekeepingView.toasts.loadFailed', { defaultValue: 'Failed to load housekeeping tasks' });
       if (!silent) {
         setError(errorMessage);
       }
@@ -215,6 +212,7 @@ export const HousekeepingView: React.FC = memo(() => {
     for (const id of resolved) {
       statusOverridesRef.current.delete(id);
     }
+    setError(null);
     setTasks(mergedTasks);
     // The housekeeping payload now carries the assignable branch staff (module audit
     // 2026-09-16); the staff-schedule endpoint stays a fallback for older admin APIs.
@@ -242,49 +240,13 @@ export const HousekeepingView: React.FC = memo(() => {
     };
   }, [fetchTasks, fetchStaff]);
 
-  useEffect(() => {
-    let disposed = false;
-    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastRefreshAt = Date.now();
-
-    const scheduleRefresh = (delayMs = 250) => {
-      if (disposed || pendingTimer) return;
-      pendingTimer = setTimeout(() => {
-        pendingTimer = null;
-        lastRefreshAt = Date.now();
-        void fetchTasks({ silent: true });
-      }, delayMs);
-    };
-
-    const handleSyncStatus = (status?: { inProgress?: boolean }) => {
-      if (status?.inProgress) return;
-      const now = Date.now();
-      if (now - lastRefreshAt < HOUSEKEEPING_REFRESH_MIN_MS) {
-        return;
-      }
-      scheduleRefresh(300);
-    };
-
-    const handleSyncComplete = () => {
-      scheduleRefresh(150);
-    };
-
-    onEvent('sync:status', handleSyncStatus);
-    onEvent('sync:complete', handleSyncComplete);
-
-    return () => {
-      disposed = true;
-      if (pendingTimer) clearTimeout(pendingTimer);
-      offEvent('sync:status', handleSyncStatus);
-      offEvent('sync:complete', handleSyncComplete);
-    };
-  }, [fetchTasks]);
-
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     await Promise.all([fetchTasks({ silent: true }), fetchStaff()]);
     setIsRefreshing(false);
   }, [fetchTasks, fetchStaff]);
+
+  useHotelRefresh(handleRefresh);
 
   const handleStatusChange = useCallback(async (taskId: string, status: TaskStatus) => {
     // Fallback rows have no backing housekeeping_tasks record; never send their

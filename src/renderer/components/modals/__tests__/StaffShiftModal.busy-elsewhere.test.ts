@@ -1,7 +1,7 @@
 /**
  * The "checked in on another terminal" refusal must say WHEN.
  *
- * Field failure (Tomikro Parisi Creperie, 2026-08-25): a cashier was reported
+ * Field failure (a live shop Creperie, 2026-08-25): a cashier was reported
  * busy on the Test Terminal for twenty days. The backend had been sending
  * `busyCheckedInAt` all along — `check_in_busy_elsewhere_failure` in
  * src-tauri/src/auth.rs puts it on the payload — but this modal's message

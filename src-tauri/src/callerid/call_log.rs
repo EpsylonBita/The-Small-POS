@@ -471,6 +471,7 @@ pub(crate) fn start_purge_worker(cancel: CancellationToken) {
                     return Err("the database is not ready".to_string());
                 };
                 let conn = db.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+                let _ = crate::data_helpers::read_local_json_conn(&conn, "customer_cache_v1");
                 purge_expired(&conn, Utc::now())
             })
             .await

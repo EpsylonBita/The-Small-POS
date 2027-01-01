@@ -1,4 +1,8 @@
 import type { RestaurantTable } from "../types/tables";
+import { tableHoldsOpenWork } from './tableOrderFlow';
+
+export const showFinishingTable = (table: RestaurantTable) =>
+  tableHoldsOpenWork(table) || Boolean(table.tableSessionId);
 
 const parseDateMs = (value: unknown): number | null => {
   if (!value) return null;

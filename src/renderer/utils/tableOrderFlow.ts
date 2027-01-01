@@ -55,6 +55,7 @@ type OrderLike = Record<string, unknown> & {
 export interface TableSessionOpenPayload {
   [key: string]: unknown;
   action: 'open' | 'reopen';
+  created_at?: string;
   table_id: string | null;
   table_number: string | number | null;
   active_order_id: string | null;
@@ -645,8 +646,11 @@ export function buildTableSessionOpenPayload(input: {
   const activeOrderId = isUuidLike(activeOrderReference) ? activeOrderReference : null;
   const eventReference = clientOrderId || orderId || firstTextReference(input.table.id, input.table.tableNumber) || 'open';
 
+  const saved = firstTextReference(orderData.created_at, orderData.createdAt, orderResult.created_at, orderResult.createdAt);
+  const opened = saved ? new Date(saved.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/, '$1T$2Z')) : new Date();
   return {
     action: 'open',
+    ...(Number.isFinite(opened.getTime()) ? { created_at: opened.toISOString() } : {}),
     table_id: input.table.id ?? null,
     table_number: input.table.tableNumber ?? null,
     active_order_id: activeOrderId,

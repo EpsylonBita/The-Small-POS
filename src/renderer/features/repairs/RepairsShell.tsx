@@ -3,10 +3,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
+  ArrowLeft,
   Camera,
   CircleDollarSign,
   Clock3,
   ExternalLink,
+  List,
   Plus,
   Printer,
   RefreshCw,
@@ -31,6 +33,8 @@ import type {
 } from './contracts'
 import { repairSearchQuery, shortRepairReference } from './repairReference'
 import { RepairWorkspaceActions } from './RepairWorkspaceActions'
+import { RepairGuide } from './RepairGuide'
+import { repairGuideStep } from '../../../../../shared/types/repair-guide'
 import type { RepairCatalogItem, RepairCatalogKind } from './RepairCatalogService'
 import { RepairMoneyPanel, type RepairMoneyService } from './RepairMoneyPanel'
 import type { RepairConnectivity } from './policy'
@@ -50,6 +54,8 @@ export type RepairTabId =
 type DueFilter = 'all' | 'overdue'
 
 interface RepairsShellProps {
+  guided?: boolean
+  onLater?: () => void
   repairs: RepairListItemSnapshot[]
   pagination?: RepairPaginationSnapshot | null
   workspace: RepairWorkspaceSnapshot | null
@@ -59,6 +65,7 @@ interface RepairsShellProps {
   isLoading: boolean
   isOffline: boolean
   quickServiceEnabled: boolean
+  finishOnly?: boolean
   canCreateRepair?: boolean
   canResolveConflicts?: boolean
   notificationState?: string | null
@@ -140,7 +147,7 @@ function LockedSurface({
   message: string
 }) {
   return (
-    <div className="flex gap-3 rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) p-4 text-sm text-amber-950 dark:text-amber-100">
+    <div className="flex gap-3 rounded-xl border border-(--pos-s-border) bg-(--pos-s-surface-2) p-4 text-sm text-slate-950 dark:text-zinc-100">
       <Icon aria-hidden className="mt-0.5 h-5 w-5 shrink-0" />
       <p>{message}</p>
     </div>
@@ -207,7 +214,7 @@ function RepairConflictInbox({
       role="region"
     >
       <div className="mb-3 flex items-center gap-2">
-        <ShieldAlert aria-hidden className="h-5 w-5 text-amber-500" />
+        <ShieldAlert aria-hidden className="h-5 w-5 text-blue-500" />
         <h2 className="text-base font-semibold text-slate-900 dark:text-white">
           {t('repairs.panels.conflictsTitle')}
         </h2>
@@ -245,7 +252,7 @@ function RepairConflictInbox({
                   type="button"
                   disabled={!canResolve}
                   aria-describedby={!canResolve ? 'repair-conflict-disabled-reason' : undefined}
-                  className="min-h-11 rounded-xl bg-amber-500 px-3 py-2 text-sm font-semibold text-black disabled:opacity-45"
+                  className="min-h-11 rounded-xl bg-(--pos-s-sel-bg) px-3 py-2 text-sm font-semibold text-black disabled:opacity-45"
                   onClick={() => onResolve(conflict.conflictId, 'rebase')}
                 >
                   {t('repairs.actions.rebase')}
@@ -477,6 +484,7 @@ function WorkspacePanel({
   return <CustomerMessagingPanel
     customerId={workspace.customer?.id ?? null}
     repairId={repair.id}
+    ready={repair.status === 'ready'}
     repairVersion={repair.version}
     repairNumber={repair.displayNumber}
     customerName={workspace.customer?.displayName ?? t('repairs.fields.anonymous')}
@@ -486,6 +494,8 @@ function WorkspacePanel({
 }
 
 function RepairWorkspace({
+  guided = false,
+  onLater,
   assigneeLabel,
   workspace,
   attachments,
@@ -505,6 +515,8 @@ function RepairWorkspace({
   onAuthoritativeRefresh,
   onPrintRepair,
 }: {
+  guided?: boolean
+  onLater?: () => void
   workspace: RepairWorkspaceSnapshot
   assigneeLabel: string
   attachments: RepairAttachmentSnapshot[]
@@ -528,6 +540,9 @@ function RepairWorkspace({
   const messagingAssignment = useCustomerMessagingAssignment()
   const tabs = messagingAssignment === null ? TAB_IDS.filter(tab => tab !== 'communication') : TAB_IDS
   const [selectedTab, setActiveTab] = useState<RepairTabId>('overview')
+  const [details, setDetails] = useState(false)
+  // An unanswered quote can still have a raw status of "diagnosing".
+  const showWaiting = guided && !details && workspace.repair.status === 'diagnosing' && repairGuideStep(workspace) === 'approval'
   const activeTab = selectedTab === 'communication' && messagingAssignment === null ? 'overview' : selectedTab
   useEffect(() => {
     if (selectedTab !== activeTab) setActiveTab(activeTab)
@@ -542,19 +557,75 @@ function RepairWorkspace({
     tabRefs.current[normalizedIndex]?.focus()
   }
 
+  const openDetails = (tab: RepairTabId) => {
+    setActiveTab(tab)
+    setDetails(true)
+  }
+  const renderPanel = (tab: RepairTabId) => (
+    <WorkspacePanel
+      tab={tab}
+      assigneeLabel={assigneeLabel}
+      onOpenEstimate={() => openDetails('estimateApproval')}
+      workspace={workspace}
+      attachments={attachments}
+      attachmentPolicy={attachmentPolicy}
+      connectivity={connectivity}
+      hasActiveShift={hasActiveShift}
+      currentStaffId={currentStaffId}
+      isMutating={isMutating}
+      onExecuteCommand={onExecuteCommand}
+      onStagePhoto={onStagePhoto}
+      onOpenAttachment={onOpenAttachment}
+      onCatalogSearch={onCatalogSearch}
+      onCatalogBarcodeLookup={onCatalogBarcodeLookup}
+      repairDepositSupported={repairDepositSupported}
+      moneyService={moneyService}
+      onMoneyBusyChange={onMoneyBusyChange}
+      onAuthoritativeRefresh={onAuthoritativeRefresh}
+      onPrintRepair={onPrintRepair}
+    />
+  )
   return (
     <section className={`${cardClass} flex min-h-0 flex-col overflow-hidden`} aria-label={t('repairs.a11y.currentRepair', { number: repairReference })}>
       <header className="border-b border-slate-200 p-4 dark:border-white/10">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {guided && <button type="button" disabled={isMutating} onClick={details ? () => setDetails(false) : onLater}
+            className="pos-glass-field inline-flex min-h-11 items-center gap-2 px-4 text-sm font-semibold disabled:opacity-50">
+            <ArrowLeft aria-hidden size={17} />
+            {details ? t('repairs.guide.backToGuide') : t(workspace.repair.status === 'delivered' ? 'repairs.actions.close' : 'repairs.guide.later')}
+          </button>}
           <div>
             <p className="text-lg font-bold text-slate-950 dark:text-white">{repairReference}</p>
             <p className="mt-1 text-sm text-slate-600 dark:text-zinc-400">
+              {guided && workspace.customer && <>{workspace.customer.displayName} · </>}
               {workspace.device?.label || [workspace.device?.manufacturer, workspace.device?.model].filter(Boolean).join(' ') || t('repairs.fields.notRecorded')}
             </p>
           </div>
-          <RepairStatusPill status={workspace.repair.status} syncState={workspace.syncState} />
+          <RepairStatusPill status={showWaiting ? 'waiting_customer_approval' : workspace.repair.status} syncState={workspace.syncState} />
+          {guided && !details && <button type="button" disabled={isMutating} onClick={() => openDetails('overview')}
+            className="pos-glass-field inline-flex min-h-11 items-center gap-2 px-4 text-sm font-semibold disabled:opacity-50">
+            <List aria-hidden size={17} />{t('repairs.guide.all')}
+          </button>}
         </div>
       </header>
+      {guided && !details && onExecuteCommand && onStagePhoto ? (
+        <RepairGuide
+          workspace={workspace}
+          assigneeLabel={assigneeLabel}
+          connectivity={connectivity}
+          hasActiveShift={hasActiveShift}
+          currentStaffId={currentStaffId}
+          isBusy={isMutating}
+          onExecuteCommand={onExecuteCommand}
+          onStagePhoto={onStagePhoto}
+          onCatalogSearch={onCatalogSearch}
+          onCatalogBarcodeLookup={onCatalogBarcodeLookup}
+          attachmentPolicy={attachmentPolicy}
+          renderPanel={renderPanel}
+          formatMoney={formatRepairMoney}
+          onPrintRepair={onPrintRepair}
+        />
+      ) : <>
       <div
         aria-label={t('repairs.a11y.tabHint')}
         className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 px-3 py-2 dark:border-white/10"
@@ -586,7 +657,7 @@ function RepairWorkspace({
                 selectTab(tabs.length - 1)
               }
             }}
-            className={`min-h-11 shrink-0 rounded-xl px-3 py-2 text-sm font-semibold ${activeTab === tab ? 'bg-blue-600 text-white' : 'text-slate-700 dark:text-zinc-300'}`}
+            className={`min-h-11 shrink-0 rounded-xl px-3 py-2 text-sm font-semibold ${activeTab === tab ? 'bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg)' : 'text-slate-700 dark:text-zinc-300'}`}
           >
             {t(`repairs.tabs.${tab}`)}
           </button>
@@ -598,13 +669,16 @@ function RepairWorkspace({
         aria-labelledby={`repair-tab-${activeTab}`}
         className="min-h-0 flex-1 overflow-y-auto p-4 text-slate-900 dark:text-white"
       >
-        <WorkspacePanel tab={activeTab} assigneeLabel={assigneeLabel} onOpenEstimate={() => setActiveTab('estimateApproval')} workspace={workspace} attachments={attachments} attachmentPolicy={attachmentPolicy} connectivity={connectivity} hasActiveShift={hasActiveShift} currentStaffId={currentStaffId} isMutating={isMutating} onExecuteCommand={onExecuteCommand} onStagePhoto={onStagePhoto} onOpenAttachment={onOpenAttachment} onCatalogSearch={onCatalogSearch} onCatalogBarcodeLookup={onCatalogBarcodeLookup} repairDepositSupported={repairDepositSupported} moneyService={moneyService} onMoneyBusyChange={onMoneyBusyChange} onAuthoritativeRefresh={onAuthoritativeRefresh} onPrintRepair={onPrintRepair} />
+        {renderPanel(activeTab)}
       </div>
+      </>}
     </section>
   )
 }
 
 export function RepairsShell({
+  guided = false,
+  onLater,
   repairs,
   pagination = null,
   workspace,
@@ -614,6 +688,7 @@ export function RepairsShell({
   isLoading,
   isOffline,
   quickServiceEnabled,
+  finishOnly = false,
   canCreateRepair = false,
   canResolveConflicts = false,
   notificationState,
@@ -693,7 +768,8 @@ export function RepairsShell({
 
   return (
     <main className="flex h-full min-h-0 flex-col gap-4 overflow-hidden p-4 text-slate-950 dark:text-white">
-      <header className="flex shrink-0 flex-wrap items-start justify-between gap-4">
+      {guided && !workspace && <button type="button" className="pos-glass-field min-h-11 self-start px-4 font-semibold" onClick={onLater}>{t('common.back')}</button>}
+      {!guided && <header className="flex shrink-0 flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t('repairs.title')}</h1>
           <p className="mt-1 max-w-3xl text-sm text-slate-600 dark:text-zinc-400">{t('repairs.subtitle')}</p>
@@ -703,18 +779,20 @@ export function RepairsShell({
             <RefreshCw aria-hidden className="h-4 w-4" />
             {t('repairs.refresh')}
           </button>
+          {!finishOnly && <>
           <button type="button" disabled={!canCreateRepair || !hasActiveShift} aria-describedby={!canCreateRepair || !hasActiveShift ? 'repair-create-disabled-reason' : undefined} onClick={onNewRepair} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
             <Plus aria-hidden className="h-4 w-4" />
             {t('repairs.newRepair')}
           </button>
-          <button type="button" disabled={!quickServiceEnabled || !canCreateRepair || !hasActiveShift} onClick={onQuickService} aria-describedby={!quickServiceEnabled || !canCreateRepair || !hasActiveShift ? 'repair-create-disabled-reason' : undefined} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-sm font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="button" disabled={!quickServiceEnabled || !canCreateRepair || !hasActiveShift} onClick={onQuickService} aria-describedby={!quickServiceEnabled || !canCreateRepair || !hasActiveShift ? 'repair-create-disabled-reason' : undefined} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-(--pos-s-sel-bg) px-4 py-2 text-sm font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50">
             <Zap aria-hidden className="h-4 w-4" />
             {t('repairs.quickService')}
           </button>
+          </>}
         </div>
-        {(!canCreateRepair || !hasActiveShift) && <p id="repair-create-disabled-reason" className="w-full text-right text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.createUnavailable')}</p>}
+        {!finishOnly && (!canCreateRepair || !hasActiveShift) && <p id="repair-create-disabled-reason" className="w-full text-right text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.createUnavailable')}</p>}
         {canCreateRepair && hasActiveShift && !quickServiceEnabled && <p className="w-full text-right text-xs text-slate-600 dark:text-zinc-400">{t('repairs.messages.quickServiceOff')}</p>}
-      </header>
+      </header>}
 
       {(isOffline || showQueuedReady) && (
         <div role="status" aria-live="polite" className="flex shrink-0 gap-3 rounded-xl border border-(--pos-s-warn) bg-(--pos-s-warn-bg) p-3 text-sm text-blue-950 dark:text-blue-100">
@@ -727,7 +805,8 @@ export function RepairsShell({
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(20rem,0.8fr)_minmax(0,1.6fr)]">
+      <div className={guided ? 'mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col' : 'grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(20rem,0.8fr)_minmax(0,1.6fr)]'}>
+        {!guided && (
         <aside className={`${cardClass} flex min-h-0 flex-col overflow-hidden`} aria-label={t('repairs.title')}>
           <div className="space-y-3 border-b border-slate-200 p-4 dark:border-white/10">
             <label className="block">
@@ -757,7 +836,7 @@ export function RepairsShell({
                   const selected = workspace?.repair.id === repair.id
                   return (
                     <li key={repair.id}>
-                      <button type="button" aria-current={selected ? 'true' : undefined} onClick={() => onSelectRepair(repair.id)} className={`min-h-11 w-full rounded-xl border p-3 text-left ${selected ? 'border-blue-500 bg-(--pos-s-surface-2)' : 'border-transparent '}`}>
+                      <button type="button" aria-current={selected ? 'true' : undefined} onClick={() => onSelectRepair(repair.id)} className={`min-h-11 w-full rounded-xl border p-3 text-left ${selected ? 'border-transparent bg-(--pos-s-sel-bg) text-(--pos-s-sel-fg) [&_span]:text-(--pos-s-sel-fg)' : 'border-transparent '}`}>
                         <span className="flex items-start justify-between gap-2"><span className="font-bold">{shortRepairReference(repair.displayNumber, ...repair.aliases) ?? t('repairs.fields.notRecorded')}</span><RepairStatusPill status={repair.status} syncState={repair.syncState} /></span>
                         <span className="mt-2 flex items-center gap-2 text-sm text-slate-600 dark:text-zinc-400"><Smartphone aria-hidden className="h-4 w-4" />{repair.safeDeviceLabel || t('repairs.fields.notRecorded')}</span>
                         {repair.assignedStaffId !== undefined && (
@@ -804,18 +883,21 @@ export function RepairsShell({
               </button>
             </nav>
           )}
-        </aside>
+        </aside>)}
 
-        <div className="grid min-h-0 gap-4 xl:grid-rows-[minmax(0,1fr)_auto]">
+        <div className="grid min-h-0 flex-1 gap-4 grid-rows-[minmax(0,1fr)_auto]">
           {workspace ? (
             <RepairWorkspace
+              key={workspace.repair.id}
+              guided={guided}
+              onLater={onLater}
               assigneeLabel={assigneeLabel(queueAssigneeCurrent
                 ? workspaceRow.assignedStaffId
                 : workspace.repair.assignedStaffId)}
               workspace={workspace} attachments={attachments} attachmentPolicy={attachmentPolicy} connectivity={connectivity} hasActiveShift={hasActiveShift} currentStaffId={currentStaffId} isMutating={isMutating} onExecuteCommand={onExecuteCommand} onStagePhoto={onStagePhoto} onOpenAttachment={onOpenAttachment} onCatalogSearch={onCatalogSearch} onCatalogBarcodeLookup={onCatalogBarcodeLookup} repairDepositSupported={repairDepositSupported} moneyService={moneyService} onMoneyBusyChange={onMoneyBusyChange} onAuthoritativeRefresh={onAuthoritativeRefresh} onPrintRepair={onPrintRepair} />
           ) : (
             <section className={`${cardClass} flex min-h-52 items-center justify-center p-8 text-center text-sm text-slate-600 dark:text-zinc-400`}>
-              {t('repairs.list.select')}
+              {guided ? <button type="button" className="pos-glass-field min-h-11 px-4" onClick={onRefresh}>{isLoading ? t('repairs.list.loading') : t('repairs.refresh')}</button> : t('repairs.list.select')}
             </section>
           )}
           {/* #154: an empty inbox took ~100 px from the workspace on a 1280×800 till. */}

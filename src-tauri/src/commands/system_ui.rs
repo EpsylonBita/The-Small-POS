@@ -1301,14 +1301,15 @@ pub async fn customer_display_snapshot(
 }
 
 /// Local custom commands do not inherit plugin ACL restrictions. Apply the
-/// receiver allowlist before dispatch, retaining all existing non-receiver behavior.
+/// receiver allowlist before dispatch. Only the main window has full access.
 pub(crate) fn display_receiver_command_allowed(label: &str, command: &str) -> bool {
     match label {
         "external-display-kitchen_display" => {
             matches!(command, "kds_display_snapshot" | "kds_display_intent")
         }
         "external-display-customer_display" => command == "customer_display_snapshot",
-        _ => true,
+        "main" => true,
+        _ => false,
     }
 }
 
@@ -1337,7 +1338,7 @@ mod display_receiver_isolation_tests {
                     "{label} must deny {command}"
                 );
                 assert!(display_receiver_command_allowed("main", command));
-                assert!(display_receiver_command_allowed(
+                assert!(!display_receiver_command_allowed(
                     "unrelated-existing-window",
                     command
                 ));

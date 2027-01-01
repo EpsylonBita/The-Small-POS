@@ -34,6 +34,15 @@ describe('repairs native event bridge', () => {
     stopEventBridge()
   })
 
+  it('forwards background incident reports to Health', async () => {
+    const listener = vi.fn()
+    onEvent('incident-reporting-update', listener)
+    await vi.waitFor(() => expect(mocks.handlers.has('incident_reporting_update')).toBe(true))
+    mocks.handlers.get('incident_reporting_update')?.({ payload: { sent: true } })
+    expect(listener).toHaveBeenCalledWith({ sent: true })
+    offEvent('incident-reporting-update', listener)
+  })
+
   it.each([
     'repairs:cache-changed',
     'repairs:conflict',

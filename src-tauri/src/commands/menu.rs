@@ -317,6 +317,7 @@ fn handle_menu_monitor_sync_error(
     sync_state: &crate::sync::SyncState,
     failure: menu::MenuSyncFailure,
     source: &str,
+    revision: u64,
 ) {
     let menu_unavailable = failure.is_menu_unavailable();
     let error = failure.message;
@@ -324,11 +325,7 @@ fn handle_menu_monitor_sync_error(
     let mut event_error: Option<&str> = Some(error.as_str());
 
     if is_terminal_auth_failure(&error) {
-        if crate::sync::terminal_auth_failure_requires_reset(&error) {
-            handle_invalid_terminal_credentials(Some(db), app, source, &error);
-        } else {
-            crate::sync::handle_soft_terminal_auth_failure(db, sync_state, app, source, &error);
-        }
+        handle_invalid_terminal_credentials(db, sync_state, app, source, &error, revision);
     } else if menu_unavailable || is_menu_payload_shape_error(&error) {
         // POS audit S-D-05: the admin could not send the whole menu. The
         // cached menu stays, the digest token is not stored, and the next
@@ -421,6 +418,7 @@ pub fn start_menu_version_monitor(
                                 None,
                             );
                         } else {
+                            let revision = sync_state.remote_auth_revision();
                             match menu::sync_menu_detailed(db.as_ref()).await {
                                 Ok(result) => {
                                     let (updated, version, counts, timestamp) =
@@ -456,6 +454,7 @@ pub fn start_menu_version_monitor(
                                         sync_state.as_ref(),
                                         error,
                                         "menu_version_monitor",
+                                        revision,
                                     );
                                 }
                             }
@@ -469,6 +468,7 @@ pub fn start_menu_version_monitor(
                             );
                         }
 
+                        let revision = sync_state.remote_auth_revision();
                         match menu::sync_menu_detailed(db.as_ref()).await {
                             Ok(result) => {
                                 let (updated, version, counts, timestamp) =
@@ -502,6 +502,7 @@ pub fn start_menu_version_monitor(
                                     sync_state.as_ref(),
                                     error,
                                     "menu_version_monitor",
+                                    revision,
                                 );
                             }
                         }
@@ -675,9 +676,22 @@ pub async fn menu_sync(
         "menu_sync command: starting deterministic backend sync"
     );
 
+    let revision = sync_state.remote_auth_revision();
     match menu::sync_menu(&db).await {
         Ok(result) => {
-            sync_state.clear_remote_auth_pause();
+            if sync_state.is_remote_auth_paused() {
+                let state = Arc::clone(sync_state.inner());
+                let resumed = run_blocking_command("menu_sync", move || {
+                    let db = crate::main_thread::state::<db::DbState>();
+                    let conn = db.conn.lock().map_err(|error| error.to_string())?;
+                    let scope = crate::support::identity::local(&conn)?;
+                    state.resume_paused_terminal(&conn, &scope.organization_id, revision)
+                })
+                .await;
+                if resumed.is_err() {
+                    warn!("Menu updated, waiting for the next heartbeat to resume sync");
+                }
+            }
             let (updated, version, counts, timestamp) = menu_sync_snapshot(&result);
 
             emit_menu_sync_event(
@@ -716,22 +730,17 @@ pub async fn menu_sync(
         }
         Err(error) => {
             if is_terminal_auth_failure(&error) {
+                handle_invalid_terminal_credentials(
+                    &db,
+                    sync_state.inner().as_ref(),
+                    &app,
+                    "menu_sync_command",
+                    &error,
+                    revision,
+                );
                 let error_code = if crate::sync::terminal_auth_failure_requires_reset(&error) {
-                    handle_invalid_terminal_credentials(
-                        Some(&db),
-                        &app,
-                        "menu_sync_command",
-                        &error,
-                    );
                     "invalid_terminal_credentials"
                 } else {
-                    crate::sync::handle_soft_terminal_auth_failure(
-                        &db,
-                        sync_state.inner().as_ref(),
-                        &app,
-                        "menu_sync_command",
-                        &error,
-                    );
                     "terminal_auth_paused"
                 };
                 emit_menu_version_checked_event(

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -136,7 +136,7 @@ vi.mock('../../../lib', () => ({
 }))
 
 vi.mock('../../services/terminal-credentials', () => ({
-  getCachedTerminalCredentials: () => ({ organizationId: '', branchId: '', terminalId: '' }),
+  getCachedTerminalCredentials: () => ({ organizationId: 'org-1', branchId: 'branch-1', terminalId: 'terminal-1' }),
 }))
 
 import IntegrationsPage from '../IntegrationsPage'
@@ -210,24 +210,39 @@ describe('Caller ID setup entry point', () => {
     expect(screen.queryByLabelText('API Secret')).not.toBeInTheDocument()
   })
 
-  it('opens the dedicated Customer Messaging workspace without exposing credentials', async () => {
+  it.each([
+    ['terminal-1', true, 'Assigned to this till'],
+    ['terminal-2', true, 'Not assigned to this till'],
+    ['terminal-1', false, 'Not assigned to this till'],
+  ] as const)('shows the messaging assignment for %s / %s and only opens Admin', async (target, granted, label) => {
     respondByEndpoint([
       {
         plugin_id: 'customer_messaging',
         provider: 'customer_messaging',
-        name: 'Customer Messaging (Private Beta)',
+        name: 'Server display name',
         category: 'communications',
+        organization_id: 'org-1',
+        branch_id: 'branch-1',
         is_purchased: true,
-        status: 'inactive',
+        is_active: true,
+        is_enabled: true,
+        assigned_terminal_id: target,
+        settings: { target_terminal_id: target },
+        customer_messaging_assigned: granted,
+        status: 'connected',
+        requires_partner_credentials: true,
       },
     ])
 
     render(<IntegrationsPage />)
 
-    await screen.findByText('Customer Messaging (Private Beta)')
+    const heading = await screen.findByText('Customer messages')
+    expect(screen.queryByText('Server display name')).not.toBeInTheDocument()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
-    // Admin-managed card: the side label shows the resolved state, not a generic On/Off.
-    await waitFor(() => expect(screen.getByTestId('admin-managed-side-status')).toHaveTextContent('Not Connected'))
+    await waitFor(() => expect(screen.getByTestId('admin-managed-side-status')).toHaveTextContent(label))
+    const card = within(heading.closest<HTMLElement>('[data-page-part="panel"]')!)
+    expect(card.queryByText('Connected')).not.toBeInTheDocument()
+    expect(card.getAllByText(label)).toHaveLength(2)
     expect(screen.queryByText('Off')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Open Admin Dashboard' }))
 
@@ -240,5 +255,6 @@ describe('Caller ID setup entry point', () => {
     expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
     // Caller ID is not purchased here, so its assignment is never requested.
     expect(mocks.posApiGet).not.toHaveBeenCalledWith('/api/pos/caller-id/config')
+    expect(mocks.posApiPost).not.toHaveBeenCalled()
   })
 })

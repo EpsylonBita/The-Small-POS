@@ -1,7 +1,7 @@
 //! A kiosk delivery given to the store's driver is paid with the tender the
 //! customer chose, and Health counts a driver's cash as the checkout does.
 //!
-//! Symptom (Tomikro, 16/12/2026, order K-d28cef2e-20261216-145709-0001): a
+//! Symptom (field incident, order K-d28cef2e-20261216-145709-0001): a
 //! 7.70 cash delivery from the kiosk was given to a driver and became
 //! delivered with no payment row, so it held the Z («η παραγγελία έχει
 //! υπόλοιπο»). When the manager recorded the cash later, Health turned red
@@ -181,6 +181,35 @@ fn record_later(db: &db::DbState, id: &str, amount: f64) {
         &json!({"orderId":id,"method":"cash","amount":amount,"paymentOrigin":"manual"}),
     )
     .expect("a payment is never refused");
+}
+
+#[test]
+#[serial_test::serial]
+fn change_driver_records_the_first_kiosk_tender() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    for method in ["cash", "card"] {
+        let db = till();
+        let mut conn = db.conn.lock().unwrap();
+        delivery(&conn, "first", Some(method));
+        crate::commands::orders::change_order_driver_locally(
+            &mut conn,
+            "first",
+            DRIVER,
+            &Default::default(),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&conn, "first"),
+            vec![(
+                method.to_string(),
+                770,
+                SHIFT.to_string(),
+                "kiosk-requested-first".to_string()
+            )]
+        );
+        assert_eq!(payment_status(&conn, "first"), "paid");
+    }
 }
 
 #[test]
@@ -405,12 +434,16 @@ fn health_counts_an_open_driver_shift_as_the_checkout_and_still_flags_a_closed_o
         let conn = db.conn.lock().unwrap();
         delivery(&conn, "handover", None);
         assign(&conn, "handover");
+    }
+    // The driver must already carry the cash when the cashier changes.
+    record_later(&db, "handover", 7.7);
+    {
+        let conn = db.conn.lock().unwrap();
         // The cashier changed while the driver was out: his record is between
         // two drawers and is not rewritten.
         conn.execute("UPDATE driver_earnings SET is_transferred=1", [])
             .unwrap();
     }
-    record_later(&db, "handover", 7.7);
     let conn = db.conn.lock().unwrap();
     assert_eq!(earning(&conn, "handover"), (0, 0, 0));
     conn.execute("UPDATE driver_earnings SET is_transferred=0", [])

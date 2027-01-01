@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
     bridge: {
       reports: { generateZReport: vi.fn(), submitZReport: vi.fn() },
       orders: { getById: getById as typeof getById | undefined },
-      sync: { getNetworkStatus: vi.fn() },
+      sync: { getNetworkStatus: vi.fn(), getUnsyncedFinancialSummary: vi.fn() },
       shifts: { unitReadiness: vi.fn(async () => ({
         success: true, data: { success: true, open_shifts: [], closed_shifts: [], pending_returns: [], terminals: [] },
       })) },
@@ -93,6 +93,7 @@ beforeEach(async () => {
   mocks.bridge.orders.getById = mocks.getById;
   mocks.bridge.reports.generateZReport.mockResolvedValue(report());
   mocks.bridge.sync.getNetworkStatus.mockResolvedValue({ isOnline: true });
+  mocks.bridge.sync.getUnsyncedFinancialSummary.mockResolvedValue({ totalUnsynced: 0, closeoutPending: 0 });
 });
 afterEach(cleanup);
 
@@ -246,6 +247,68 @@ describe('Z report primary blocker action', () => {
       expect(mocks.processQueue).not.toHaveBeenCalled();
     }
     expect(mocks.bridge.reports.submitZReport).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])('keeps a leased Z blocked after a successful pass processing %i rows', async (processed) => {
+    mocks.bridge.reports.submitZReport.mockResolvedValue({
+      success: false, errorCode: 'SYNC_CLOSEOUT_BLOCKED', stageCode: 'pre_z_report_sync', syncItemCount: 1,
+    });
+    mocks.processQueue.mockResolvedValue({ success: true, failed: 0, conflicts: 0, processed });
+    mocks.bridge.sync.getUnsyncedFinancialSummary.mockResolvedValue({ totalUnsynced: 0, closeoutPending: 1 });
+    renderModal();
+    const commit = await screen.findByRole('button', { name: en.modals.zReport.commitZReport });
+    await waitFor(() => expect(commit).toBeEnabled());
+    fireEvent.click(commit);
+    fireEvent.click(await resolve());
+    expect(await screen.findByText(en.modals.zReport.nextStep.syncRemaining)).toBeVisible();
+    expect(primary()).toHaveTextContent(en.modals.zReport.resolveBlockers);
+    expect(screen.queryByText(en.modals.zReport.nextStep.syncFinished)).toBeNull();
+    expect(mocks.bridge.reports.generateZReport).toHaveBeenCalledOnce();
+
+    mocks.bridge.sync.getUnsyncedFinancialSummary.mockResolvedValue({ totalUnsynced: 0, closeoutPending: 0 });
+    let refresh!: (result: unknown) => void;
+    mocks.bridge.reports.generateZReport.mockReturnValueOnce(new Promise((done) => { refresh = done; }));
+    fireEvent.click(primary());
+    await waitFor(() => expect(mocks.bridge.reports.generateZReport).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(en.modals.zReport.nextStep.syncFinished)).toBeNull();
+    await act(async () => { refresh(report()); });
+    expect(await screen.findByText(en.modals.zReport.nextStep.syncFinished)).toBeVisible();
+    expect(primary()).toHaveTextContent(en.modals.zReport.commitZReport);
+    expect(mocks.bridge.reports.submitZReport).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [{ repairReplayPending: true }, en.repairs.money.replayPending],
+    [{ repairHandChecks: [{ operationId: 'op', takenAt: '2026-11-26T09:10:00Z' }] }, en.repairs.money.handCheck.action],
+  ] as const)('does not announce sending finished when the refreshed Z still needs repair evidence (%j)', async (repair, instruction) => {
+    mocks.bridge.reports.submitZReport.mockResolvedValue({
+      success: false, errorCode: 'SYNC_CLOSEOUT_BLOCKED', stageCode: 'pre_z_report_sync', syncItemCount: 1,
+    });
+    mocks.processQueue.mockResolvedValue({ success: true, failed: 0, conflicts: 0, processed: 1 });
+    renderModal();
+    await waitFor(() => expect(primary()).toBeEnabled());
+    fireEvent.click(primary());
+    mocks.bridge.reports.generateZReport.mockResolvedValueOnce(report(repair));
+    fireEvent.click(await resolve());
+    expect(await screen.findByText(instruction)).toBeVisible();
+    expect(screen.queryByText(en.modals.zReport.nextStep.syncFinished)).toBeNull();
+    expect(primary()).toBeDisabled();
+  });
+
+  it('does not announce a refresh that failed after the backlog cleared', async () => {
+    mocks.bridge.reports.submitZReport.mockResolvedValue({
+      success: false, errorCode: 'SYNC_CLOSEOUT_BLOCKED', stageCode: 'post_z_report_sync', syncItemCount: 1,
+    });
+    mocks.processQueue.mockResolvedValue({ success: true, failed: 0, conflicts: 0, processed: 1 });
+    renderModal();
+    const commit = await screen.findByRole('button', { name: en.modals.zReport.commitZReport });
+    await waitFor(() => expect(commit).toBeEnabled());
+    fireEvent.click(commit);
+    mocks.bridge.reports.generateZReport.mockResolvedValueOnce({ success: false });
+    fireEvent.click(await resolve());
+    await waitFor(() => expect(mocks.bridge.reports.generateZReport).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(en.modals.zReport.nextStep.syncFinished)).toBeNull();
+    expect(primary()).toHaveTextContent(en.modals.zReport.resolveBlockers);
   });
 
   it('keeps the primary action disabled while loading', () => {

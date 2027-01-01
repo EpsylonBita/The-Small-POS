@@ -262,7 +262,7 @@ test('BOX is Admin-Dashboard-managed on the till (no credential form, data-drive
   assert.match(source, /t\(\s*'integrations\.adminSetup\.pendingFirstOrder',/);
   assert.match(
     source,
-    /isAdminDashboardSetup && integration\.id !== 'efood' && integration\.lastError && \(/,
+    /integration\.lastError && \([\s\S]*?connectionProblem\(integration\.lastError\)[\s\S]*?<details>[\s\S]*?\{integration\.lastError\}[\s\S]*?<\/details>/,
   );
 });
 
@@ -285,9 +285,10 @@ test('BOX brand renders as "BOX" in shared plugin names and logo labels', () => 
 test('Caller ID card is terminal-owned and never reads the billing-owned server status', () => {
   // caller_id never maps the server status / last sync / last error.
   assert.match(source, /const isCallerId = id === 'caller_id';/);
-  assert.match(source, /status: isCallerId\s*\?\s*'unknown'\s*:\s*requiresPartnerCredentials \? 'pending' : mapRemoteStatus\(remote\)/);
-  assert.match(source, /lastSyncedAt: !isCallerId && /);
-  assert.match(source, /lastError: isCallerId \? null : /);
+  assert.match(source, /status: isCallerId\s*\?\s*'unknown'\s*:\s*isMessaging \? \(messagingAssigned \? 'connected' : 'disconnected'\)\s*:\s*requiresPartnerCredentials \? 'pending' : mapRemoteStatus\(remote\)/);
+  assert.match(source, /const hasGenericHealth = !isCallerId && /);
+  assert.match(source, /lastSyncedAt: hasGenericHealth && /);
+  assert.match(source, /lastError: hasGenericHealth \? remote\.last_error \|\| null : null,/);
 
   // The assignment (entitlement check + queries + lease signature on the server) is loaded by the
   // dedicated hook, never inside the 30 s plugins refresh.

@@ -7,13 +7,66 @@ use crate::{
 
 pub(crate) fn read_local_json(db: &db::DbState, key: &str) -> Result<serde_json::Value, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let raw = db::get_setting(&conn, "local", key);
+    read_local_json_conn(&conn, key)
+}
+
+pub(crate) fn read_local_json_conn(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> Result<serde_json::Value, String> {
+    let raw = db::get_setting(conn, "local", key);
     if let Some(raw) = raw {
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if key == "customer_cache_v1" && redact_expired_customer_points(&mut parsed) {
+                // A failed cleanup must not hide the address or return the expired point.
+                if let Err(error) = db::set_setting(conn, "local", key, &parsed.to_string()) {
+                    tracing::warn!("Customer point cleanup failed: {error}");
+                }
+            }
             return Ok(parsed);
         }
     }
     Ok(serde_json::Value::Null)
+}
+
+fn redact_expired_customer_points(cache: &mut serde_json::Value) -> bool {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut changed = false;
+    for customer in cache.as_array_mut().into_iter().flatten() {
+        for field in ["addresses", "customer_addresses"] {
+            let Some(addresses) = customer.get_mut(field).and_then(|v| v.as_array_mut()) else {
+                continue;
+            };
+            for address in addresses {
+                let Some(row) = address.as_object_mut() else {
+                    continue;
+                };
+                let source = row.get("coordinate_source").and_then(|v| v.as_str());
+                let google = source == Some("google")
+                    || ["place_id", "google_place_id"].iter().any(|key| {
+                        row.get(*key)
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|id| !id.is_empty())
+                    });
+                if !google || matches!(source, Some("manual" | "provider")) {
+                    continue;
+                }
+                // Match the shared saved-address policy, including future and undated points.
+                let age = row
+                    .get("geocoded_at")
+                    .and_then(|v| v.as_str())
+                    .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+                    .map(|date| now - date.timestamp_millis());
+                if age.is_some_and(|ms| (0..28 * 86_400_000_i64).contains(&ms)) {
+                    continue;
+                }
+                for key in ["coordinates", "latitude", "longitude", "lat", "lng"] {
+                    changed |= row.remove(key).is_some();
+                }
+            }
+        }
+    }
+    changed
 }
 
 pub(crate) fn read_local_json_array(
@@ -86,7 +139,7 @@ pub(crate) fn load_orders_for_period(
     // completed payment rows exactly like `sync::get_all_orders` does. Reading
     // the dropped column made this helper fail on every till at schema ≥ v55,
     // which silently emptied the Featured («Συχνές επιλογές») ranking and the
-    // day reports built on it (live 06/09/2026, Το Μικρό Παρίσι).
+    // day reports built on it (live 06/09/2026, a live shop).
     let mut stmt = conn
         .prepare(&format!(
             "SELECT id, status, created_at, items, staff_id, {DERIVED_PAYMENT_METHOD_SQL}
@@ -214,7 +267,11 @@ pub(crate) fn validate_external_url(
         .to_ascii_lowercase();
     let localhost_http = scheme == "http" && matches!(host.as_str(), "localhost" | "127.0.0.1");
 
-    if !localhost_http {
+    let legal_page = matches!(
+        trimmed,
+        "https://www.the-small.ai/privacy" | "https://www.the-small.ai/terms"
+    );
+    if !localhost_http && !legal_page {
         let mut custom_hosts: Vec<String> = Vec::new();
         if let Some(db_state) = db {
             if let Ok(conn) = db_state.conn.lock() {
@@ -256,6 +313,53 @@ pub(crate) fn validate_external_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn till_screen_customer_cache_removes_only_expired_google_points_on_read() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::run_migrations_for_test(&conn);
+        let cache = serde_json::json!([{
+            "addresses": [
+                {"coordinate_source":"google","geocoded_at":"2020-01-01T00:00:00Z","latitude":38,"longitude":23,"city":"Athens"},
+                {"coordinate_source":"manual","place_id":"id","latitude":38},
+                {"place_id":"fresh","geocoded_at":chrono::Utc::now().to_rfc3339(),"lat":37}
+            ],
+            "customer_addresses":[{"google_place_id":"old","coordinates":[38,23],"lng":23}]
+        }]);
+        db::set_setting(&conn, "local", "customer_cache_v1", &cache.to_string()).unwrap();
+        let state = db::DbState {
+            conn: std::sync::Mutex::new(conn),
+            db_path: std::path::PathBuf::from(":memory:"),
+        };
+        let read = read_local_json(&state, "customer_cache_v1").unwrap();
+        assert!(read[0]["addresses"][0].get("latitude").is_none());
+        assert_eq!(read[0]["addresses"][0]["city"], "Athens");
+        assert_eq!(read[0]["addresses"][1]["latitude"], 38);
+        assert_eq!(read[0]["addresses"][2]["lat"], 37);
+        assert_eq!(
+            read[0]["customer_addresses"][0],
+            serde_json::json!({"google_place_id":"old"})
+        );
+        let stored = db::get_setting(&state.conn.lock().unwrap(), "local", "customer_cache_v1");
+        assert_eq!(stored, Some(read.to_string()));
+    }
+
+    #[test]
+    fn till_screen_opens_only_the_two_public_legal_pages() {
+        for page in ["privacy", "terms"] {
+            assert!(
+                validate_external_url(&format!("https://www.the-small.ai/{page}"), None).is_ok()
+            );
+        }
+        for url in [
+            "http://www.the-small.ai/privacy",
+            "https://www.the-small.ai/other",
+            "https://www.the-small.ai/terms?redirect=other",
+            "https://www.the-small.ai.example.com/terms",
+        ] {
+            assert!(validate_external_url(url, None).is_err());
+        }
+    }
 
     // The fixture runs the REAL migrations: a hand-written `orders` table
     // with a `payment_method` column kept this test green after v55 dropped

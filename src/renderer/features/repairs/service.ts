@@ -52,7 +52,7 @@ export interface RepairServiceBridge {
 export interface RepairServicePort {
   list(input: RepairListQuery): Promise<RepairListSnapshot>
   workspace(repairId: string): Promise<RepairWorkspaceSnapshot>
-  settings(): Promise<RepairSettingsSnapshot>
+  settings(includeIntakeCategories?: boolean): Promise<RepairSettingsSnapshot>
   searchCustomers(input: RepairCustomerSearchQuery): Promise<RepairCustomerSearchSnapshot>
   customerDevices(customerId: string): Promise<RepairCustomerDevicesSnapshot>
   createCustomerDevice(input: RepairCreateCustomerDeviceRequest): Promise<RepairCustomerDevicesSnapshot>
@@ -109,9 +109,11 @@ export class RepairService implements RepairServicePort {
     return this.bridge.repairs.workspace({ staffSessionId, repairId } satisfies RepairWorkspaceInput)
   }
 
-  async settings(): Promise<RepairSettingsSnapshot> {
+  async settings(includeIntakeCategories = false): Promise<RepairSettingsSnapshot> {
     const staffSessionId = await this.staffSessionId()
-    return this.bridge.repairs.settings({ staffSessionId })
+    return this.bridge.repairs.settings(includeIntakeCategories
+      ? { staffSessionId, includeIntakeCategories: true }
+      : { staffSessionId })
   }
 
   async searchCustomers(input: RepairCustomerSearchQuery): Promise<RepairCustomerSearchSnapshot> {

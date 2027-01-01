@@ -7,7 +7,8 @@ import { formatCurrency } from '../../utils/format';
 import { getBridge } from '../../../lib';
 import { liveExternalPresentation } from '../../services/ExternalDisplayOwnership';
 
-export function TwintManualQrTender({ configuration, amount, externalEnabled, onConfirm, onCancel, idempotencyKey }: {
+export function TwintManualQrTender({ configuration, amount, externalEnabled, onConfirm, onCancel, idempotencyKey, retired = false }: {
+  retired?: boolean;
   configuration: TwintManualConfiguration; amount: number; externalEnabled: boolean; idempotencyKey?: string;
   onConfirm: (action: TwintConfirmationAction, idempotencyKey: string) => Promise<boolean>;
   onCancel: () => void;
@@ -29,7 +30,9 @@ export function TwintManualQrTender({ configuration, amount, externalEnabled, on
     }
     let disposed = false;
     active.current = true;
-    void acquireCustomerTwintQr(configuration.scope, { qrImageData: configuration.qrImageData, amount, currency: 'CHF' }, externalEnabled).then(result => {
+    if (retired) { setExternal(false); return; }
+    const display = new AbortController();
+    void acquireCustomerTwintQr(configuration.scope, { qrImageData: configuration.qrImageData, amount, currency: 'CHF' }, externalEnabled, display.signal).then(result => {
       if (disposed) { result.release(); return; }
       release.current = result.release;
       setExternal(result.external);
@@ -38,8 +41,8 @@ export function TwintManualQrTender({ configuration, amount, externalEnabled, on
       if (currentTwintScope() !== original.current.scope) { active.current = false; release.current(); cancelRef.current(); }
     };
     const timer = setInterval(checkScope, 500);
-    return () => { disposed = true; active.current = false; clearInterval(timer); release.current(); };
-  }, [configuration.scope, configuration.qrImageData, amount, externalEnabled]);
+    return () => { disposed = true; display.abort(); active.current = false; clearInterval(timer); release.current(); };
+  }, [configuration.scope, configuration.qrImageData, amount, externalEnabled, retired]);
   useEffect(() => {
     if (!external) return;
     let disposed = false; let reading = false;
@@ -68,10 +71,10 @@ export function TwintManualQrTender({ configuration, amount, externalEnabled, on
   return <div className="flex flex-col items-center gap-4" data-testid="twint-qr-tender">
     <img src={twintLogo} alt="TWINT" className="h-14 rounded-lg" />
     <strong className="text-3xl">{formatCurrency(amount, 'CHF')}</strong>
-    <p>{t('twintPayment.exactAmount', 'Scan the shop QR and enter this exact amount in TWINT.')}</p>
+    {!retired && <p>{t('twintPayment.exactAmount', 'Scan the shop QR and enter this exact amount in TWINT.')}</p>}
     <p className="font-semibold">{t('twintPayment.manualConfirmation', 'Check that the payment was received before confirming. There is no automatic payment notification.')}</p>
-    {external && <p>{t('twintPayment.customerDisplay', 'The QR is shown on the customer display.')}</p>}
-    <img src={configuration.qrImageData} alt={t('twintPayment.qrAlt', 'Official shop TWINT QR')} className="max-h-64 max-w-full bg-white p-3" onError={() => setExternal(false)} />
+    {!retired && external && <p>{t('twintPayment.customerDisplay', 'The QR is shown on the customer display.')}</p>}
+    {!retired && <img src={configuration.qrImageData} alt={t('twintPayment.qrAlt', 'Official shop TWINT QR')} className="max-h-64 max-w-full bg-white p-3" onError={() => setExternal(false)} />}
     {error && <p role="alert">{t('twintPayment.confirmNotSaved', 'The TWINT receipt is not saved yet. Do not collect again. A manager checks it before the POS is closed.')}</p>}
     <button type="button" disabled={busy} onClick={() => void confirm('confirm')} className="liquid-glass-modal-button">{t('twintPayment.confirm', 'Confirm payment received')}</button>
     <button type="button" disabled={busy} onClick={() => void confirm('skip')} className="liquid-glass-modal-button">{t('twintPayment.skip', 'Skip — confirm receipt')}</button>

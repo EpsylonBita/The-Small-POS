@@ -380,13 +380,13 @@ mod tests {
         let printed = |conn: &Connection| {
             PrintedVatContext::load(conn).order_vat_cents(Some("branch-ctx"), Some(4.44))
         };
-        // No switch, no rate (Le Petit Paris today): no VAT line.
+        // No switch, no rate (a live shop today): no VAT line.
         assert_eq!(printed(&conn), None);
         // No switch yet, the 07/10 owner rate above 0%: the computed VAT,
         // never a VAT at the owner's rate.
         crate::db::set_setting(&conn, "tax", "default_tax_rate", "13").unwrap();
         assert_eq!(printed(&conn), Some(444));
-        // Tomikro: the switch is off, whatever the rate.
+        // field incident: the switch is off, whatever the rate.
         crate::db::set_setting(&conn, "tax", "vat_print_on_receipt", "false").unwrap();
         assert_eq!(printed(&conn), None);
         crate::db::set_setting(&conn, "tax", "default_tax_rate", "0").unwrap();
@@ -441,7 +441,7 @@ mod tests {
         // A card terminal on the default protocol is not a fiscal device.
         add_device(&conn, "card-terminal", "payment_terminal", "generic", 1);
         assert!(!mydata_fiscal_device_configured(&conn));
-        // Tomikro today: the myDATA setup is pending, no device saved; a
+        // field incident today: the myDATA setup is pending, no device saved; a
         // disabled managed device does not count either.
         add_device(
             &conn,

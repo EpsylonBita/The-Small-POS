@@ -107,6 +107,52 @@ describe('LoginPage login deadlines', () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    [undefined, undefined, false],
+    ['2026-12-26T09:00:00Z', undefined, true],
+    ['2026-12-26T09:00:00Z', '2026-12-26T09:00:00Z', true],
+    ['2026-12-26T09:00:00Z', '2026-12-26T10:00:01+01:00', false],
+    ['2026-12-26T09:00:02Z', '2026-12-26T10:00:01+01:00', true],
+  ])('handles reset %s against a configured PIN saved at %s', async (requested, saved, show) => {
+    bridge.settings.getLocal.mockResolvedValue({ 'terminal.legacy_pin_migrated': true, 'staff.admin_pin_configured': true,
+      'terminal.pin_reset_required': true, 'terminal.pin_reset_requested_at': requested, 'terminal.pin_set_at': saved });
+    render(<LoginPage onLogin={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(Boolean(screen.queryByLabelText('New PIN (6 digits)'))).toBe(show);
+  });
+
+  it('opens setup for a committed startup reset even if the mount read finishes last', async () => {
+    const { onEvent } = await import('../../../lib');
+    let resolve!: (settings: any) => void;
+    const configured = { 'staff.admin_pin_configured': true, 'terminal.legacy_pin_migrated': true };
+    bridge.settings.getLocal.mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+      .mockResolvedValue({ ...configured, 'terminal.pin_reset_required': true, 'terminal.pin_reset_requested_at': '2026-12-26T09:00:00Z' });
+    render(<LoginPage onLogin={vi.fn()} />);
+    const notify = vi.mocked(onEvent).mock.calls.filter(([key]) => key === 'settings:update').at(-1)![1];
+    await act(async () => { notify({ type: 'terminal' }); });
+    await act(async () => { resolve(configured); });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByLabelText('New PIN (6 digits)')).toBeInTheDocument();
+  });
+
+  it('opens a different server request even on a fast clock within the same millisecond', async () => {
+    bridge.settings.getLocal.mockResolvedValue({ staff: { admin_pin_configured: true },
+      terminal: { legacy_pin_migrated: true, pin_reset_required: true, pin_reset_requested_at: '2026-12-26T10:00:00.000002Z',
+        pin_set_at: '2026-12-26T12:00:00Z', pin_reset_handled_at: '2026-12-26T10:00:00.000001Z' } });
+    render(<LoginPage onLogin={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByLabelText('New PIN (6 digits)')).toBeInTheDocument();
+  });
+
+  it('never prompts twice for a handled request when the till clock is behind', async () => {
+    bridge.settings.getLocal.mockResolvedValue({ staff: { admin_pin_configured: true },
+      terminal: { legacy_pin_migrated: true, pin_reset_required: true, pin_reset_requested_at: '2026-12-26T10:00:00Z',
+        pin_set_at: '2026-12-26T09:59:30Z', pin_reset_handled_at: '2026-12-26T10:00:00Z' } });
+    render(<LoginPage onLogin={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByLabelText('New PIN (6 digits)')).toBeNull();
+  });
+
   it('offers a retry instead of administrator setup when PIN discovery fails', async () => {
     bridge.settings.getLocal.mockRejectedValueOnce(new Error('Unavailable'));
     render(<LoginPage onLogin={vi.fn()} />);

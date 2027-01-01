@@ -2175,7 +2175,7 @@ test('OrderDashboard adds conditional Room + Service order-type cards wired to t
 
   // Room card (purple, BedDouble) opens the room flow chooser; Service card (teal, CalendarClock)
   // opens the services hub. Both are module-gated and keep centered icon/text.
-  assert.match(source, /\{hasRoomsModule && \(/);
+  assert.match(source, /\{canStartStay && \(/);
   assert.match(source, /onClick=\{handleSelectRoomFlow\}/);
   assert.match(source, /<BedDouble className="w-full h-full text-\[#7e22ce\] dark:text-\[#c084fc\]" strokeWidth=\{1\.5\} \/>/);
   assert.match(source, /text-lg font-bold text-\[#7e22ce\] dark:text-\[#c084fc\] mb-1/);
@@ -2227,7 +2227,7 @@ test('OrderDashboard embeds RoomsView/AppointmentsView as hub tabs with bounded 
   const source = orderDashboardSource();
 
   // Conditional tab visibility passed to OrderTabsBar, with a live rooms count + 0 services count.
-  assert.match(source, /showRoomsTab=\{hasRoomsModule\}/);
+  assert.match(source, /showRoomsTab=\{canViewRooms\}/);
   assert.match(source, /showServicesTab=\{hasServicesModule\}/);
   assert.match(source, /rooms: roomsHubCount,/);
   assert.match(source, /const roomsHubCount = hubRoomStats\.occupiedRooms \+ hubRoomStats\.reservedRooms;/);
@@ -2235,7 +2235,7 @@ test('OrderDashboard embeds RoomsView/AppointmentsView as hub tabs with bounded 
   // The tab content branches render the embedded views. Round 238: the Rooms tab is browse-only
   // (an embedded RoomsView with no preset); the focused check-in / reservation flows are separate
   // selector modules, not a preset-armed RoomsView. Round 239: each content branch is also module-gated.
-  assert.match(source, /activeTab === "rooms" && hasRoomsModule \? \(/);
+  assert.match(source, /activeTab === "rooms" && canViewRooms \? \(/);
   assert.match(source, /<RoomsView embedded \/>/);
   assert.match(source, /activeTab === "services" && hasServicesModule \? \(/);
   assert.match(source, /<AppointmentsView\s+embedded\s+openCreateSignal=\{servicesOpenCreateSignal\}/);
@@ -2544,13 +2544,13 @@ test('Round 255: New Order -> Room module gates are unchanged (Rooms / Orders / 
   // Room card stays Rooms-gated; Room Order stays Orders-gated; Create Reservation stays Reservations-gated.
   assert.match(source, /const hasOrdersModule = hasModule\(MODULE_IDS\.ORDERS\);/);
   assert.match(source, /const hasReservationsModule = hasModule\(MODULE_IDS\.RESERVATIONS\);/);
-  assert.match(source, /\{hasOrdersModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowOrder\}/);
+  assert.match(source, /\{canStartRoomOrder && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowOrder\}/);
   assert.match(source, /\{hasReservationsModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowReservation\}/);
   // Check-in is NOT separately gated by Orders/Reservations — it stays under the Rooms card gate only.
   assert.doesNotMatch(source, /\{hasOrdersModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowCheckin\}/);
   assert.doesNotMatch(source, /\{hasReservationsModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowCheckin\}/);
   // The Rooms tab content + Services entry gates remain intact.
-  assert.match(source, /activeTab === "rooms" && hasRoomsModule \? \(/);
+  assert.match(source, /activeTab === "rooms" && canViewRooms \? \(/);
 });
 
 // --- Round 239: module-gating hardening for the New Order verticals -------------------------------
@@ -2569,7 +2569,7 @@ test('Round 239: Room workflow actions are gated by their source-of-truth module
   const region = source.slice(start, end);
 
   // Room Order is the immediate child of the Orders gate; Create Reservation of the Reservations gate.
-  assert.match(region, /\{hasOrdersModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowOrder\}/);
+  assert.match(region, /\{canStartRoomOrder && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowOrder\}/);
   assert.match(region, /\{hasReservationsModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowReservation\}/);
   // Check-in is rendered unconditionally inside the (Rooms-gated) chooser — never wrapped by the
   // Orders/Reservations gates.
@@ -2581,9 +2581,12 @@ test('Round 239: Room workflow actions are gated by their source-of-truth module
 test('Round 239: vertical tab CONTENT branches require their module, not just the tab button', () => {
   const source = orderDashboardSource();
 
-  // Each content branch is gated by its module.
-  assert.match(source, /activeTab === "tables" && hasTablesModule \? \(/);
-  assert.match(source, /activeTab === "rooms" && hasRoomsModule \? \(/);
+  // Only the existing workspace may use completion access.
+  assert.ok(source.includes("const canViewTables = hasTablesModule || finishingTables;"));
+  assert.ok(source.includes("const canViewRooms = hasRoomsModule || finishOnly.includes('rooms');"));
+  assert.match(source, /resolveNewWorkCards\(\{[^}]*hasTablesModule,\s*hasRoomsModule: canStartStay,/);
+  assert.match(source, /activeTab === "tables" && canViewTables \? \(/);
+  assert.match(source, /activeTab === "rooms" && canViewRooms \? \(/);
   assert.match(source, /activeTab === "services" && hasServicesModule \? \(/);
   // The bare (module-less) content conditions are gone, so an out-of-band tab can't surface content.
   assert.doesNotMatch(source, /activeTab === "tables" \? \(/);
@@ -2597,16 +2600,16 @@ test('Round 239: tab changes ignore unavailable modules and reset to orders when
   // Only vertical workspaces require their acquired modules; history is always available.
   assert.match(
     source,
-    /const handleTabChange = useCallback\(\s*\(tab: TabId\) => \{[\s\S]*?if \(tab === "tables" && !hasTablesModule\) return;[\s\S]*?if \(tab === "rooms" && !hasRoomsModule\) return;[\s\S]*?if \(tab === "services" && !hasServicesModule\) return;/,
+    /const handleTabChange = useCallback\(\s*\(tab: TabId\) => \{[\s\S]*?if \(tab === "tables" && !canViewTables\) return;[\s\S]*?if \(tab === "rooms" && !canViewRooms\) return;[\s\S]*?if \(tab === "services" && !hasServicesModule\) return;/,
   );
   // The callback deps include the module flags so the guard stays current.
-  assert.match(source, /\[activeTab, switchTab, clearBulkSelection, setFilter, hasTablesModule, hasRoomsModule, hasServicesModule\]/);
+  assert.match(source, /\[activeTab, switchTab, clearBulkSelection, setFilter, canViewTables, canViewRooms, hasServicesModule\]/);
 
   // A reset effect falls back to the always-available Orders tab if the active vertical's module
   // (tables/rooms/services) becomes unavailable mid-session.
   assert.match(
     source,
-    /if \(\s*\(activeTab === "tables" && !hasTablesModule\) \|\|\s*\(activeTab === "rooms" && !hasRoomsModule\) \|\|\s*\(activeTab === "services" && !hasServicesModule\)\s*\) \{\s*setActiveTab\("orders"\);/,
+    /if \(\s*\(activeTab === "tables" && !canViewTables\) \|\|\s*\(activeTab === "rooms" && !canViewRooms\) \|\|\s*\(activeTab === "services" && !hasServicesModule\)\s*\) \{\s*setActiveTab\("orders"\);/,
   );
 });
 
@@ -2766,7 +2769,7 @@ test('Round 231: standalone TablesPage has a touch-first floor selector composin
 
   // Floor filtering composes with status + search inside filteredTables, and is in its deps.
   assert.match(source, /if \(floorFilter !== 'all'\) \{\s*result = result\.filter\(t => getTableFloorValue\(t\) === floorFilter\);/);
-  assert.match(source, /\}, \[tables, filter, searchTerm, floorFilter\]\)/);
+  assert.match(source, /\}, \[tables, filter, searchTerm, floorFilter, finishing\]\)/);
   assert.match(source, /if \(filter\.statusFilter && filter\.statusFilter !== 'all'\)/);
   assert.match(source, /if \(searchTerm\) \{/);
 
@@ -2894,8 +2897,8 @@ test('Round 285: Service card OR-gate is intentional + documented, and room gate
 
   // Room-flow gates remain strict: Room card = Rooms; Room Order = Orders; Create Reservation =
   // Reservations; Check-in is NOT separately Orders/Reservations gated (it stays under the Rooms card).
-  assert.match(source, /\{hasRoomsModule && \(/);
-  assert.match(source, /\{hasOrdersModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowOrder\}/);
+  assert.match(source, /\{canStartStay && \(/);
+  assert.match(source, /\{canStartRoomOrder && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowOrder\}/);
   assert.match(source, /\{hasReservationsModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowReservation\}/);
   assert.doesNotMatch(source, /\{hasOrdersModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowCheckin\}/);
   assert.doesNotMatch(source, /\{hasReservationsModule && \(\s*<button\s+type="button"\s+onClick=\{handleRoomFlowCheckin\}/);
@@ -2960,6 +2963,13 @@ test('RESET uses the dedicated local-first order reset command', () => {
   const branch = dashboard.slice(branchStart, dashboard.indexOf('} else if (action ===', branchStart + 1));
 
   assert.match(branch, /bridge\.orders\.resetToActive\(order\.id\)/);
+  assert.match(branch, /driverChangeErrorCode\(error\) === "DRIVER_CHANGE_SHIFT_CLOSED"/);
+  assert.match(branch, /driverChangeErrorKey\(error\)/);
+  assert.match(branch, /continue;\s*}[^]*?privilegedActionFeedback[^]*?toast\.error[^]*?throw error;/);
+  assert.match(branch, /getVisibleOrderNumber\(order\)/);
+  assert.match(branch, /continue;/);
+  assert.match(branch, /count: restored/);
+  assert.doesNotMatch(branch, /toast\.error\(\s*result\?\.error/);
   assert.match(
     branch,
     /catch\s*\(error\)[\s\S]*?returnToOrdersFailed/,

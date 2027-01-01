@@ -232,6 +232,51 @@
     }
   },
   "repairs": {
+    "guide": {
+      "restricted": "Il passaggio successivo richiede un addetto autorizzato.",
+      "byName": "Cerca per nome",
+      "open": "Apri scheda",
+      "repair": "Riparazione",
+      "handover": "Consegna dispositivo",
+      "issue": "Guasto",
+      "draft": "Riprendi accettazione in bozza",
+      "startOver": "Ricomincia",
+      "later": "Riprendi più tardi",
+      "noDevice": "Senza dispositivo",
+      "backToGuide": "Torna alla guida",
+      "all": "Tutte le azioni",
+      "manual": "Aggiungi manualmente",
+      "approve": "Approvato in negozio",
+      "progress": "Avanzamento riparazione",
+      "intake": "Accettazione",
+      "cost": "Costi",
+      "decision": "Approvazione",
+      "take": "Prendi in carico e avvia la diagnosi",
+      "diagnose": "Avvia diagnosi",
+      "lineSum": "Totale righe prima dello sconto",
+      "quote": "Preventivo n. {{version}}",
+      "revise": "Rivedi preventivo",
+      "start": "Avvia riparazione",
+      "resume": "Riprendi riparazione",
+      "check": "Avvia controllo",
+      "result": "Esito del controllo o motivo della rilavorazione",
+      "ready": "Pronto per il ritiro",
+      "rework": "Torna alla riparazione",
+      "steps": {
+        "received": "Presa in carico",
+        "diagnosis": "Diagnosi",
+        "lines": "Ricambi e manodopera",
+        "estimate": "Costi e preventivo",
+        "approval": "Risposta del cliente",
+        "approved": "Avvia riparazione",
+        "waiting_parts": "In attesa di ricambi",
+        "repairing": "Completa riparazione",
+        "consume": "Installazione ricambi",
+        "quality_check": "Controllo qualità",
+        "payments": "Pagamento e consegna",
+        "closed": "Cronologia scheda"
+      }
+    },
     "title": "Riparazioni",
     "subtitle": "Gestisci accettazione, diagnosi, preventivo e ritiro in un unico spazio.",
     "newRepair": "Nuova riparazione",
@@ -277,8 +322,26 @@
       "urgent": "Urgente"
     },
     "intake": {
+      "category": "Cosa prendiamo in carico?",
+      "chooseModel": "Scegli un modello",
+      "findModel": "Cerca o inserisci un modello",
+      "history": "Storico del cliente",
+      "ticketOnly": "Solo per questa scheda",
+      "details": "Dettagli e guasto",
+      "fault": "Guasto o intervento richiesto",
+      "lastFour": "Ultimi 4 caratteri",
+      "noCategories": "Configura le categorie di accettazione per questo negozio in Riparazioni nel pannello di amministrazione.",
+      "findCustomer": "Telefono o nome del cliente",
+      "notesTooLong": "I dettagli e le note superano i 5.000 caratteri.",
+      "correct": "Correggi",
+      "correction": "Correzione accettazione",
+      "correctionInfo": "La correzione viene salvata come nota interna nello storico. I dati originali restano nella scheda.",
+      "cancelTicket": "Annulla scheda",
+      "cancelReason": "Motivo dell’annullamento",
+      "confirmCancel": "Confermo l’annullamento della scheda",
+      "resumeIntake": "Riprendi accettazione",
       "newCustomer": "Nuovo cliente",
-      "noCustomerFound": "Nessun cliente trovato con questo nome.",
+      "noCustomerFound": "Nessun cliente trovato.",
       "customerSavedOffline": "Il cliente è stato salvato su questa cassa e verrà inviato al ritorno della connessione. Cercalo allora per registrare la riparazione.",
       "defaultDeviceType": "Telefono",
       "dueDefault": "Senza data, la riparazione scade tra {{hours}} ore.",
@@ -337,7 +400,7 @@
       "approval_recorded": "Approvazione registrata",
       "attachment_added": "Allegato aggiunto",
       "attachment_retention_changed": "Conservazione allegato modificata",
-      "settlement_linked": "Regolamento collegato",
+      "settlement_linked": "Dati di pagamento aggiornati",
       "branch_transferred": "Trasferimento di filiale",
       "reopened": "Riparazione riaperta",
       "unknown": "Attività di riparazione"
@@ -444,7 +507,7 @@
       "invalidState": "Questa azione non è possibile nello stato attuale della riparazione."
     },
     "locked": {
-      "communication": "Customer Messaging non è attivo in questa build beta privata.",
+      "communication": "Per inviare aggiornamenti sulle riparazioni, assegna Messaggi ai clienti a questa cassa nel pannello di amministrazione.",
       "money": "Pagamenti, rimborsi, fiscalizzazione e consegna restano bloccati finché non è disponibile il trasporto finanziario nativo tipizzato.",
       "approvalTransition": "Lo stato Approvata si raggiunge solo tramite l’azione di approvazione verificata in Preventivo e approvazione.",
       "assignment": "Le modifiche di assegnazione restano bloccate finché non è disponibile una proiezione del personale sicura e limitata allo scope.",
@@ -468,11 +531,15 @@
       "title": "Pagamenti riparazione",
       "onlineRequired": "I pagamenti richiedono una connessione online.",
       "activeShiftRequired": "Apri un turno per eseguire operazioni di pagamento della riparazione.",
-      "loading": "Caricamento del saldo…",
+      "loading": "Caricamento dei pagamenti…",
       "total": "Totale",
       "paid": "Pagato",
       "balance": "Residuo",
-      "createSettlement": "Crea saldo",
+      "payment": "Pagamento",
+      "fullPayment": "Saldo completo",
+      "partialPayment": "Pagamento parziale",
+      "remainingAfter": "Residuo dopo il pagamento",
+      "applyQuote": "Aggiorna dal preventivo",
       "fiscalize": "Emetti documento fiscale",
       "collect": "Incassa pagamento",
       "refund": "Rimborsa pagamento",
@@ -490,7 +557,15 @@
       "terminalNotProvisioned": "Questa cassa non è configurata per i pagamenti delle riparazioni. Chiedi al responsabile: admin → POS → Terminali → Impostazioni terminale → «Pagamenti delle riparazioni su questa cassa».",
       "balanceDue": "La riparazione ha ancora un saldo da pagare. Incassalo prima della consegna.",
       "loadFailed": "Non è stato possibile caricare i pagamenti della riparazione. Riprova.",
-      "actionFailed": "Il pagamento non è stato completato. Controlla il saldo prima di riprovare."
+      "actionFailed": "Il pagamento non è stato completato. Controlla il saldo prima di riprovare.",
+      "handCheck": {
+        "title": "Un pagamento di riparazione va controllato",
+        "body": "La cassa non riesce più a leggere questo pagamento. Apra la riparazione e controlli se è registrato lì.",
+        "action": "Ho controllato il pagamento nella riparazione",
+        "reportLine": "Pagamenti di riparazione controllati a mano"
+      },
+      "replayPending": "Un pagamento per una riparazione è in attesa di conferma. Controlli la connessione e riprovi.",
+      "contactSupport": "Il pagamento della riparazione è ancora in attesa di conferma. Se resta in sospeso, contatta l’assistenza prima di incassare o rimborsare di nuovo."
     },
     "a11y": {
       "resultsUpdated": "{{count}} risultati di riparazione disponibili.",
@@ -1319,7 +1394,8 @@
       "ghostModeBanner": "Ordine fantasma attivato. Questo carrello verrà solo stampato, resterà nascosto nel POS e sarà salvato come ordine di riferimento fantasma.",
       "ghostModeHint": "Inserisci nome X e prezzo 1 per attivare la modalità fantasma solo per il carrello corrente.",
       "manualDeliveryFeePlaceholder": "0,00",
-      "unitPrice": "Prezzo unitario"
+      "unitPrice": "Prezzo unitario",
+      "couponUnused": "Il buono non ha dato alcuno sconto. Conservalo per un altro acquisto."
     },
     "emptyState": {
       "title": "Nessun articolo nel menu",
@@ -2693,7 +2769,11 @@
       "syncDeletedOrdersHelp": "Rimuove gli ordini eliminati dal pannello di amministrazione",
       "syncButton": "Sincronizza",
       "deletedOrdersSynced": "Sincronizzato: rimossi {{deleted}} ordini eliminati (controllati {{checked}})",
-      "syncDeletedOrdersFailed": "Impossibile sincronizzare gli ordini eliminati"
+      "syncDeletedOrdersFailed": "Impossibile sincronizzare gli ordini eliminati",
+      "unsentMoney": "Alcuni pagamenti non sono ancora arrivati al server. Sincronizza la cassa prima di eliminare i dati.",
+      "factoryResetBlocked": "Non è ancora possibile ripristinare questa cassa. Connettiti a Internet e attendi l’invio delle voci in sospeso ({{count}}). Se ne rimangono, apri Stato o chiama l’assistenza.",
+      "factoryResetUnknown": "Non è ancora possibile ripristinare questa cassa. Non è stato possibile verificare se tutte le voci sono state inviate. Apri Stato o chiama l’assistenza.",
+      "factoryResetRecovery": "Verifichi le consegne di contanti dai telefoni. Controlli i pagamenti e le ricevute nel rapporto Z. Se ha dubbi su un addebito al terminale o su una carta regalo, chiami l’assistenza. Non ripeta l’addebito."
     },
     "actions": {
       "save": "Salva impostazioni",
@@ -3619,7 +3699,11 @@
       "restoreFailed": "Impossibile preparare il ripristino",
       "exportSelected": "Esporta selezionato",
       "restoreSelected": "Ripristina selezionato",
-      "selectPoint": "Seleziona un punto di ripristino per ispezionarlo o ripristinarlo."
+      "selectPoint": "Seleziona un punto di ripristino per ispezionarlo o ripristinarlo.",
+      "paymentCounts": "Pagamenti registrati · {{payments}}",
+      "unsentWork": "Contiene modifiche non inviate",
+      "keepNewerSales": "Ci sono vendite o pagamenti non inviati. Sincronizzateli prima di ripristinare una copia.",
+      "originalTill": "Ricollegate la cassa al negozio originale prima di ripristinare questa copia."
     },
     "peripherals": {
       "actionFailed": "Azione non riuscita",
@@ -3940,6 +4024,14 @@
           "stopped": "Arrestato"
         }
       }
+    },
+    "privacyPolicy": "Informativa sulla privacy",
+    "termsOfUse": "Termini di utilizzo",
+    "businessAccountClosed": "Il conto dell’azienda è chiuso. I dati restano su questa cassa. Per domande, scrivi a support@the-small.ai.",
+    "businessAccountInactive": "Il conto dell’azienda è disattivato. I dati restano su questa cassa. Per domande, scrivi a support@the-small.ai.",
+    "uninstall": {
+      "unsentSales": "Vendite non inviate · {{count}}\nPagato · {{paid}}\nDa pagare · {{open}}\n\nMantenga i dati dell’app per non perdere le vendite non inviate.",
+      "unreadable": "Impossibile leggere i dati della cassa. Mantenga i dati dell’app per non perdere le vendite non inviate."
     }
   },
   "callerid": {
@@ -5531,7 +5623,8 @@
         "released": "Sbloccata. I contanti della cassa secondaria non sono stati aggiunti a questo cassetto. Ora puoi chiudere il turno."
       },
       "netCollections": "Incassi netti",
-      "ofWhichTips": "di cui mance"
+      "ofWhichTips": "di cui mance",
+      "terminalAuthInvalid": "L'autenticazione del terminale non è valida. Ricollega questo terminale con l'ultimo codice di connessione."
     },
     "zReport": {
       "activity": {
@@ -5959,7 +6052,8 @@
         "received": "Incassato",
         "refunded": "Rimborsato",
         "kept": "Rimasto"
-      }
+      },
+      "lateOrders": "Ordini arrivati dopo la chiusura della giornata: {{number}}"
     },
     "expense": {
       "title": "Uscite di cassa",
@@ -6345,7 +6439,9 @@
       "phoneRequired": "Il numero di telefono è obbligatorio",
       "floorRequired": "Il piano è obbligatorio",
       "nameOnRingerRequired": "Il nome sul citofono è obbligatorio",
-      "saveFailed": "Impossibile salvare le informazioni del cliente"
+      "saveFailed": "Impossibile salvare le informazioni del cliente",
+      "mixed": "Valori diversi",
+      "checkSeparately": "Non è stato possibile verificare un indirizzo. Modifica l’ordine separatamente."
     },
     "editAddress": {
       "title": "Modifica indirizzo",
@@ -7057,7 +7153,14 @@
         "moneyChanged": "Il denaro del fattorino sarebbe cambiato, quindi non è stato spostato nulla. Riprova.",
         "failed": "Non è stato possibile cambiare il fattorino."
       }
-    }
+    },
+    "registerCardAlreadyTaken": "Il pagamento con carta è già registrato. Emetta lo scontrino sul registratore di cassa.",
+    "registerVatMissing": "Manca l’aliquota IVA del {{rate}}%. La aggiunga alla tabella IVA nelle impostazioni del registratore di cassa.",
+    "registerVatUnreadable": "Impossibile leggere la tabella IVA. Controlli le impostazioni del registratore di cassa.",
+    "registerManualIssue": "Lo scontrino non è stato inviato. Lo emetta sul registratore di cassa.",
+    "registerCardPending": "Il registratore di cassa non ha addebitato {{amount}}. Controlla il terminale, addebita l’importo solo se non è già stato pagato ed emetti lo scontrino senza la mancia.",
+    "registerCardChecked": "Ho verificato il pagamento",
+    "registerCardTip": "Il registratore non ha addebitato la carta. Addebiti una sola volta il totale con la mancia sul terminale ed emetta lo scontrino senza la mancia."
   },
   "bulkActions": {
     "driver": "Fattorino",
@@ -8809,7 +8912,8 @@
     "toast": {
       "readyToDownload": "La versione {{version}} è pronta per il download",
       "clickToView": "Clicca per visualizzare i dettagli"
-    }
+    },
+    "downloadFailed": "Non è stato possibile scaricare l’aggiornamento. Riprovi."
   },
   "giftCardCheckout": {
     "title": "Carta regalo",
@@ -9788,7 +9892,17 @@
       "adminManagedSetup": "Wolt si collega nel pannello di amministrazione con il tuo account Wolt; sul POS non si inserisce nessuna chiave API. Questa schermata ne mostra solo lo stato."
     },
     "invalidCommission": "Inserisci una commissione da 0 a 100.",
-    "missingFields": "Compila i campi obbligatori: {{fields}}"
+    "missingFields": "Compila i campi obbligatori: {{fields}}",
+    "problem": {
+      "credentials": "Accesso non riuscito. Controlla l’account nel pannello di gestione.",
+      "network": "Il servizio non risponde. Controlla la connessione e riprova.",
+      "setup": "Configurazione incompleta. Completala nel pannello di gestione.",
+      "activation": "Attivazione in attesa. Contatta il fornitore.",
+      "other": "Si è verificato un problema di connessione. Controlla le impostazioni nel pannello di gestione.",
+      "efoodOpening": "Apertura non confermata. Controlla il negozio su efood prima di riprovare.",
+      "woltReconnect": "Impossibile salvare la connessione rinnovata a Wolt. Ricollega il negozio prima che scada la sessione.",
+      "signature": "La firma del webhook non corrisponde. Controlla la chiave di firma nel pannello di gestione."
+    }
   },
   "errorBoundary": {
     "whatCanYouDo": "Cosa puoi fare?",
@@ -10976,6 +11090,8 @@
     "guestCount": "{{count}} ospiti"
   },
   "customerMessaging": {
+    "assignedHere": "Assegnato a questa cassa",
+    "notAssignedHere": "Non assegnato a questa cassa",
     "title": "Messaggi cliente",
     "customerRequired": "Collega un cliente per usare i messaggi.",
     "onlineOnly": "Le azioni di messaggistica richiedono una connessione online.",
@@ -11013,7 +11129,53 @@
       "failed": "Fallito",
       "skipped": "Saltato",
       "dead_lettered": "Limite tentativi",
-      "unknown": "Esito sconosciuto"
+      "unknown": "Esito sconosciuto",
+      "rate_limited": "Limite di invio raggiunto"
+    },
+    "action": "Messaggi",
+    "refresh": "Aggiorna",
+    "empty": "Ancora nessun messaggio.",
+    "loadMore": "Carica altro",
+    "currentChannel": "Aggiornamenti via {{channel}}",
+    "replay": "Messaggio già presente ({{status}}). Nessun duplicato inviato.",
+    "preferenceSaved": "Preferenza di contatto salvata.",
+    "events": {
+      "repair_ready": "Riparazione pronta per il ritiro",
+      "reservation_reminder": "Promemoria prenotazione",
+      "order_ready": "Ordine pronto per il ritiro",
+      "order_out_for_delivery": "In consegna",
+      "appointment_confirmed": "Appuntamento confermato",
+      "appointment_cancelled": "Appuntamento annullato",
+      "appointment_completed": "Servizio completato",
+      "room_booking_confirmed": "Prenotazione camera confermata",
+      "room_booking_cancelled": "Prenotazione camera annullata",
+      "room_booking_checked_in": "Check-in effettuato",
+      "room_booking_checked_out": "Check-out effettuato",
+      "product_available": "Di nuovo disponibile",
+      "service_available": "Servizio riattivato"
+    },
+    "interests": {
+      "title": "Richieste di disponibilità",
+      "empty": "Nessuna richiesta di disponibilità registrata per questo cliente.",
+      "product": "Prodotti",
+      "service": "Servizi",
+      "search": "Cerca per nome o codice",
+      "noResults": "Nessun risultato.",
+      "disclaimer": "La richiesta non modifica il consenso del cliente a ricevere messaggi.",
+      "confirm": "Il cliente ha chiesto una notifica quando «{{name}}» sarà disponibile?",
+      "confirmRevoke": "Ritirare la richiesta per «{{name}}»?",
+      "recorded": "La richiesta di disponibilità è stata registrata.",
+      "alreadyAvailable": "Questo articolo è già disponibile, quindi non è stata registrata una nuova richiesta.",
+      "revoke": "Revoca",
+      "revoked": "Richiesta ritirata.",
+      "failed": "Impossibile elaborare la richiesta di disponibilità. Riprova.",
+      "status": {
+        "active": "Attiva",
+        "queued": "In coda",
+        "fulfilled": "Soddisfatta",
+        "skipped": "Saltata",
+        "revoked": "Revocata"
+      }
     }
   },
   "driveThru": {
@@ -11148,7 +11310,8 @@
     "refusal": "Senza connessione la giornata non si può chiudere. Continua a vendere: la giornata resta aperta e la chiudi appena torna la connessione. Per contare il cassetto adesso, usa la chiusura del cassiere, che si stampa anche senza internet, e l'anteprima in questa schermata.",
     "status": "Nessuna connessione: lo Z chiude la giornata su questa cassa e viene inviato dopo",
     "checklist": "Nessuna connessione al server. Lo Z chiude la giornata su questa cassa e la invia appena torna la connessione. Un negozio con un servizio fiscale attivo chiude la giornata appena torna la connessione.",
-    "localCloseDone": "La giornata del {{date}} è chiusa su questa cassa senza connessione. Il suo Z viene inviato al server appena torna la connessione; nulla viene cancellato prima che il server l'abbia ricevuto. Puoi iniziare la giornata successiva."
+    "localCloseDone": "La giornata del {{date}} è chiusa su questa cassa senza connessione. Il suo Z viene inviato al server appena torna la connessione; nulla viene cancellato prima che il server l'abbia ricevuto. Puoi iniziare la giornata successiva.",
+    "noReport": "Il rapporto giornaliero non è stato salvato. Controlla i turni e riprova."
   },
   "salonStaff": {
     "pickerTitle": "Chi esegue questo servizio?",
@@ -11467,6 +11630,36 @@
           "recorded": "È stata registrata la restituzione al cliente del pagamento che non era stato salvato."
         }
       }
+    }
+  },
+  "support": {
+    "refundDrawerRequired": "Il rimborso in contanti non è stato registrato. Tenga aperto un solo cassetto nella valuta del pagamento."
+  },
+  "paymentReview": {
+    "difference": {
+      "quote": "La differenza stimata è di {{amount}}. Attendi l’approvazione prima di restituire il denaro.",
+      "refresh": "Il rimborso non è stato confermato. Controlla gli importi aggiornati prima di restituire il denaro.",
+      "changed": "Il saldo è cambiato. Aggiorni il rapporto e controlli l’importo prima di restituire il denaro.",
+      "action": "Restituisci la differenza",
+      "received": "Ricevuto",
+      "forOrder": "Per l'ordine",
+      "giveBack": "Da restituire",
+      "cashHint": "Restituisca {{amount}} in contanti dal cassetto.",
+      "cardHint": "Rimborsi {{amount}} sulla carta dal terminale.",
+      "done": "{{kept}} registrati per l'ordine, {{amount}} restituiti."
+    }
+  },
+  "tillClock": {
+    "title": "Controllate l’orologio della cassa",
+    "body": "L’ultimo rapporto Z riporta l’ora {{time}}, successiva all’ora attuale della cassa. Correggete la data e l’ora di questo dispositivo. Ciò che vendete fino ad allora può mancare dal prossimo Z. Se l’ora è giusta, chiamate l’assistenza."
+  },
+  "shifts": {
+    "giftClose": {
+      "closerPin": "Inserisci il tuo PIN per confermare la chiusura del turno.",
+      "localAmounts": "Il contante previsto è calcolato in base alle operazioni registrate su questa cassa.",
+      "pending": "Il turno è chiuso e l’importo contato è salvato su questa cassa. Quando la cassa torna online, apri l’elenco del personale per confermare la chiusura.",
+      "closerDenied": "Non è stato possibile confermare la chiusura. Chiedi a una persona di questo negozio autorizzata a chiudere il turno di un collega di accedere a questa cassa.",
+      "countMismatch": "L’importo contato non corrisponde alla chiusura registrata. Chiedi al responsabile di controllare l’importo salvato."
     }
   }
 }

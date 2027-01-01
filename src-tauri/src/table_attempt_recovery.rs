@@ -1,6 +1,6 @@
 //! Crash recovery for exact canonical edits and committed cancellations.
 //! No PIN/approval token or payment collection is ever dispatched by this owner.
-//! Tomikro #00055 (27/10/2026): a refused edit outlived its cancelled order and
+//! field incident #00055 (27/10/2026): a refused edit outlived its cancelled order and
 //! draft, leaving a permanent notice. `retired` keeps its request and audit but
 //! leaves replay, status and draft protection; it never means `applied`.
 use crate::{
@@ -976,7 +976,7 @@ pub async fn table_attempt_recovery_discard_edit(
     let _ = app.emit("table_attempt_recovery", &result);
     Ok(result)
 }
-// On the blocking pool, never the window thread or a runtime worker (Tomikro
+// On the blocking pool, never the window thread or a runtime worker (field incident
 // 20/10/2026, see database_lock.rs).
 #[tauri::command]
 pub async fn table_attempt_recovery_status(app: tauri::AppHandle) -> Result<Value, String> {
@@ -1223,6 +1223,7 @@ mod tests {
         ] {
             crate::db::set_setting(&conn, "terminal", k, v).unwrap();
         }
+        crate::db::set_setting(&conn, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
         conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         crate::sync::apply_lan_canonical_response(&conn,"/api/pos/orders",&json!({"success":true,"cafe_lan_snapshot":{"orders":[parent(1,"pending")],"sessions":[],"tables":[],"payments":[]}})).unwrap();
         conn.execute_batch("COMMIT").unwrap();
@@ -1334,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn tomikro_cancelled_refused_edit_retires_once_with_original_audit() {
+    fn field_cancelled_refused_edit_retires_once_with_original_audit() {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let db = crate::tests::harness::TestDb::open();
         let local = setup(&db.state);

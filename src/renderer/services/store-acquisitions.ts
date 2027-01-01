@@ -8,10 +8,11 @@
  * first answer ever, everything is asked as it always was, so a live plugin never
  * falls silent. Nothing here admits or refuses an action. A module is learned when
  * the module list comes; a plugin at the next start, or when the plugins page
- * opens. Whoever builds the plugin change notification must feed rememberStorePlugins.
+ * opens. Changed heartbeat revisions refresh these answers in the background.
  */
 import { assignedAiReceptionist, assignedCustomerMessaging, assignedTwintSticker } from '../../../../shared/pos/terminal-plugin-assignment';
 import { useSyncExternalStore } from 'react';
+import { readTwintManualQr } from '../../../../shared/payments/twint-qr';
 import { getBridge } from '../../lib';
 import { getCachedTerminalCredentials } from './terminal-credentials';
 
@@ -27,6 +28,55 @@ const RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000];
 let known: Acquisitions & { scope: string } = { scope: '', ...UNKNOWN };
 let checkedFor = '';
 let failures = 0;
+let pluginGeneration = 0;
+let observed: { destination: string; revision: string | null; due: boolean; reading: boolean } | null = null;
+type QrAnswer = { destination: string; image: string | null };
+let qrAnswer: QrAnswer | undefined;
+
+export const pluginReadScope = () => ({ destination: destination(), generation: pluginGeneration });
+const destination = () => JSON.stringify([storeScope(), stored('admin_dashboard_url')]);
+export const currentQrAnswer = () => qrAnswer && observed?.destination === qrAnswer.destination
+  && qrAnswer.destination === destination() ? qrAnswer : undefined;
+export const useQrAnswer = () => useSyncExternalStore(subscribe, currentQrAnswer);
+
+function rememberQr(list: unknown[]): void {
+  const image = list.map(readTwintManualQr).find(Boolean)?.qrImageData ?? null;
+  const target = destination();
+  if (qrAnswer?.destination !== target || qrAnswer.image !== image) qrAnswer = { destination: target, image };
+}
+
+export async function observePluginRevision(scope: string, revision: string | null): Promise<void> {
+  if (!scope || scope !== storeScope()) return;
+  const target = destination();
+  if (observed?.destination !== target) {
+    // A startup answer (even one still in flight) predates the first known revision.
+    observed = { destination: target, revision: null, due: false, reading: false };
+    if (revision === null || (qrAnswer?.destination !== target && checkedFor !== scope && assignmentsCheckedFor !== scope)) {
+      observed.revision = revision;
+      if (revision !== null) pluginGeneration++;
+      if (currentQrAnswer()) publish();
+      return;
+    }
+  }
+  if (observed.revision !== revision) {
+    observed = { destination: target, revision, due: true, reading: false };
+    pluginGeneration++;
+    qrAnswer = { destination: target, image: null };
+    clearTimeout(retry);
+    revokeSessionAssignments();
+    publish();
+  }
+  if (!observed.due || observed.reading || freshModuleScope !== scope) return;
+  const attempt = observed;
+  attempt.reading = true;
+  checkedFor = '';
+  assignmentsCheckedFor = '';
+  try {
+    await learnStorePlugins(false, true);
+  } finally {
+    attempt.reading = false;
+  }
+}
 // Operational assignments last for this session. A restored shopping list never enables them.
 let stickerScope = '';
 let stickerRevision = 0;
@@ -84,7 +134,26 @@ export function currentAiReceptionistAssignment(): string | null {
 
 export const useAiReceptionistAssignment = () => useSyncExternalStore(subscribe, currentAiReceptionistAssignment);
 
+let pausedAssignmentsFor = '';
+
+export function pauseSessionAssignments(): void {
+  const target = destination();
+  const withdrawn = pausedAssignmentsFor === target || hasAssignedTwintSticker() ||
+    currentCustomerMessagingAssignment() !== null || currentAiReceptionistAssignment() !== null;
+  revokeSessionAssignments();
+  if (withdrawn) pausedAssignmentsFor = target;
+}
+
+export function resumeSessionAssignments(): boolean {
+  const paused = pausedAssignmentsFor;
+  pausedAssignmentsFor = '';
+  if (!paused || paused !== destination() || !freshModuleScope || freshModuleScope !== storeScope()) return false;
+  void learnStorePlugins(true);
+  return true;
+}
+
 export function revokeSessionAssignments(): void {
+  pausedAssignmentsFor = '';
   revokeAiReceptionist();
   revokeCustomerMessaging();
   revokeTwintSticker();
@@ -160,18 +229,24 @@ function remember(change: Partial<Acquisitions>): void {
 export const forgetStore = (): void => {
   revokeSessionAssignments();
   freshModuleScope = '';
+  observed = null;
+  qrAnswer = undefined;
+  pluginGeneration++;
+  checkedFor = assignmentsCheckedFor = '';
+  clearTimeout(retry);
   remember(UNKNOWN);
 };
 
 /** The module list fresh from the server, never a saved copy. An empty one says nothing: every store has core modules. */
-export const rememberStoreModules = (list: ReadonlyArray<{ module_id: string }>): void => {
+export const rememberStoreModules = (list: ReadonlyArray<{ module_id: string }>, hasCompletion = false): void => {
   freshModuleScope = list.some(item => item.module_id === 'plugin_integrations') ? storeScope() : '';
   if (!freshModuleScope) revokeSessionAssignments();
-  remember({ modules: list.length ? list.map((module) => module.module_id) : null });
+  remember({ modules: list.length || hasCompletion ? list.map((module) => module.module_id) : null });
 };
 
 /** The whole plugin list of this branch, bought or not, fresh from the server. An empty one, or another branch's, says nothing. */
-export function rememberStorePlugins(list: unknown): void {
+export function rememberStorePlugins(list: unknown, snapshot?: { destination: string; generation: number }): void {
+  if (snapshot && (snapshot.generation !== pluginGeneration || snapshot.destination !== destination())) return;
   // A newly observed list may revoke an assignment, never create one.
   const identity = getCachedTerminalCredentials();
   if (!Array.isArray(list) || !assignedTwintSticker(list, identity)) revokeTwintSticker();
@@ -179,6 +254,7 @@ export function rememberStorePlugins(list: unknown): void {
     || !assignedCustomerMessaging(list, identity)) revokeCustomerMessaging();
   if (!Array.isArray(list) || !list.every(row => row?.branch_id === identity.branchId)
     || !assignedAiReceptionist(list, identity)) revokeAiReceptionist();
+  if (Array.isArray(list) && list.every(row => row?.branch_id === identity.branchId)) rememberQr(list);
   rememberPurchasedRows(list);
 }
 
@@ -195,7 +271,8 @@ const refused = (status: unknown): boolean =>
   typeof status === 'number' && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
 /** The check at start, once the module list has come: one read in a run, tried again until the server itself answers. */
-export async function learnStorePlugins(manual = false): Promise<void> {
+export async function learnStorePlugins(manual = false, changed = false): Promise<void> {
+  const generation = pluginGeneration;
   const scope = storeScope();
   if (!scope || (!manual && checkedFor === scope)) return;
   const route = stored('admin_dashboard_url');
@@ -232,7 +309,11 @@ export async function learnStorePlugins(manual = false): Promise<void> {
       (storeScope() !== scope || stored('admin_dashboard_url') !== route || receptionistPending !== session)) {
       forgetReceptionist(session);
     }
-    answered = answer?.success === false && refused(answer.status);
+    if (generation !== pluginGeneration || stored('admin_dashboard_url') !== route || storeScope() !== scope) {
+      if (generation === pluginGeneration && checkedFor === scope) checkedFor = '';
+      return;
+    }
+    answered = !changed && answer?.success === false && refused(answer.status);
     if (answered && currentInbox && currentInbox === currentAiReceptionistAssignment()) revokeAiReceptionist();
     if (answer?.success && answer.meta?.source === 'remote' && storeScope() === scope) {
       const rows = answer.data?.integrations;
@@ -263,15 +344,20 @@ export async function learnStorePlugins(manual = false): Promise<void> {
         (!verified || !assignedAiReceptionist(verified, identity))) {
         revokeAiReceptionist();
       }
-      if (!manual) rememberPurchasedRows(rows);
-      answered = Array.isArray(answer.data?.integrations);
+      if (verified) {
+        if (changed && observed) observed.due = false;
+        rememberQr(verified);
+        if (manual) publish();
+      }
+      if (!manual && (!changed || verified)) rememberPurchasedRows(rows);
+      answered = changed ? verified !== null : Array.isArray(rows);
     }
   } catch { /* The till keeps what it knew. */ }
   finally {
     // A store with no assignment issues no receptionist-specific command.
     if (session && receptionistPending === session) receptionistPending = null;
   }
-  if (manual || checkedFor !== scope) return;
+  if (manual || changed || generation !== pluginGeneration || checkedFor !== scope) return;
   if (answered) {
     failures = 0;
     return;
@@ -294,6 +380,8 @@ export const storeLacksPlugin = (matches: (row: PluginRow) => boolean): boolean 
 };
 
 export const storeLacksTables = (): boolean => storeLacksModule('tables');
+export const storeLacksCoupons = (): boolean => storeLacksModule('coupons');
+export const storeLacksCustomers = (): boolean => storeLacksModule('users');
 export const storeLacksRepairs = (): boolean => storeLacksModule('repairs');
 /** Every service that can cancel an order of its own: efood, Wolt, BOX and the like, the online shops, and any of no known kind. */
 export const storeLacksPlatforms = (): boolean =>

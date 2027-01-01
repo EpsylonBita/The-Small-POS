@@ -1194,6 +1194,7 @@ async fn read_bounded_repair_response_with_limit(
     mut response: reqwest::Response,
     maximum_bytes: usize,
 ) -> Result<BoundedRepairHttpResponse, RepairHookError> {
+    let received = std::time::Instant::now();
     let status = response.status().as_u16();
     let retry_after = response
         .headers()
@@ -1219,6 +1220,7 @@ async fn read_bounded_repair_response_with_limit(
         }
         body.extend_from_slice(&chunk);
     }
+    crate::api::observe_account_body(received, status, &body);
     Ok(BoundedRepairHttpResponse {
         status,
         retry_after,
@@ -2285,6 +2287,8 @@ pub(crate) enum RepairTypedCommand {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RepairJsonRequest {
     List {
+        #[serde(skip)]
+        board: bool,
         status: Option<String>,
         search: Option<String>,
         limit: u16,
@@ -2294,6 +2298,7 @@ pub(crate) enum RepairJsonRequest {
         repair_id: String,
     },
     Settings,
+    IntakeSettings,
     OfflineBootstrap {},
     Customers {
         search: String,
@@ -2422,6 +2427,7 @@ pub(crate) fn required_permission_for_json_request(
         RepairJsonRequest::List { .. }
         | RepairJsonRequest::Workspace { .. }
         | RepairJsonRequest::Settings
+        | RepairJsonRequest::IntakeSettings
         | RepairJsonRequest::Customers { .. }
         | RepairJsonRequest::CustomerDevices { .. }
         | RepairJsonRequest::PrintProjection { .. }
@@ -2540,6 +2546,7 @@ enum RepairJsonResponseShape {
     List,
     Workspace,
     Settings,
+    IntakeSettings,
     OfflineBootstrap,
     Customers,
     CustomerDevices,
@@ -2560,7 +2567,11 @@ impl RepairJsonResponseShape {
     fn maximum_response_bytes(self) -> usize {
         if matches!(
             self,
-            Self::Workspace | Self::CustomerDevices | Self::Attachments | Self::FinancialProjection
+            Self::Workspace
+                | Self::IntakeSettings
+                | Self::CustomerDevices
+                | Self::Attachments
+                | Self::FinancialProjection
         ) {
             MAX_REPAIR_COLLECTION_RESPONSE_BYTES
         } else {
@@ -2584,6 +2595,8 @@ pub(crate) struct PreparedRepairJsonRequest {
     expected_version: Option<u64>,
     expected_amount_minor: Option<u64>,
     expected_payment_id: Option<String>,
+    /// The orders board asks for open tickets first.
+    board: bool,
 }
 
 fn validate_online_identity(
@@ -2926,6 +2939,7 @@ pub(crate) fn prepare_repair_json_request(
     let mut expected_success_status = 200;
     let (method, path, body, response_shape) = match request {
         RepairJsonRequest::List {
+            board: _,
             status,
             search,
             limit,
@@ -2976,6 +2990,12 @@ pub(crate) fn prepare_repair_json_request(
             "/api/pos/repairs/settings".to_string(),
             None,
             RepairJsonResponseShape::Settings,
+        ),
+        RepairJsonRequest::IntakeSettings => (
+            "GET",
+            "/api/pos/repairs/settings?include=intake_categories".to_string(),
+            None,
+            RepairJsonResponseShape::IntakeSettings,
         ),
         RepairJsonRequest::OfflineBootstrap {} => (
             "POST",
@@ -3316,6 +3336,7 @@ pub(crate) fn prepare_repair_json_request(
         expected_version,
         expected_amount_minor,
         expected_payment_id,
+        board: matches!(request, RepairJsonRequest::List { board: true, .. }),
     })
 }
 
@@ -3791,10 +3812,7 @@ fn sanitized_vat_projection(
 fn classify_payment_success(body: &[u8], prepared: &PreparedRepairJsonRequest) -> Option<Value> {
     let object = serde_json::from_slice::<Value>(body).ok()?;
     let keys = object.as_object()?;
-    if !keys.contains_key("reporting_shift_id")
-        || !keys.contains_key("reporting_projection")
-        || !keys.contains_key("fiscal_purpose")
-    {
+    if !keys.contains_key("fiscal_purpose") {
         return None;
     }
     let mut response: RawRepairPaymentResponse = serde_json::from_value(object).ok()?;
@@ -3887,10 +3905,7 @@ fn classify_settlement_success(body: &[u8], prepared: &PreparedRepairJsonRequest
 fn classify_refund_success(body: &[u8], prepared: &PreparedRepairJsonRequest) -> Option<Value> {
     let raw: Value = serde_json::from_slice(body).ok()?;
     let object = raw.as_object()?;
-    if !object.contains_key("fiscal_purpose")
-        || !object.contains_key("reporting_shift_id")
-        || !object.contains_key("reporting_projection")
-    {
+    if !object.contains_key("fiscal_purpose") {
         return None;
     }
     let mut response: RawRepairRefundResponse = serde_json::from_value(raw).ok()?;
@@ -4090,7 +4105,7 @@ fn validate_list_repair(value: &Value) -> bool {
             "created_at",
             "updated_at",
         ],
-        &[],
+        &["closed_at"],
     ) else {
         return false;
     };
@@ -4119,6 +4134,9 @@ fn validate_list_repair(value: &Value) -> bool {
         && json_nullable_uuid(object.get("assigned_staff_id"))
         && json_nullable_timestamp(object.get("due_at"))
         && json_nullable_timestamp(object.get("completed_at"))
+        && object
+            .get("closed_at")
+            .is_none_or(|at| json_nullable_timestamp(Some(at)))
         && json_u64(object.get("version"), 1, MAX_JAVASCRIPT_SAFE_INTEGER)
         && json_timestamp(object.get("created_at"))
         && json_timestamp(object.get("updated_at"))
@@ -4789,7 +4807,57 @@ fn validate_workspace_success(body: &[u8], prepared: &PreparedRepairJsonRequest)
     Some(value)
 }
 
-fn validate_settings_success(body: &[u8]) -> Option<Value> {
+fn valid_intake_categories(value: &Value) -> bool {
+    let Some(categories) = value.as_array() else {
+        return false;
+    };
+    let valid_labels = |value: Option<&Value>, count: usize, length: usize| {
+        value.and_then(Value::as_array).is_some_and(|items| {
+            items.len() <= count
+                && items
+                    .iter()
+                    .all(|item| json_string(Some(item), 1, length, true))
+        })
+    };
+    categories.len() <= 50
+        && categories.iter().all(|category| {
+            let Some(row) = exact_object(
+                category,
+                &["id", "name", "icon", "models", "fields", "issues"],
+                &[],
+            ) else {
+                return false;
+            };
+            json_uuid(row.get("id"))
+                && json_string(row.get("name"), 1, 80, true)
+                && json_enum(
+                    row.get("icon"),
+                    &[
+                        "mobile", "monitor", "tv", "moto", "car", "bike", "laptop", "watch",
+                        "camera", "other", "box",
+                    ],
+                )
+                && valid_labels(row.get("models"), 100, 120)
+                && valid_labels(row.get("issues"), 30, 200)
+                && row
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|fields| {
+                        fields.len() <= 16
+                            && fields.iter().all(|field| {
+                                exact_object(field, &["label", "kind"], &[]).is_some_and(|field| {
+                                    json_string(field.get("label"), 1, 60, true)
+                                        && json_enum(
+                                            field.get("kind"),
+                                            &["text", "number", "serial", "imei", "color"],
+                                        )
+                                })
+                            })
+                    })
+        })
+}
+
+fn validate_settings_success(body: &[u8], include_categories: bool) -> Option<Value> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let object = exact_object(&value, &["settings", "capabilities"], &[])?;
     let settings = exact_object(
@@ -4807,8 +4875,14 @@ fn validate_settings_success(body: &[u8]) -> Option<Value> {
             "attachment_policy",
             "updated_at",
         ],
-        &[],
+        &["intake_categories"],
     )?;
+    if settings
+        .get("intake_categories")
+        .is_some_and(|value| !include_categories || !valid_intake_categories(value))
+    {
+        return None;
+    }
     let policy = exact_object(
         settings.get("attachment_policy")?,
         &["max_bytes", "allowed_mime_types"],
@@ -5141,7 +5215,10 @@ fn classify_repair_json_response(
             RepairJsonResponseShape::Workspace => {
                 validate_workspace_success(&response.body, prepared)
             }
-            RepairJsonResponseShape::Settings => validate_settings_success(&response.body),
+            RepairJsonResponseShape::Settings => validate_settings_success(&response.body, false),
+            RepairJsonResponseShape::IntakeSettings => {
+                validate_settings_success(&response.body, true)
+            }
             RepairJsonResponseShape::OfflineBootstrap => {
                 validate_offline_bootstrap_success(&response.body)
             }
@@ -5239,12 +5316,15 @@ fn classify_repair_json_response(
                 // identities, not an authorized repair projection. Surface a
                 // bounded failure and require the caller to refetch through the
                 // typed workspace route; never fabricate conflict state here.
-                if session_error_code(&error.code) {
+                if session_error_code(&error.code)
+                    && !matches!(
+                        prepared.response_shape,
+                        RepairJsonResponseShape::Payment | RepairJsonResponseShape::Refund
+                    )
+                {
                     return RepairJsonDisposition::SessionRequired { error };
                 }
-                if error.code == "MODULE_REQUIRED" {
-                    return RepairJsonDisposition::ModuleRequired { error };
-                }
+                // This RPC response identifies the exact repair and operation.
                 return RepairJsonDisposition::PermanentFailure {
                     status: response.status,
                     error,
@@ -5266,6 +5346,15 @@ fn classify_repair_json_response(
         }
         if error.code == "MODULE_REQUIRED" {
             return RepairJsonDisposition::ModuleRequired { error };
+        }
+        if matches!(
+            prepared.response_shape,
+            RepairJsonResponseShape::Payment | RepairJsonResponseShape::Refund
+        ) {
+            return RepairJsonDisposition::RetryableFailure {
+                status: response.status,
+                error,
+            };
         }
         return RepairJsonDisposition::PermanentFailure {
             status: response.status,
@@ -5311,6 +5400,23 @@ pub(crate) async fn send_repair_json_request(
         chrono::Utc::now(),
     )?;
     let prepared = prepare_repair_json_request(&session, &input.request)?;
+    send_prepared_json(
+        base_url,
+        api_key,
+        session.terminal_id(),
+        session.staff_session_id(),
+        &prepared,
+    )
+    .await
+}
+
+async fn send_prepared_json(
+    base_url: &str,
+    api_key: &str,
+    terminal: &str,
+    session_id: &str,
+    prepared: &PreparedRepairJsonRequest,
+) -> Result<RepairJsonDisposition, RepairHookError> {
     if api_key.trim().is_empty() || api_key.len() > 4_096 {
         return Err(RepairHookError::unavailable(
             "REPAIR_NATIVE_API_KEY_UNAVAILABLE",
@@ -5338,12 +5444,15 @@ pub(crate) async fn send_repair_json_request(
     let mut request = client
         .request(method, endpoint)
         .header("x-pos-api-key", api_key)
-        .header("x-terminal-id", session.terminal_id())
-        .header("x-staff-session-id", session.staff_session_id())
+        .header("x-terminal-id", terminal)
+        .header("x-staff-session-id", session_id)
         .header("x-pos-client-version", env!("CARGO_PKG_VERSION"))
         // #180: this till reads `reporting_vat_projection`; the money routes add
         // it only on this ask, so tills up to 1.4.162 keep their exact answer.
         .header(REPAIR_VAT_PROJECTION_HEADER, REPAIR_VAT_PROJECTION_SOURCE);
+    if prepared.board {
+        request = request.header("x-repair-board", "1");
+    }
     if let Some(body) = prepared.body.as_ref() {
         request = request
             .header("content-type", "application/json")
@@ -5358,7 +5467,7 @@ pub(crate) async fn send_repair_json_request(
         prepared.response_shape.maximum_response_bytes(),
     )
     .await?;
-    Ok(classify_repair_json_response(bounded, &prepared))
+    Ok(classify_repair_json_response(bounded, prepared))
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -5615,6 +5724,7 @@ async fn send_repair_attachment_content_request(
         .send()
         .await
         .map_err(|_| RepairHookError::retryable("REPAIR_ATTACHMENT_DOWNLOAD_FAILED"))?;
+    crate::api::observe_account_response(&mut response).await;
     classify_repair_attachment_content_status(response.status().as_u16())?;
     let headers = attachment_content_headers(response.headers())?;
     validate_repair_attachment_content_headers(&headers, expectation)?;
@@ -5873,9 +5983,206 @@ pub(crate) async fn repair_json_request(
     let (base_url, api_key) = crate::resolve_admin_endpoint(Some(&db))
         .await
         .map_err(|_| "REPAIR_NATIVE_ENDPOINT_UNAVAILABLE".to_string())?;
-    send_repair_json_request(&base_url, &api_key, None, &native_scope, &input)
+    if !matches!(
+        &input.request,
+        RepairJsonRequest::Payment { .. } | RepairJsonRequest::Refund { .. }
+    ) {
+        return send_repair_json_request(&base_url, &api_key, None, &native_scope, &input)
+            .await
+            .map_err(|e| e.code().to_string());
+    }
+    crate::repairs::verify_money_scope(&native_scope)?;
+    let permission =
+        required_permission_for_json_request(&input.request).map_err(|e| e.code().to_string())?;
+    let actor = authorize_repair_actor(
+        &native_scope,
+        &input.staff_session_id,
+        permission,
+        chrono::Utc::now(),
+    )
+    .map_err(|e| e.code().to_string())?;
+    let prepared =
+        prepare_repair_json_request(&actor, &input.request).map_err(|e| e.code().to_string())?;
+    let id = prepared
+        .expected_operation_id
+        .as_deref()
+        .ok_or("REPAIR_ONLINE_INPUT_INVALID")?;
+    {
+        let conn = db
+            .conn
+            .lock()
+            .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?;
+        crate::repairs::remember_money_request(
+            &conn,
+            &actor.staff_id,
+            id,
+            prepared
+                .body
+                .as_deref()
+                .ok_or("REPAIR_ONLINE_INPUT_INVALID")?,
+        )?;
+    }
+    let result = send_prepared_json(
+        &base_url,
+        &api_key,
+        actor.terminal_id(),
+        actor.staff_session_id(),
+        &prepared,
+    )
+    .await
+    .map_err(|e| e.code().to_string())?;
+    // A local cache error must not turn a confirmed collection into a new charge.
+    if let Err(error) = settle_money_reply(&db, id, &result) {
+        tracing::warn!(%error,"Repair receipt remains pending");
+    }
+    Ok(result)
+}
+
+fn settle_money_reply(
+    db: &crate::db::DbState,
+    id: &str,
+    result: &RepairJsonDisposition,
+) -> Result<(), String> {
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?;
+    crate::payment_review::with_savepoint(&conn, "repair_money_reply", || {
+        match result {
+            RepairJsonDisposition::Success { data, .. } => {
+                let Ok(projection) = serde_json::from_value::<
+                    crate::zreport::RepairReportingProjection,
+                >(data["reporting_projection"].clone()) else {
+                    if crate::db::get_setting(&conn, "repair_money_pending", id).is_some() {
+                        crate::zreport::invalidate_repair_projection_locked(
+                            &conn,
+                            data["reporting_shift_id"].as_str(),
+                        )?;
+                    }
+                    return Ok(());
+                };
+                crate::zreport::apply_repair_projection_locked(
+                    &conn,
+                    &projection,
+                    data.get("reporting_vat_projection"),
+                )?;
+            }
+            RepairJsonDisposition::PermanentFailure { error, .. } => {
+                crate::db::set_setting(&conn, "repair_money_rejected", id, &error.code)?;
+            }
+            _ => return Ok(()),
+        }
+        crate::repairs::finish_money_request(&conn, id)
+    })
+}
+
+// Only a previously authorized, scope-sealed body may use these two routes.
+fn saved_tender(
+    scope: &NativeRepairScope,
+    id: &str,
+    body: String,
+) -> Option<(String, PreparedRepairJsonRequest)> {
+    let value: Value = serde_json::from_str(&body).ok()?;
+    if value["operation_id"] != id {
+        return None;
+    }
+    let repair = canonical_uuid(value["repair_id"].as_str()?)?;
+    let session = value["staff_session_id"].as_str()?.to_owned();
+    let payload = &value["payload"];
+    let (route, response_shape) = if payload.get("payment_id").is_some() {
+        ("refunds", RepairJsonResponseShape::Refund)
+    } else {
+        ("payments", RepairJsonResponseShape::Payment)
+    };
+    Some((
+        session,
+        PreparedRepairJsonRequest {
+            method: "POST",
+            path: format!("/api/pos/repairs/{repair}/{route}"),
+            body: Some(body),
+            expected_success_status: 200,
+            response_shape,
+            expected_repair_id: Some(repair),
+            expected_customer_id: None,
+            expected_device_id: None,
+            expected_organization_id: scope.organization_id.clone(),
+            expected_operation_id: Some(id.to_owned()),
+            expected_version: Some(value["expected_version"].as_u64()?),
+            expected_amount_minor: Some(payload["amount_minor"].as_u64()?),
+            expected_payment_id: payload["payment_id"].as_str().map(str::to_owned),
+            board: false,
+        },
+    ))
+}
+
+// The existing sync loop and closeout can request the same retry in one pass.
+fn claim_money_retry(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    conn.execute(
+        "INSERT INTO local_settings(setting_category,setting_key,setting_value,updated_at)
+         SELECT 'repair_money_retry',?1,'',datetime('now')
+         WHERE EXISTS(SELECT 1 FROM local_settings WHERE setting_category='repair_money_pending' AND setting_key=?1)
+         ON CONFLICT(setting_category,setting_key) DO UPDATE SET updated_at=excluded.updated_at
+         WHERE unixepoch(updated_at) <= unixepoch('now') - ?2",
+        rusqlite::params![id,DEFAULT_REPAIR_RETRY_AFTER_SECONDS]
+    ).map(|n|n==1).map_err(|e|e.to_string())
+}
+
+pub(crate) async fn recover_money(db: &crate::db::DbState) -> Result<(), String> {
+    static DRAIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_drain) = DRAIN.try_lock() else {
+        return Ok(());
+    };
+    {
+        let conn = db
+            .conn
+            .lock()
+            .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?;
+        if !crate::repairs::has_pending_money(&conn)? {
+            return Ok(());
+        }
+    }
+    let _lease = crate::repairs::acquire_transport_lease().map_err(|e| e.code().to_string())?;
+    let (scope, pending) = {
+        let conn = db
+            .conn
+            .lock()
+            .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?;
+        let scope = resolve_native_repair_scope(&conn).map_err(|e| e.code().to_string())?;
+        crate::repairs::verify_money_scope(&scope)?;
+        (scope, crate::repairs::pending_money_requests(&conn)?)
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let (base, key) = crate::resolve_admin_endpoint(Some(db))
         .await
-        .map_err(|error| error.code().to_string())
+        .map_err(|_| "REPAIR_NATIVE_ENDPOINT_UNAVAILABLE")?;
+    for (id, body) in pending {
+        let Some((session, prepared)) = saved_tender(&scope, &id, body) else {
+            tracing::warn!(operation_id=%id,"Cannot read a pending repair receipt");
+            continue;
+        };
+        {
+            let conn = db
+                .conn
+                .lock()
+                .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE")?;
+            if !claim_money_retry(&conn, &id)? {
+                continue;
+            }
+        }
+        match send_prepared_json(&base, &key, &scope.terminal_id, &session, &prepared).await {
+            Ok(result) => {
+                if let Err(error) = settle_money_reply(db, &id, &result) {
+                    tracing::warn!(operation_id=%id, %error, "Repair projection remains pending");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(operation_id=%id, code = error.code(), "Repair retry remains pending")
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -5886,6 +6193,169 @@ mod financial_projection_tests {
     const ORDER_ID: &str = "20000000-0000-4000-8000-000000000002";
     const PAYMENT_ID: &str = "20000000-0000-4000-8000-000000000003";
     const ADJUSTMENT_ID: &str = "20000000-0000-4000-8000-000000000004";
+
+    #[test]
+    fn repeated_sync_coalesces_repair_retries() {
+        let td = crate::tests::harness::TestDb::open();
+        let c = td.state.conn.lock().unwrap();
+        crate::db::set_setting(&c, "repair_money_pending", ADJUSTMENT_ID, "sealed").unwrap();
+        assert!(claim_money_retry(&c, ADJUSTMENT_ID).unwrap());
+        assert!(!claim_money_retry(&c, ADJUSTMENT_ID).unwrap());
+        c.execute("UPDATE local_settings SET updated_at=datetime('now','-2 minutes') WHERE setting_category='repair_money_retry'",[]).unwrap();
+        assert!(claim_money_retry(&c, ADJUSTMENT_ID).unwrap());
+        crate::repairs::finish_money_request(&c, ADJUSTMENT_ID).unwrap();
+        assert!(!claim_money_retry(&c, ADJUSTMENT_ID).unwrap());
+    }
+
+    #[test]
+    fn replay_access_failure_is_not_proof_of_rejection() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let td = crate::tests::harness::TestDb::open();
+        let scope = NativeRepairScope {
+            organization_id: ORDER_ID.into(),
+            branch_id: REPAIR_ID.into(),
+            terminal_id: "test".into(),
+        };
+        let body=serde_json::json!({"operation_id":ADJUSTMENT_ID,"repair_id":REPAIR_ID,"staff_session_id":ORDER_ID,"expected_version":4,"occurred_at":"2026-10-20T12:00:00Z","payload":{"amount_minor":1200,"payment_method":"cash"}}).to_string();
+        let (_, request) = saved_tender(&scope, ADJUSTMENT_ID, body).unwrap();
+        let reply = classify_repair_json_response_body(
+            403,
+            br#"{"code":"REPAIR_ACCESS_DENIED"}"#,
+            None,
+            &request,
+        );
+        crate::db::set_setting(
+            &td.state.conn.lock().unwrap(),
+            "repair_money_pending",
+            ADJUSTMENT_ID,
+            "sealed",
+        )
+        .unwrap();
+        settle_money_reply(&td.state, ADJUSTMENT_ID, &reply).unwrap();
+        assert!(crate::repairs::has_pending_money(&td.state.conn.lock().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn replay_after_ordinary_sale() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let td = crate::tests::harness::TestDb::open();
+        let db = &td.state;
+        db.conn.lock().unwrap().execute("INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at)
+            VALUES(?1,'staff','branch','terminal','cashier','2026-08-25T08:00:00Z','active','now','now')",[ORDER_ID]).unwrap();
+        let reply = |total: f64, count: i64| RepairJsonDisposition::Success {
+            status: 200,
+            data: serde_json::json!({
+            "reporting_shift_id":ORDER_ID,"reporting_projection":{"source":"repair_canonical_tender_projection_v1",
+            "staff_shift_id":ORDER_ID,"projection_version":3,"projected_at":"2026-08-25T10:11:12Z",
+            "overall_tender":total,"overall_cash":total,"overall_card":0.0,"overall_orders_count":count,
+            "repair_tender":12.0,"repair_cash":12.0,"repair_card":0.0,"repair_orders_count":1}}),
+        };
+        settle_money_reply(db, PAYMENT_ID, &reply(12.0, 1)).unwrap();
+        // Represent a crash after the projection commit but before the separate journal delete.
+        crate::db::set_setting(
+            &db.conn.lock().unwrap(),
+            "repair_money_pending",
+            PAYMENT_ID,
+            "sealed",
+        )
+        .unwrap();
+        settle_money_reply(db, PAYMENT_ID, &reply(19.0, 2)).unwrap();
+        assert!(!crate::repairs::has_pending_money(&db.conn.lock().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn scoped_expired_repair_retires_exact_operation() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let td = crate::tests::harness::TestDb::open();
+        let scope = NativeRepairScope {
+            organization_id: ORDER_ID.into(),
+            branch_id: REPAIR_ID.into(),
+            terminal_id: "test".into(),
+        };
+        let body=serde_json::json!({"operation_id":ADJUSTMENT_ID,"repair_id":REPAIR_ID,"staff_session_id":ORDER_ID,"expected_version":4,"payload":{"amount_minor":1200}}).to_string();
+        let (_, request) = saved_tender(&scope, ADJUSTMENT_ID, body).unwrap();
+        let rejection = serde_json::json!({"code":"REPAIR_EXPIRED_SESSION","message":"Expired","operation_id":ADJUSTMENT_ID,"repair_id":REPAIR_ID});
+        let reply = classify_repair_json_response_body(
+            409,
+            rejection.to_string().as_bytes(),
+            None,
+            &request,
+        );
+        crate::db::set_setting(
+            &td.state.conn.lock().unwrap(),
+            "repair_money_pending",
+            ADJUSTMENT_ID,
+            "sealed",
+        )
+        .unwrap();
+        settle_money_reply(&td.state, ADJUSTMENT_ID, &reply).unwrap();
+        assert!(!crate::repairs::has_pending_money(&td.state.conn.lock().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn repair_money_waits_for_evidence_and_heals_a_replayed_version() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let database = crate::tests::harness::TestDb::open();
+        let db = &database.state;
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at,
+                 repair_projection_version,repair_projection_synced_at)
+                 VALUES(?1,'staff','branch','terminal','cashier','2026-08-25T08:00:00Z','active','now','now',3,'2026-08-25T09:00:00Z')",[ORDER_ID]).unwrap();
+            crate::db::set_setting(&conn, "repair_money_pending", PAYMENT_ID, "sealed").unwrap();
+        }
+        let pending = || crate::repairs::has_pending_money(&db.conn.lock().unwrap()).unwrap();
+        let reply = |projection: Value| RepairJsonDisposition::Success {
+            status: 200,
+            data: serde_json::json!({
+                "reporting_shift_id":ORDER_ID,"reporting_projection":projection
+            }),
+        };
+        settle_money_reply(db, PAYMENT_ID, &RepairJsonDisposition::MalformedResponse).unwrap();
+        assert!(pending());
+        settle_money_reply(db, PAYMENT_ID, &reply(Value::Null)).unwrap();
+        assert!(pending());
+        let projection = serde_json::json!({"source":"repair_canonical_tender_projection_v1","staff_shift_id":ORDER_ID,
+            "projection_version":3,"projected_at":"2026-08-25T10:11:12Z","overall_tender":12.0,"overall_cash":12.0,
+            "overall_card":0.0,"overall_orders_count":1,"repair_tender":12.0,"repair_cash":12.0,"repair_card":0.0,
+            "repair_orders_count":1});
+        settle_money_reply(db, PAYMENT_ID, &reply(projection)).unwrap();
+        assert!(!pending());
+        let cash:f64=db.conn.lock().unwrap().query_row("SELECT repair_cash_sales FROM staff_shifts WHERE id=?1 AND repair_projection_synced_at IS NOT NULL",[ORDER_ID],|r|r.get(0)).unwrap();
+        assert_eq!(cash, 12.0);
+    }
+
+    #[test]
+    fn repair_money_replays_the_original_session_and_bytes() {
+        let scope = NativeRepairScope {
+            organization_id: ORDER_ID.into(),
+            branch_id: REPAIR_ID.into(),
+            terminal_id: "test".into(),
+        };
+        for (suffix, payload) in [
+            (
+                "payments",
+                serde_json::json!({"amount_minor":500,"payment_method":"cash"}),
+            ),
+            (
+                "refunds",
+                serde_json::json!({"amount_minor":500,"payment_id":PAYMENT_ID,"refund_method":"cash","reason":"change"}),
+            ),
+        ] {
+            let body=serde_json::json!({"operation_id":ADJUSTMENT_ID,"repair_id":REPAIR_ID,"staff_session_id":ORDER_ID,"expected_version":4,"occurred_at":"2026-10-20T12:00:00Z","payload":payload}).to_string();
+            let (session, request) = saved_tender(&scope, ADJUSTMENT_ID, body.clone()).unwrap();
+            assert_eq!(session, ORDER_ID);
+            assert_eq!(request.body, Some(body));
+            assert_eq!(
+                request.expected_operation_id.as_deref(),
+                Some(ADJUSTMENT_ID)
+            );
+            assert_eq!(
+                request.path,
+                format!("/api/pos/repairs/{REPAIR_ID}/{suffix}")
+            );
+        }
+    }
 
     fn prepared() -> PreparedRepairJsonRequest {
         PreparedRepairJsonRequest {
@@ -5902,6 +6372,7 @@ mod financial_projection_tests {
             expected_version: None,
             expected_amount_minor: None,
             expected_payment_id: None,
+            board: false,
         }
     }
 

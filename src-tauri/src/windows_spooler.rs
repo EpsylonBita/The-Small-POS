@@ -1875,7 +1875,7 @@ mod system {
             (fixture, gap)
         }
 
-        /// Incident 2026-09-30 (Tomikro Parisi, desktop 1.4.119, Star
+        /// Incident 2026-09-30 (a live shop, desktop 1.4.119, Star
         /// mC-Print3 Windows queue "MCP31 - Ethernet:TCP:"): GetJob status
         /// reads failed with `MalformedResponse(PointerOutsideCopiedRegion {
         /// field: PrinterName })`, so monitoring blocked the lane and staff got

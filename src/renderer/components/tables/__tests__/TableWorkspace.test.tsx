@@ -24,6 +24,12 @@ describe('compact table workspace', () => {
     fireEvent.click(screen.getByRole('button')); expect(select).toHaveBeenCalledOnce();
     expect(screen.queryByText('New order')).toBeNull();
   });
+  it('does not present an unavailable balance as paid or due', () => {
+    render(<TableWorkspaceCard {...base} status="occupied" hasOpenCheck balanceUnavailable onPrimary={vi.fn()} />);
+    expect(screen.getByText('Due —')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText(/0\.00/)).toBeNull();
+  });
   it('retains the open check amount, guests, waiter and paid progress', () => {
     render(<TableWorkspaceCard {...base} status="occupied" statusLabel="Occupied" hasOpenCheck covers="2/4" balance={{ due: 23, total: 33.5, paid: 10.5 }} paidPercent={31} onPrimary={vi.fn()} />);
     expect(screen.getByText('23.00 €')).toBeTruthy();

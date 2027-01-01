@@ -290,6 +290,47 @@ pub(crate) fn read_module_cache(db: &db::DbState) -> Result<serde_json::Value, S
     Ok(cache)
 }
 
+/// Whether the till KNOWS that its store lacks a module. A list it has not
+/// learned yet says nothing, so everything is asked as before
+/// (renderer: `storeLacksModule`).
+pub(crate) fn store_lacks_module(db: &db::DbState, module_id: &str) -> bool {
+    read_module_cache(db).is_ok_and(|cache| {
+        cache["apiModules"].as_array().is_some_and(|modules| {
+            !modules.is_empty() && !modules.iter().any(|m| m["module_id"] == module_id)
+        })
+    })
+}
+
+/// Raised when the till has saved a fresh module or plugin list, so that a
+/// worker resting on "the store lacks it" looks again. One waiter: Caller ID.
+pub(crate) static STORE_LEARNED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Whether the till KNOWS that its store has not bought a plugin, from the last
+/// plugin list the server gave it. No list, an empty one or another branch's
+/// says nothing (renderer: `storeLacksPlugin`).
+pub(crate) fn store_lacks_plugin(db: &db::DbState, plugin_id: &str) -> bool {
+    if store_lacks_module(db, "plugin_integrations") {
+        return true;
+    }
+    let branch = crate::commands::modules::current_module_identity(db).1;
+    let Some((answer, _)) =
+        crate::commands::api_bridge::read_cached_admin_get_response(db, "/api/pos/integrations")
+    else {
+        return false;
+    };
+    answer["integrations"].as_array().is_some_and(|rows| {
+        !branch.is_empty()
+            && !rows.is_empty()
+            && rows.iter().all(|row| row["branch_id"] == branch.as_str())
+            && !rows.iter().any(|row| {
+                row["is_purchased"] == true
+                    && ["plugin_id", "provider", "id"]
+                        .iter()
+                        .any(|key| row[*key] == plugin_id)
+            })
+    })
+}
+
 /// Read the cache named by the terminal scope and the support transport's origin.
 pub(crate) fn read_module_cache_for_support(
     db_path: &std::path::Path,
@@ -339,7 +380,9 @@ pub(crate) fn write_module_cache(
     }
     let text =
         serde_json::to_string_pretty(payload).map_err(|e| format!("serialize cache: {e}"))?;
-    std::fs::write(path, text).map_err(|e| format!("write module cache: {e}"))
+    std::fs::write(path, text).map_err(|e| format!("write module cache: {e}"))?;
+    STORE_LEARNED.notify_one();
+    Ok(())
 }
 
 pub(crate) fn prepare_operational_clear(
@@ -351,6 +394,7 @@ pub(crate) fn prepare_operational_clear(
     ),
     String,
 > {
+    ensure_no_unsent_money(&*db.conn.lock().map_err(|e| e.to_string())?)?;
     prepare_operational_clear_with_recovery(
         db,
         crate::recovery::RecoveryPointKind::PreClearOperationalData,
@@ -375,21 +419,44 @@ where
         crate::recovery::RecoveryPointKind,
     ) -> Result<crate::recovery::DestructiveSnapshotDecision, String>,
 {
-    let repair_transition = crate::repairs::arm_operational_clear()?;
+    // Arming advances the Repairs epoch. Save the scope that owns the rows.
     let recovery_decision = recovery_preflight(db, kind)?;
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    crate::repairs::complete_operational_clear(&conn, &repair_transition)?;
-    drop(conn);
+    if !matches!(
+        recovery_decision,
+        crate::recovery::DestructiveSnapshotDecision::Created
+    ) {
+        return Err("SNAPSHOT_FAILED".to_string());
+    }
+    let repair_transition = crate::repairs::arm_operational_clear()?;
     Ok((repair_transition, recovery_decision))
 }
 
+pub(crate) fn checked_clear_transaction(
+    conn: &rusqlite::Connection,
+) -> Result<rusqlite::Transaction<'_>, String> {
+    let tx = db::immediate_transaction(conn).map_err(|error| error.to_string())?;
+    ensure_no_unsent_money(&tx)?;
+    Ok(tx)
+}
+
 pub(crate) fn ensure_no_unsent_money(conn: &rusqlite::Connection) -> Result<(), String> {
-    // A rebind wipes every window, including orphaned and set-aside rows that
-    // the closing-window Z selector deliberately leaves in place.
-    let pending: bool = conn.query_row(
+    if unsent_money_count(conn)? != 0 {
+        return Err("UNSYNCED_QUEUE".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn unsent_money_count(conn: &rusqlite::Connection) -> Result<i64, String> {
+    // A Z can leave set-aside work behind. Keep it and both queues independent
+    // of the proof used for stale local marks after a queue was drained.
+    // Shifts and expenses are written together with their queue row, and nothing
+    // marks them when the server accepts it. Only the queue says what they owe,
+    // as on Android: their own mark would refuse a till that has sent it all.
+    let mut pending: i64 = conn.query_row(
         "WITH financial_tables(table_name, legacy_entity_type) AS (VALUES
              ('orders', 'order'), ('payments', 'payment'),
              ('order_payments', 'order_payment'), ('payment_adjustments', 'payment_adjustment'),
+             ('refunds', 'refund'),
              ('staff_shifts', 'shift'), ('staff_shifts', 'staff_shift'),
              ('cash_drawer_sessions', 'cash_drawer_session'), ('cash_drawer_sessions', 'cash_drawer'),
              ('shift_expenses', 'shift_expense'), ('staff_payments', 'staff_payment'),
@@ -400,25 +467,173 @@ pub(crate) fn ensure_no_unsent_money(conn: &rusqlite::Connection) -> Result<(), 
              ('gift_card_financial_closings', 'gift_card_financial_closing'),
              ('loyalty_transactions', 'loyalty_transaction'),
              ('customer_loyalty_points', 'customer_loyalty_point'),
-             ('coupons', 'coupon'), ('coupon_usage', 'coupon_usage'))
-         SELECT EXISTS(SELECT 1 FROM sync_queue
-                       WHERE COALESCE(status, '') NOT IN ('synced', 'applied')
-                         AND (entity_type IN (SELECT table_name FROM financial_tables)
-                              OR entity_type IN (SELECT legacy_entity_type FROM financial_tables)))
-         OR EXISTS(SELECT 1 FROM parity_sync_queue
-                   WHERE COALESCE(status, '') NOT IN ('synced', 'applied')
-                     AND (module_type = 'financial'
-                          OR table_name IN (SELECT table_name FROM financial_tables)))
-         OR EXISTS(SELECT 1 FROM order_payments
-                   WHERE COALESCE(sync_status, '') <> 'synced'
-                      OR COALESCE(sync_state, '') <> 'applied')
-         OR EXISTS(SELECT 1 FROM payment_adjustments
-                   WHERE COALESCE(sync_state, '') <> 'applied')",
-        [],
+             ('coupons', 'coupon'), ('coupon_usage', 'coupon_usage')),
+         reports AS (
+             SELECT id, branch_id, terminal_id, report_date, sync_state, updated_at,
+                    julianday(COALESCE(window_period_start, CASE WHEN json_valid(report_json) THEN
+                        COALESCE(json_extract(report_json,'$.period.start'), json_extract(report_json,'$.periodStart'),
+                                 json_extract(report_json,'$.period_start')) END)) AS opened,
+                    julianday(COALESCE(window_cutoff, CASE WHEN json_valid(report_json) THEN
+                        COALESCE(json_extract(report_json,'$.period.end'), json_extract(report_json,'$.periodEnd'),
+                                 json_extract(report_json,'$.period_end')) END)) AS cutoff
+             FROM z_reports
+         ),
+         confirmed AS (
+             SELECT * FROM reports WHERE sync_state='applied' AND opened < cutoff
+               AND TRIM(branch_id)<>'' AND TRIM(terminal_id)<>''
+         ),
+         latest AS (
+             SELECT f.table_name, q.entity_id, MAX(q.id) AS queue_id FROM sync_queue q
+             JOIN financial_tables f ON q.entity_type IN (f.table_name, f.legacy_entity_type)
+             WHERE f.table_name IN ('staff_order_cash_returns','z_reports')
+             GROUP BY f.table_name, q.entity_id
+         ),
+         marks(kind,id,branch,terminal,event_at,changed_at) AS (
+             SELECT 'staff_order_cash_returns', id, branch_id, terminal_id, occurred_at, occurred_at
+             FROM staff_order_cash_returns WHERE COALESCE(sync_status,'')<>'synced'
+             UNION ALL SELECT 'z_reports', r.id, r.branch_id, r.terminal_id, NULL, r.updated_at
+             FROM reports r WHERE COALESCE(r.sync_state,'')<>'applied'
+               AND NOT EXISTS (SELECT 1 FROM confirmed z WHERE z.branch_id=r.branch_id AND z.terminal_id=r.terminal_id
+                               AND z.report_date=r.report_date AND z.opened=r.opened AND z.cutoff=r.cutoff)
+         ),
+         queued(kind, id) AS (
+             SELECT f.table_name, q.entity_id FROM sync_queue q
+             JOIN financial_tables f ON q.entity_type IN (f.table_name, f.legacy_entity_type)
+             WHERE COALESCE(q.status, '') NOT IN ('synced', 'applied')
+             UNION ALL
+             SELECT f.table_name, s.record_id FROM parity_sync_set_aside s
+             JOIN financial_tables f ON s.table_name IN (f.table_name, f.legacy_entity_type)
+             UNION ALL
+             SELECT COALESCE(f.table_name, q.table_name), q.record_id FROM parity_sync_queue q
+             LEFT JOIN financial_tables f ON q.table_name IN (f.table_name, f.legacy_entity_type)
+             WHERE COALESCE(q.status, '') NOT IN ('synced', 'applied', 'superseded')
+               AND (q.module_type = 'financial' OR f.table_name IS NOT NULL
+                    OR (q.module_type='fiscal' AND NOT EXISTS (
+                        SELECT 1 FROM fiscal_branch_status b WHERE b.active=0 AND b.branch_id=
+                            CASE WHEN json_valid(q.data) THEN json_extract(q.data,'$.branchId') END)))
+         ), unsent(kind, id) AS (
+             SELECT CASE kind WHEN 'payments' THEN 'order_payments'
+                              WHEN 'refunds' THEN 'payment_adjustments'
+                              WHEN 'driver_earning' THEN 'driver_earnings' ELSE kind END, id FROM queued
+             UNION SELECT 'orders', id FROM orders WHERE COALESCE(sync_status, '') NOT IN ('synced', 'applied')
+             UNION SELECT 'order_payments', id FROM order_payments
+                 WHERE COALESCE(sync_status, '') <> 'synced' OR COALESCE(sync_state, '') <> 'applied' OR status = ?1
+             UNION SELECT 'payment_adjustments', id FROM payment_adjustments WHERE COALESCE(sync_state, '') <> 'applied'
+             UNION SELECT m.kind, m.id FROM marks m
+                 WHERE NOT EXISTS (SELECT 1 FROM confirmed z
+                     WHERE z.branch_id=m.branch AND z.terminal_id=m.terminal
+                       AND julianday(m.event_at) BETWEEN z.opened AND z.cutoff
+                       AND julianday(m.changed_at) <= z.cutoff)
+                   AND NOT EXISTS (SELECT 1 FROM latest l JOIN sync_queue q ON q.id=l.queue_id
+                     WHERE l.table_name=m.kind AND l.entity_id=m.id AND q.status IN ('synced','applied')
+                       AND UPPER(q.operation)='INSERT'
+                       AND julianday(q.created_at) >= julianday(m.changed_at)
+                       AND julianday(COALESCE(q.synced_at,q.updated_at)) >= julianday(m.changed_at))
+             UNION SELECT 'satellite_cash_handovers', id FROM satellite_cash_handovers WHERE COALESCE(state, '') NOT IN ('applied','released')
+             UNION SELECT 'financial_openings', opening_key FROM gift_financial_openings WHERE COALESCE(state, '') NOT IN ('confirmed_usable','confirmed_unusable')
+             UNION SELECT 'gift_card_financial_closings', closing_key FROM gift_financial_closings WHERE COALESCE(state, '') <> 'confirmed'
+             UNION SELECT 'gift_card_funding_attempts', attempt_key FROM gift_card_funding_attempts WHERE COALESCE(state, '') NOT IN ('completed','canceled','refused','abandoned')
+             UNION SELECT 'gift_card_return_attempts', return_key FROM gift_card_return_attempts WHERE COALESCE(state, '') NOT IN ('completed','refused')
+             UNION SELECT 'gift_card_redemption_attempts', idempotency_key FROM gift_card_redemption_attempts
+                 WHERE COALESCE(status,'') NOT IN ('applied','abandoned')
+                    OR (status='abandoned' AND definitive_rejection=0 AND (send_count>0 OR last_sent_at IS NOT NULL))
+             UNION SELECT 'repair_money', setting_key FROM local_settings WHERE setting_category='repair_money_pending'
+             UNION SELECT 'fiscal_submission', s.setting_key FROM local_settings s
+                 WHERE s.setting_category='fiscal_admission_owed' AND NOT EXISTS (
+                     SELECT 1 FROM orders o JOIN fiscal_branch_status b ON b.branch_id=o.branch_id
+                     WHERE o.id=s.setting_key AND b.active=0)
+             UNION SELECT 'orphan', setting_key FROM local_settings WHERE setting_category='ecr_orphaned_receipts'
+             UNION SELECT 'terminal_sale', e.id FROM ecr_transactions e
+                 WHERE LOWER(TRIM(e.transaction_type))='sale' AND LOWER(TRIM(e.status))<>'declined'
+                   AND COALESCE(CASE WHEN json_valid(e.receipt_data) THEN
+                       json_extract(e.receipt_data,'$.returnedToCustomer')=1
+                       OR (json_extract(e.receipt_data,'$.returnedToCustomer.outcome')=?3
+                           AND TRIM(json_extract(e.receipt_data,'$.returnedToCustomer.idempotencyKey'))<>'')
+                       END,0)=0
+                   AND (LOWER(TRIM(e.status))<>'approved' OR NULLIF(TRIM(e.order_id),'') IS NULL
+                        OR COALESCE(julianday(e.created_at) <= julianday(?2),0)=0
+                        OR EXISTS (SELECT 1 FROM orders o WHERE e.order_id IN (o.id,o.supabase_id,o.client_request_id)))
+                   AND (SELECT COUNT(*) FROM order_payments p JOIN orders o ON o.id=p.order_id
+                        WHERE e.order_id IN (o.id,o.supabase_id,o.client_request_id)
+                          AND p.transaction_ref=e.id AND p.amount_cents=e.amount
+                          AND UPPER(TRIM(p.currency))=UPPER(TRIM(e.currency))
+                          AND LOWER(TRIM(p.method))='card' AND LOWER(TRIM(p.payment_origin))='terminal'
+                          AND (p.terminal_device_id IS NULL OR p.terminal_device_id=e.device_id)) <> 1
+         ) SELECT COUNT(*) FROM unsent",
+        // A confirmed Z can sweep the payment but retain its terminal history.
+        rusqlite::params![
+            crate::payment_review::DUPLICATE_REVIEW_PAYMENT_STATUS,
+            crate::business_day::retention_deletion_cutoff_utc(conn),
+            crate::unsaved_payments::RETURNED_TO_CUSTOMER_OUTCOME,
+        ],
         |row| row.get(0),
     ).map_err(|_| "UNSYNCED_QUEUE".to_string())?;
-    if pending {
-        return Err("UNSYNCED_QUEUE".to_string());
+    pending += crate::edit_settlement_recovery::pending_financial_edits(conn, "")
+        .map_err(|_| "UNSYNCED_QUEUE".to_string())?
+        .len() as i64;
+    pending += crate::table_manual_cancellation::pending(conn, "")
+        .map_err(|_| "UNSYNCED_QUEUE".to_string())?
+        .len() as i64;
+    // The staff list skips unreadable entries. A destructive action cannot.
+    if crate::unsaved_payments::has_unrecorded_charge(conn)
+        .map_err(|_| "UNSYNCED_QUEUE".to_string())?
+    {
+        let waiting = crate::unsaved_payments::list(conn, None).map_err(|_| "UNSYNCED_QUEUE")?;
+        let mut statement = conn
+            .prepare("SELECT setting_key FROM local_settings WHERE setting_category=?1")
+            .map_err(|_| "UNSYNCED_QUEUE")?;
+        let keys = statement
+            .query_map(
+                [crate::unsaved_payments::UNSAVED_CHARGED_PAYMENT_CATEGORY],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| "UNSYNCED_QUEUE")?;
+        let mut charges = 0;
+        for key in keys {
+            let key = key.map_err(|_| "UNSYNCED_QUEUE")?;
+            let entry = crate::unsaved_payments::load(conn, &key).map_err(|_| "UNSYNCED_QUEUE")?;
+            if entry.is_none_or(|entry| entry.idempotency_key != key)
+                || waiting.iter().any(|entry| entry.idempotency_key == key)
+            {
+                charges += 1;
+            }
+        }
+        // Inconsistent evidence still forbids deletion.
+        if charges == 0 {
+            return Err("UNSYNCED_QUEUE".into());
+        }
+        pending += charges;
+    }
+    Ok(pending)
+}
+
+// A full reset also removes the repair workspace and its encryption keys.
+pub(crate) fn unsent_repair_count(conn: &rusqlite::Connection) -> Result<i64, String> {
+    conn.query_row(
+        "WITH operations(id, repair_id) AS (
+             SELECT id, COALESCE(repair_aggregate_id,record_id) FROM parity_sync_queue
+             WHERE (module_type='repairs' OR table_name IN ('repairs','repair_attachments'))
+               AND COALESCE(status,'') NOT IN ('synced','applied','superseded')
+             UNION SELECT operation_id, repair_id FROM repair_attachment_staging
+                 WHERE COALESCE(state,'') NOT IN ('confirmed','cleanup_failed')
+             UNION SELECT operation_id, repair_id FROM repair_conflicts
+                 WHERE COALESCE(state,'') NOT IN ('accepted_server','rebased')
+         ) SELECT COUNT(*) FROM (
+             SELECT DISTINCT id FROM operations
+             UNION ALL SELECT repair_id FROM repair_cache c
+                 WHERE (dirty=1 OR has_conflict=1)
+                   AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.repair_id=c.repair_id)
+         )",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|_| "UNSYNCED_QUEUE".to_string())
+}
+
+pub(crate) fn ensure_reset_is_safe(conn: &rusqlite::Connection) -> Result<(), String> {
+    ensure_no_unsent_money(conn)?;
+    if unsent_repair_count(conn)? != 0 {
+        return Err("UNSYNCED_QUEUE".into());
     }
     Ok(())
 }
@@ -450,6 +665,7 @@ fn clear_operational_tables(
         .execute_batch(
             "
         DELETE FROM payment_adjustments;
+        DELETE FROM staff_order_cash_returns;
         DELETE FROM order_payments;
         DELETE FROM shift_expenses;
         DELETE FROM cash_drawer_sessions;
@@ -493,6 +709,11 @@ fn clear_operational_tables(
     if drafts_exist {
         transaction.execute("UPDATE checkout_drafts_v1 SET draft_json=NULL,generation=generation+1,updated_at=?1",[chrono::Utc::now().to_rfc3339()]).map_err(|error|error.to_string())?;
     }
+    transaction.execute("DELETE FROM local_settings WHERE setting_category IN ('z_order','remote_payment_claim','late_order')
+        OR (setting_category='system' AND setting_key IN ('last_z_report_timestamp','pending_z_report_context'))
+        OR (setting_category='sync' AND (setting_key IN ('orders_seen_until','orders_closed_until','orders_open_from',
+            'orders_page_cursor','orders_deleted_cursor') OR setting_key GLOB 'payments_closed_parent:*'))",[])
+        .map_err(|e|e.to_string())?;
     db::set_setting(
         transaction,
         "sync",
@@ -511,18 +732,6 @@ fn clear_operational_tables(
         "payments_since",
         "1970-01-01T00:00:00.000Z",
     )?;
-    Ok(())
-}
-
-fn clear_generic_operational_data(db: &db::DbState) -> Result<(), String> {
-    let mut conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let transaction = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| format!("clear operational data: {e}"))?;
-    clear_generic_operational_data_in_transaction(&transaction)?;
-    transaction
-        .commit()
-        .map_err(|e| format!("clear operational data: {e}"))?;
     Ok(())
 }
 
@@ -612,26 +821,28 @@ where
     Ok(())
 }
 
-/// Clear the generic operational ledger while the caller still owns the
-/// repair lifecycle transition. A terminal switch uses this boundary so the
-/// old tenant is gone before any identity credential can change, while repair
-/// IPC remains blocked until the replacement scope is published.
-pub(crate) fn clear_operational_data_while_repair_blocked(
-    db: &db::DbState,
-    _repair_transition: &crate::repairs::RepairTransitionGuard,
-) -> Result<serde_json::Value, String> {
-    clear_generic_operational_data(db)?;
-    Ok(serde_json::json!({
-        "success": true
-    }))
-}
-
-pub(crate) fn clear_operational_data_after_repair_purge(
+pub(crate) fn commit_operational_clear(
     db: &db::DbState,
     repair_transition: crate::repairs::RepairTransitionGuard,
 ) -> Result<serde_json::Value, String> {
-    clear_generic_operational_data(db)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    // The repair and ordinary ledgers share one writer and one money decision.
+    let clear = (|| {
+        let tx = checked_clear_transaction(&conn)?;
+        crate::repairs::complete_operational_clear_in_transaction(&tx, &repair_transition)?;
+        clear_generic_operational_data_in_transaction(&tx)?;
+        tx.commit().map_err(|e| e.to_string())
+    })();
+    if let Err(error) = clear {
+        if let Err(undo_error) = crate::repairs::cancel_operational_clear(&repair_transition) {
+            if error != "UNSYNCED_QUEUE" {
+                return Err(undo_error);
+            }
+            tracing::warn!("Repair scope restore failed after refusing to clear unsent money");
+        }
+        return Err(error);
+    }
+    crate::repairs::cleanup_operational_clear_after_commit(&conn, &repair_transition)?;
     crate::repairs::finish_operational_clear(&conn, &repair_transition)?;
 
     Ok(serde_json::json!({
@@ -641,7 +852,7 @@ pub(crate) fn clear_operational_data_after_repair_purge(
 
 pub(crate) fn clear_operational_data_inner(db: &db::DbState) -> Result<serde_json::Value, String> {
     let (repair_transition, _recovery_decision) = prepare_operational_clear(db)?;
-    clear_operational_data_after_repair_purge(db, repair_transition)
+    commit_operational_clear(db, repair_transition)
 }
 
 pub(crate) async fn fetch_supabase_rows(
@@ -827,16 +1038,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_store_lacks_only_a_module_missing_from_a_learned_list() {
+        let _keyring = crate::tests::fake_keyring::install_seeded([
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+            ("terminal_id", "till"),
+            ("admin_dashboard_url", "https://admin.example.test"),
+        ]);
+        let test_db = crate::tests::harness::TestDb::open();
+        let db = &test_db.state;
+        let learn = |ids: &[&str]| {
+            let modules: Vec<_> = ids
+                .iter()
+                .map(|id| serde_json::json!({ "module_id": id }))
+                .collect();
+            write_module_cache(
+                db,
+                &serde_json::json!({
+                    "storeScopeVersion": 3,
+                    "adminDashboardUrl": "https://admin.example.test",
+                    "organizationId": "org",
+                    "branchId": "branch",
+                    "terminalId": "till",
+                    "apiModules": modules,
+                }),
+            )
+            .unwrap();
+        };
+        assert!(!store_lacks_module(db, "users"), "nothing learned yet");
+        learn(&[]);
+        assert!(
+            !store_lacks_module(db, "users"),
+            "an empty list says nothing"
+        );
+        learn(&["menu", "orders"]);
+        assert!(store_lacks_module(db, "users"));
+        learn(&["menu", "orders", "users"]);
+        assert!(!store_lacks_module(db, "users"));
+    }
+
+    #[test]
+    fn a_store_lacks_only_a_plugin_not_bought_in_a_list_of_its_own_branch() {
+        let _keyring = crate::tests::fake_keyring::install_seeded([
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+            ("terminal_id", "till"),
+            ("admin_dashboard_url", "https://admin.example.test"),
+        ]);
+        let test_db = crate::tests::harness::TestDb::open();
+        let db = &test_db.state;
+        let row = |id: &str, branch: &str, bought: bool| serde_json::json!({ "plugin_id": id, "branch_id": branch, "is_purchased": bought });
+        let learn = |rows: Vec<serde_json::Value>| {
+            crate::commands::api_bridge::cache_admin_get_response(
+                db,
+                "/api/pos/integrations",
+                &serde_json::json!({ "success": true, "integrations": rows }),
+            )
+            .unwrap();
+            store_lacks_plugin(db, "caller_id")
+        };
+        assert!(!store_lacks_plugin(db, "caller_id"), "nothing learned yet");
+        assert!(!learn(vec![]), "an empty list says nothing");
+        assert!(!learn(vec![row("caller_id", "another", false)]));
+        assert!(learn(vec![
+            row("caller_id", "branch", false),
+            row("efood", "branch", true)
+        ]));
+        assert!(!learn(vec![row("caller_id", "branch", true)]));
+    }
+
+    #[test]
     fn rebind_keeps_original_pending_shared_payload_and_retry_state() {
         let database = crate::tests::harness::TestDb::open();
         let conn = database.state.conn.lock().unwrap();
         conn.execute("INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status,attempts,claim_generation) VALUES('customer-original','customers','customer','INSERT','{\"phone\":\"210\"}','org','failed',4,8)",[]).unwrap();
+        db::set_setting(&conn, "sync", "orders_seen_until", "2026-02-16T18:00:00Z").unwrap();
         crate::group_scope::record_queue_scope(&conn, "customer-original", "customers", "org")
             .unwrap();
         let tx = crate::db::immediate_transaction(&conn).unwrap();
         ensure_no_unsent_money(&tx).unwrap();
         clear_rebind_operational_data_in_transaction(&tx).unwrap();
         tx.commit().unwrap();
+        assert_eq!(db::get_setting(&conn, "sync", "orders_seen_until"), None);
         let held:(String,String,i64,i64)=conn.query_row("SELECT data,status,attempts,claim_generation FROM parity_sync_queue WHERE id='customer-original'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
         assert_eq!(held, (r#"{"phone":"210"}"#.into(), "failed".into(), 4, 8));
         assert_eq!(
@@ -858,8 +1141,68 @@ mod tests {
     }
 
     #[test]
+    fn explicit_clear_holds_the_writer_and_refuses_unsent_money() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        let tx = checked_clear_transaction(&conn).unwrap();
+        assert!(!tx.is_autocommit());
+        tx.rollback().unwrap();
+        conn.execute_batch(
+            "INSERT INTO sync_queue (entity_type, entity_id, operation, payload, idempotency_key, status)
+             VALUES ('payment', 'receipt', 'INSERT', '{}', 'receipt', 'pending');",
+        )
+        .unwrap();
+        assert!(matches!(
+            checked_clear_transaction(&conn),
+            Err(error) if error == "UNSYNCED_QUEUE"
+        ));
+        assert!(conn.is_autocommit());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM sync_queue", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
     #[serial_test::serial]
-    fn diagnostics_clear_with_unsent_money_preserves_recovery_snapshot() {
+    fn every_operational_clear_preserves_unsent_money_before_repair_purge() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let database = crate::tests::harness::TestDb::open();
+        let db = &database.state;
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO orders (id, items, total_amount, status, sync_status, created_at, updated_at)
+             VALUES ('sale', '[]', 1, 'completed', 'pending', datetime('now'), datetime('now'));
+             INSERT INTO parity_sync_queue
+                (id, table_name, record_id, operation, data, organization_id, module_type, status)
+             VALUES ('job', 'repairs', 'job', 'INSERT', '{}', 'org', 'repairs', 'pending');",
+        ).unwrap();
+        let direct = crate::recovery::snapshot_before_destructive_action(
+            db,
+            crate::recovery::RecoveryPointKind::PreClearOperationalData,
+        );
+        assert_eq!(direct.unwrap_err(), "UNSYNCED_QUEUE");
+        assert_eq!(
+            clear_operational_data_inner(db).unwrap_err(),
+            "UNSYNCED_QUEUE"
+        );
+        assert!(crate::recovery::list_recovery_points(db)
+            .unwrap()
+            .is_empty());
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(conn.query_row(
+            "SELECT COUNT(*) FROM orders, parity_sync_queue WHERE orders.id='sale' AND parity_sync_queue.id='job'",
+            [], |row| row.get::<_, i64>(0),
+        ).unwrap(), 1);
+        drop(conn);
+        drop(crate::repairs::acquire_terminal_binding_lease().unwrap());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn diagnostics_clear_preserves_unsent_money_then_snapshots_acknowledged_rows() {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
         let database = crate::tests::harness::TestDb::open();
@@ -931,7 +1274,35 @@ mod tests {
             conn.execute_batch("CREATE TABLE checkout_drafts_v1(organization_id TEXT,branch_id TEXT,terminal_id TEXT,generation INTEGER,draft_json TEXT,updated_at TEXT); INSERT INTO checkout_drafts_v1 VALUES('org','branch','terminal',0,'{}','now');").expect("seed draft reset fence");
         }
 
-        clear_operational_data_inner(db).expect("clear operational data");
+        assert_eq!(
+            clear_operational_data_inner(db).unwrap_err(),
+            "UNSYNCED_QUEUE"
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            for table in [
+                "orders",
+                "order_payments",
+                "sync_queue",
+                "parity_sync_queue",
+            ] {
+                assert_eq!(
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+            }
+            conn.execute_batch(
+                "UPDATE orders SET sync_status='synced';
+                 UPDATE order_payments SET sync_status='synced', sync_state='applied';
+                 UPDATE sync_queue SET status='applied';
+                 DELETE FROM parity_sync_queue;
+                 INSERT INTO parity_sync_queue (id, table_name, record_id, operation, data, organization_id)
+                 VALUES ('other', 'customers', 'customer', 'UPDATE', '{}', 'org');",
+            ).unwrap();
+        }
+        clear_operational_data_inner(db).expect("clear acknowledged operational data");
 
         let conn = db.conn.lock().expect("lock db");
         for table in [
@@ -1017,6 +1388,268 @@ mod tests {
     }
 
     #[test]
+    fn acknowledged_z_windows_release_only_covered_money_for_reset_and_rebind() {
+        let database = crate::tests::harness::TestDb::open();
+        let mut conn = database.state.conn.lock().unwrap();
+        crate::db::set_setting(&conn, "terminal", "branch_id", "shop").unwrap();
+        crate::db::set_setting(&conn, "terminal", "terminal_id", "main").unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,
+                    check_in_time,check_out_time,created_at,updated_at,sync_status)
+               VALUES ('s','a','shop','main','cashier','closed','2025-12-31T08:00Z','2025-12-31T17:00Z',
+                       '2025-12-31T08:00Z','2025-12-31T17:00Z','pending'),
+                      ('mirror','b','shop','phone','server','active','2026-12-31T08:00Z',NULL,
+                       '2026-12-31T08:00Z','2026-12-31T08:00Z','pending');
+               INSERT INTO shift_expenses(id,staff_shift_id,staff_id,branch_id,expense_type,amount,
+                    description,sync_status,created_at,updated_at)
+               VALUES ('expense','s','a','shop','supplies',1,'supplies','failed','2025-12-31T09:00Z','2025-12-31T09:00Z');
+               INSERT INTO orders(id,branch_id,terminal_id,sync_status) VALUES ('order','shop','main','synced');
+               INSERT INTO order_payments(id,order_id,method,amount,amount_cents,sync_status,sync_state,created_at,updated_at)
+               VALUES ('paid','order','cash',1,100,'synced','applied','2025-12-31T10:00Z','2025-12-31T10:00Z');
+               INSERT INTO staff_order_cash_returns(id,organization_id,branch_id,terminal_id,order_id,payment_id,
+                    source_staff_id,source_staff_shift_id,source_role,receiving_cashier_shift_id,receiving_drawer_id,
+                    amount_cents,currency,cancellation_event_id,actor_staff_id,reason,occurred_at,idempotency_key,payload_json)
+               VALUES ('back','org','shop','main','order','paid','driver','drive','driver','s','drawer',
+                       100,'EUR','cancel','a','return','2025-12-31T11:00Z','return','{}');
+               INSERT INTO z_reports(id,shift_id,branch_id,terminal_id,report_date,generated_at,created_at,updated_at,
+                    window_period_start,window_cutoff,report_json,sync_state)
+               VALUES ('old','s','shop','main','2025-12-31','2025-12-31T18:00Z','2025-12-31T18:00Z','2025-12-31T18:00Z',
+                       NULL,NULL,'{"period":{"start":"2025-12-31T07:00Z","end":"2025-12-31T18:00Z"}}','failed'),
+                      ('sent','s','shop','main','2025-12-31','2025-12-31T18:01Z','2025-12-31T18:01Z','2025-12-31T18:02Z',
+                       '2025-12-31T07:00Z','2025-12-31T19:00+01:00','{}','applied'),
+                      ('latest','s','shop','main','2026-12-30','2026-12-30T18:00Z','2026-12-30T18:00Z','2026-12-30T18:01Z',
+                       '2026-12-30T07:00Z','2026-12-30T18:00Z','{}','applied');
+               INSERT INTO ecr_devices(id,name,device_type,connection_type) VALUES('d','test','payment_terminal','usb');
+               INSERT INTO ecr_transactions(id,device_id,transaction_type,amount,status,started_at,created_at)
+               VALUES('refusal','d','sale',100,'declined','2025-12-31T11:00Z','2025-12-31T11:00Z');"#,
+        ).unwrap();
+        ensure_reset_is_safe(&conn).unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+        for rebind in [true, false] {
+            let tx = checked_clear_transaction(&conn).unwrap();
+            if rebind {
+                clear_rebind_operational_data_in_transaction(&tx).unwrap();
+            } else {
+                clear_generic_operational_data_in_transaction(&tx).unwrap();
+            }
+            assert_eq!(
+                tx.query_row("SELECT COUNT(*) FROM staff_order_cash_returns", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                0
+            );
+            tx.rollback().unwrap();
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT sync_status FROM staff_shifts WHERE id='s'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "pending"
+        );
+
+        // Sent work of the current day: nothing in a queue, whatever its own mark says.
+        for change in [
+            "UPDATE staff_shifts SET check_out_time='2026-12-31T17:00Z' WHERE id='s'",
+            "UPDATE shift_expenses SET created_at='2026-12-31T09:00Z'",
+            "UPDATE staff_shifts SET terminal_id='main' WHERE id='mirror'",
+            "UPDATE staff_shifts SET check_out_time=NULL,status='active' WHERE id='s'",
+        ] {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(change).unwrap();
+            ensure_no_unsent_money(&tx).expect(change);
+            ensure_reset_is_safe(&tx).expect(change);
+        }
+
+        for change in [
+            "UPDATE staff_order_cash_returns SET occurred_at='2026-12-31T11:00Z'",
+            "UPDATE z_reports SET window_cutoff='2026-12-31T18:00Z' WHERE id='old'",
+            "UPDATE z_reports SET sync_state='pending',close_state='closed_local' WHERE id='sent'",
+            "UPDATE z_reports SET terminal_id='other' WHERE id='sent'",
+            "UPDATE z_reports SET branch_id='other' WHERE id='sent'",
+            "UPDATE staff_order_cash_returns SET occurred_at='unreadable'",
+            "UPDATE ecr_transactions SET status='timeout',created_at='2026-12-31T12:00Z'",
+            "UPDATE order_payments SET status='duplicate_review'",
+            "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status)
+             VALUES('q','staff_shifts','mirror','UPDATE','{}','org','conflict')",
+            "INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key)
+             VALUES('shift_expense','expense','INSERT','{}','unsent')",
+            "INSERT INTO satellite_cash_handovers(id,satellite_shift_id,branch_id,terminal_id,cashier_shift_id,
+                  drawer_id,currency,opening_cents,counted_cents,state,created_at)
+             VALUES('h','phone','shop','main','s','drawer','EUR',0,100,'refused','2025-12-31T10:00Z')",
+            "INSERT INTO gift_card_redemption_attempts(idempotency_key,organization_id,branch_id,terminal_id,
+                  local_order_id,remote_order_id,amount_cents,currency,card_fingerprint,request_fingerprint,status,created_at,updated_at)
+             VALUES('gift','org','shop','main','order','remote',100,'EUR','card','request','pending','2025-12-31T10:00Z','2025-12-31T10:00Z')",
+            "INSERT INTO local_settings(setting_category,setting_key,setting_value)
+             VALUES('fiscal_admission_owed','order','{}')",
+        ] {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(change).unwrap();
+            assert_eq!(ensure_no_unsent_money(&tx), Err("UNSYNCED_QUEUE".into()), "{change}");
+            assert_eq!(ensure_reset_is_safe(&tx), Err("UNSYNCED_QUEUE".into()), "{change}");
+        }
+    }
+
+    #[test]
+    fn a_shift_and_an_expense_owe_only_what_their_queue_says() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO staff_shifts(id,staff_id,role_type,status,check_in_time,check_out_time,closing_cash_amount,
+                    sync_status,created_at,updated_at)
+             VALUES('s','a','cashier','closed','2026-12-31T08:00Z','2026-12-31T12:00Z',10,'pending',
+                    '2026-12-31T08:00Z','2026-12-31T12:00Z');
+             INSERT INTO shift_expenses(id,staff_shift_id,staff_id,branch_id,expense_type,amount,description,
+                    sync_status,created_at,updated_at)
+             VALUES('e','s','a','b','supplies',1,'supplies','failed','2026-12-31T09:00Z','2026-12-31T09:00Z')",
+        ).unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status)
+             VALUES('close','staff_shifts','s','UPDATE','{}','org','pending');
+             INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key)
+             VALUES('shift','s','UPDATE','{}','close'),('shift_expense','e','INSERT','{}','expense')",
+        ).unwrap();
+        assert_eq!(
+            unsent_money_count(&conn).unwrap(),
+            2,
+            "one shift, although it waits twice"
+        );
+        conn.execute_batch("UPDATE sync_queue SET status='synced'")
+            .unwrap();
+        assert_eq!(unsent_money_count(&conn).unwrap(), 1);
+        conn.execute_batch("DELETE FROM parity_sync_queue").unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+        ensure_reset_is_safe(&conn).unwrap();
+    }
+
+    #[test]
+    fn a_z_cutoff_cannot_settle_an_orderless_terminal_charge_or_a_review_hold() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        crate::db::set_setting(
+            &conn,
+            "system",
+            "last_confirmed_z_cutoff",
+            "2026-12-30T18:00:00Z",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO ecr_devices(id,name,device_type,connection_type) VALUES('d','test','payment_terminal','usb');
+             INSERT INTO ecr_transactions(id,device_id,transaction_type,amount,status,started_at,created_at)
+             VALUES('test','d','sale',100,'approved','2025-12-31T11:00Z','2025-12-31T11:00Z');
+             INSERT INTO parity_sync_set_aside(queue_id,table_name,record_id,reason_code,set_aside_by_staff_id,set_aside_at,organization_id)
+             VALUES('gone','shift_expenses','held','review','manager','2025-12-31T12:00Z','org')",
+        ).unwrap();
+        assert_eq!(unsent_money_count(&conn).unwrap(), 2);
+        conn.execute_batch("UPDATE ecr_transactions SET order_id='missing',status='timeout'")
+            .unwrap();
+        assert_eq!(
+            unsent_money_count(&conn).unwrap(),
+            2,
+            "an unknown outcome is not a swept payment"
+        );
+        conn.execute_batch("UPDATE ecr_transactions SET status='declined'")
+            .unwrap();
+        assert_eq!(unsent_money_count(&conn).unwrap(), 1);
+        conn.execute_batch("DELETE FROM parity_sync_set_aside")
+            .unwrap();
+        ensure_reset_is_safe(&conn).unwrap();
+    }
+
+    #[test]
+    fn destructive_clear_keeps_unrecorded_terminal_sales_and_pending_edits() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO ecr_devices(id,name,device_type,connection_type) VALUES('d','test','payment_terminal','usb');
+             INSERT INTO ecr_transactions(id,device_id,order_id,transaction_type,amount,currency,status,started_at)
+             VALUES('tx','d','before-order','sale',1000,'EUR','approved','now');",
+        ).unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch(
+            r#"UPDATE ecr_transactions SET receipt_data='{"returnedToCustomer":false}'"#,
+        )
+        .unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch(
+            r#"UPDATE ecr_transactions SET receipt_data='{"returnedToCustomer":{}}'"#,
+        )
+        .unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch(
+            r#"UPDATE ecr_transactions SET receipt_data='{"returnedToCustomer":{"idempotencyKey":"sale","outcome":"returned_to_customer","resolvedBy":"manager","resolvedAt":"now"}}'"#,
+        ).unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+        conn.execute_batch(
+            r#"UPDATE ecr_transactions SET receipt_data='{"returnedToCustomer":true}';
+               CREATE TABLE edit_settlement_attempts_v1(order_id TEXT,branch_id TEXT,state TEXT,request_json TEXT);
+               INSERT INTO edit_settlement_attempts_v1 VALUES('held','branch','refused','{"action":{"type":"collect"}}');"#,
+        ).unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch("UPDATE edit_settlement_attempts_v1 SET state='reconciled'")
+            .unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+    }
+
+    #[test]
+    fn destructive_clear_keeps_pending_gift_debits_and_refused_phone_handovers() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO gift_card_redemption_attempts(idempotency_key,organization_id,branch_id,terminal_id,local_order_id,remote_order_id,amount_cents,currency,card_fingerprint,request_fingerprint,status,created_at,updated_at)
+             VALUES('gift','org','b','t','local','remote',100,'EUR','card','request','pending','now','now')",
+        ).unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch(
+            "UPDATE gift_card_redemption_attempts SET status='applied';
+             INSERT INTO satellite_cash_handovers(id,satellite_shift_id,branch_id,terminal_id,cashier_shift_id,drawer_id,currency,opening_cents,counted_cents,state,created_at)
+             VALUES('h','phone','b','t','cashier','drawer','EUR',0,1000,'refused','now')",
+        ).unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch("UPDATE satellite_cash_handovers SET state='applied'")
+            .unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+    }
+
+    #[test]
+    fn destructive_clear_keeps_set_aside_receipts_until_a_person_resolves_them() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO orders(id,sync_status) VALUES('original','synced');
+             INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,sync_status,sync_state,created_at,updated_at)
+             VALUES('held','original','cash',10,1000,'duplicate_review','synced','applied','now','now');",
+        ).unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn).unwrap_err(), "UNSYNCED_QUEUE");
+        conn.execute_batch("UPDATE order_payments SET status='voided' WHERE id='held'")
+            .unwrap();
+        ensure_no_unsent_money(&conn).unwrap();
+    }
+
+    #[test]
+    fn superseded_parity_evidence_alone_permits_clearing() {
+        let database = crate::tests::harness::TestDb::open();
+        let conn = database.state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO parity_sync_queue (id, table_name, record_id, operation, data, organization_id, status)
+             VALUES ('adopted', 'orders', 'order', 'UPDATE', '{}', 'org', 'superseded');",
+        )
+        .unwrap();
+        drop(checked_clear_transaction(&conn).unwrap());
+        conn.execute_batch(
+            "INSERT INTO sync_queue (entity_type, entity_id, operation, payload, idempotency_key, status)
+             VALUES ('order', 'order', 'UPDATE', '{}', 'legacy', 'superseded');",
+        )
+        .unwrap();
+        assert_eq!(ensure_no_unsent_money(&conn), Err("UNSYNCED_QUEUE".into()));
+    }
+
+    #[test]
     fn terminal_rebind_money_gate_covers_queues_and_unqueued_payments() {
         let database = crate::tests::harness::TestDb::open();
         let mut conn = database.state.conn.lock().unwrap();
@@ -1025,6 +1658,7 @@ mod tests {
             ("payments", "payment"),
             ("order_payments", "order_payment"),
             ("payment_adjustments", "payment_adjustment"),
+            ("refunds", "refund"),
             ("staff_shifts", "shift"),
             ("staff_shifts", "staff_shift"),
             ("cash_drawer_sessions", "cash_drawer"),
@@ -1092,7 +1726,10 @@ mod tests {
             [],
         )
         .unwrap();
-        ensure_no_unsent_money(&conn).expect("acknowledged payment permits rebind");
+        assert_eq!(ensure_no_unsent_money(&conn), Err("UNSYNCED_QUEUE".into()));
+        conn.execute("UPDATE orders SET sync_status='synced'", [])
+            .unwrap();
+        ensure_no_unsent_money(&conn).expect("acknowledged sale and payment permit rebind");
         conn.execute("INSERT INTO payment_adjustments (id, payment_id, order_id, adjustment_type, amount, reason, created_at, updated_at) VALUES ('unqueued-adjustment', 'unqueued-payment', 'unqueued-order', 'refund', 1, 'test', datetime('now'), datetime('now'))", []).unwrap();
         assert_eq!(ensure_no_unsent_money(&conn), Err("UNSYNCED_QUEUE".into()));
         conn.execute("UPDATE payment_adjustments SET sync_state='applied'", [])
@@ -1115,7 +1752,7 @@ mod tests {
                 "INSERT INTO orders (
                      id, items, total_amount, total_amount_cents, status,
                      sync_status, created_at, updated_at
-                 ) VALUES ('detector-order', '[]', 3.0, 300, 'pending', 'pending',
+                 ) VALUES ('detector-order', '[]', 3.0, 300, 'pending', 'synced',
                            datetime('now'), datetime('now'));
                  INSERT INTO parity_sync_queue (
                      id, table_name, record_id, operation, data, organization_id,

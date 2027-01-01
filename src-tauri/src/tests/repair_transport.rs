@@ -2883,6 +2883,7 @@ fn repair_typed_online_requests_compile_only_fixed_allowlisted_routes() {
     let cases = vec![
         (
             RepairJsonRequest::List {
+                board: false,
                 status: Some("ready".to_string()),
                 search: Some("R-ATH-26".to_string()),
                 limit: 25,
@@ -2902,6 +2903,11 @@ fn repair_typed_online_requests_compile_only_fixed_allowlisted_routes() {
             RepairJsonRequest::Settings,
             "GET",
             "/api/pos/repairs/settings",
+        ),
+        (
+            RepairJsonRequest::IntakeSettings,
+            "GET",
+            "/api/pos/repairs/settings?include=intake_categories",
         ),
         (
             RepairJsonRequest::Customers {
@@ -3523,6 +3529,7 @@ fn repair_typed_read_responses_are_strict_and_attachment_metadata_is_minimized()
     let cases = vec![
         (
             RepairJsonRequest::List {
+                board: true,
                 status: None,
                 search: None,
                 limit: 25,
@@ -3534,6 +3541,7 @@ fn repair_typed_read_responses_are_strict_and_attachment_metadata_is_minimized()
                     "status": "repairing", "priority": "normal", "title": "Screen repair",
                     "intake_mode": "standard", "is_anonymous": false,
                     "assigned_staff_id": STAFF_ID, "due_at": null, "completed_at": null,
+                    "closed_at": null,
                     "version": 3, "created_at": "2026-08-26T09:00:00.000Z",
                     "updated_at": "2026-08-26T10:00:00.000Z"
                 }],
@@ -3547,10 +3555,15 @@ fn repair_typed_read_responses_are_strict_and_attachment_metadata_is_minimized()
             minimal_workspace(),
         ),
         (
-            RepairJsonRequest::Settings,
+            RepairJsonRequest::IntakeSettings,
             serde_json::json!({
                 "settings": {
                     "source": "branch", "number_prefix": "R", "currency": "EUR",
+                    "intake_categories": [{
+                        "id": REPAIR_ID, "name": "Cameras", "icon": "camera",
+                        "models": ["X1"], "issues": ["Lens"],
+                        "fields": [{"kind": "serial", "label": "Serial"}]
+                    }],
                     "quick_service_enabled": true, "default_priority": "normal",
                     "default_sla_hours": 48, "ready_collection_days": 14,
                     "delivery_balance_policy": "require_zero_balance",
@@ -3602,6 +3615,45 @@ fn repair_typed_read_responses_are_strict_and_attachment_metadata_is_minimized()
     ];
     for (request, body) in cases {
         let prepared = prepare_repair_json_request(&session, &request).expect("typed read spec");
+        if matches!(request, RepairJsonRequest::IntakeSettings) {
+            let ordinary = prepare_repair_json_request(&session, &RepairJsonRequest::Settings)
+                .expect("ordinary settings spec");
+            assert_eq!(
+                classify_repair_json_response_body(
+                    200,
+                    body.to_string().as_bytes(),
+                    None,
+                    &ordinary
+                ),
+                RepairJsonDisposition::MalformedResponse
+            );
+            let mut malformed = body.clone();
+            malformed["settings"]["intake_categories"][0]["fields"][0]["kind"] =
+                serde_json::json!("unknown");
+            assert_eq!(
+                classify_repair_json_response_body(
+                    200,
+                    malformed.to_string().as_bytes(),
+                    None,
+                    &prepared
+                ),
+                RepairJsonDisposition::MalformedResponse
+            );
+            let mut ordinary_body = body.clone();
+            ordinary_body["settings"]
+                .as_object_mut()
+                .unwrap()
+                .remove("intake_categories");
+            assert!(matches!(
+                classify_repair_json_response_body(
+                    200,
+                    ordinary_body.to_string().as_bytes(),
+                    None,
+                    &ordinary
+                ),
+                RepairJsonDisposition::Success { .. }
+            ));
+        }
         let disposition =
             classify_repair_json_response_body(200, body.to_string().as_bytes(), None, &prepared);
         assert!(
@@ -4347,6 +4399,19 @@ fn repair_typed_money_success_shapes_are_exact_and_version_bound() {
                 serde_json::json!("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
             );
 
+            corrective_without_projection
+                .as_object_mut()
+                .unwrap()
+                .remove("reporting_projection");
+            assert!(matches!(
+                classify_repair_json_response_body(
+                    200,
+                    corrective_without_projection.to_string().as_bytes(),
+                    None,
+                    &prepared
+                ),
+                RepairJsonDisposition::Success { .. }
+            ));
             let mut projection_without_shift = response.clone();
             projection_without_shift["reporting_shift_id"] = serde_json::Value::Null;
             assert_eq!(

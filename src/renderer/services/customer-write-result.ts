@@ -7,7 +7,7 @@ import type { Customer } from '../../shared/types/customer';
  * Kept in its own module so a component can read a result without the
  * CustomerService singleton (tests mock that module).
  *
- * Incident 2026-09-28 (Tomikro, desktop 1.4.118): the office refused an
+ * Incident 2026-09-28 (field incident, desktop 1.4.118): the office refused an
  * 11-digit phone with 400 INVALID_PHONE, the terminal saved the customer
  * "offline" anyway and queued a row that could never sync, and the Z report
  * was blocked. The native command now answers a coded application rejection

@@ -14,6 +14,19 @@ describe('Customer display leased TWINT projection',()=>{
   first.release();await publishCustomerDisplaySnapshot(base);
   expect(mocks.invoke).toHaveBeenLastCalledWith('customer-display-publish',base);
  });
+ it('removes the superseded QR while display discovery is still pending', async () => {
+  let finish!: (value: unknown) => void;
+  mocks.capabilities.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const controller = new AbortController();
+  const pending = acquireCustomerTwintQr(mocks.scope, qr, true, controller.signal);
+  await vi.waitFor(() => expect(mocks.capabilities).toHaveBeenCalled());
+  controller.abort();
+  await publishCustomerDisplaySnapshot(null);
+  const last = mocks.invoke.mock.calls.at(-1)?.[1];
+  finish(null);
+  (await pending).release();
+  expect(last).toBeNull();
+ });
  it('old lease cleanup cannot clear a newer QR',async()=>{
   const old=await acquireCustomerTwintQr(mocks.scope,qr,false);
   const newer=await acquireCustomerTwintQr(mocks.scope,{...qr,amount:20},false);

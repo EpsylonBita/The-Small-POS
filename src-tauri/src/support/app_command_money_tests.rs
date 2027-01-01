@@ -235,6 +235,39 @@ fn method_change_uses_the_exact_payment_and_counts_courier_and_queue_writes() {
 }
 
 #[test]
+fn support_cash_refund_uses_the_drivers_remaining_order_cash() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    let mut f = paid_fixture();
+    open_drawer(&f);
+    sql(&f,&format!("INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,check_in_time,currency,created_at,updated_at)
+        VALUES('driver-shift','driver','{BRANCH}','{TERMINAL}','driver','active','{AT}','EUR','{AT}','{AT}');
+        UPDATE orders SET driver_id='driver',staff_shift_id='driver-shift',order_type='delivery' WHERE id='{LOCAL}';
+        UPDATE order_payments SET staff_id='driver',staff_shift_id='driver-shift' WHERE id='{PAYMENT}';
+        INSERT INTO driver_earnings(id,driver_id,staff_shift_id,order_id,branch_id,payment_method,total_earning,
+            cash_collected,cash_collected_cents,cash_to_return,cash_to_return_cents,created_at,updated_at)
+        VALUES('earning','driver','driver-shift','{LOCAL}','{BRANCH}','cash',0,12,1200,12,1200,'{AT}','{AT}');"));
+    let (run, p, snap) = preview_and_intent(&mut f, &refund_preview(425, "cash"));
+    assert_eq!(run_apply(&f, &run, p, &snap).unwrap()["status"], "done");
+    assert_eq!(
+        scalar::<String>(&f, "SELECT cash_handler FROM payment_adjustments"),
+        "driver_shift"
+    );
+    assert_eq!(
+        scalar::<i64>(&f, "SELECT cash_to_return_cents FROM driver_earnings"),
+        775
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &f,
+            "SELECT COALESCE(total_refunds_cents,0) FROM cash_drawer_sessions"
+        ),
+        0
+    );
+}
+
+#[test]
 fn cash_refund_spends_this_drawer_with_no_staff_actor_and_recovers_from_the_key() {
     let _keys = fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
@@ -376,13 +409,13 @@ fn refund_protects_last_retained_money_and_requires_a_synced_receipt_and_drawer(
     let _keys = fake_keyring::install_empty();
     let f = paid_fixture();
     let small = refund_preview(91, "cash");
-    assert_money_refused(&f, &small, UNSUPPORTED, None); // no drawer
+    assert_money_refused(&f, &small, DENIED, Some("refund_drawer_required"));
     open_drawer(&f);
     sql(
         &f,
         "UPDATE cash_drawer_sessions SET terminal_id='other-till'",
     );
-    assert_money_refused(&f, &small, UNSUPPORTED, None);
+    assert_money_refused(&f, &small, DENIED, Some("refund_drawer_required"));
     sql(
         &f,
         &format!("UPDATE cash_drawer_sessions SET terminal_id='{TERMINAL}'"),
@@ -635,9 +668,10 @@ fn both_money_steps_check_scope_provenance_fiscal_and_owner_refusals_on_each_rea
     sql(&f, &format!("INSERT INTO driver_earnings(id,driver_id,order_id,branch_id,payment_method,total_earning,
              settled,is_transferred,created_at,updated_at)
         VALUES('frozen-earning','driver','{LOCAL}','{BRANCH}','cash',0,1,0,'{AT}','{AT}')"));
-    for c in &commands {
+    for c in &commands[..2] {
         assert_money_refused(&f, c, UNSUPPORTED, None);
     }
+    assert!(money_proof(&f, &refund_preview(400, "cash")).is_ok());
     sql(&f, "DELETE FROM driver_earnings");
     sql(&f, &format!("INSERT INTO ecr_devices(id,name,device_type,connection_type)
            VALUES('provider-device','Provider terminal','payment_terminal','network');
@@ -931,20 +965,37 @@ fn fiscal_inactive_admits_production_cancel_and_money_steps_but_active_or_unknow
 }
 
 #[test]
+fn w6_card_return_cannot_promise_a_write_to_an_inactive_courier() {
+    let _keys = fake_keyring::install_empty();
+    let f = paid_fixture();
+    card_mark(&f, BRANCH, ProviderAdmission::NotConnected);
+    attach_driver(&f);
+    sql(&f, "UPDATE order_payments SET method='card';
+        UPDATE driver_earnings SET payment_method='card', cash_collected=0, cash_collected_cents=0,
+            cash_to_return=0, cash_to_return_cents=0, card_amount=12, card_amount_cents=1200;
+        UPDATE staff_shifts SET status='closed',check_out_time=check_in_time WHERE id='driver-shift'");
+    assert_money_refused(&f, &refund_preview(500, "card"), UNSUPPORTED, None);
+    sql(&f, "UPDATE driver_earnings SET staff_shift_id=NULL");
+    assert_money_refused(&f, &refund_preview(500, "card"), UNSUPPORTED, None);
+    assert_eq!(
+        scalar::<i64>(&f, "SELECT card_amount_cents FROM driver_earnings"),
+        1200
+    );
+}
+
+#[test]
 fn card_refund_reduces_card_courier_money_without_using_a_drawer() {
     let _keys = fake_keyring::install_empty();
     let _gate = critical_op::install_test_gate();
     let _clock = clock::freeze_deadline_clock();
     let mut f = paid_fixture();
     card_mark(&f, BRANCH, ProviderAdmission::NotConnected);
+    attach_driver(&f);
     sql(
         &f,
-        &format!(
-            "UPDATE order_payments SET method='card';
-        INSERT INTO driver_earnings(id,driver_id,order_id,branch_id,payment_method,total_earning,
-           card_amount,card_amount_cents,created_at,updated_at)
-        VALUES('card-earning','driver','{LOCAL}','{BRANCH}','card',0,12,1200,'{AT}','{AT}');"
-        ),
+        "UPDATE order_payments SET method='card';
+         UPDATE driver_earnings SET payment_method='card',cash_collected=0,cash_collected_cents=0,
+            cash_to_return=0,cash_to_return_cents=0,card_amount=12,card_amount_cents=1200",
     );
     let (run, p, snap) = preview_and_intent(&mut f, &refund_preview(500, "card"));
     assert_writes(
@@ -1576,4 +1627,57 @@ fn cancel_legs_admit_only_refunds_and_exact_staff_cash_handbacks() {
     let mut leg = handback;
     leg["tender_from"] = json!("card");
     assert!(!money_legs_fit("order.cancel", &args, &[leg]));
+}
+
+#[test]
+fn cash_refund_refuses_a_drawer_in_another_currency() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    let f = paid_fixture();
+    sql(&f,&format!("INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,check_in_time,currency,created_at,updated_at)
+        VALUES('other-shift','other','{BRANCH}','{TERMINAL}','cashier','active','{AT}','CHF','{AT}','{AT}');
+        INSERT INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,currency,opened_at,created_at,updated_at)
+        VALUES('other','other-shift','other','{BRANCH}','{TERMINAL}','CHF','{AT}','{AT}','{AT}')"));
+    assert_money_refused(
+        &f,
+        &refund_preview(425, "cash"),
+        DENIED,
+        Some("refund_drawer_required"),
+    );
+}
+
+#[test]
+fn committed_payment_survives_session_result_limit() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let _clock = clock::freeze_deadline_clock();
+    let mut f = paid_fixture();
+    open_drawer(&f);
+    let (run, p, snap) = preview_and_intent(&mut f, &refund_preview(425, "cash"));
+    let done = run_apply(&f, &run, p, &snap).unwrap();
+    assert_eq!(done["status"], "done");
+    f.executor
+        .db
+        .conn
+        .execute(
+            "UPDATE support_session_state SET result_bytes=?1",
+            [contracts::cap("accountability", "sessionResultBytes") - 1],
+        )
+        .unwrap();
+    f.executor.finish(&run, done.clone(), f.now).unwrap();
+    let saved: String = f
+        .executor
+        .db
+        .conn
+        .query_row(
+            "SELECT result_json FROM support_accepted_commands WHERE command_id=?1",
+            [&run.command_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["data"]["status"], "done");
+    assert_eq!(saved["data"]["effect"], done["effect"]);
+    assert!(saved["data"].get("snapshot_ref").is_none());
 }

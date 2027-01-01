@@ -53,7 +53,7 @@ export interface CheckoutDraftInspection {
   checkoutInProgress?: boolean;
 }
 
-/** Payments no provider collects before the order exists (Tomikro 21/10/2026). */
+/** Payments no provider collects before the order exists (field incident). */
 const TILL_RECORDED_METHODS = ['cash', 'pending', 'table'];
 
 type DraftTransport = (command: string, input: Record<string, any>) => Promise<any>;
@@ -67,7 +67,7 @@ const nativeTransport: DraftTransport = (command, input) => getBridge().invoke(c
 
 /**
  * A refusal raised here, before or after native, never reached the native
- * support log (Tomikro 21/10/2026: a failed freeze left no trace). Native
+ * support log (field incident: a failed freeze left no trace). Native
  * errors arrive as strings and are logged where they happen.
  */
 export function draftFailureClass(cause: unknown): string | null {
@@ -88,7 +88,7 @@ const draftSignature = (value: unknown): string => JSON.stringify(value, (_key, 
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 
 /**
- * Tomikro 22/10/2026: native read about 9% of full-precision coordinates back
+ * field incident: native read about 9% of full-precision coordinates back
  * a bit off (40.658475344543604 -> 40.6584753445436), so a frozen delivery
  * never matched its confirmation and the order could not be completed. A
  * float within 1e-12 of itself is the same value here (far below a cent or a
@@ -232,7 +232,7 @@ export class CheckoutDraftStore {
   save(draft: CheckoutDraft, canWrite?: () => boolean): Promise<CheckoutDraft | null> {
     validateCheckoutDraft(draft);
     const snapshot = copy(draft);
-    // Tomikro 21/10/2026: every cart change queued its own durable write and
+    // field incident: every cart change queued its own durable write and
     // "Complete order" waited behind all of them. An editable snapshot that a
     // newer one replaced while it waited is not written; the newer one carries
     // it. A frozen checkout (freeze, confirmation) is always written.
@@ -258,7 +258,7 @@ export class CheckoutDraftStore {
       this.loaded = Promise.resolve(result);
       if (snapshot.phase === 'checkout_pending' && sameFrozenRequest(result, snapshot)) this.frozenSent = snapshot;
       else if (freezing) {
-        // Tomikro 22/10/2026: before any money moves, native must keep the
+        // field incident: before any money moves, native must keep the
         // request the till will pay. A different readback fails the freeze;
         // the cart goes back for editing (abandonUncommittedFreeze).
         this.refusedFreeze = { generation: this.generation!, signature: draftSignature(result) };
@@ -269,7 +269,7 @@ export class CheckoutDraftStore {
   }
 
   /**
-   * Tomikro 22/10/2026: the confirmation is checked against the frozen request
+   * field incident: the confirmation is checked against the frozen request
    * this store wrote, as the renderer built it, while native's durable copy is
    * that request. A readback that differs only in float precision never
    * refuses an order whose money was taken; a changed payment or identity does.
@@ -319,7 +319,7 @@ export class CheckoutDraftStore {
   }
 
   /**
-   * Tomikro 21/10/2026: `confirmed` also ends a confirmed admission whose order
+   * field incident: `confirmed` also ends a confirmed admission whose order
    * was never written, for money no provider collects (cash, split, a card this
    * till records by hand). `automatic` (no cashier answer) additionally needs
    * native proof that nothing on this till could have charged a card. Native
@@ -370,7 +370,7 @@ export class CheckoutDraftStore {
   }
 
   /**
-   * Tomikro 21/10/2026: a freeze whose write failed comes before any
+   * field incident: a freeze whose write failed comes before any
    * collection. A fresh native read decides. If the slot still holds the
    * editable cart (or nothing), the frozen write never committed: the cart is
    * written back as editable (CAS), then its admission's points are released,
@@ -457,7 +457,7 @@ export class CheckoutDraftStore {
   }
 
   /**
-   * A manager sets aside a frozen checkout recovery cannot settle (Tomikro
+   * A manager sets aside a frozen checkout recovery cannot settle (field incident
    * 21/10/2026). Native re-proves the attempt under its lock, archives the
    * exact draft and records who approved it; every order, payment, terminal
    * row and held payment keeps its own recovery. The next checkout is new.

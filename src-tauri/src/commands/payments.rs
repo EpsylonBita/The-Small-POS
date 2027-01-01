@@ -780,6 +780,7 @@ pub async fn payment_record(
             "error": error,
         }));
     }
+    let mut receipt_refusal = None;
     let mut committed_fiscal_checkout = None;
 
     // A normal pay-later order with one full-balance cash/card collection must
@@ -788,18 +789,27 @@ pub async fn payment_record(
     // retain their existing collection paths.
     // A folio payment collects both sales and receivable transfers. Collect the
     // ordinary tender first; its fiscal document is the revenue-only snapshot.
+    let full_collection = should_fiscalize_full_balance_before_record(
+        &input,
+        terminal_approved,
+        collect_outstanding,
+        balance,
+    );
     let folio_settlement = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        crate::hotel_folio::is_local(&conn, &order_id)?
+        let folio = crate::hotel_folio::is_local(&conn, &order_id)?;
+        if !folio
+            && !full_collection
+            && !terminal_approved
+            && input.method == "card"
+            && input.tip_amount > 0.0
+            && !crate::device_admission::register_absent()
+        {
+            receipt_refusal = crate::commands::ecr::split_tip_instruction(&conn, &mgr);
+        }
+        folio
     };
-    if !folio_settlement
-        && should_fiscalize_full_balance_before_record(
-            &input,
-            terminal_approved,
-            collect_outstanding,
-            balance,
-        )
-    {
+    if !folio_settlement && full_collection {
         let order = crate::sync::get_order_by_id(&db, &order_id)?;
         let payment_idempotency_key = if collect_outstanding {
             Some(
@@ -862,9 +872,9 @@ pub async fn payment_record(
             }
         };
 
-        if checkout.get("success").and_then(|value| value.as_bool()) != Some(true)
-            || checkout.get("approved").and_then(|value| value.as_bool()) != Some(true)
-        {
+        if checkout["skipped"] == true && checkout["approved"] == false {
+            receipt_refusal = Some(checkout.clone());
+        } else if checkout["success"] != true || checkout["approved"] != true {
             return Ok(fiscal_checkout_not_approved_response(checkout));
         }
 
@@ -947,7 +957,13 @@ pub async fn payment_record(
         }
     }
 
-    if collect_outstanding {
+    if receipt_refusal
+        .as_ref()
+        .is_some_and(|r| r["errorKey"] == crate::ecr::fiscal::CARD_TIP)
+    {
+        payload["registerCardPending"] = serde_json::json!(true);
+    }
+    let mut result = if collect_outstanding {
         match payments::record_payment_with_expected_balance(&db, &payload, Some(balance)) {
             Ok(result) => Ok(result),
             Err(error) => match committed_fiscal_checkout.as_ref() {
@@ -968,7 +984,11 @@ pub async fn payment_record(
         }
     } else {
         payments::record_payment(&db, &payload)
+    }?;
+    if let Some(refusal) = receipt_refusal {
+        result["fiscalCheckout"] = refusal;
     }
+    Ok(result)
 }
 
 pub(crate) async fn save_manual_twint_existing_receipt(
@@ -1038,6 +1058,7 @@ pub(crate) fn validate_manual_twint_outstanding_context(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolveSetAsidePaymentPayload {
+    confirmed_due_cents: Option<i64>,
     #[serde(alias = "payment_id")]
     payment_id: String,
     #[serde(default)]
@@ -1066,7 +1087,10 @@ pub(crate) fn resolve_set_aside_payment_guarded(
         return Err("Missing paymentId".into());
     }
     if let Some(outcome) = payload.outcome.as_deref().map(str::trim) {
-        if !outcome.is_empty() && outcome != crate::payment_review::RETURNED_TO_CUSTOMER_OUTCOME {
+        if !matches!(
+            outcome,
+            "" | "returned_to_customer" | "excess_returned" | "repair_checked"
+        ) {
             return Err(format!("Unsupported set-aside payment outcome: {outcome}").into());
         }
     }
@@ -1102,12 +1126,40 @@ pub(crate) fn resolve_set_aside_payment_guarded(
 
     let now = Utc::now().to_rfc3339();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let outcome = crate::payment_review::resolve_set_aside_payment_in_connection(
-        &conn,
-        &payment_id,
-        resolved_by.as_deref(),
-        &now,
-    )?;
+    let requested = payload
+        .outcome
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::payment_review::RETURNED_TO_CUSTOMER_OUTCOME);
+    if requested == "repair_checked" {
+        let already = crate::repairs::check_money_by_hand(
+            &conn,
+            &payment_id,
+            resolved_by.as_deref().ok_or("AUTH_SESSION_REQUIRED")?,
+            &now,
+        )?;
+        return Ok(
+            serde_json::json!({"success":true, "paymentId":payment_id, "outcome":requested,
+            "alreadyResolved":already, "resolvedAt":now}),
+        );
+    }
+    let outcome = if requested == "excess_returned" {
+        crate::payment_review::resolve_review(
+            &conn,
+            &payment_id,
+            resolved_by.as_deref(),
+            &now,
+            Some(payload.confirmed_due_cents.ok_or("BALANCE_CHANGED")?),
+        )?
+    } else {
+        crate::payment_review::resolve_set_aside_payment_in_connection(
+            &conn,
+            &payment_id,
+            resolved_by.as_deref(),
+            &now,
+        )?
+    };
     let (order_id, already_resolved) = match &outcome {
         crate::payment_review::ResolveOutcome::Resolved { order_id, .. } => {
             (order_id.clone(), false)
@@ -1116,6 +1168,12 @@ pub(crate) fn resolve_set_aside_payment_guarded(
             (order_id.clone(), true)
         }
     };
+    let resolution: String = conn.query_row(
+        "SELECT json_extract(metadata, '$.duplicate_review.resolution') FROM order_payments WHERE id=?1",
+        [&payment_id], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    let resolution: serde_json::Value =
+        serde_json::from_str(&resolution).map_err(|error| error.to_string())?;
     let branch_id = crate::storage::get_credential("branch_id").unwrap_or_default();
     let remaining =
         crate::payment_review::load_unresolved_set_aside_payments(&conn, &branch_id, None)?.len();
@@ -1123,11 +1181,58 @@ pub(crate) fn resolve_set_aside_payment_guarded(
         "success": true,
         "paymentId": payment_id,
         "orderId": order_id,
-        "outcome": crate::payment_review::RETURNED_TO_CUSTOMER_OUTCOME,
+        "outcome": resolution["outcome"],
         "alreadyResolved": already_resolved,
-        "resolvedAt": now,
+        "resolvedAt": resolution["resolved_at"],
+        "returnedCents": resolution["returned_cents"],
+        "keptCents": resolution["kept_cents"],
         "remainingSetAsidePayments": remaining,
     }))
+}
+
+pub(crate) fn register_card_reminders(
+    conn: &rusqlite::Connection,
+    acknowledged: Option<&str>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let Some(scope) = crate::gift_financial_opening::OpeningScope::resolve(conn) else {
+        return Ok(Vec::new());
+    };
+    if let Some(id) = acknowledged {
+        conn.execute("DELETE FROM local_settings WHERE setting_category='register_card_pending' AND setting_key=?1 AND setting_value=?2",
+            rusqlite::params![id, scope.branch_id]).map_err(|e| e.to_string())?;
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.id, p.amount_cents, p.currency, o.order_number
+           FROM local_settings s JOIN order_payments p ON p.id=s.setting_key
+           JOIN orders o ON o.id=p.order_id
+          WHERE s.setting_category='register_card_pending' AND s.setting_value=?1
+            AND o.branch_id=?1 AND p.method='card' AND p.status='completed'
+          ORDER BY p.created_at, p.id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([scope.branch_id], |row| {
+            Ok(serde_json::json!({
+                "paymentId": row.get::<_,String>(0)?, "amountCents": row.get::<_,i64>(1)?,
+                "currency": row.get::<_,String>(2)?, "orderNumber": row.get::<_,Option<String>>(3)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn payment_register_card_reminders(
+    arg0: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    run_blocking_command("payment_register_card_reminders", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        register_card_reminders(&conn, arg0.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3209,6 +3314,95 @@ mod dto_tests {
         .unwrap();
     }
 
+    #[test]
+    fn excess_returned_records_only_the_live_balance_once() {
+        let _keys = crate::tests::fake_keyring::install_seeded([
+            ("terminal_id", "term-sa"),
+            ("branch_id", "branch-sa"),
+            ("country_code", "GR"),
+        ]);
+        let db = set_aside_test_db();
+        let auth = crate::auth::AuthState::new();
+        {
+            crate::sync_queue::create_tables(&db.conn.lock().unwrap()).unwrap();
+            let c = db.conn.lock().unwrap();
+            db::set_setting(
+                &c,
+                "staff",
+                "staff_pin_hash",
+                &bcrypt::hash("4321", 4).unwrap(),
+            )
+            .unwrap();
+            db::set_setting(&c, "terminal", "terminal_id", "term-sa").unwrap();
+            db::set_setting(&c, "general", "country_code", "GR").unwrap();
+            c.execute_batch("INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at)
+            VALUES('shift-sa','staff-cashier','Cashier','branch-sa','term-sa','cashier',datetime('now'),'active',datetime('now'),datetime('now'));
+            UPDATE staff_shifts SET currency='EUR' WHERE id='shift-sa';
+            INSERT INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,opening_amount,opening_amount_cents,currency,opened_at,created_at,updated_at)
+            VALUES('drawer-sa','shift-sa','staff-cashier','branch-sa','term-sa',0,0,'EUR',datetime('now'),datetime('now'),datetime('now'));
+            UPDATE orders SET total_amount=6.9,total_amount_cents=690,payment_status='pending',currency='EUR',staff_shift_id='shift-sa',staff_id='staff-cashier';
+            UPDATE order_payments SET amount=7.4,amount_cents=740,currency='EUR',idempotency_key='refused',staff_shift_id='shift-sa',staff_id='staff-cashier',
+            metadata=json_set(metadata,'$.duplicate_review.reason','exceeds_amount_due','$.duplicate_review.amount_due_cents',700);").unwrap();
+        }
+        crate::auth::login(Some(serde_json::json!({"pin":"4321"})), &db, &auth).unwrap();
+        let resolve = |due| {
+            resolve_set_aside_payment_guarded(
+                &db,
+                &auth,
+                Some(serde_json::json!({
+                    "paymentId":"pay-sa","outcome":"excess_returned","confirmedDueCents":due,"resolvedBy":"staff-cashier"
+                })),
+            )
+        };
+        assert!(resolve(690).is_err());
+        seed_roster(&db, "staff-cashier", &["pos.refunds.process"]);
+        assert!(resolve(700).is_err());
+        assert_eq!(set_aside_status(&db), "duplicate_review");
+        db.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_review BEFORE INSERT ON recovery_action_log BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;").unwrap();
+        assert!(resolve(690).is_err());
+        assert_eq!(set_aside_status(&db), "duplicate_review");
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM order_payments", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            conn.execute_batch("DROP TRIGGER fail_review").unwrap();
+        }
+        assert_eq!(resolve(690).unwrap()["alreadyResolved"], false);
+        assert_eq!(resolve(690).unwrap()["alreadyResolved"], true);
+        let c = db.conn.lock().unwrap();
+        let n:i64 = c.query_row("SELECT count(*) FROM order_payments p JOIN orders o ON o.id=p.order_id
+            WHERE p.status='completed' AND p.amount_cents=690 AND p.method='cash' AND p.staff_shift_id='shift-sa' AND p.staff_id='staff-cashier'
+            AND p.id!='pay-sa' AND p.idempotency_key!='refused' AND o.payment_status='paid'
+            AND EXISTS(SELECT 1 FROM parity_sync_queue WHERE table_name='payments' AND record_id=p.id)",[],|r|r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(
+            c.query_row(
+                "SELECT total_cash_sales_cents FROM cash_drawer_sessions WHERE id='drawer-sa'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            690
+        );
+        let raw: String = c
+            .query_row(
+                "SELECT metadata FROM order_payments WHERE id='pay-sa' AND amount_cents=740",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let resolution = &meta["duplicate_review"]["resolution"];
+        assert_eq!(resolution["outcome"], "excess_returned");
+        assert_eq!(resolution["kept_cents"], 690);
+        assert_eq!(resolution["returned_cents"], 50);
+        assert_eq!(resolution["resolved_by"], "staff-cashier");
+    }
+
     /// "Money given back to the customer" is a money decision: it needs the
     /// refund right of the cashier or manager on shift here, or a holder's own
     /// PIN, and nothing changes without it.
@@ -3297,6 +3491,13 @@ mod dto_tests {
         )
         .expect("a second tap changes nothing");
         assert_eq!(again["alreadyResolved"], true);
+        let stale_difference = resolve_set_aside_payment_guarded(
+            &db,
+            &auth,
+            Some(serde_json::json!({"paymentId":"pay-sa", "outcome":"excess_returned", "confirmedDueCents":690})),
+        ).unwrap();
+        assert_eq!(stale_difference["outcome"], resolved["outcome"]);
+        assert_eq!(stale_difference["resolvedAt"], resolved["resolvedAt"]);
 
         let unsupported = resolve_set_aside_payment_guarded(
             &db,

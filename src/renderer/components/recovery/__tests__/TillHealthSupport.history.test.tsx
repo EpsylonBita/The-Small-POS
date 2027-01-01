@@ -17,7 +17,7 @@ const entry = (over: Partial<RecoveryActionLogEntry>): RecoveryActionLogEntry =>
   timestamp: '2026-11-23T10:05:12Z', actor: { staffId: null, staffName: null }, targetRefs: {}, ...over,
 });
 
-// What the Windows till of Το Μικρό Παρίσι listed on 23/11/2026, as the till now types it.
+// What the Windows till of a live shop listed on 23/11/2026, as the till now types it.
 const ORDER = '0b6f0f6e-6a53-4f6e-9d1c-1f2f6a1e2b11';
 const history: RecoveryActionLogEntry[] = [
   entry({ id: 'h3', outcome: 'resolved', timestamp: '2026-11-23T18:40:00Z', message: 'Structured food items recovered', targetRefs: { orderId: ORDER } }),

@@ -99,7 +99,6 @@ export function startCardProviderMark(): () => void {
   const subscriptions: Array<[string, (raw: unknown) => void]> = [
     ['ecr:device-admission-updated', applyCardProviderSnapshot],
     ['terminal-credentials-updated', rePair],
-    ['app:reset', clearCardProviderMark],
     ['terminal-disabled', clearCardProviderMark],
   ];
   subscriptions.forEach(([name, listener]) => onEvent(name, listener));

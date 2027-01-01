@@ -150,6 +150,15 @@ function snapshot(orderId: string, total: number, paid: number, rows: unknown[] 
   };
 }
 
+it('keeps a booked gift VAT refusal on the receipt-only recovery path', () => {
+  const refusal = { status: 'unsupported', orderId: 'order-1', code: 'GIFT_CARD_FISCAL_TAX_UNSUPPORTED',
+    errorKey: 'orderDashboard.registerVatMissing', rate: '17', success: false };
+  expect(classifyGiftCardFiscal(refusal, 'finalize', 'order-1')).toMatchObject({
+    errorKey: refusal.errorKey, rate: '17', nextAction: 'recheck',
+  });
+  expect(classifyGiftCardFiscal(refusal, 'finalize', 'foreign').status).toBe('unrecognized');
+});
+
 function harness() {
   const bridge = {
     giftCardCheckout: {

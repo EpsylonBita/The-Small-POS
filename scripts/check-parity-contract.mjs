@@ -117,7 +117,7 @@ function parseRustCommandDefinitions() {
 // Parse call expressions so nested type arguments, comments and strings cannot
 // hide a real call or introduce a fictitious command.
 export function collectInvokedChannels(file, text, channels = new Set()) {
-  if (!text.includes('invoke')) return channels;
+  if (!text.includes('invoke') && !text.includes('repairInvoke')) return channels;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   function visit(node) {
     if (ts.isCallExpression(node)) {
@@ -125,7 +125,7 @@ export function collectInvokedChannels(file, text, channels = new Set()) {
         ? node.expression.name
         : node.expression;
       const [argument] = node.arguments;
-      if (ts.isIdentifier(callee) && (callee.text === 'invoke' || callee.text === 'invokeFn') &&
+      if (ts.isIdentifier(callee) && (callee.text === 'invoke' || callee.text === 'invokeFn' || callee.text === 'repairInvoke') &&
           argument && ts.isStringLiteralLike(argument)) {
         channels.add(argument.text);
       }
@@ -138,7 +138,7 @@ export function collectInvokedChannels(file, text, channels = new Set()) {
 
 function parseRendererInvokedChannels() {
   const rendererRoot = path.join(rootDir, 'src', 'renderer');
-  const files = walk(rendererRoot, ['.ts', '.tsx']);
+  const files = [...walk(rendererRoot, ['.ts', '.tsx']), path.join(rootDir, 'src/lib/ipc-adapter.ts')];
   const channels = new Set();
 
   for (const file of files) {

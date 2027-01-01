@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { formatOccupiedSince, readTableBalance } from '../order-dashboard-table';
+import { formatOccupiedSince, readTableBalance, showFinishingTable } from '../order-dashboard-table';
+import { transformTableFromAPI } from '../../types/tables';
+
+it('keeps an explicit zero and never reconstructs an unavailable check from a stale total', () => {
+  const row = { id: 'table', table_session_id: 'session', unpaid_balance: 0, balance: { outstanding_balance: 30 } };
+  expect(transformTableFromAPI(row as any).unpaidBalance).toBe(0);
+  const unknown = transformTableFromAPI({ ...row, unpaid_balance: 30, balance: null, balance_unavailable: true } as any);
+  expect(unknown.unpaidBalance).toBeUndefined();
+  expect(unknown.balanceUnavailable).toBe(true);
+});
 
 describe('order dashboard table display', () => {
+  it('retains paid tables awaiting service or release until the session closes', () => {
+    const table = { tableSessionId: 'session', status: 'occupied', unpaidBalance: 0,
+      balance: { order_total: 30, paid_total: 30, outstanding_balance: 0, payment_status: 'paid', order_status: 'preparing' } }
+    expect(showFinishingTable(table as any)).toBe(true)
+    expect(showFinishingTable({ ...table, balance: { ...table.balance, order_status: 'completed' } } as any)).toBe(true)
+    expect(showFinishingTable({ status: 'available' } as any)).toBe(false)
+  })
+
   it('does not show an elapsed time for missing or invalid timestamps', () => {
     expect(formatOccupiedSince(null, 1000)).toBeNull();
     expect(formatOccupiedSince('invalid', 1000)).toBeNull();

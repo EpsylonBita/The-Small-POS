@@ -26,17 +26,22 @@ export const POS_MODULE_CACHE_ENTRIES: PosModuleCacheEntry[] = [
     moduleId: 'appointments',
     warmPaths: [
       '/api/pos/appointments?include_services=true',
+      // Resources belong to appointments on the server, not to the service catalogue.
+      '/api/pos/resources?is_active=true',
       '/api/pos/sync/appointments?limit=2000',
       '/api/pos/sync/appointment_services?limit=2000',
       '/api/pos/sync/appointment_resources?limit=2000',
+      '/api/pos/sync/resources?limit=2000',
     ],
     cachePrefixes: [
       '/api/pos/appointments',
+      '/api/pos/resources',
       '/api/pos/sync/appointments',
       '/api/pos/sync/appointment_services',
       '/api/pos/sync/appointment_resources',
+      '/api/pos/sync/resources',
     ],
-    syncTables: ['appointments', 'appointment_services', 'appointment_resources'],
+    syncTables: ['appointments', 'appointment_services', 'appointment_resources', 'resources'],
   },
   {
     moduleId: 'drive_through',
@@ -45,24 +50,20 @@ export const POS_MODULE_CACHE_ENTRIES: PosModuleCacheEntry[] = [
     syncTables: ['drive_thru_lanes', 'drive_thru_orders'],
   },
   {
-    moduleId: 'services',
+    moduleId: 'service_catalog',
     warmPaths: [
       '/api/pos/services?is_active=true',
       '/api/pos/service-categories?is_active=true',
-      '/api/pos/resources?is_active=true',
       '/api/pos/sync/services?limit=2000',
       '/api/pos/sync/service_categories?limit=2000',
-      '/api/pos/sync/resources?limit=2000',
     ],
     cachePrefixes: [
       '/api/pos/services',
       '/api/pos/service-categories',
-      '/api/pos/resources',
       '/api/pos/sync/services',
       '/api/pos/sync/service_categories',
-      '/api/pos/sync/resources',
     ],
-    syncTables: ['services', 'service_categories', 'resources'],
+    syncTables: ['services', 'service_categories'],
   },
   {
     moduleId: 'rooms',

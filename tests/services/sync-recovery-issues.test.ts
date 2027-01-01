@@ -311,7 +311,7 @@ test('a second unrelated blocked row keeps the general parity card visible', () 
 // ---------------------------------------------------------------------------
 // 28/09/2026: the customer the office refused for its phone.
 //
-// Symptom (Tomikro, desktop 1.4.118): «Cannot close day: pre-Z-report sync
+// Symptom (field incident, desktop 1.4.118): «Cannot close day: pre-Z-report sync
 // failed: PARITY_SYNC_PARTIAL», and Sync health showed a red «some updates
 // could not be sent» card offering only retry. Root cause: the office refused
 // an 11-digit phone (400 INVALID_PHONE), the till queued the customer anyway
@@ -527,7 +527,7 @@ test('a blocker from an older build, with no variant, keeps the payment screen',
   assert.ok(issue.actions.some(action => action.id === 'openOrderPaymentFix'));
 });
 
-// Review round: the Tomikro incident had exactly one stuck row, and the card
+// Review round: the field incident had exactly one stuck row, and the card
 // read «1 customer changes ... were refused». Each POS locale now has a
 // singular summary; i18next picks it from the card's `count`.
 test('the customer cards read naturally for one change and for several, in every POS locale', async () => {

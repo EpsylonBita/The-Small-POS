@@ -31,20 +31,22 @@ impl FiscalLineContext {
     }
 }
 
-/// The device tax code of a VAT rate: the configured code of that rate, else
-/// an unmapped code at that rate, which a register that needs a department
-/// for it refuses (never another rate's code).
-fn tax_code_for_rate(tax_rates: &[TaxRateConfig], rate: f64) -> TaxRateConfig {
+pub(crate) const CARD_TIP: &str = "orderDashboard.registerCardTip";
+pub(crate) const MANUAL_ISSUE: &str = "orderDashboard.registerManualIssue";
+pub(crate) const RECORDED_CARD: &str = "orderDashboard.registerCardAlreadyTaken";
+pub(crate) const VAT_UNREADABLE: &str = "orderDashboard.registerVatUnreadable";
+pub(crate) const VAT_MISSING: &str = "orderDashboard.registerVatMissing";
+
+pub(crate) fn register_tax_rates(device: &serde_json::Value) -> Result<Vec<TaxRateConfig>, String> {
+    serde_json::from_value(device["taxRates"].clone()).map_err(|_| VAT_UNREADABLE.to_string())
+}
+
+fn tax_code_for_rate(tax_rates: &[TaxRateConfig], rate: f64) -> Result<TaxRateConfig, String> {
     tax_rates
         .iter()
-        .find(|tc| (tc.rate - rate).abs() < 0.01)
+        .find(|tc| (tc.rate - rate).abs() < 0.000001 && !tc.code.trim().is_empty())
         .cloned()
-        .unwrap_or(TaxRateConfig {
-            code: "A".to_string(),
-            rate,
-            label: "Default".to_string(),
-            department: None,
-        })
+        .ok_or_else(|| format!("{VAT_MISSING}:{rate}"))
 }
 
 fn str_field<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
@@ -133,6 +135,9 @@ pub fn build_fiscal_data(
         let price_f = f64_field(item, &["price", "unitPrice", "unit_price"])
             .or_else(|| f64_field(item, &["totalPrice", "total_price"]).map(|total| total / qty))
             .ok_or_else(|| format!("Fiscal item {index} is missing unit price"))?;
+        if price_f == 0.0 {
+            continue;
+        }
         let unit_price = positive_cents(price_f, &format!("item {index} unit price"))?;
         // Item-level discount
         let own_discount =
@@ -196,7 +201,7 @@ pub fn build_fiscal_data(
     let mut fiscal_items = Vec::with_capacity(register_items.len() + 1);
     for (index, item) in register_items.into_iter().enumerate() {
         let line = &register_vat.breakdown.lines[index];
-        let tax = tax_code_for_rate(tax_rates, line.vat_rate);
+        let tax = tax_code_for_rate(tax_rates, line.vat_rate)?;
         let discount_cents = item.own_discount.unwrap_or(0) + line.discount_cents;
         fiscal_items.push(FiscalLineItem {
             description: item.name,
@@ -214,7 +219,7 @@ pub fn build_fiscal_data(
         .iter()
         .filter(|line| line.line_kind == FiscalLineKind::DeliveryFee && line.gross_cents > 0)
     {
-        let tax = tax_code_for_rate(tax_rates, line.vat_rate);
+        let tax = tax_code_for_rate(tax_rates, line.vat_rate)?;
         fiscal_items.push(FiscalLineItem {
             description: crate::receipt_renderer::receipt_label(&context.language, "Delivery")
                 .to_string(),
@@ -227,21 +232,52 @@ pub fn build_fiscal_data(
         });
     }
 
-    // Build payment entries
-    let mut fiscal_payments = Vec::new();
+    let mut fiscal_payments: Vec<FiscalPayment> = Vec::new();
     for (index, payment) in payments.iter().enumerate() {
-        let method = str_field(payment, &["method", "paymentMethod", "payment_method"])
-            .ok_or_else(|| format!("Fiscal payment {index} is missing a method"))?
-            .to_string();
-        let amount_f = f64_field(payment, &["amount", "amountPaid", "amount_paid", "total"])
-            .ok_or_else(|| format!("Fiscal payment {index} is missing amount"))?;
-        let amount = positive_cents(amount_f, &format!("payment {index} amount"))?;
+        let status = payment.get("status").and_then(|s| s.as_str());
+        if status.is_some_and(|s| !matches!(s, "completed" | "partially_refunded")) {
+            continue;
+        }
 
-        fiscal_payments.push(FiscalPayment { method, amount });
+        let amount_f = f64_field(payment, &["remainingRefundable", "remaining_refundable"])
+            .or_else(|| {
+                let gross = f64_field(payment, &["amount", "amountPaid", "amount_paid", "total"])?;
+                Some(
+                    gross
+                        - f64_field(payment, &["refundedAmount", "refunded_amount"])
+                            .unwrap_or_default(),
+                )
+            })
+            .ok_or_else(|| format!("Fiscal payment {index} is missing amount"))?;
+        if status.is_some() && amount_f <= 0.0 {
+            continue;
+        }
+        let amount = positive_cents(amount_f, &format!("payment {index} amount"))?;
+        let raw = str_field(payment, &["method", "paymentMethod", "payment_method"])
+            .ok_or_else(|| format!("Fiscal payment {index} is missing a method"))?;
+        let method = match super::protocols::cap_driver::normalize_payment_method(raw) {
+            "unsupported"
+                if raw.eq_ignore_ascii_case("credit") || raw.eq_ignore_ascii_case("debit") =>
+            {
+                "card"
+            }
+            "unsupported" => raw,
+            method => method,
+        };
+        if method == "card" && status.is_some() {
+            return Err(RECORDED_CARD.into());
+        }
+        if let Some(entry) = fiscal_payments.iter_mut().find(|p| p.method == method) {
+            entry.amount += amount;
+        } else {
+            fiscal_payments.push(FiscalPayment {
+                method: method.into(),
+                amount,
+            });
+        }
     }
 
-    // If no payments recorded, create a single "cash" payment for the total
-    if fiscal_payments.is_empty() {
+    if payments.is_empty() {
         let total_f = order
             .get("total_amount")
             .or_else(|| order.get("totalAmount"))
@@ -252,6 +288,35 @@ pub fn build_fiscal_data(
             method: "cash".into(),
             amount: positive_cents(total_f, "fallback payment total")?,
         });
+    }
+
+    if fiscal_payments.is_empty() {
+        return Err("No retained fiscal tender".into());
+    }
+    if !fiscal_payments.iter().any(|p| p.method == "card") {
+        if let Some(cash) = fiscal_payments.iter_mut().find(|p| p.method == "cash") {
+            let tip = f64_field(order, &["tip_amount", "tipAmount"])
+                .unwrap_or_default()
+                .max(0.0);
+            cash.amount -= (tip * 100.0).round() as i64;
+            if cash.amount < 0 {
+                return Err(MANUAL_ISSUE.into());
+            }
+        }
+        fiscal_payments.retain(|p| p.amount > 0);
+    }
+
+    // A refund amount alone cannot tell us which VAT lines to return.
+    if payments.iter().any(|p| p.get("status").is_some()) {
+        let gross: i64 = fiscal_items
+            .iter()
+            .map(|item| {
+                (item.quantity * item.unit_price as f64).round() as i64 - item.discount.unwrap_or(0)
+            })
+            .sum();
+        if fiscal_payments.iter().map(|p| p.amount).sum::<i64>() != gross {
+            return Err(MANUAL_ISSUE.into());
+        }
     }
 
     debug!(
@@ -281,6 +346,7 @@ pub(crate) fn build_folio_fiscal_data(
         return Err("FOLIO_SETTLEMENT_NO_REVENUE".into());
     }
     let mut items = Vec::new();
+    let mut savings = Vec::new();
     let mut gross = 0i64;
     for line in lines {
         let amount = line["grossCents"]
@@ -290,20 +356,44 @@ pub(crate) fn build_folio_fiscal_data(
             .as_i64()
             .ok_or("FOLIO_SETTLEMENT_SNAPSHOT_INVALID")? as f64
             / 100.0;
-        let tax = tax_rates
-            .iter()
-            .find(|configured| (configured.rate - rate).abs() < 0.01)
-            .cloned()
-            .ok_or("FOLIO_SETTLEMENT_FISCAL_TAX_MAPPING_REQUIRED")?;
+        let description = line["description"].as_str().unwrap_or("");
+        let quantity = line["quantity"]
+            .as_f64()
+            .filter(|q| *q > 0.0)
+            .unwrap_or(1.0);
+        let original = line["metadata"]["originalGrossCents"]
+            .as_i64()
+            .unwrap_or(amount);
+        if amount == 0 {
+            // CAP refuses a discount equal to the entire sale line.
+            if original > 0 && line["metadata"]["discountCents"].as_i64() == Some(original) {
+                savings.push(format!(
+                    "-{} {quantity} x {}",
+                    format_price(original),
+                    description.replace(['\r', '\n'], " ")
+                ));
+            }
+            continue;
+        }
+        let tax = tax_code_for_rate(tax_rates, rate)?;
         gross += amount;
+        let unit = original as f64 / quantity;
+        let (quantity, unit_price) = if unit.fract() == 0.0
+            && quantity <= 99_999.999
+            && (quantity * 1000.0).fract() == 0.0
+        {
+            (quantity, unit as i64)
+        } else {
+            (1.0, original)
+        };
         items.push(FiscalLineItem {
-            description: line["description"].as_str().unwrap_or("").to_string(),
-            quantity: 1.0,
-            unit_price: amount,
+            description: description.to_string(),
+            quantity,
+            unit_price,
             tax_code: tax.code,
             tax_rate: rate,
             department: tax.department,
-            discount: None,
+            discount: line["metadata"]["discountCents"].as_i64(),
         });
     }
     if order_total <= 0 {
@@ -311,9 +401,12 @@ pub(crate) fn build_folio_fiscal_data(
     }
     let mut prior = 0i64;
     let mut allocated = 0i64;
-    let mut tenders = Vec::new();
+    let mut tenders: Vec<FiscalPayment> = Vec::new();
     for payment in payments {
-        if payment.get("status").and_then(serde_json::Value::as_str) != Some("completed") {
+        if !matches!(
+            payment.get("status").and_then(serde_json::Value::as_str),
+            Some("completed" | "partially_refunded")
+        ) {
             continue;
         }
         let amount = payment
@@ -327,12 +420,15 @@ pub(crate) fn build_folio_fiscal_data(
         let target = ((prior as i128 * gross as i128 + order_total as i128 / 2)
             / order_total as i128) as i64;
         if target > allocated {
-            tenders.push(FiscalPayment {
-                method: str_field(payment, &["method"])
-                    .ok_or("Payment method required")?
-                    .to_string(),
-                amount: target - allocated,
-            });
+            let method = str_field(payment, &["method"]).ok_or("Payment method required")?;
+            if let Some(existing) = tenders.iter_mut().find(|p| p.method == method) {
+                existing.amount += target - allocated;
+            } else {
+                tenders.push(FiscalPayment {
+                    method: method.into(),
+                    amount: target - allocated,
+                });
+            }
         }
         allocated = target;
     }
@@ -343,7 +439,7 @@ pub(crate) fn build_folio_fiscal_data(
         items,
         payments: tenders,
         operator_id: operator_id.map(str::to_string),
-        receipt_comment: None,
+        receipt_comment: (!savings.is_empty()).then(|| savings.join("\n")),
     })
 }
 
@@ -358,9 +454,26 @@ pub fn build_fiscal_data_for_checkout(
     operator_id: Option<&str>,
     context: &FiscalLineContext,
 ) -> Result<FiscalReceiptData, String> {
+    // The register starts EFT from the fiscal tender. No adapter has a separate tip command.
+    if str_field(
+        intended_payment,
+        &["method", "paymentMethod", "payment_method"],
+    )
+    .and_then(|m| normalize_fiscal_payment_method(m).ok())
+        == Some("card")
+        && (f64_field(intended_payment, &["tipAmount", "tip_amount"]).unwrap_or_default() > 0.0
+            || f64_field(order, &["tipAmount", "tip_amount"]).unwrap_or_default() > 0.0)
+    {
+        return Err(CARD_TIP.into());
+    }
+    // Checkout supplies an intention, even if its draft already carries a status.
+    let intended = serde_json::json!({
+        "method":str_field(intended_payment,&["method","paymentMethod","payment_method"]),
+        "amount":f64_field(intended_payment,&["amount","amountPaid","amount_paid","total"]),
+    });
     build_fiscal_data(
         order,
-        std::slice::from_ref(intended_payment),
+        std::slice::from_ref(&intended),
         tax_rates,
         operator_id,
         context,
@@ -404,7 +517,10 @@ pub fn build_fiscal_data_for_outstanding_checkout(
     let mut prior_card_cents = 0_i64;
     let mut prior_gift_cents = 0_i64;
     for (index, payment) in completed_payments.iter().enumerate() {
-        if payment.get("status").and_then(|value| value.as_str()) != Some("completed") {
+        if !matches!(
+            payment.get("status").and_then(|value| value.as_str()),
+            Some("completed" | "partially_refunded")
+        ) {
             continue;
         }
         let raw_method = str_field(payment, &["method", "paymentMethod", "payment_method"])
@@ -434,10 +550,7 @@ pub fn build_fiscal_data_for_outstanding_checkout(
     // paired EFT sale. A previously approved card must therefore never be
     // replayed through this final outstanding collection.
     if prior_card_cents > 0 {
-        return Err(
-            "Outstanding fiscal checkout cannot replay a previously approved card tender"
-                .to_string(),
-        );
+        return Err(RECORDED_CARD.into());
     }
 
     let intended_method = str_field(
@@ -452,6 +565,28 @@ pub fn build_fiscal_data_for_outstanding_checkout(
     .ok_or("Intended outstanding payment is missing amount")?;
     let intended_method = normalize_fiscal_payment_method(intended_method)?;
     let intended_amount_cents = positive_cents(intended_amount, "intended outstanding payment")?;
+    if intended_method == "card" {
+        let prior_tips: i64 = completed_payments
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p["status"].as_str(),
+                    Some("completed" | "partially_refunded")
+                )
+            })
+            .map(|p| {
+                (f64_field(p, &["tipAmount", "tip_amount"]).unwrap_or_default() * 100.0).round()
+                    as i64
+            })
+            .sum();
+        let order_tip = (f64_field(order, &["tipAmount", "tip_amount"]).unwrap_or_default() * 100.0)
+            .round() as i64;
+        if f64_field(intended_payment, &["tipAmount", "tip_amount"]).unwrap_or_default() > 0.0
+            || order_tip > prior_tips
+        {
+            return Err(CARD_TIP.into());
+        }
+    }
     let mut cash_cents = prior_cash_cents;
     let mut card_cents = 0_i64;
     match intended_method {
@@ -497,6 +632,20 @@ pub fn build_fiscal_data_for_outstanding_checkout(
         ));
     }
 
+    if card_cents > 0 {
+        // Cash already received can include the order tip. Only principal belongs on the receipt.
+        let tip = (f64_field(order, &["tipAmount", "tip_amount"]).unwrap_or_default() * 100.0)
+            .round() as i64;
+        if tip > 0 {
+            if cash_cents < tip {
+                return Err(MANUAL_ISSUE.into());
+            }
+            tenders[0]["amount"] = serde_json::json!((cash_cents - tip) as f64 / 100.0);
+            if cash_cents == tip {
+                tenders.remove(0);
+            }
+        }
+    }
     build_fiscal_data(order, &tenders, tax_rates, operator_id, context)
 }
 
@@ -632,6 +781,11 @@ pub fn format_fiscal_receipt_escpos(
         }
     }
 
+    if let Some(comment) = &data.receipt_comment {
+        for line in comment.lines() {
+            b.text(line);
+        }
+    }
     b.separator();
 
     // Subtotal
@@ -783,6 +937,143 @@ mod tests {
                 .unwrap_err()
                 .contains("whole-cent")
         );
+    }
+
+    #[test]
+    fn paired_card_tip_never_dispatches_an_unbalanced_receipt() {
+        let order = json!({"items":[{"name":"Meal","price":23.65,"quantity":1}],"total_amount":24.65,"tip_amount":1});
+        let payment = json!({"method":"card","amount":24.65,"tipAmount":1});
+        let build = |o: &serde_json::Value| {
+            build_fiscal_data_for_checkout(o, &payment, &sample_tax_rates(), None, &ctx())
+        };
+        assert_eq!(build(&order).unwrap_err(), "orderDashboard.registerCardTip");
+        let mut table = order.clone();
+        table["total_amount"] = json!(23.65);
+        table["tip_amount"] = json!(0);
+        assert_eq!(build(&table).unwrap_err(), "orderDashboard.registerCardTip");
+        assert_eq!(
+            build_fiscal_data_for_outstanding_checkout(
+                &order,
+                &[json!({"method":"cash","amount":10,"status":"completed"})],
+                &json!({"method":"card","amount":14.65,"tipAmount":1}),
+                &sample_tax_rates(),
+                None,
+                &ctx()
+            )
+            .unwrap_err(),
+            "orderDashboard.registerCardTip"
+        );
+    }
+
+    #[test]
+    fn cash_tip_leaves_the_voucher_intact() {
+        let order = json!({"items":[{"name":"Tea","price":10,"quantity":1}],"total_amount":12,"tip_amount":2});
+        let data = build_fiscal_data_for_settled_gift_checkout(
+            &order,
+            &[
+                json!({"method":"gift_card","status":"completed","amount":5}),
+                json!({"method":"cash","status":"completed","amount":7}),
+            ],
+            &sample_tax_rates(),
+            None,
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(
+            data.payments
+                .iter()
+                .find(|p| p.method == "gift_card")
+                .unwrap()
+                .amount,
+            500
+        );
+        assert_eq!(
+            data.payments
+                .iter()
+                .find(|p| p.method == "cash")
+                .unwrap()
+                .amount,
+            500
+        );
+    }
+
+    #[test]
+    fn refund_without_return_lines_needs_manual_issue_before_dispatch() {
+        let order = json!({"items":[{"name":"Tea","price":10,"quantity":1}],"total_amount":10});
+        let rows =
+            [json!({"method":"cash","status":"partially_refunded","amount":10,"refundedAmount":2})];
+        assert_eq!(
+            build_fiscal_data(&order, &rows, &sample_tax_rates(), None, &ctx()).unwrap_err(),
+            "orderDashboard.registerManualIssue"
+        );
+    }
+
+    #[test]
+    fn other_retained_tender_survives_zero_net_rows() {
+        let order = json!({"items":[{"name":"Tea","price":12,"quantity":1}],"total_amount":12});
+        let rows = [
+            json!({"method":"retired","status":"completed","amount":2,"remainingRefundable":0}),
+            json!({"method":"other","status":"completed","amount":12}),
+        ];
+        for alias in ["credit_card", "debit_card", "pos", "eftpos", "κάρτα"] {
+            let card = json!({"method":alias,"status":"completed","amount":12});
+            assert_eq!(
+                build_fiscal_data(&order, &[card], &sample_tax_rates(), None, &ctx()).unwrap_err(),
+                RECORDED_CARD
+            );
+        }
+        let data = build_fiscal_data(&order, &rows, &sample_tax_rates(), None, &ctx()).unwrap();
+        assert_eq!(data.payments.len(), 1);
+        assert_eq!(data.payments[0].method, "other");
+        assert_eq!(data.payments[0].amount, 1200);
+    }
+
+    #[test]
+    fn recorded_tenders_are_net_and_combined() {
+        let order = json!({"items":[{"name":"Tea","price":6,"quantity":1}],"total_amount":6});
+        let rows = [
+            json!({"method":"card","status":"voided","amount":6}),
+            json!({"method":"cash","status":"completed","amount":5,"remainingRefundable":4}),
+            json!({"method":"cash","status":"completed","amount":3,"refundedAmount":1}),
+            json!({"method":"card","status":"refunded","amount":1}),
+        ];
+        let data = build_fiscal_data(&order, &rows, &sample_tax_rates(), None, &ctx()).unwrap();
+        assert_eq!(data.payments.len(), 1);
+        assert_eq!(data.payments[0].amount, 600);
+        assert_eq!(data.payments[0].method, "cash");
+        assert!(build_fiscal_data(&order, &rows[..1], &sample_tax_rates(), None, &ctx()).is_err());
+    }
+
+    #[test]
+    fn recorded_card_never_starts_another_eft_sale() {
+        let order = json!({"items":[{"name":"Tea","price":6,"quantity":1}],"total_amount":6});
+        let card = json!({"method":"card","status":"completed","amount":6});
+        assert!(build_fiscal_data(&order, &[card], &sample_tax_rates(), None, &ctx()).is_err());
+    }
+
+    #[test]
+    fn cash_checkout_skips_free_items_and_keeps_tip_off_receipt() {
+        let order = json!({"items":[{"name":"Tea","price":6,"quantity":1},{"name":"Gift","price":0,"quantity":1}],"totalAmount":7,"tipAmount":1});
+        let data = build_fiscal_data_for_checkout(
+            &order,
+            &json!({"method":"cash","amount":7}),
+            &sample_tax_rates(),
+            None,
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(data.items.len(), 1);
+        assert_eq!(data.payments[0].amount, 600);
+        assert_eq!(order["tipAmount"], 1);
+        let card = build_fiscal_data_for_checkout(
+            &order,
+            &json!({"method":"card","amount":7,"status":"completed"}),
+            &sample_tax_rates(),
+            None,
+            &ctx(),
+        )
+        .unwrap_err();
+        assert_eq!(card, CARD_TIP);
     }
 
     #[test]
@@ -1030,10 +1321,7 @@ mod tests {
         )
         .expect_err("a prior approved card must never be sent to paired EFT again");
 
-        assert_eq!(
-            error,
-            "Outstanding fiscal checkout cannot replay a previously approved card tender"
-        );
+        assert_eq!(error, RECORDED_CARD);
     }
 
     #[test]
@@ -1119,7 +1407,7 @@ mod tests {
             language: "el".into(),
         };
         // The register is paid what it lists (the tip stays off the receipt).
-        let payments = vec![json!({"method": "cash", "amount": 23.65})];
+        let payments = vec![json!({"method": "cash", "amount": 24.65})];
         let data =
             build_fiscal_data(&order, &payments, &sample_tax_rates(), None, &context).unwrap();
 
@@ -1197,12 +1485,10 @@ mod tests {
             },
             language: "el".into(),
         };
-        let data = build_fiscal_data(&order, &[], &sample_tax_rates(), None, &context).unwrap();
-        // The register has no 17% code: the line keeps its 17% and no
-        // department, which a department register refuses, rather than
-        // being booked at the first configured rate as before.
-        assert_eq!(data.items[0].tax_rate, 17.0);
-        assert_eq!(data.items[0].department, None);
+        let error = build_fiscal_data(&order, &[], &sample_tax_rates(), None, &context)
+            .err()
+            .unwrap();
+        assert!(error.contains("17"), "{error}");
         let mut rates = sample_tax_rates();
         rates.push(TaxRateConfig {
             code: "E".into(),
@@ -1219,7 +1505,7 @@ mod tests {
 
     #[test]
     fn a_pickup_order_without_fee_or_discount_keeps_its_lines() {
-        // Tomikro-like pickup: one line per item, nothing added.
+        // Pickup: one line per item, nothing added.
         let order = json!({
             "items": [{"name": "Crepe", "quantity": 2, "price": 6.50}],
             "totalAmount": 13.00,
@@ -1303,6 +1589,15 @@ mod tests {
             },
             language: "fr".into(),
         };
+        let mut rates = rates;
+        for rate in [2.6, 0.0] {
+            rates.push(TaxRateConfig {
+                code: format!("CH{rate}"),
+                rate,
+                label: "Swiss".into(),
+                department: Some(4),
+            });
+        }
         let data = build_fiscal_data(&order, &[], &rates, None, &swiss).unwrap();
         let swiss_rates: Vec<f64> = data.items.iter().map(|item| item.tax_rate).collect();
         assert_eq!(swiss_rates, vec![2.6, 2.6, 2.6, 2.6]);

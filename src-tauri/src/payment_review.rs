@@ -39,7 +39,7 @@ pub(crate) const PAYMENTS_NEED_REVIEW_REASON_CODE: &str = "payments_need_review"
 /// order already covered: recorded set aside, not collected.
 pub(crate) const PAYMENT_SET_ASIDE_ERROR_CODE: &str = "PAYMENT_SET_ASIDE_FOR_REVIEW";
 
-/// The one resolution a manager can record for a set-aside payment.
+/// The original full return remains the default for older callers.
 pub(crate) const RETURNED_TO_CUSTOMER_OUTCOME: &str = "returned_to_customer";
 
 /// Why a payment was set aside. Android: `DuplicatePaymentReason`.
@@ -432,6 +432,14 @@ pub(crate) fn set_aside_payment_in_connection(
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let mut metadata = parse_metadata_object(metadata.as_deref());
+        let retained: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM order_payments original
+             WHERE original.order_id=?1 AND original.status='voided'
+               AND CASE WHEN json_valid(original.metadata) THEN
+                 json_extract(original.metadata,'$.duplicate_review.resolution.outcome')='excess_returned'
+                 AND json_extract(original.metadata,'$.duplicate_review.resolution.payment_id')=?2 END)",
+            params![order_id, payment_id], |r| r.get(0),
+        ).map_err(|e| e.to_string())?;
         metadata.insert(
             "duplicate_review".to_string(),
             json!({
@@ -473,6 +481,9 @@ pub(crate) fn set_aside_payment_in_connection(
         // The ledger restore that follows every set-aside raises it again
         // from the server's own rows.
         crate::payments::settle_order_label_down_to_counted_rows(conn, &order_id)?;
+        if retained {
+            crate::shifts::refresh_reviewed_collection(conn, payment_id, detected_at)?;
+        }
         // The courier is never charged for money that is not there (founder,
         // 30/09/2026): a delivery's earning drops the set-aside money now.
         crate::order_ownership::release_driver_earning_money_for_payment(
@@ -736,6 +747,51 @@ pub(crate) struct SetAsidePayment {
     pub order_payment_status: String,
 }
 
+// A missing receipt or a customer return is not a new debt. Use this same
+// local evidence for the quote and again inside the approval transaction.
+fn review_kept_cents(
+    conn: &Connection,
+    order_id: &str,
+    payment_id: &str,
+) -> Result<Option<i64>, String> {
+    let candidate: Option<(String, i64)> = conn.query_row(
+        &format!("SELECT LOWER(TRIM(COALESCE(o.payment_status,''))),
+                         COALESCE(p.tip_amount_cents,CAST(ROUND(p.tip_amount*100) AS INTEGER),0)
+            FROM orders o JOIN order_payments p ON p.order_id=o.id
+            WHERE o.id=?1 AND p.id=?2 AND p.status='duplicate_review' AND p.method IN ('cash','card')
+              AND COALESCE(o.folio_charged,0)=0
+              AND LOWER(TRIM(COALESCE(o.status,''))) NOT IN ('cancelled','canceled','refunded','voided')
+              AND LOWER(TRIM(COALESCE(o.payment_status,''))) NOT IN ('paid','completed','refunded','voided')
+              AND NOT EXISTS (SELECT 1 FROM local_settings
+                WHERE setting_category='remote_payment_claim' AND setting_key=o.id)
+              AND NOT EXISTS (SELECT 1 FROM order_payments prior WHERE prior.order_id=o.id
+                AND NOT {} AND (prior.status IN ('voided','refunded','partially_refunded') OR {}))
+              AND NOT EXISTS (SELECT 1 FROM payment_adjustments a WHERE a.order_id=o.id
+                AND a.adjustment_type IN ('refund','void')
+                AND COALESCE(a.adjustment_context,'manual')<>'edit_settlement')",
+            set_aside_payment_sql("prior"), crate::payments::placeholder_payment_sql("prior")),
+        params![order_id, payment_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    let Some((status, tip)) = candidate else {
+        return Ok(None);
+    };
+    let balance = crate::payments::load_order_payment_balance_snapshot(conn, order_id)?;
+    if tip < 0
+        || (matches!(status.as_str(), "partial" | "partially_paid") && balance.net_paid <= 0.0)
+    {
+        return Ok(None);
+    }
+    let due = crate::money::Cents::round_half_even(balance.outstanding_amount).as_i64();
+    if due <= 0 || tip == 0 {
+        return Ok(Some(due.max(0)));
+    }
+    let inside = crate::payments::load_order_tip_capacity_cents(conn, order_id)?;
+    Ok(due
+        .checked_add((tip - inside).max(0))
+        .filter(|kept| *kept > tip))
+}
+
 /// Unresolved set-aside payments of `branch_id` (empty = every branch) taken
 /// up to `cutoff_at` (none = no upper bound). No lower bound: an older one
 /// still holds today's day, because the rollover refuses to delete it.
@@ -764,6 +820,7 @@ pub(crate) fn load_unresolved_set_aside_payments(
              FROM order_payments op
              LEFT JOIN orders o ON o.id = op.order_id
              WHERE op.status = ?1
+               AND (CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.linked_platform_original') END) IS NULL
                AND (?2 = '' OR o.id IS NULL OR o.branch_id = ?2 OR o.branch_id IS NULL)
                AND (?3 IS NULL OR julianday(op.created_at) <= julianday(?3))
              ORDER BY op.created_at ASC, op.id ASC",
@@ -819,9 +876,16 @@ pub(crate) fn load_unresolved_set_aside_payments(
                 .filter(|value| !value.is_empty())
                 .map(ToString::to_string)
         };
+        let amount_due_cents = if text("reason").as_deref() == Some("exceeds_amount_due") {
+            review_kept_cents(conn, &order_id, &payment_id)
+                .ok()
+                .flatten()
+        } else {
+            review.get("amount_due_cents").and_then(Value::as_i64)
+        };
         payments.push(SetAsidePayment {
             payment_id,
-            order_id,
+            order_id: order_id.clone(),
             order_number,
             method,
             amount_cents,
@@ -830,7 +894,7 @@ pub(crate) fn load_unresolved_set_aside_payments(
             reason: text("reason").unwrap_or_else(|| SetAsideReason::AlreadyPaid.as_str().into()),
             server_payment_id: text("server_payment_id"),
             detected_at: text("detected_at"),
-            amount_due_cents: review.get("amount_due_cents").and_then(Value::as_i64),
+            amount_due_cents,
             order_total_cents,
             order_settled_cents,
             order_payment_status,
@@ -850,7 +914,9 @@ pub(crate) fn count_unresolved_set_aside_payments_for_cleanup(
     conn.query_row(
         "SELECT COUNT(*)
          FROM order_payments op
-         WHERE op.status = ?1
+         WHERE (op.status = ?1 OR (op.status='completed' AND json_valid(op.metadata)
+                    AND json_extract(op.metadata,'$.verify_platform_payment') IS NOT NULL))
+               AND (CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.linked_platform_original') END) IS NULL
            AND (
                 op.order_id IN (SELECT id FROM temp_z_report_order_ids)
                 OR julianday(op.created_at) <= julianday(?2)
@@ -885,6 +951,16 @@ pub(crate) fn resolve_set_aside_payment_in_connection(
     payment_id: &str,
     resolved_by: Option<&str>,
     resolved_at: &str,
+) -> Result<ResolveOutcome, String> {
+    resolve_review(conn, payment_id, resolved_by, resolved_at, None)
+}
+
+pub(crate) fn resolve_review(
+    conn: &Connection,
+    payment_id: &str,
+    resolved_by: Option<&str>,
+    resolved_at: &str,
+    confirmed_due: Option<i64>,
 ) -> Result<ResolveOutcome, String> {
     if conn.is_autocommit() {
         let row: Option<(String,String,Option<String>)> = conn.query_row("SELECT order_id,LOWER(TRIM(COALESCE(status,''))),metadata FROM order_payments WHERE id=?1", [payment_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e| format!("load set-aside payment to resolve: {e}"))?;
@@ -951,14 +1027,71 @@ pub(crate) fn resolve_set_aside_payment_in_connection(
 
         let resolved_by = resolved_by.map(str::trim).filter(|value| !value.is_empty());
         let review_entry = review.get_or_insert_with(Map::new);
-        review_entry.insert(
-            "resolution".to_string(),
-            json!({
-                "outcome": RETURNED_TO_CUSTOMER_OUTCOME,
-                "resolved_by": resolved_by,
-                "resolved_at": resolved_at,
-            }),
-        );
+        let mut resolution = json!({
+            "outcome": RETURNED_TO_CUSTOMER_OUTCOME,
+            "resolved_by": resolved_by,
+            "resolved_at": resolved_at,
+        });
+        let mut message = "Set-aside payment given back to the customer";
+        if let Some(confirmed) = confirmed_due {
+            if review_entry.get("reason").and_then(Value::as_str) != Some("exceeds_amount_due")
+                || !matches!(method.as_str(), "cash" | "card")
+                || resolved_by.is_none()
+            {
+                return Err(PAYMENT_NOT_SET_ASIDE_ERROR.into());
+            }
+            let kept = review_kept_cents(conn, &order_id, payment_id)?.ok_or("BALANCE_CHANGED")?;
+            if kept <= 0 || kept >= amount_cents || kept != confirmed {
+                return Err("BALANCE_CHANGED".into());
+            }
+            let amount = kept as f64 / 100.0;
+            let (shift, staff, taken_at, closed, payload) = conn.query_row(
+                "SELECT p.staff_shift_id,p.staff_id,p.created_at,COALESCE(s.status='closed',0),
+                        p.currency,p.table_session_id,p.seat_number,COALESCE(p.payment_origin,'manual'),
+                        p.terminal_device_id,p.transaction_ref,
+                        COALESCE(p.tip_amount_cents,CAST(ROUND(p.tip_amount*100) AS INTEGER),0),
+                        p.tip_recipient_role,p.tip_recipient_staff_id,p.tip_recipient_staff_shift_id
+                 FROM order_payments p LEFT JOIN staff_shifts s ON s.id=p.staff_shift_id
+                 WHERE p.id=?1", [payment_id], |r| {
+                    let origin: String = r.get(7)?;
+                    let device: Option<String> = r.get(8)?;
+                    let reference: Option<String> = r.get(9)?;
+                    // The original remains the sole match for the gross terminal SALE.
+                    let payload = json!({
+                        "orderId":order_id, "method":method, "amount":amount, "currency":r.get::<_,String>(4)?,
+                        "tableSessionId":r.get::<_,Option<String>>(5)?, "seatNumber":r.get::<_,Option<i64>>(6)?,
+                        "paymentOrigin":origin, "terminalDeviceId":device,
+                        "idempotencyKey":uuid::Uuid::new_v4().to_string(),
+                        "cashReceived":(method=="cash").then_some(amount), "changeGiven":(method=="cash").then_some(0.0),
+                        "tipAmount":r.get::<_,i64>(10)? as f64 / 100.0,
+                        "tipRecipientRole":r.get::<_,Option<String>>(11)?,
+                        "tipRecipientStaffId":r.get::<_,Option<String>>(12)?,
+                        "tipRecipientStaffShiftId":r.get::<_,Option<String>>(13)?,
+                        "metadata":{"excess_reversal":{"payment_id":payment_id, "transaction_ref":reference,
+                            "terminal_device_id":device, "returned_cents":amount_cents-kept}}
+                    });
+                    Ok((r.get::<_,Option<String>>(0)?, r.get::<_,Option<String>>(1)?,
+                        r.get::<_,String>(2)?, r.get::<_,bool>(3)?, payload))
+                }
+            ).map_err(|e|e.to_string())?;
+            let input = crate::payments::build_payment_record_input(&payload)?;
+            let mut options = crate::payments::PaymentInsertOptions::local();
+            options.reviewed_collector = Some((shift, staff));
+            options.sync_order_owner_with_payment = false;
+            options.update_cash_drawer = !closed;
+            options.created_at = Some(taken_at);
+            options.updated_at = Some(resolved_at.to_owned());
+            let receipt = crate::payments::record_payment_in_connection(conn, &input, &options)?;
+            if closed {
+                crate::shifts::refresh_reviewed_collection(conn, &receipt.payment_id, resolved_at)?;
+            }
+            resolution["outcome"] = json!("excess_returned");
+            resolution["kept_cents"] = json!(kept);
+            resolution["returned_cents"] = json!(amount_cents - kept);
+            resolution["payment_id"] = json!(receipt.payment_id);
+            message = "Difference given back to the customer";
+        }
+        review_entry.insert("resolution".into(), resolution.clone());
         metadata.insert(
             "duplicate_review".to_string(),
             Value::Object(review.unwrap_or_default()),
@@ -969,7 +1102,7 @@ pub(crate) fn resolve_set_aside_payment_in_connection(
                  SET status = 'voided',
                      voided_at = ?1,
                      voided_by = ?2,
-                     void_reason = 'Set aside as a possible duplicate; given back to the customer',
+                     void_reason = ?6,
                      metadata = ?3,
                      updated_at = ?1
                  WHERE id = ?4
@@ -979,7 +1112,12 @@ pub(crate) fn resolve_set_aside_payment_in_connection(
                     resolved_by,
                     Value::Object(metadata).to_string(),
                     payment_id,
-                    DUPLICATE_REVIEW_PAYMENT_STATUS
+                    DUPLICATE_REVIEW_PAYMENT_STATUS,
+                    if confirmed_due.is_some() {
+                        message
+                    } else {
+                        "Set aside as a possible duplicate; given back to the customer"
+                    }
                 ],
             )
             .map_err(|e| format!("resolve set-aside payment: {e}"))?;
@@ -997,12 +1135,12 @@ pub(crate) fn resolve_set_aside_payment_in_connection(
                 order_id: &order_id,
                 actor_staff_id: actor.staff_id.as_deref(),
                 actor_staff_name: actor.staff_name.as_deref(),
-                message: "Set-aside payment given back to the customer",
-                payload: json!({
-                    "outcome": RETURNED_TO_CUSTOMER_OUTCOME,
-                    "method": method,
-                    "amountCents": amount_cents,
-                }),
+                message,
+                payload: {
+                    resolution["method"] = json!(method);
+                    resolution["amountCents"] = json!(amount_cents);
+                    resolution
+                },
                 created_at: resolved_at,
             },
         )?;
@@ -1052,7 +1190,9 @@ pub(crate) fn orders_awaiting_ledger_restore(
             "SELECT op.order_id
              FROM order_payments op
              JOIN orders o ON o.id = op.order_id
-             WHERE op.status = ?1
+             WHERE (op.status = ?1 OR (op.status='completed' AND json_valid(op.metadata)
+                       AND json_extract(op.metadata,'$.verify_platform_payment') IS NOT NULL))
+               AND (CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.linked_platform_original') END) IS NULL
                AND (CASE WHEN json_valid(op.metadata)
                          THEN json_extract(op.metadata, '$.duplicate_review.ledger_restored_at')
                     END) IS NULL
@@ -1131,7 +1271,8 @@ pub(crate) fn mark_ledger_restore_failed(
                  ?1
              )
          WHERE order_id = ?2
-           AND status = ?3
+           AND (status = ?3 OR (status='completed' AND json_valid(metadata)
+                  AND json_extract(metadata,'$.verify_platform_payment') IS NOT NULL))
            AND (CASE WHEN json_valid(metadata)
                      THEN json_extract(metadata, '$.duplicate_review.ledger_restored_at')
                 END) IS NULL",
@@ -1457,6 +1598,483 @@ mod tests {
         let error = resolve_set_aside_payment_in_connection(&conn, "missing", None, "t")
             .expect_err("missing");
         assert!(error.starts_with(PAYMENT_NOT_FOUND_ERROR));
+    }
+
+    #[test]
+    fn excess_returned_records_the_balance_after_another_receipt() {
+        let conn = test_conn();
+        seed_order(&conn, "ord", 1000);
+        seed_payment(&conn, "extra", "ord", "card", 740);
+        set_aside_already_paid_payment(&conn, "extra", None, "now").unwrap();
+        conn.execute("UPDATE order_payments SET metadata=json_set(metadata,'$.duplicate_review.reason','exceeds_amount_due','$.duplicate_review.amount_due_cents',710)",[]).unwrap();
+        seed_payment(&conn, "retained", "ord", "cash", 310);
+        let current = || {
+            load_unresolved_set_aside_payments(&conn, "branch-a", None).unwrap()[0].amount_due_cents
+        };
+        assert_eq!(current(), Some(690));
+        seed_payment(&conn, "covered", "ord", "cash", 690);
+        assert_eq!(current(), Some(0));
+    }
+
+    fn closed_review() -> Connection {
+        let conn = test_conn();
+        seed_order(&conn, "ord", 690);
+        seed_payment(&conn, "extra", "ord", "card", 740);
+        set_aside_already_paid_payment(&conn, "extra", None, "2026-09-30T10:06:00Z").unwrap();
+        conn.execute_batch("INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,check_in_time,check_out_time,status,currency,created_at,updated_at)
+            VALUES('counted','collector','Cashier','branch-a','t','cashier','2026-09-30T09:00:00Z','2026-09-30T12:00:00Z','closed','EUR','2026-09-30T09:00:00Z','2026-09-30T12:00:00Z');
+            UPDATE staff_shifts SET opening_cash_amount=0,opening_cash_amount_cents=0,closing_cash_amount=0,closing_cash_amount_cents=0,calculation_version=2,sync_status='synced' WHERE id='counted';
+            INSERT INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,opening_amount,opening_amount_cents,currency,opened_at,closed_at,created_at,updated_at)
+            VALUES('drawer','counted','collector','branch-a','t',0,0,'EUR','2026-09-30T09:00:00Z','2026-09-30T12:00:00Z','2026-09-30T09:00:00Z','2026-09-30T12:00:00Z');
+            UPDATE cash_drawer_sessions SET closing_amount=0,closing_amount_cents=0,reconciled=1 WHERE id='drawer';
+            UPDATE orders SET currency='EUR',payment_status='pending',staff_shift_id='counted',staff_id='collector';
+            UPDATE order_payments SET currency='EUR',staff_shift_id='counted',staff_id='collector',
+                metadata=json_set(metadata,'$.duplicate_review.reason','exceeds_amount_due');").unwrap();
+        conn.execute_batch(
+            "UPDATE staff_shifts SET total_orders_count=2,total_sales_amount=23,
+            total_sales_amount_cents=2300,total_cash_sales=20,total_cash_sales_cents=2000,
+            total_card_sales=3,total_card_sales_cents=300;
+            UPDATE cash_drawer_sessions SET total_card_sales_cents=0, total_cash_sales_cents=0,
+                expected_amount_cents=10000,variance_amount_cents=0;",
+        )
+        .unwrap();
+        crate::db::set_setting(&conn, "shift_net_collections_v1", "counted",
+            &json!({"version":1,"paymentCount":1,"refundCount":0,"tipsCents":50,"tips":0.5,
+                "receivedCents":300,"received":3.0,"totalCents":300,"total":3.0,"refundedCents":0,"refunded":0.0,
+                "tenders":[{"tender":"card","receivedCents":300,"received":3.0,"keptCents":300,
+                    "kept":3.0,"refundedCents":0,"refunded":0.0}]}).to_string()).unwrap();
+        conn
+    }
+
+    fn keep(conn: &Connection, cents: i64) -> Result<ResolveOutcome, String> {
+        resolve_review(
+            conn,
+            "extra",
+            Some("manager"),
+            "2026-09-30T13:00:00Z",
+            Some(cents),
+        )
+    }
+
+    fn quote(conn: &Connection) -> Option<i64> {
+        load_unresolved_set_aside_payments(conn, "branch-a", None).unwrap()[0].amount_due_cents
+    }
+
+    #[test]
+    fn excess_returned_defers_unexplained_remote_money() {
+        for claim in ["paid", "partially_paid", "refunded"] {
+            let conn = closed_review();
+            assert_eq!(quote(&conn), Some(690));
+            crate::sync::remember_remote_payment_claim(&conn, "ord", claim).unwrap();
+            let offered = quote(&conn);
+            let result = keep(&conn, 690);
+            assert_eq!(offered, None, "{claim}: {result:?}");
+            assert_eq!(result.unwrap_err(), "BALANCE_CHANGED");
+        }
+    }
+
+    #[test]
+    fn excess_returned_never_reopens_cancelled_or_returned_sales() {
+        for change in [
+            "UPDATE orders SET status='cancelled'",
+            "UPDATE orders SET status='refunded'",
+            "UPDATE orders SET payment_status='refunded'",
+            "UPDATE orders SET payment_status='paid'",
+            "UPDATE order_payments SET status='voided',remote_payment_id='remote' WHERE id='prior'",
+            "UPDATE order_payments SET status='refunded',remote_payment_id='remote' WHERE id='prior'",
+        ] {
+            let conn = closed_review();
+            if change.contains("prior") {
+                seed_payment(&conn, "prior", "ord", "cash", 690);
+            }
+            conn.execute_batch(change).unwrap();
+            let offered = quote(&conn);
+            let result = keep(&conn, 690);
+            assert_eq!(offered, None, "{change}: {result:?}");
+            assert_eq!(result.unwrap_err(), "BALANCE_CHANGED");
+        }
+    }
+
+    #[test]
+    fn excess_returned_preserves_inside_and_outside_tips() {
+        for (inside, kept) in [(false, 790), (true, 690)] {
+            let conn = closed_review();
+            if inside {
+                conn.execute_batch("UPDATE orders SET tip_amount=1,tip_amount_cents=100")
+                    .unwrap();
+            } else {
+                conn.execute_batch("UPDATE order_payments SET amount=8.4,amount_cents=840")
+                    .unwrap();
+            }
+            conn.execute_batch("UPDATE order_payments SET tip_amount=1,tip_amount_cents=100,
+                tip_recipient_role='waiter',tip_recipient_staff_id='jo',tip_recipient_staff_shift_id='jo-shift'").unwrap();
+            assert_eq!(quote(&conn), Some(kept));
+            keep(&conn, kept).unwrap();
+            let local = crate::shifts::load_frozen_net_collections(&conn, "counted")
+                .unwrap()
+                .unwrap();
+            assert_eq!(local["tipsCents"], 150);
+            assert_eq!(local["receivedCents"], 300 + kept);
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM order_payments WHERE status='completed'
+                AND amount_cents=?1 AND tip_amount_cents=100 AND tip_recipient_role='waiter'
+                AND tip_recipient_staff_id='jo' AND tip_recipient_staff_shift_id='jo-shift'",
+                    [kept],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn excess_returned_links_the_terminal_without_reusing_the_sale() {
+        let conn = closed_review();
+        conn.execute_batch(
+            "UPDATE order_payments SET payment_origin='terminal',transaction_ref='terminal-42',
+            terminal_device_id='pax',idempotency_key='old-sale'",
+        )
+        .unwrap();
+        keep(&conn, 690).unwrap();
+        let linked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM order_payments WHERE status='completed'
+            AND amount_cents=690 AND payment_origin='terminal' AND terminal_device_id='pax'
+            AND transaction_ref IS NULL AND idempotency_key<>'old-sale'
+            AND json_extract(metadata,'$.excess_reversal.payment_id')='extra'
+            AND json_extract(metadata,'$.excess_reversal.transaction_ref')='terminal-42'
+            AND json_extract(metadata,'$.excess_reversal.returned_cents')=50",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked, 1);
+        let db = crate::db::DbState {
+            conn: std::sync::Mutex::new(conn),
+            db_path: std::path::PathBuf::from(":memory:"),
+        };
+        let rows = crate::payments::get_order_payments(&db, "ord").unwrap();
+        let kept = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["status"] == "completed")
+            .unwrap();
+        assert_eq!(kept["excessReversal"]["transaction_ref"], "terminal-42");
+        assert_eq!(kept["isProvenManualOriginal"], false);
+    }
+
+    fn assert_closed_receipts(conn: &Connection, cents: i64) {
+        let frozen = crate::shifts::load_frozen_net_collections(conn, "counted")
+            .unwrap()
+            .unwrap();
+        assert_eq!(frozen["receivedCents"], 300 + cents);
+        assert_eq!(frozen["totalCents"], 300 + cents);
+        assert_eq!(frozen["paymentCount"], 1 + i64::from(cents > 0));
+        assert_eq!(frozen["tipsCents"], 50);
+        let saved = crate::db::get_setting(conn, "shift_net_collections_v1", "counted").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&saved).unwrap()["receivedCents"],
+            300
+        );
+        let totals: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT total_orders_count,total_sales_amount_cents,
+            total_cash_sales_cents+total_card_sales_cents FROM staff_shifts WHERE id='counted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(totals, (2, 2300, 2300));
+    }
+
+    fn refuse_retained_receipt(conn: &Connection) {
+        let payment: String = conn
+            .query_row(
+                "SELECT id FROM order_payments WHERE status='completed' AND staff_shift_id='counted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            set_aside_already_paid_payment(conn, &payment, Some("remote"), "2026-09-30T13:30:00Z")
+                .unwrap();
+        }
+        resolve_set_aside_payment_in_connection(
+            conn,
+            &payment,
+            Some("manager"),
+            "2026-09-30T13:40:00Z",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn excess_returned_refusal_reverses_the_closed_drawer_once() {
+        for method in ["cash", "card"] {
+            let conn = closed_review();
+            conn.execute("UPDATE order_payments SET method=?1", [method])
+                .unwrap();
+            conn.execute_batch(
+                "UPDATE staff_shifts SET opening_cash_amount=100,opening_cash_amount_cents=10000,
+                closing_cash_amount=100,closing_cash_amount_cents=10000;
+                UPDATE cash_drawer_sessions SET opening_amount=100,opening_amount_cents=10000,
+                closing_amount=100,closing_amount_cents=10000;",
+            )
+            .unwrap();
+            keep(&conn, 690).unwrap();
+            assert_closed_receipts(&conn, 690);
+            refuse_retained_receipt(&conn);
+            assert_closed_receipts(&conn, 0);
+            let drawer: (i64, i64, i64) = conn.query_row("SELECT expected_amount_cents,
+                closing_amount_cents,total_cash_sales_cents+total_card_sales_cents FROM cash_drawer_sessions",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            assert_eq!(drawer, (10000, 10000, 0));
+            assert_eq!(
+                close_messages(&conn).len(),
+                if method == "cash" { 2 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn excess_returned_refreshes_the_actual_collector_after_checkout() {
+        for role in ["server", "driver"] {
+            let conn = closed_review();
+            conn.execute_batch("DELETE FROM cash_drawer_sessions")
+                .unwrap();
+            conn.execute("UPDATE staff_shifts SET role_type=?1", [role])
+                .unwrap();
+            if role == "driver" {
+                conn.execute_batch("UPDATE orders SET order_type='delivery',driver_id='collector'")
+                    .unwrap();
+            }
+            keep(&conn, 690).unwrap();
+            assert_closed_receipts(&conn, 690);
+            refuse_retained_receipt(&conn);
+            assert_closed_receipts(&conn, 0);
+            assert!(close_messages(&conn).is_empty());
+        }
+    }
+
+    fn close_messages(conn: &Connection) -> Vec<Value> {
+        conn.prepare(
+            "SELECT data FROM parity_sync_queue WHERE table_name='staff_shifts' ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+        .collect()
+    }
+
+    #[test]
+    fn reviewed_split_keeps_the_driver_slip_and_day_tally_in_step() {
+        let conn = closed_review();
+        conn.execute_batch("DELETE FROM cash_drawer_sessions;
+            UPDATE staff_shifts SET role_type='driver';
+            UPDATE orders SET order_type='delivery',driver_id='collector';
+            INSERT INTO driver_earnings(id,driver_id,staff_shift_id,order_id,branch_id,
+                total_earning,payment_method,settled,cash_collected,cash_collected_cents,card_amount,card_amount_cents,
+                created_at,updated_at,currency)
+            VALUES('earned','collector','counted','ord','branch-a',0,'card',1,0,0,0,0,
+                '2026-09-30T10:00:00Z','2026-09-30T12:00:00Z','EUR');").unwrap();
+        keep(&conn, 690).unwrap();
+        let db = crate::db::DbState {
+            conn: std::sync::Mutex::new(conn),
+            db_path: ":memory:".into(),
+        };
+        for cents in [690, 0] {
+            let summary = crate::shifts::get_shift_summary(&db, "counted").unwrap();
+            assert_eq!(summary["driverCollections"]["totalCents"], cents);
+            let conn = db.conn.lock().unwrap();
+            let day = crate::shifts::driver_shift_collections(
+                &conn, "counted", None, None, 0.0, 0.0, 0.0,
+            )
+            .unwrap();
+            assert_eq!(day.total_cents, cents);
+            if cents > 0 {
+                refuse_retained_receipt(&conn);
+            }
+        }
+    }
+
+    #[test]
+    fn reviewed_shift_keeps_independent_late_receipts_and_returns_once() {
+        for refused in [false, true] {
+            let conn = closed_review();
+            keep(&conn, 690).unwrap();
+            if refused {
+                refuse_retained_receipt(&conn);
+            }
+            let review = if refused { 0 } else { 690 };
+            seed_order(&conn, "second", 500);
+            seed_payment(&conn, "late", "second", "cash", 500);
+            conn.execute_batch(
+                "UPDATE orders SET currency='EUR',staff_shift_id='counted',staff_id='collector' WHERE id='second';
+                 UPDATE order_payments SET currency='EUR',staff_shift_id='counted',staff_id='collector' WHERE id='late';",
+            ).unwrap();
+            for (minute, returned) in [(41, 0), (42, 100), (43, 100)] {
+                if minute == 42 {
+                    conn.execute_batch("INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,
+                        amount,amount_cents,reason,staff_shift_id,refund_method,created_at,updated_at)
+                        VALUES('return','late','second','refund',1,100,'return','counted','cash',
+                        '2026-09-30T10:10:00Z','2026-09-30T10:10:00Z')").unwrap();
+                }
+                crate::shifts::refresh_drawer_after_receipt(
+                    &conn,
+                    "counted",
+                    &format!("2026-09-30T13:{minute}:00Z"),
+                )
+                .unwrap();
+                let shown = crate::shifts::load_frozen_net_collections(&conn, "counted")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(shown["totalCents"], 800 + review - returned);
+                assert_eq!(shown["paymentCount"], if refused { 2 } else { 3 });
+                assert_eq!(shown["tipsCents"], 50);
+                let queued = close_messages(&conn).pop().unwrap();
+                assert_eq!(queued["netCollections"]["totalCents"], 800 - returned);
+                assert_eq!(queued["netCollections"]["paymentCount"], 2);
+                assert_eq!(queued["totalOrdersCount"], 3);
+                assert_eq!(queued["total_sales_amount_cents"], 2800);
+                assert_eq!(queued["total_card_sales_cents"], 300);
+                assert_eq!(queued["total_cash_sales_cents"], 2500);
+            }
+        }
+    }
+
+    #[test]
+    fn reviewed_cash_keeps_a_later_staff_payout_in_the_drawer() {
+        let conn = closed_review();
+        conn.execute_batch("UPDATE order_payments SET method='cash'")
+            .unwrap();
+        keep(&conn, 690).unwrap();
+        conn.execute_batch("INSERT INTO staff_payments
+            (id,cashier_shift_id,paid_to_staff_id,amount,payment_type,created_at,updated_at)
+            VALUES('wage','counted','staff-1',2.00,'wage','2026-09-30T13:10:00Z','2026-09-30T13:10:00Z')").unwrap();
+        crate::shifts::recompute_closed_cashier_shift_financial_snapshot(
+            &conn,
+            "counted",
+            "2026-09-30T13:10:00Z",
+        )
+        .unwrap();
+        let drawer: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT total_staff_payments_cents,expected_amount_cents,variance_amount_cents
+             FROM cash_drawer_sessions WHERE staff_shift_id='counted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(drawer, (200, 490, -490));
+        assert_closed_receipts(&conn, 690);
+    }
+
+    #[test]
+    fn reviewed_split_keeps_sale_with_its_owner_and_uses_only_late_cash_messages() {
+        let control = closed_review();
+        seed_payment(&control, "late", "ord", "cash", 690);
+        control
+            .execute_batch(
+                "UPDATE order_payments SET currency='EUR',staff_shift_id='counted' WHERE id='late'",
+            )
+            .unwrap();
+        crate::shifts::refresh_drawer_after_receipt(&control, "counted", "2026-09-30T13:00:00Z")
+            .unwrap();
+        control
+            .execute_batch("UPDATE order_payments SET status='duplicate_review' WHERE id='late'")
+            .unwrap();
+        crate::shifts::refresh_drawer_after_receipt(&control, "counted", "2026-09-30T13:30:00Z")
+            .unwrap();
+
+        let conn = closed_review();
+        conn.execute_batch("INSERT INTO staff_shifts(id,staff_id,staff_name,branch_id,terminal_id,role_type,
+                check_in_time,check_out_time,status,currency,created_at,updated_at,total_orders_count,total_sales_amount_cents)
+            SELECT 'owner','owner','Owner',branch_id,terminal_id,role_type,check_in_time,check_out_time,
+                status,currency,created_at,updated_at,1,1000 FROM staff_shifts WHERE id='counted';
+            UPDATE orders SET total_amount=10,total_amount_cents=1000,staff_shift_id='owner';
+            UPDATE order_payments SET method='cash';").unwrap();
+        seed_payment(&conn, "other", "ord", "card", 310);
+        conn.execute_batch(
+            "UPDATE order_payments SET currency='EUR',staff_shift_id='owner' WHERE id='other'",
+        )
+        .unwrap();
+        keep(&conn, 690).unwrap();
+        assert_closed_receipts(&conn, 690);
+        let expected = || {
+            conn.query_row(
+                "SELECT expected_amount_cents,variance_amount_cents FROM cash_drawer_sessions",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(expected(), (690, -690));
+        refuse_retained_receipt(&conn);
+        assert_eq!(expected(), (0, 0));
+        assert_closed_receipts(&conn, 0);
+        let messages = close_messages(&conn);
+        assert_eq!(messages.len(), 2);
+        let keys = |body: &Value| {
+            body.as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let baseline = close_messages(&control);
+        assert_eq!(messages.len(), baseline.len());
+        for (message, late) in messages.iter().zip(baseline) {
+            assert_eq!(keys(message), keys(&late));
+            assert_eq!(keys(&message["cashDrawer"]), keys(&late["cashDrawer"]));
+            assert_eq!(message["netCollections"]["receivedCents"], 300);
+            assert_eq!(message["totalSalesAmount"], 23.0);
+            assert_eq!(message["totalOrdersCount"], 2);
+            assert_eq!(message["checkOutTime"], late["checkOutTime"]);
+            assert_eq!(message["openingCash"], late["openingCash"]);
+            assert_eq!(message["closingCash"], late["closingCash"]);
+        }
+    }
+
+    #[test]
+    fn reviewed_cash_after_issued_day_resolves_without_touching_the_close() {
+        let conn = closed_review();
+        conn.execute_batch("UPDATE order_payments SET method='cash'")
+            .unwrap();
+        crate::db::set_setting(
+            &conn,
+            "system",
+            "last_z_report_timestamp",
+            "2026-09-30T12:00:00Z",
+        )
+        .unwrap();
+        keep(&conn, 690).unwrap();
+        assert!(load_unresolved_set_aside_payments(&conn, "branch-a", None)
+            .unwrap()
+            .is_empty());
+        assert_closed_receipts(&conn, 0);
+        refuse_retained_receipt(&conn);
+        assert_closed_receipts(&conn, 0);
+        assert!(close_messages(&conn).is_empty());
+    }
+
+    #[test]
+    fn excess_returned_records_card_for_the_original_closed_shift() {
+        let conn = closed_review();
+        resolve_review(
+            &conn,
+            "extra",
+            Some("manager"),
+            "2026-09-30T13:00:00Z",
+            Some(690),
+        )
+        .unwrap();
+        let saved:i64=conn.query_row("SELECT COUNT(*) FROM order_payments WHERE status='completed' AND method='card'
+             AND staff_shift_id='counted' AND staff_id='collector' AND amount_cents=690 AND created_at='2026-09-30T10:05:00Z'",
+             [],|r|r.get(0)).unwrap();
+        assert_eq!(saved, 1);
     }
 
     #[test]

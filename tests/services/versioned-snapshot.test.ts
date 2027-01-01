@@ -71,7 +71,7 @@ test('actual catalog consumer shares complete pages/categories and checks only r
   setBridge({
     terminalConfig: { getFullConfig: async () => config },
     modules: { getCached: async () => ({ success: true, identityMatch: true, isValid: true, modules: { success: true, organization_id: config.organization_id, branch_id: config.branch_id, terminal_id: config.terminal_id, modules: [{ module_id: 'product_catalog', is_purchased: true, pos_enabled: true }] } }) },
-    invoke: async () => pending,
+    invoke: async (command: string) => command === 'inventory_snapshot_overlays' ? pending : null,
     adminApi: { fetchFromAdmin: async (path: string) => {
       calls.push(path);
       return { success: true, meta: { source: 'remote' }, data: path.includes('sync-version') ? { version: '1' } : path.includes('product-categories') ? { categories: [{ id: path.includes('offset=0') ? 'category1' : 'category2' }], pagination: { hasMore: path.includes('offset=0'), nextOffset: path.includes('offset=0') ? 200 : null } } : {
@@ -90,4 +90,21 @@ test('actual catalog consumer shares complete pages/categories and checks only r
     assert.equal((await readModuleSnapshot('product_catalog', true)).rows[0].quantity, 17);
     assert.equal(calls.length, beforePending, 'manual refresh cannot replace an unresolved local baseline');
   } finally { resetBridge(); delete (globalThis as any).window; resetPlatformCache(); }
+});
+
+test('inventory keeps the last saved version on failure and reports failed clears', async () => {
+  let version = '1';
+  let fail = false;
+  const engine = new VersionedSnapshot({
+    load: () => null, version: async () => version, fetch: async () => [version],
+    save: () => { if (fail) throw new Error('storage full'); },
+  });
+  await engine.read('inventory');
+  version = '2';
+  fail = true;
+  assert.deepEqual(await engine.read('inventory'), ['1']);
+  fail = false;
+  assert.deepEqual(await engine.read('inventory'), ['2']);
+  fail = true;
+  await assert.rejects(engine.revoke(), /storage full/);
 });

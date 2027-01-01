@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
-async function mount(overrides: Partial<typeof options & { enabled: boolean }> = {}) {
+async function mount(overrides: Partial<typeof options & { enabled: boolean; finishing: boolean }> = {}) {
   const hook = renderHook(() => useTables({ ...options, ...overrides }));
   await act(async () => { await Promise.resolve(); });
   mocks.bridge.tables.list.mockClear();
@@ -54,6 +54,18 @@ async function mount(overrides: Partial<typeof options & { enabled: boolean }> =
 }
 
 describe('committed LAN table notification', () => {
+  it('updates finishing tables from committed snapshots and explicit releases', async () => {
+    const { result } = await mount({ finishing: true });
+    mocks.bridge.tables.list.mockResolvedValue({ success: true, data: { tables: [occupied] } });
+    act(() => emit(hint));
+    await tick();
+    expect(result.current.tables[0].unpaidBalance).toBe(21);
+    act(() => mocks.listeners.get('table-session-settled')?.({ tableId: occupied.id, tableSessionId: occupied.table_session_id }));
+    expect(result.current.tables[0].tableSessionId).toBeNull();
+    expect(result.current.tables[0].unpaidBalance).toBe(0);
+    expect(reservationsService.projectArrivalTables).not.toHaveBeenCalled();
+  });
+
   it('retains previous arrivals through pending/incomplete reads, then clears only on a complete read', async () => {
     vi.mocked(reservationsService.projectArrivalTables).mockImplementationOnce(async tables =>
       tables.map(table => ({ ...table, status: 'reserved', reservationCanonicalStatus: table.status })));

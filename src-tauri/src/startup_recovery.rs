@@ -16,6 +16,7 @@ pub(crate) enum StartupMode {
     Normal,
     ResetHelper(PathBuf),
     EmergencyRecovery,
+    UninstallSummary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,7 @@ where
     let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
     match args.as_slice() {
         [] => Ok(StartupMode::Normal),
+        [flag] if flag == OsStr::new("--uninstall-summary") => Ok(StartupMode::UninstallSummary),
         [flag] if flag == OsStr::new("--emergency-recovery") => Ok(StartupMode::EmergencyRecovery),
         [flag, manifest] if flag == OsStr::new("--reset-helper") && !manifest.is_empty() => {
             let manifest_path = PathBuf::from(manifest);
@@ -153,7 +155,7 @@ where
             run_normal()?;
             Ok(StartupDisposition::NormalExited)
         }
-        StartupMode::ResetHelper(_) => unreachable!(),
+        StartupMode::ResetHelper(_) | StartupMode::UninstallSummary => unreachable!(),
     }
 }
 
@@ -221,16 +223,164 @@ where
     }
 }
 
+pub(crate) fn open_checked_reset_database(
+    app_data_dir: &Path,
+) -> Result<Option<crate::db::DbState>, String> {
+    let Some(db) = crate::db::open_existing_for_recovery(app_data_dir)? else {
+        for name in ["pos.db-wal", "pos.db-shm", "pos.db-journal"] {
+            if app_data_dir
+                .join(name)
+                .try_exists()
+                .map_err(|_| "UNSYNCED_QUEUE")?
+            {
+                return Err("UNSYNCED_QUEUE".into());
+            }
+        }
+        return Ok(None);
+    };
+    {
+        let conn = db.conn.lock().map_err(|_| "UNSYNCED_QUEUE")?;
+        crate::core_helpers::ensure_reset_is_safe(&conn)?;
+    }
+    Ok(Some(db))
+}
+
 pub(crate) fn preflight_existing_database_for_emergency(
     app_data_dir: &Path,
 ) -> Result<DestructiveSnapshotDecision, String> {
-    let Some(db) = crate::db::open_existing_for_recovery(app_data_dir)? else {
+    let Some(db) = open_checked_reset_database(app_data_dir)? else {
         return Ok(DestructiveSnapshotDecision::SkippedNoDatabase);
     };
     crate::recovery::preflight_snapshot_before_destructive_action(
         &db,
         RecoveryPointKind::PreEmergencyReset,
     )
+}
+
+#[derive(Default)]
+struct UninstallSummary {
+    count: usize,
+    paid_and_open: std::collections::BTreeMap<String, (i64, i64)>,
+}
+
+// Each queue and ledger can refer to the same sale. An orphan is unknown, never zero.
+fn uninstall_summary(conn: &rusqlite::Connection) -> Result<UninstallSummary, String> {
+    use crate::fiscal::payload_builder::{
+        normalize_currency_code, resolve_order_document_currency, resolve_store_currency_code,
+    };
+    use crate::money::Cents;
+    let scope = crate::group_scope::SharedScope::read(conn);
+    let mut query = conn.prepare(
+        "WITH queued(kind, id) AS (
+             SELECT entity_type, entity_id FROM sync_queue
+              WHERE status NOT IN ('synced','applied','superseded')
+             UNION ALL
+             SELECT table_name, record_id FROM parity_sync_queue
+              WHERE organization_id=?1 AND status NOT IN ('synced','applied','superseded')
+         ), waiting(id) AS (
+             SELECT id FROM orders WHERE sync_status NOT IN ('synced','applied')
+             UNION SELECT id FROM queued WHERE kind IN ('orders','order')
+             UNION SELECT order_id FROM order_payments WHERE sync_status<>'synced' OR sync_state<>'applied'
+             UNION SELECT p.order_id FROM queued q LEFT JOIN order_payments p ON p.id=q.id
+                    WHERE q.kind IN ('payments','payment','order_payments','order_payment')
+             UNION SELECT order_id FROM payment_adjustments WHERE sync_state<>'applied'
+             UNION SELECT a.order_id FROM queued q LEFT JOIN payment_adjustments a ON a.id=q.id
+                    WHERE q.kind IN ('payment_adjustments','payment_adjustment')
+         )
+         SELECT o.id, COALESCE(o.total_amount_cents, CAST(ROUND(o.total_amount * 100) AS INTEGER)),
+                o.currency
+           FROM waiting w LEFT JOIN orders o ON o.id=w.id",
+    ).map_err(|e| e.to_string())?;
+    let rows = query
+        .query_map([scope.organization], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut summary = UninstallSummary::default();
+    for row in rows {
+        let (id, total, recorded_unit) = row.map_err(|e| e.to_string())?;
+        let unit = match resolve_order_document_currency(conn, &id) {
+            Err(error) if error == "PAYMENT_CURRENCY_UNAVAILABLE" => recorded_unit
+                .as_deref()
+                .and_then(normalize_currency_code)
+                .or_else(|| resolve_store_currency_code(conn))
+                .ok_or(error)?,
+            result => result?,
+        };
+        let covered =
+            Cents::round_half_even(crate::payments::load_principal_paid_for_order(conn, &id)?)
+                .as_i64();
+        summary.count += 1;
+        let (paid, open) = summary.paid_and_open.entry(unit).or_default();
+        *paid = paid.checked_add(covered).ok_or("AMOUNT_OVERFLOW")?;
+        *open = open
+            .checked_add(total.saturating_sub(covered).max(0))
+            .ok_or("AMOUNT_OVERFLOW")?;
+    }
+    Ok(summary)
+}
+
+fn read_uninstall_summary(app_data_dir: &Path) -> Result<String, String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        app_data_dir.join("pos.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    let snapshot = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let summary = uninstall_summary(&snapshot)?;
+    let language = crate::db::get_setting(&snapshot, "general", "language").unwrap_or_default();
+    let amount = |cents: i64, currency: &str| {
+        let suffix = crate::receipt_renderer::printed_currency_suffix(currency);
+        let text = format!(
+            "{:.2}{suffix}",
+            crate::money::Cents::new(cents).to_f64_dp2()
+        );
+        if matches!(language.as_str(), "el" | "de" | "fr" | "it" | "sq") {
+            text.replace('.', ",")
+        } else {
+            text
+        }
+    };
+    let mut paid = Vec::new();
+    let mut open = Vec::new();
+    for (currency, (paid_cents, open_cents)) in summary.paid_and_open {
+        paid.push(amount(paid_cents, &currency));
+        open.push(amount(open_cents, &currency));
+    }
+    if summary.count == 0 {
+        paid.push("0".into());
+        open.push("0".into());
+    }
+    // The native uninstall helper runs before the renderer and its locale bundles.
+    let template = match language.as_str() {
+        "el" => "Πωλήσεις που δεν έχουν σταλεί · {{count}}\nΠληρωμένο ποσό · {{paid}}\nΥπόλοιπο · {{open}}\n\nΚρατήστε τα δεδομένα της εφαρμογής για να μη χαθούν οι πωλήσεις που δεν έχουν σταλεί.",
+        "de" => "Noch nicht gesendete Verkäufe · {{count}}\nBezahlt · {{paid}}\nOffen · {{open}}\n\nBehalten Sie die App-Daten, damit ungesendete Verkäufe erhalten bleiben.",
+        "fr" => "Ventes non envoyées · {{count}}\nMontant payé · {{paid}}\nReste à payer · {{open}}\n\nConservez les données de l’application pour éviter de perdre les ventes non envoyées.",
+        "it" => "Vendite non inviate · {{count}}\nPagato · {{paid}}\nDa pagare · {{open}}\n\nMantenga i dati dell’app per non perdere le vendite non inviate.",
+        "sq" => "Shitje të padërguara · {{count}}\nPaguar · {{paid}}\nPa paguar · {{open}}\n\nRuajini të dhënat e aplikacionit që të mos humbisni shitjet e padërguara.",
+        _ => "Unsent sales · {{count}}\nPaid · {{paid}}\nStill open · {{open}}\n\nKeep the app data to avoid losing unsent sales.",
+    };
+    Ok(template
+        .replace("{{count}}", &summary.count.to_string())
+        .replace("{{paid}}", &paid.join(" + "))
+        .replace("{{open}}", &open.join(" + ")))
+}
+
+pub(crate) fn show_uninstall_summary(compiled_identifier: &str) -> Result<(), String> {
+    let roots = resolve_windows_known_folder_roots()?;
+    let paths = trusted_app_paths_from_roots(&roots, compiled_identifier)?;
+    let text = read_uninstall_summary(&paths.app_data_dir)?;
+    #[cfg(target_os = "windows")]
+    if show_native_message(&text, "The Small POS", NATIVE_MESSAGE_BOX_WARNING) != 0 {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = text;
+    Err("UNINSTALL_SUMMARY_FAILED".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -361,7 +511,7 @@ fn show_native_message(text: &str, caption: &str, style: u32) -> i32 {
 #[cfg(target_os = "windows")]
 pub(crate) fn show_native_emergency_confirmation() -> Result<bool, String> {
     let result = show_native_message(
-        "FULL TERMINAL WIPE / ΠΛΗΡΗΣ ΔΙΑΓΡΑΦΗ ΤΕΡΜΑΤΙΚΟΥ\n\nThis removes local orders, unsynced work, POS credentials, and repair encryption keys. Recovery snapshots cannot preserve native repair data.\n\nΘα διαγραφούν τοπικές παραγγελίες, μη συγχρονισμένη εργασία, διαπιστευτήρια POS και κλειδιά κρυπτογράφησης επισκευών.\n\nContinue? / Συνέχεια;",
+        "FULL TERMINAL WIPE / ΠΛΗΡΗΣ ΔΙΑΓΡΑΦΗ ΤΕΡΜΑΤΙΚΟΥ\n\nThis removes local orders, POS credentials, and repair encryption keys. Recovery snapshots cannot preserve native repair data.\n\nΘα διαγραφούν τοπικές παραγγελίες, διαπιστευτήρια POS και κλειδιά κρυπτογράφησης επισκευών.\n\nContinue? / Συνέχεια;",
         "The Small POS — Emergency Recovery",
         native_confirmation_flags(),
     );
@@ -376,7 +526,7 @@ pub(crate) fn show_native_emergency_confirmation() -> Result<bool, String> {
 #[cfg(target_os = "windows")]
 pub(crate) fn show_native_reset_helper_confirmation() -> Result<bool, String> {
     let result = show_native_message(
-        "FINAL TERMINAL RESET CONFIRMATION / ΤΕΛΙΚΗ ΕΠΙΒΕΒΑΙΩΣΗ ΕΠΑΝΑΦΟΡΑΣ\n\nThe Small POS is ready to permanently remove local terminal data, unsynced work, credentials, and repair encryption keys. No is the safe default.\n\nΤο The Small POS είναι έτοιμο να διαγράψει οριστικά τοπικά δεδομένα, μη συγχρονισμένη εργασία, διαπιστευτήρια και κλειδιά κρυπτογράφησης επισκευών. Η ασφαλής προεπιλογή είναι Όχι.\n\nContinue? / Συνέχεια;",
+        "FINAL TERMINAL RESET CONFIRMATION / ΤΕΛΙΚΗ ΕΠΙΒΕΒΑΙΩΣΗ ΕΠΑΝΑΦΟΡΑΣ\n\nThe Small POS is ready to permanently remove local terminal data, credentials, and repair encryption keys. No is the safe default.\n\nΤο The Small POS είναι έτοιμο να διαγράψει οριστικά τοπικά δεδομένα, διαπιστευτήρια και κλειδιά κρυπτογράφησης επισκευών. Η ασφαλής προεπιλογή είναι Όχι.\n\nContinue? / Συνέχεια;",
         "The Small POS — Final Reset Confirmation",
         native_confirmation_flags(),
     );
@@ -410,7 +560,7 @@ pub(crate) fn run_native_emergency_recovery(
     compiled_identifier: &str,
 ) -> Result<EmergencyRecoveryDisposition, String> {
     let trusted_paths = std::cell::RefCell::new(None::<TrustedAppPaths>);
-    run_emergency_recovery_with(
+    let outcome = run_emergency_recovery_with(
         show_native_emergency_confirmation,
         crate::reset::existing_accepted_reset_ownership,
         || {
@@ -442,7 +592,18 @@ pub(crate) fn run_native_emergency_recovery(
                 },
             )
         },
-    )
+    );
+    // Keep a normal refusal out of the startup error dialog.
+    if matches!(&outcome, Err(error) if error == "UNSYNCED_QUEUE") {
+        #[cfg(target_os = "windows")]
+        show_native_message(
+            NativeStartupFailure::EmergencyRecoveryFailed.guidance(),
+            "The Small POS",
+            NATIVE_MESSAGE_BOX_WARNING,
+        );
+        return Ok(EmergencyRecoveryDisposition::Cancelled);
+    }
+    outcome
 }
 
 #[cfg(test)]
@@ -475,6 +636,102 @@ mod tests {
 
     fn temp_path(prefix: &str) -> PathBuf {
         std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn uninstall_summary_counts_paid_and_open_orders_once() {
+        let dir = temp_path("uninstall-summary");
+        let db = crate::db::init(&dir).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            crate::db::set_setting(&conn, "terminal", "organization_id", "org").unwrap();
+            conn.execute_batch(
+                "INSERT INTO orders(id, total_amount, total_amount_cents, currency, sync_status, payment_status)
+                 VALUES ('paid',12,1200,'EUR','pending','paid'),
+                        ('open',5,500,'EUR','pending','pending'),
+                        ('sent',7,700,'EUR','synced','pending');
+                 INSERT INTO order_payments(id, order_id, method, amount, amount_cents, currency, created_at, updated_at)
+                 VALUES ('cash','paid','cash',7,700,'EUR','now','now'),
+                        ('card','paid','card',5,500,'EUR','now','now');
+                 INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status)
+                 VALUES ('one','orders','paid','INSERT','{}','org','processing'),
+                        ('two','order_payments','card','INSERT','{}','org','failed');
+                 INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status)
+                 VALUES ('order','open','INSERT','{}','open-sale','pending');",
+            )
+            .unwrap();
+            let summary = uninstall_summary(&conn).unwrap();
+            assert_eq!(summary.count, 2);
+            assert_eq!(summary.paid_and_open["EUR"], (1200, 500));
+            conn.execute("UPDATE orders SET sync_status='synced'", [])
+                .unwrap();
+            conn.execute("UPDATE parity_sync_queue SET status='superseded'", [])
+                .unwrap();
+            // The paid sale waits only in the payment ledger and the open one in the legacy queue.
+            let summary = uninstall_summary(&conn).unwrap();
+            assert_eq!(summary.count, 2);
+            assert_eq!(summary.paid_and_open["EUR"], (1200, 500));
+            conn.execute(
+                "UPDATE order_payments SET sync_status='synced',sync_state='applied'",
+                [],
+            )
+            .unwrap();
+            conn.execute("UPDATE sync_queue SET status='synced'", [])
+                .unwrap();
+            assert_eq!(uninstall_summary(&conn).unwrap().count, 0);
+            conn.execute(
+                "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status)
+                 VALUES ('three','order_payments','card','INSERT','{}','org','failed'),
+                        ('other','orders','open','INSERT','{}','foreign','pending')",
+                [],
+            ).unwrap();
+            let summary = uninstall_summary(&conn).unwrap();
+            assert_eq!(summary.count, 1);
+            assert_eq!(summary.paid_and_open["EUR"], (1200, 0));
+            conn.execute(
+                "UPDATE parity_sync_queue SET record_id='missing' WHERE id='three'",
+                [],
+            )
+            .unwrap();
+            assert!(uninstall_summary(&conn).is_err());
+        }
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn uninstall_summary_never_creates_a_missing_database_or_accepts_a_path() {
+        let dir = temp_path("uninstall-no-db");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(read_uninstall_summary(&dir).is_err());
+        assert!(!dir.join("pos.db").exists());
+        assert_eq!(
+            parse_startup_mode_from(["--uninstall-summary"]).unwrap(),
+            StartupMode::UninstallSummary
+        );
+        assert!(parse_startup_mode_from(["--uninstall-summary", "extra"]).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn uninstall_summary_keeps_currencies_separate_and_uses_the_till_language() {
+        let dir = temp_path("uninstall-units");
+        let db = crate::db::init(&dir).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            crate::db::set_setting(&conn, "general", "language", "el").unwrap();
+            conn.execute_batch(
+                "INSERT INTO orders(id,total_amount,total_amount_cents,currency,sync_status)
+                 VALUES ('first',4.25,425,'EUR','pending'), ('second',3,300,'CHF','pending');",
+            )
+            .unwrap();
+        }
+        let message = read_uninstall_summary(&dir).unwrap();
+        assert!(message.contains("Πωλήσεις που δεν έχουν σταλεί · 2"));
+        assert!(message.contains("4,25 €"));
+        assert!(message.contains("3,00 CHF"));
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -906,8 +1163,107 @@ mod tests {
     }
 
     #[test]
+    fn w6_restart_keeps_the_server_repair_figures_and_version() {
+        let root = temp_path("repair-restart");
+        let db = crate::db::init(&root).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let at = "2026-12-03T10:15:00Z";
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,
+                check_in_time,created_at,updated_at,currency)
+             VALUES(?1,'cashier','branch','terminal','cashier',?2,?2,?2,'EUR')",
+                params![id, at],
+            )
+            .unwrap();
+        let projection = crate::zreport::RepairReportingProjection {
+            source: "repair_canonical_tender_projection_v1".into(),
+            staff_shift_id: id.clone(),
+            projection_version: 7,
+            projected_at: at.into(),
+            overall_tender: 35.0,
+            overall_cash: 20.0,
+            overall_card: 15.0,
+            overall_orders_count: 3,
+            repair_tender: 29.0,
+            repair_cash: 14.0,
+            repair_card: 15.0,
+            repair_orders_count: 2,
+        };
+        crate::zreport::apply_repair_reporting_projection(&db, &projection).unwrap();
+        drop(db);
+        let reopened = crate::db::init(&root).unwrap();
+        let figures = reopened.conn.lock().unwrap().query_row(
+            "SELECT repair_tender_sales,repair_cash_sales,repair_card_sales,repair_orders_count,
+                    repair_projection_version,repair_projection_synced_at
+             FROM staff_shifts WHERE id=?1",
+            [&id],
+            |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?,
+                    r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?)),
+        ).unwrap();
+        assert_eq!(figures, (29.0, 14.0, 15.0, 2, 7, at.to_owned()));
+        drop(reopened);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn emergency_reset_never_discards_an_orphaned_wal() {
+        let dir = temp_path("emergency-orphaned-wal");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pos.db-wal"), b"unreadable").unwrap();
+        assert!(matches!(
+            preflight_existing_database_for_emergency(&dir),
+            Err(error) if error == "UNSYNCED_QUEUE"
+        ));
+        assert_eq!(fs::read(dir.join("pos.db-wal")).unwrap(), b"unreadable");
+        assert!(!dir.join("pos.db").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn emergency_reset_refuses_unsent_sales_before_snapshot_or_launch() {
+        let dir = crate::recovery::snapshot_test_path("emergency-unsent");
+        let db = crate::db::init(&dir).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("INSERT INTO orders(id,sync_status) VALUES('unsent','pending')")
+            .unwrap();
+        drop(db);
+        let result = run_emergency_recovery_with(
+            || Ok(true),
+            || Ok(None),
+            || preflight_existing_database_for_emergency(&dir),
+            || panic!("must not launch"),
+        );
+        assert!(matches!(result, Err(error) if error == "UNSYNCED_QUEUE"));
+        let live = crate::db::open_existing_for_recovery(&dir)
+            .unwrap()
+            .unwrap();
+        assert!(crate::recovery::list_recovery_points(&live)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            live.conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT sync_status FROM orders WHERE id='unsent'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+            "pending"
+        );
+        drop(live);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn existing_db_preflight_creates_generic_snapshot_or_skips_native_repairs() {
-        let generic_dir = temp_path("emergency-generic-preflight");
+        let generic_dir = crate::recovery::snapshot_test_path("emergency-generic-preflight");
         drop(crate::db::init(&generic_dir).unwrap());
         assert!(matches!(
             preflight_existing_database_for_emergency(&generic_dir).unwrap(),
@@ -932,6 +1288,20 @@ mod tests {
             )
             .unwrap();
         }
+        drop(native);
+        assert!(matches!(
+            preflight_existing_database_for_emergency(&native_dir),
+            Err(error) if error == "UNSYNCED_QUEUE"
+        ));
+        let native = crate::db::open_existing_for_recovery(&native_dir)
+            .unwrap()
+            .unwrap();
+        native
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("UPDATE parity_sync_queue SET status='superseded'")
+            .unwrap();
         drop(native);
         assert!(matches!(
             preflight_existing_database_for_emergency(&native_dir).unwrap(),

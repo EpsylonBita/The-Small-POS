@@ -1612,6 +1612,79 @@ mod tests {
     }
 
     #[test]
+    fn lazy_warmup_403_html_with_empty_ingredients_keeps_binding_and_sales() {
+        struct Sink;
+        impl crate::terminal_helpers::TerminalEventSink for Sink {
+            fn emit_json(&self, event: &str, _: Value) {
+                assert_eq!(event, "terminal_auth_paused");
+            }
+        }
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let mut menu = menu_payload("Coffee");
+        menu["ingredients"] = serde_json::json!([]);
+        apply(&conn, &menu).unwrap();
+        let before = cached_rows(&conn);
+        crate::db::set_setting(&conn, "terminal", "terminal_id", "bound").unwrap();
+        conn.execute(
+            "INSERT INTO orders (id, items, total_amount, status, created_at, updated_at)
+                      VALUES ('unsent', '[]', 5, 'completed', datetime('now'), datetime('now'))",
+            [],
+        )
+        .unwrap();
+        for (message, code, paused) in [
+            (
+                "Terminal not authorized (HTTP 403): <html>Denied</html>",
+                None,
+                false,
+            ),
+            ("API key is invalid or expired (HTTP 401)", None, false),
+            ("Denied", Some("terminal_identity_mismatch"), false),
+            ("Denied", Some("terminal_not_found"), false),
+            ("Denied", Some("invalid_terminal_api_key"), true),
+            ("Denied", Some("terminal_inactive"), true),
+        ] {
+            let state = crate::sync::SyncState::new();
+            let failure = MenuSyncFailure {
+                message: message.into(),
+                code: code.map(str::to_owned),
+                retry_after_secs: None,
+            };
+            let revision = state.remote_auth_revision();
+            crate::handle_lazy_menu_failure(
+                &state,
+                &Sink,
+                "menu_get_ingredients",
+                &failure,
+                revision,
+            );
+            assert_eq!(state.is_remote_auth_paused(), paused);
+            state.clear_remote_auth_pause();
+            crate::handle_lazy_menu_failure(
+                &state,
+                &Sink,
+                "menu_get_ingredients",
+                &failure,
+                revision,
+            );
+            assert!(!state.is_remote_auth_paused());
+            assert_eq!(cached_rows(&conn), before);
+            assert_eq!(
+                crate::db::get_setting(&conn, "terminal", "terminal_id").as_deref(),
+                Some("bound")
+            );
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM orders WHERE id='unsent'", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn interrupted_menu_write_keeps_the_previous_menu_and_version() {
         let conn = menu_cache_conn();
         let old_payload = menu_payload("Savory");

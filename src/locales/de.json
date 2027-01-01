@@ -232,6 +232,51 @@
     }
   },
   "repairs": {
+    "guide": {
+      "restricted": "Für den nächsten Schritt ist eine entsprechende Berechtigung erforderlich.",
+      "byName": "Nach Namen suchen",
+      "open": "Auftrag öffnen",
+      "repair": "Reparatur",
+      "handover": "Geräteübergabe",
+      "issue": "Defekt",
+      "draft": "Annahmeentwurf fortsetzen",
+      "startOver": "Neu beginnen",
+      "later": "Später fortsetzen",
+      "noDevice": "Ohne Gerät",
+      "backToGuide": "Zurück zur Anleitung",
+      "all": "Alle Aktionen",
+      "manual": "Manuell hinzufügen",
+      "approve": "Vor Ort genehmigt",
+      "progress": "Reparaturfortschritt",
+      "intake": "Annahme",
+      "cost": "Kosten",
+      "decision": "Freigabe",
+      "take": "Übernehmen und Diagnose starten",
+      "diagnose": "Diagnose starten",
+      "lineSum": "Positionssumme vor Rabatt",
+      "quote": "Kostenvoranschlag Nr. {{version}}",
+      "revise": "Kostenvoranschlag überarbeiten",
+      "start": "Reparatur starten",
+      "resume": "Reparatur fortsetzen",
+      "check": "Qualitätsprüfung starten",
+      "result": "Prüfergebnis oder Grund für Nacharbeit",
+      "ready": "Abholbereit",
+      "rework": "Zurück zur Reparatur",
+      "steps": {
+        "received": "Reparatur übernehmen",
+        "diagnosis": "Diagnose",
+        "lines": "Teile und Arbeit",
+        "estimate": "Kosten und Angebot",
+        "approval": "Kundenentscheidung",
+        "approved": "Reparatur starten",
+        "waiting_parts": "Warten auf Teile",
+        "repairing": "Reparatur abschließen",
+        "consume": "Teile einbauen",
+        "quality_check": "Qualitätsprüfung",
+        "payments": "Zahlung und Übergabe",
+        "closed": "Auftragsverlauf"
+      }
+    },
     "title": "Reparaturen",
     "subtitle": "Annahme, Diagnose, Kostenvoranschlag und Abholung in einem Arbeitsbereich verwalten.",
     "newRepair": "Neue Reparatur",
@@ -277,8 +322,26 @@
       "urgent": "Dringend"
     },
     "intake": {
+      "category": "Was nehmen wir an?",
+      "chooseModel": "Modell auswählen",
+      "findModel": "Modell suchen oder eingeben",
+      "history": "Kundenhistorie",
+      "ticketOnly": "Nur für diesen Auftrag",
+      "details": "Details und Fehler",
+      "fault": "Fehler oder Auftrag",
+      "lastFour": "Letzte 4 Zeichen",
+      "noCategories": "Legen Sie im Admin Dashboard unter Reparaturen Annahmekategorien für diese Filiale fest.",
+      "findCustomer": "Telefonnummer oder Name",
+      "notesTooLong": "Angaben und Notizen überschreiten 5.000 Zeichen.",
+      "correct": "Korrigieren",
+      "correction": "Korrektur der Annahme",
+      "correctionInfo": "Die Korrektur wird als interne Notiz im Verlauf gespeichert. Die ursprünglichen Angaben bleiben im Auftrag erhalten.",
+      "cancelTicket": "Auftrag stornieren",
+      "cancelReason": "Grund der Stornierung",
+      "confirmCancel": "Ich bestätige die Stornierung dieses Auftrags",
+      "resumeIntake": "Annahme fortsetzen",
       "newCustomer": "Neuer Kunde",
-      "noCustomerFound": "Kein Kunde mit diesem Namen gefunden.",
+      "noCustomerFound": "Kein Kunde gefunden.",
       "customerSavedOffline": "Der Kunde wurde an dieser Kasse gespeichert und wird gesendet, sobald die Verbindung zurück ist. Suchen Sie ihn dann, um die Reparatur zu erfassen.",
       "defaultDeviceType": "Handy",
       "dueDefault": "Ohne Datum ist die Reparatur in {{hours}} Stunden fällig.",
@@ -337,7 +400,7 @@
       "approval_recorded": "Freigabe erfasst",
       "attachment_added": "Anhang hinzugefügt",
       "attachment_retention_changed": "Aufbewahrung des Anhangs geändert",
-      "settlement_linked": "Abrechnung verknüpft",
+      "settlement_linked": "Zahlungsdetails aktualisiert",
       "branch_transferred": "Filiale gewechselt",
       "reopened": "Reparatur wieder geöffnet",
       "unknown": "Reparaturaktivität"
@@ -444,7 +507,7 @@
       "invalidState": "Diese Aktion ist im aktuellen Status der Reparatur nicht möglich."
     },
     "locked": {
-      "communication": "Customer Messaging ist in diesem Private-Beta-Build nicht aktiviert.",
+      "communication": "Weise dieser Kasse im Admin Dashboard die Kundennachrichten zu, um über Reparaturen zu informieren.",
       "money": "Reparaturzahlungen, Erstattungen, Fiskalisierung und Auslieferung bleiben gesperrt, bis der typisierte native Geldtransport verfügbar ist.",
       "approvalTransition": "Der Status Freigegeben wird nur über die protokollierte Freigabeaktion unter Kostenvoranschlag & Freigabe erreicht.",
       "assignment": "Zuweisungsänderungen bleiben gesperrt, bis eine bereichsgebundene, reparatursichere Personalprojektion verfügbar ist.",
@@ -468,11 +531,15 @@
       "title": "Reparaturzahlungen",
       "onlineRequired": "Zahlungen erfordern eine Online-Verbindung.",
       "activeShiftRequired": "Öffnen Sie eine Schicht, um Reparaturzahlungen durchzuführen.",
-      "loading": "Abrechnung wird geladen…",
+      "loading": "Zahlungen werden geladen…",
       "total": "Gesamt",
       "paid": "Bezahlt",
       "balance": "Offen",
-      "createSettlement": "Abrechnung erstellen",
+      "payment": "Zahlung",
+      "fullPayment": "Vollständig bezahlen",
+      "partialPayment": "Teilzahlung",
+      "remainingAfter": "Restbetrag nach Zahlung",
+      "applyQuote": "Aus Kostenvoranschlag aktualisieren",
       "fiscalize": "Fiskalbeleg ausstellen",
       "collect": "Zahlung kassieren",
       "refund": "Zahlung erstatten",
@@ -490,7 +557,15 @@
       "terminalNotProvisioned": "Diese Kasse ist nicht für Reparaturzahlungen eingerichtet. Fragen Sie die Leitung: admin → POS → Terminals → Terminal-Einstellungen → „Reparaturzahlungen an dieser Kasse“.",
       "balanceDue": "Die Reparatur hat noch einen offenen Betrag. Kassieren Sie ihn vor der Übergabe.",
       "loadFailed": "Die Zahlungen der Reparatur konnten nicht geladen werden. Versuchen Sie es erneut.",
-      "actionFailed": "Die Zahlung wurde nicht abgeschlossen. Prüfen Sie den offenen Betrag, bevor Sie es erneut versuchen."
+      "actionFailed": "Die Zahlung wurde nicht abgeschlossen. Prüfen Sie den offenen Betrag, bevor Sie es erneut versuchen.",
+      "handCheck": {
+        "title": "Eine Reparaturzahlung muss geprüft werden",
+        "body": "Die Kasse kann diese Zahlung nicht mehr lesen. Öffnen Sie die Reparatur und sehen Sie nach, ob sie dort erfasst ist.",
+        "action": "Ich habe die Zahlung in der Reparatur geprüft",
+        "reportLine": "Von Hand geprüfte Reparaturzahlungen"
+      },
+      "replayPending": "Eine Reparaturzahlung wartet auf Bestätigung. Prüfen Sie die Verbindung und versuchen Sie es erneut.",
+      "contactSupport": "Die Reparaturzahlung ist noch unbestätigt. Bleibt sie offen, wenden Sie sich an den Support, bevor Sie erneut Geld annehmen oder zurückgeben."
     },
     "a11y": {
       "resultsUpdated": "{{count}} Reparaturergebnisse verfügbar.",
@@ -1319,7 +1394,8 @@
       "ghostModeBanner": "Ghost-Bestellung aktiviert. Dieser Warenkorb wird nur gedruckt, bleibt im POS verborgen und wird als Ghost-Referenzbestellung gespeichert.",
       "ghostModeHint": "Name X und Preis 1 eingeben, um den Ghost-Modus nur für den aktuellen Warenkorb zu aktivieren.",
       "manualDeliveryFeePlaceholder": "0,00",
-      "unitPrice": "Stückpreis"
+      "unitPrice": "Stückpreis",
+      "couponUnused": "Der Gutschein hat keinen Rabatt gebracht. Heben Sie ihn für einen anderen Einkauf auf."
     },
     "emptyState": {
       "title": "Keine Menüartikel",
@@ -2693,7 +2769,11 @@
       "syncDeletedOrdersHelp": "Entfernt Bestellungen, die vom Admin-Dashboard gelöscht wurden",
       "syncButton": "Synchronisieren",
       "deletedOrdersSynced": "Synchronisiert: {{deleted}} gelöschte Bestellungen entfernt ({{checked}} geprüft)",
-      "syncDeletedOrdersFailed": "Synchronisation gelöschter Bestellungen fehlgeschlagen"
+      "syncDeletedOrdersFailed": "Synchronisation gelöschter Bestellungen fehlgeschlagen",
+      "unsentMoney": "Einige Zahlungen sind noch nicht beim Server angekommen. Synchronisieren Sie die Kasse, bevor Sie Daten löschen.",
+      "factoryResetBlocked": "Sie können diese Kasse noch nicht zurücksetzen. Stellen Sie eine Internetverbindung her und warten Sie, bis alle ausstehenden Einträge ({{count}}) gesendet wurden. Falls Einträge übrig bleiben, öffnen Sie „Zustand“ oder rufen Sie den Support an.",
+      "factoryResetUnknown": "Sie können diese Kasse noch nicht zurücksetzen. Wir konnten nicht prüfen, ob alle Einträge gesendet wurden. Öffnen Sie „Zustand“ oder rufen Sie den Support an.",
+      "factoryResetRecovery": "Prüfen Sie Bargeldübergaben von Mobilgeräten. Prüfen Sie Zahlungen und Belege im Z-Bericht. Ist eine Belastung am Kartenterminal oder auf einer Geschenkkarte unklar, rufen Sie den Support an. Belasten Sie die Karte nicht erneut."
     },
     "actions": {
       "save": "Einstellungen speichern",
@@ -3619,7 +3699,11 @@
       "restoreFailed": "Wiederherstellung konnte nicht vorbereitet werden",
       "exportSelected": "Auswahl exportieren",
       "restoreSelected": "Auswahl wiederherstellen",
-      "selectPoint": "Wählen Sie einen Wiederherstellungspunkt zum Prüfen oder Wiederherstellen."
+      "selectPoint": "Wählen Sie einen Wiederherstellungspunkt zum Prüfen oder Wiederherstellen.",
+      "paymentCounts": "Erfasste Zahlungen · {{payments}}",
+      "unsentWork": "Enthält noch nicht gesendete Änderungen",
+      "keepNewerSales": "Diese Kasse hat noch nicht gesendete Verkäufe oder Zahlungen. Synchronisieren Sie diese vor der Wiederherstellung.",
+      "originalTill": "Verbinden Sie diese Kasse vor der Wiederherstellung wieder mit der ursprünglichen Filiale."
     },
     "peripherals": {
       "actionFailed": "Aktion fehlgeschlagen",
@@ -3940,6 +4024,14 @@
           "stopped": "Gestoppt"
         }
       }
+    },
+    "privacyPolicy": "Datenschutz",
+    "termsOfUse": "Nutzungsbedingungen",
+    "businessAccountClosed": "Das Geschäftskonto ist geschlossen. Die Daten bleiben auf dieser Kasse. Bei Fragen schreiben Sie an support@the-small.ai.",
+    "businessAccountInactive": "Das Geschäftskonto ist deaktiviert. Die Daten bleiben auf dieser Kasse. Bei Fragen schreiben Sie an support@the-small.ai.",
+    "uninstall": {
+      "unsentSales": "Noch nicht gesendete Verkäufe · {{count}}\nBezahlt · {{paid}}\nOffen · {{open}}\n\nBehalten Sie die App-Daten, damit ungesendete Verkäufe erhalten bleiben.",
+      "unreadable": "Die Kassendaten konnten nicht gelesen werden. Behalten Sie die App-Daten, damit ungesendete Verkäufe erhalten bleiben."
     }
   },
   "callerid": {
@@ -5531,7 +5623,8 @@
         "released": "Freigegeben. Das Bargeld der Nebenkasse wurde dieser Kassenlade nicht gutgeschrieben. Sie können die Schicht jetzt schließen."
       },
       "netCollections": "Nettoeinnahmen",
-      "ofWhichTips": "davon Trinkgeld"
+      "ofWhichTips": "davon Trinkgeld",
+      "terminalAuthInvalid": "Die Terminal-Authentifizierung ist ungültig. Verbinden Sie dieses Terminal mit dem neuesten Verbindungscode neu."
     },
     "zReport": {
       "activity": {
@@ -5959,7 +6052,8 @@
         "received": "Eingenommen",
         "refunded": "Erstattet",
         "kept": "Verblieben"
-      }
+      },
+      "lateOrders": "Nach Tagesabschluss eingegangene Bestellungen: {{number}}"
     },
     "expense": {
       "title": "Kassenabflüsse",
@@ -6345,7 +6439,9 @@
       "phoneRequired": "Telefonnummer ist erforderlich",
       "floorRequired": "Die Etage ist erforderlich",
       "nameOnRingerRequired": "Der Name an der Klingel ist erforderlich",
-      "saveFailed": "Kundeninformationen konnten nicht gespeichert werden"
+      "saveFailed": "Kundeninformationen konnten nicht gespeichert werden",
+      "mixed": "Unterschiedliche Werte",
+      "checkSeparately": "Eine Adresse konnte nicht bestätigt werden. Bearbeiten Sie die Bestellung einzeln."
     },
     "editAddress": {
       "title": "Adresse bearbeiten",
@@ -7057,7 +7153,14 @@
         "moneyChanged": "Das Geld des Fahrers hätte sich geändert, daher wurde nichts verschoben. Versuchen Sie es erneut.",
         "failed": "Der Fahrer konnte nicht geändert werden."
       }
-    }
+    },
+    "registerCardAlreadyTaken": "Die Kartenzahlung ist bereits erfasst. Stellen Sie den Beleg an der Registrierkasse aus.",
+    "registerVatMissing": "Der Mehrwertsteuersatz von {{rate}} % fehlt. Ergänzen Sie ihn in der Steuertabelle der Registrierkasse.",
+    "registerVatUnreadable": "Die Steuertabelle konnte nicht gelesen werden. Prüfen Sie die Einstellungen der Registrierkasse.",
+    "registerManualIssue": "Der Beleg wurde nicht gesendet. Stellen Sie ihn an der Registrierkasse aus.",
+    "registerCardPending": "Die Kasse hat {{amount}} nicht abgebucht. Prüfen Sie das Kartenterminal, buchen Sie den Betrag nur ab, wenn er noch offen ist, und stellen Sie den Beleg ohne Trinkgeld aus.",
+    "registerCardChecked": "Zahlung geprüft",
+    "registerCardTip": "Die Kasse hat die Karte nicht belastet. Belasten Sie die Karte am Terminal einmal mit dem Gesamtbetrag einschließlich Trinkgeld und stellen Sie den Beleg ohne Trinkgeld aus."
   },
   "bulkActions": {
     "driver": "Fahrer",
@@ -8809,7 +8912,8 @@
     "toast": {
       "readyToDownload": "Version {{version}} ist zum Download bereit",
       "clickToView": "Klicken Sie für Details"
-    }
+    },
+    "downloadFailed": "Das Update konnte nicht heruntergeladen werden. Versuchen Sie es erneut."
   },
   "giftCardCheckout": {
     "title": "Geschenkkarte",
@@ -9788,7 +9892,17 @@
       "adminManagedSetup": "Wolt wird im Admin-Dashboard mit Ihrem Wolt-Konto verbunden; am POS wird kein API-Schlüssel eingegeben. Dieser Bildschirm zeigt nur den Status."
     },
     "invalidCommission": "Geben Sie eine Provision von 0 bis 100 ein.",
-    "missingFields": "Füllen Sie die Pflichtfelder aus: {{fields}}"
+    "missingFields": "Füllen Sie die Pflichtfelder aus: {{fields}}",
+    "problem": {
+      "credentials": "Die Anmeldung ist fehlgeschlagen. Prüfe das Konto im Dashboard.",
+      "network": "Der Dienst antwortet nicht. Prüfe die Verbindung und versuche es erneut.",
+      "setup": "Die Einrichtung ist unvollständig. Schließe sie im Dashboard ab.",
+      "activation": "Die Aktivierung steht noch aus. Frag beim Anbieter nach.",
+      "other": "Es gab ein Verbindungsproblem. Prüfe die Einstellungen im Dashboard.",
+      "efoodOpening": "Die Öffnung konnte nicht bestätigt werden. Prüfen Sie den Laden in efood vor einem neuen Versuch.",
+      "woltReconnect": "Die erneuerte Wolt-Verbindung konnte nicht gespeichert werden. Verbinden Sie den Laden erneut, bevor die Sitzung abläuft.",
+      "signature": "Die Webhook-Signatur stimmt nicht überein. Prüfen Sie den Signaturschlüssel im Dashboard."
+    }
   },
   "errorBoundary": {
     "whatCanYouDo": "Was können Sie tun?",
@@ -10976,6 +11090,8 @@
     "guestCount": "{{count}} Gäste"
   },
   "customerMessaging": {
+    "assignedHere": "Dieser Kasse zugewiesen",
+    "notAssignedHere": "Dieser Kasse nicht zugewiesen",
     "title": "Kundennachrichten",
     "customerRequired": "Verknüpfen Sie einen Kunden, um Nachrichten zu senden.",
     "onlineOnly": "Nachrichtenaktionen benötigen eine Online-Verbindung.",
@@ -11013,7 +11129,53 @@
       "failed": "Fehlgeschlagen",
       "skipped": "Übersprungen",
       "dead_lettered": "Wiederholungslimit erreicht",
-      "unknown": "Ergebnis unbekannt"
+      "unknown": "Ergebnis unbekannt",
+      "rate_limited": "Sendelimit erreicht"
+    },
+    "action": "Nachrichten",
+    "refresh": "Aktualisieren",
+    "empty": "Noch keine Nachrichten.",
+    "loadMore": "Mehr laden",
+    "currentChannel": "Benachrichtigungen über {{channel}}",
+    "replay": "Nachricht vorhanden ({{status}}). Keine weitere gesendet.",
+    "preferenceSaved": "Kontaktpräferenz gespeichert.",
+    "events": {
+      "repair_ready": "Reparatur abholbereit",
+      "reservation_reminder": "Reservierungserinnerung",
+      "order_ready": "Bestellung abholbereit",
+      "order_out_for_delivery": "In Zustellung",
+      "appointment_confirmed": "Termin bestätigt",
+      "appointment_cancelled": "Termin storniert",
+      "appointment_completed": "Dienstleistung abgeschlossen",
+      "room_booking_confirmed": "Zimmerbuchung bestätigt",
+      "room_booking_cancelled": "Zimmerbuchung storniert",
+      "room_booking_checked_in": "Eingecheckt",
+      "room_booking_checked_out": "Ausgecheckt",
+      "product_available": "Wieder auf Lager",
+      "service_available": "Dienstleistung wieder aktiviert"
+    },
+    "interests": {
+      "title": "Verfügbarkeitsanfragen",
+      "empty": "Für diesen Kunden sind keine Verfügbarkeitsanfragen erfasst.",
+      "product": "Produkte",
+      "service": "Dienstleistungen",
+      "search": "Nach Name oder Artikelnummer suchen",
+      "noResults": "Keine Treffer.",
+      "disclaimer": "Die Anfrage ändert die Einwilligung zum Nachrichtenempfang nicht.",
+      "confirm": "Möchte der Kunde informiert werden, sobald „{{name}}“ verfügbar ist?",
+      "confirmRevoke": "Anfrage für „{{name}}“ zurückziehen?",
+      "recorded": "Die Verfügbarkeitsanfrage wurde registriert.",
+      "alreadyAvailable": "Dieser Artikel ist bereits verfügbar, daher wurde keine neue Anfrage registriert.",
+      "revoke": "Widerrufen",
+      "revoked": "Anfrage zurückgezogen.",
+      "failed": "Verfügbarkeitsanfrage fehlgeschlagen. Bitte erneut versuchen.",
+      "status": {
+        "active": "Aktiv",
+        "queued": "In Warteschlange",
+        "fulfilled": "Erfüllt",
+        "skipped": "Übersprungen",
+        "revoked": "Widerrufen"
+      }
     }
   },
   "driveThru": {
@@ -11148,7 +11310,8 @@
     "refusal": "Ohne Verbindung lässt sich der Tag nicht abschließen. Verkaufen Sie weiter: Der Tag bleibt offen, und Sie schließen ihn, sobald die Verbindung zurück ist. Um die Kasse jetzt zu zählen, nutzen Sie den Kassiererabschluss, der auch ohne Internet druckt, und die Vorschau auf diesem Bildschirm.",
     "status": "Keine Verbindung: Der Z-Bericht schließt den Tag an dieser Kasse und wird später gesendet",
     "checklist": "Keine Verbindung zum Server. Der Z-Bericht schließt den Tag an dieser Kasse und wird gesendet, sobald die Verbindung zurück ist. Ein Geschäft mit aktivem Fiskaldienst schließt den Tag, sobald die Verbindung zurück ist.",
-    "localCloseDone": "Der Tag vom {{date}} ist an dieser Kasse ohne Verbindung abgeschlossen. Sein Z-Bericht wird an den Server gesendet, sobald die Verbindung zurück ist; nichts wird gelöscht, bevor der Server ihn hat. Sie können den nächsten Tag beginnen."
+    "localCloseDone": "Der Tag vom {{date}} ist an dieser Kasse ohne Verbindung abgeschlossen. Sein Z-Bericht wird an den Server gesendet, sobald die Verbindung zurück ist; nichts wird gelöscht, bevor der Server ihn hat. Sie können den nächsten Tag beginnen.",
+    "noReport": "Der Tagesbericht wurde nicht gespeichert. Prüfen Sie die Schichten und versuchen Sie es erneut."
   },
   "salonStaff": {
     "pickerTitle": "Wer führt diese Leistung aus?",
@@ -11467,6 +11630,36 @@
           "recorded": "Die Rückgabe der nicht gespeicherten Zahlung an den Kunden wurde erfasst."
         }
       }
+    }
+  },
+  "support": {
+    "refundDrawerRequired": "Die Barerstattung wurde nicht erfasst. Lassen Sie genau eine Kassenlade in der Zahlungswährung offen."
+  },
+  "paymentReview": {
+    "difference": {
+      "quote": "Die Differenz beträgt voraussichtlich {{amount}}. Warten Sie mit der Rückzahlung auf die Freigabe.",
+      "refresh": "Die Rückzahlung wurde nicht bestätigt. Prüfen Sie die aktuellen Beträge, bevor Sie Geld zurückgeben.",
+      "changed": "Der offene Betrag hat sich geändert. Aktualisieren Sie den Bericht und prüfen Sie den Betrag vor der Rückgabe.",
+      "action": "Differenz zurückgeben",
+      "received": "Erhalten",
+      "forOrder": "Für die Bestellung",
+      "giveBack": "Zurückzugeben",
+      "cashHint": "Geben Sie {{amount}} bar aus der Kasse zurück.",
+      "cardHint": "Buchen Sie {{amount}} am Kartenterminal auf die Karte zurück.",
+      "done": "{{kept}} für die Bestellung erfasst, {{amount}} zurückgegeben."
+    }
+  },
+  "tillClock": {
+    "title": "Uhr der Kasse prüfen",
+    "body": "Der letzte Z-Bericht trägt die Zeit {{time}}. Das ist später als die jetzige Zeit der Kasse. Stellen Sie Datum und Uhrzeit dieses Geräts richtig. Was Sie bis dahin verkaufen, kann im nächsten Z-Bericht fehlen. Stimmt die Uhrzeit, rufen Sie den Support an."
+  },
+  "shifts": {
+    "giftClose": {
+      "closerPin": "Geben Sie Ihre eigene PIN ein, um den Schichtabschluss zu bestätigen.",
+      "localAmounts": "Der erwartete Bargeldbetrag stammt aus den Aufzeichnungen dieser Kasse.",
+      "pending": "Die Schicht ist beendet und der gezählte Betrag ist an dieser Kasse gespeichert. Öffnen Sie die Personalliste, sobald die Kasse wieder online ist, damit sie den Abschluss bestätigen kann.",
+      "closerDenied": "Der Schichtabschluss konnte nicht bestätigt werden. Bitten Sie eine Person aus dieser Filiale, die fremde Schichten schließen darf, sich hier anzumelden.",
+      "countMismatch": "Der gezählte Betrag stimmt nicht mit dem erfassten Abschluss überein. Bitten Sie die Filialleitung, den gespeicherten Betrag zu prüfen."
     }
   }
 }

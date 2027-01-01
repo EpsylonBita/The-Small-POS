@@ -552,6 +552,20 @@ export interface ZReportData {
    * live preview, which reads them from the server instead.
    */
   phoneShifts?: ZReportPhoneShift[];
+  /** Repair payments no longer readable on this till: checked by hand, then counted. */
+  repairHandChecks?: Array<{
+    operationId: string;
+    takenAt: string;
+    repairId?: string;
+    repairNumber?: string;
+    amountMinor?: number;
+    method?: string;
+    direction?: string;
+    staffName?: string;
+  }>;
+  repairCheckedCount?: number;
+  repairReplayPending?: boolean;
+  lateOrders?: { count: number; cash: number; card: number };
   /**
    * Tips that went to a stylist of the order (salon, 21/10/2026), per staff
    * member; same shape on Android. Absent on a Z stored before it.

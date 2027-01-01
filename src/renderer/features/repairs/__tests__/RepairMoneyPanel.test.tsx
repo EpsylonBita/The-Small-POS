@@ -146,6 +146,16 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof RepairMoneyP
   }
 }
 
+function openPayment() {
+  fireEvent.click(screen.getByRole('button', { name: 'Payment' }))
+}
+
+function enterPartialPayment(value: string) {
+  openPayment()
+  fireEvent.click(screen.getByRole('button', { name: 'Partial payment' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value } })
+}
+
 beforeEach(() => {
   mocks.createSecureRepairId.mockClear()
 })
@@ -153,6 +163,119 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('RepairMoneyPanel', () => {
+  it('prepares the accepted quote once on Payment, then takes a partial and the remaining balance with separate confirmations', async () => {
+    const moneyService = createMoneyService()
+    const unpaid = { ...projection, paid_minor: 0, balance_minor: 10000, payments: [] }
+    moneyService.getSettlement
+      .mockResolvedValueOnce({ ...unpaid, total_minor: 0, balance_minor: 0, orders: [] })
+      .mockResolvedValueOnce(unpaid)
+      .mockResolvedValueOnce(projection)
+      .mockResolvedValue({
+        ...projection, paid_minor: 10000, balance_minor: 0,
+        payments: [...projection.payments, { ...projection.payments[0], id: SESSION_ID, amount_minor: 6000 }],
+      })
+    renderPanel({ moneyService, capabilities: { ...capabilities, overrideDeliveryBalance: false } })
+    await screen.findByText('€0.00')
+    expect(screen.queryByText(/create settlement|create or update the payment record/i)).not.toBeInTheDocument()
+    expect(moneyService.createOrRefreshSettlement).not.toHaveBeenCalled()
+    openPayment()
+    expect(await screen.findByRole('button', { name: 'Pay in full' })).toHaveAttribute('aria-pressed', 'true')
+    expect(moneyService.createOrRefreshSettlement).toHaveBeenCalledTimes(1)
+    expect(moneyService.recordPayment).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Partial payment' }))
+    expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
+    const amount = screen.getByRole('textbox', { name: 'Payment amount' })
+    fireEvent.change(amount, { target: { value: '4000' } })
+    expect(screen.getByText('Balance after payment')).toHaveTextContent('€60.00')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Payment method' }), { target: { value: 'card' } })
+    expect(moneyService.recordPayment).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
+    await screen.findByText('€60.00')
+    expect(moneyService.recordPayment).toHaveBeenCalledWith(expect.objectContaining({
+      payload: { amount_minor: 4000, payment_method: 'card' },
+    }))
+    expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
+    openPayment()
+    expect(screen.getByRole('button', { name: 'Pay in full' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('textbox', { name: 'Payment amount' })).not.toBeInTheDocument()
+    expect(moneyService.createOrRefreshSettlement).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeEnabled())
+    expect(moneyService.recordPayment).toHaveBeenLastCalledWith(expect.objectContaining({
+      payload: { amount_minor: 6000, payment_method: 'cash' },
+    }))
+    expect(moneyService.recordPayment).toHaveBeenCalledTimes(2)
+    expect(moneyService.deliver).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Payment' })).not.toBeInTheDocument()
+  })
+
+  it('keeps collection independent from quote editing and clears the draft on Back', async () => {
+    const { moneyService } = renderPanel({ capabilities: { ...capabilities, update: false } })
+    await screen.findByText('€60.00')
+    enterPartialPayment('1555')
+    expect(screen.getByText('Balance after payment')).toHaveTextContent('€44.45')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.queryByRole('button', { name: 'Collect payment' })).not.toBeInTheDocument()
+    openPayment()
+    fireEvent.click(screen.getByRole('button', { name: 'Partial payment' }))
+    expect(screen.getByRole('textbox', { name: 'Payment amount' })).toHaveValue('')
+    expect(moneyService.recordPayment).not.toHaveBeenCalled()
+    expect(moneyService.createOrRefreshSettlement).not.toHaveBeenCalled()
+  })
+
+  it('offers the current payable amount when there are multiple open documents without re-linking the quote', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({
+      ...projection, total_minor: 15000, balance_minor: 11000,
+      orders: [...projection.orders, {
+        ...projection.orders[0], id: SESSION_ID, role: 'supplement', fiscal_state: 'issued', total_minor: 5000,
+      }],
+    })
+    renderPanel({ moneyService })
+    await screen.findByText('€110.00')
+    expect(screen.getByRole('button', { name: 'Update from quote' })).toBeEnabled()
+    openPayment()
+    expect(screen.getByText('Balance after payment')).toHaveTextContent('€50.00')
+    fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
+    await waitFor(() => expect(moneyService.recordPayment).toHaveBeenCalledWith(expect.objectContaining({
+      payload: { amount_minor: 6000, payment_method: 'cash' },
+    })))
+    expect(moneyService.createOrRefreshSettlement).not.toHaveBeenCalled()
+  })
+
+  it('keeps zero-cost handover separate from collection', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({ ...projection, total_minor: 0, paid_minor: 0, balance_minor: 0, orders: [], payments: [] })
+    renderPanel({ moneyService, acceptedQuote: { ...acceptedQuote, totalMinor: 0 } })
+    expect(await screen.findByRole('button', { name: 'Update from quote' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Payment' })).not.toBeInTheDocument()
+    expect(moneyService.recordPayment).not.toHaveBeenCalled()
+  })
+
+  it('collects the unpaid part of an issued supplement after the primary was paid', async () => {
+    const moneyService = createMoneyService()
+    moneyService.getSettlement.mockResolvedValue({
+      ...projection, total_minor: 15000, paid_minor: 11000, balance_minor: 4000,
+      orders: [
+        { ...projection.orders[0], payment_status: 'paid', fiscal_state: 'issued' },
+        { ...projection.orders[0], id: SESSION_ID, role: 'supplement', fiscal_state: 'issued', total_minor: 5000 },
+      ],
+      payments: [
+        { ...projection.payments[0], amount_minor: 10000 },
+        { ...projection.payments[0], id: REPAIR_ID, order_id: SESSION_ID, amount_minor: 1000 },
+      ],
+    })
+    renderPanel({ moneyService, capabilities: { ...capabilities, update: false } })
+    await screen.findByText('€40.00')
+    openPayment()
+    fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
+    await waitFor(() => expect(moneyService.recordPayment).toHaveBeenCalledWith(expect.objectContaining({
+      payload: { amount_minor: 4000, payment_method: 'cash' },
+    })))
+    expect(moneyService.createOrRefreshSettlement).not.toHaveBeenCalled()
+  })
+
   it('loads and displays the authoritative minor-unit settlement without deriving money from the repair workspace', async () => {
     const { moneyService } = renderPanel()
 
@@ -166,8 +289,8 @@ describe('RepairMoneyPanel', () => {
 
     expect(await screen.findByText('€60.00')).toBeVisible()
     expect(moneyService.getSettlement).toHaveBeenCalledWith(REPAIR_ID)
-    expect(screen.getByRole('button', { name: 'Create settlement' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Payment' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Collect payment' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refund payment' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Issue fiscal document' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
@@ -213,6 +336,18 @@ describe('RepairMoneyPanel', () => {
     expect(screen.queryByText('€60.00')).not.toBeInTheDocument()
   })
 
+  it('removes the old payable balance if the ticket cannot refresh after a confirmed payment', async () => {
+    const { moneyService } = renderPanel({ onAuthoritativeRefresh: vi.fn().mockRejectedValue(new Error('offline')) })
+    await screen.findByText('€60.00')
+    openPayment()
+    fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The repair payments could not be loaded.')
+    expect(screen.queryByText('€60.00')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Payment' })).toBeDisabled()
+    expect(moneyService.recordPayment).toHaveBeenCalledOnce()
+    expect(moneyService.getSettlement).toHaveBeenCalledOnce()
+  })
+
   it('reuses the same operation id after an ambiguous payment failure and refreshes only after success', async () => {
     const moneyService = createMoneyService()
     moneyService.recordPayment
@@ -222,9 +357,7 @@ describe('RepairMoneyPanel', () => {
     renderPanel({ moneyService, onAuthoritativeRefresh })
     await screen.findByText('€60.00')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), {
-      target: { value: '60.00' },
-    })
+    openPayment()
     fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
     // #168: staff read a sentence, never the transport's or the server's own words.
     expect(await screen.findByRole('alert')).toHaveTextContent('The payment action did not finish.')
@@ -275,9 +408,7 @@ describe('RepairMoneyPanel', () => {
     renderPanel()
     await screen.findByText('€60.00')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), {
-      target: { value: '60.00' },
-    })
+    openPayment()
     // #169: the provider reference belongs to card and wallet payments only.
     fireEvent.change(screen.getByRole('combobox', { name: 'Payment method' }), { target: { value: 'card' } })
     fireEvent.change(screen.getByRole('textbox', { name: 'Provider reference' }), {
@@ -296,10 +427,10 @@ describe('RepairMoneyPanel', () => {
   it('tells staff the till is not set up for repair payments and where the manager sets it', async () => {
     const moneyService = createMoneyService()
     moneyService.createOrRefreshSettlement.mockResolvedValueOnce({ success: false, error: 'REPAIR_TERMINAL_NOT_PROVISIONED' })
+    moneyService.getSettlement.mockResolvedValue({ ...projection, paid_minor: 0, total_minor: 0, balance_minor: 0, orders: [], payments: [] })
     renderPanel({ moneyService })
-    await screen.findByText('€60.00')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Create settlement' }))
+    await screen.findByText('€0.00')
+    openPayment()
 
     expect(await screen.findByRole('alert')).toHaveTextContent('This till is not set up for repair payments.')
     expect(screen.getByRole('alert')).not.toHaveTextContent('REPAIR_')
@@ -312,7 +443,8 @@ describe('RepairMoneyPanel', () => {
     renderPanel({ moneyService, pendingEstimateVersion: 2, onOpenEstimate })
     await screen.findByText('€0.00')
     expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Create settlement' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Update from quote' })).not.toBeInTheDocument()
+    expect(moneyService.createOrRefreshSettlement).not.toHaveBeenCalled()
     expect(screen.getByText('Waiting for the customer’s decision on estimate v2.')).toBeVisible()
     fireEvent.click(await screen.findByRole('button', { name: 'Open estimate decision' }))
     expect(onOpenEstimate).toHaveBeenCalledTimes(1)
@@ -363,7 +495,7 @@ describe('RepairMoneyPanel', () => {
         settlementEventVersions: [4, 6],
       },
     })
-    await screen.findByText(/create or update the payment record/i)
+    await screen.findByText(/check that the payment record matches the accepted quote/i)
     expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
   })
 
@@ -387,6 +519,7 @@ describe('RepairMoneyPanel', () => {
     renderPanel()
     await screen.findByText('€60.00')
 
+    openPayment()
     const method = screen.getByRole('combobox', { name: 'Payment method' })
     expect([...method.querySelectorAll('option')].map((option) => option.value))
       .toEqual(['cash', 'card', 'digital_wallet', 'other'])
@@ -411,8 +544,8 @@ describe('RepairMoneyPanel', () => {
     await screen.findByText('Payments require an online connection.')
 
     expect(moneyService.getSettlement).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Create settlement' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Payment' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Collect payment' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refund payment' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Issue fiscal document' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deliver repair' })).toBeDisabled()
@@ -464,7 +597,7 @@ describe('RepairMoneyPanel', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Issue fiscal document' })).toBeDisabled()
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '60.00' } })
+    openPayment()
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
   })
 
@@ -486,7 +619,7 @@ describe('RepairMoneyPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Issue fiscal document' })).toBeDisabled()
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '60.00' } })
+    openPayment()
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeEnabled()
   })
 
@@ -499,6 +632,7 @@ describe('RepairMoneyPanel', () => {
 
     expect(await screen.findByText('Fiscal readiness could not be determined.')).toBeVisible()
     expect(screen.queryByText('internal transport detail that must not leak')).not.toBeInTheDocument()
+    openPayment()
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Refund payment' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Issue fiscal document' })).toBeDisabled()
@@ -580,7 +714,7 @@ describe('RepairMoneyPanel', () => {
     await screen.findByText('€0.00')
     await screen.findByText('myDATA is optional. Repair payments can be recorded without the plugin.')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '20.00' } })
+    enterPartialPayment('20.00')
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
 
@@ -595,9 +729,13 @@ describe('RepairMoneyPanel', () => {
     renderPanel({ moneyService, repairDepositSupported: false })
     await screen.findByText('€60.00')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '20.00' } })
-    expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
+    openPayment()
+    const partial = screen.getByRole('button', { name: 'Partial payment' })
+    expect(partial).toBeDisabled()
+    fireEvent.click(partial)
+    expect(screen.queryByRole('textbox', { name: 'Payment amount' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pay in full' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Collect payment' })).toBeEnabled()
 
     expect(moneyService.recordPayment).not.toHaveBeenCalled()
   })
@@ -615,7 +753,7 @@ describe('RepairMoneyPanel', () => {
     await screen.findByText('€60.00')
     await screen.findByText('A fiscal provider is required for fiscal actions.')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '20.00' } })
+    enterPartialPayment('20.00')
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
     await waitFor(() => expect(service.recordPayment).toHaveBeenCalled())
@@ -655,7 +793,7 @@ describe('RepairMoneyPanel', () => {
     await screen.findByText('€60.00')
     await screen.findByText('A fiscal provider is required for fiscal actions.')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '20.00' } })
+    enterPartialPayment('20.00')
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Collect payment' }))
 
@@ -669,7 +807,7 @@ describe('RepairMoneyPanel', () => {
       moneyService.getFiscalReadiness.mockResolvedValue(readyOperationalReadiness)
       renderPanel({ moneyService })
       await screen.findByText('myDATA is optional. Repair payments can be recorded without the plugin.')
-      fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '20.00' } })
+      enterPartialPayment('20.00')
       fireEvent.change(screen.getByRole('combobox', { name: 'Payment to refund' }), { target: { value: PAYMENT_ID } })
       fireEvent.change(screen.getByRole('textbox', { name: 'Refund amount' }), { target: { value: '10.00' } })
       fireEvent.change(screen.getByRole('textbox', { name: 'Refund reason' }), { target: { value: 'Customer request' } })
@@ -687,7 +825,7 @@ describe('RepairMoneyPanel', () => {
     moneyService.getSettlement.mockResolvedValue(fiscalProjection('unknown'))
     renderPanel({ moneyService })
     await screen.findByText('€60.00')
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '60.00' } })
+    openPayment()
     fireEvent.change(screen.getByRole('combobox', { name: 'Payment to refund' }), { target: { value: PAYMENT_ID } })
     fireEvent.change(screen.getByRole('textbox', { name: 'Refund amount' }), { target: { value: '10.00' } })
     fireEvent.change(screen.getByRole('textbox', { name: 'Refund reason' }), { target: { value: 'Customer request' } })
@@ -715,7 +853,7 @@ describe('RepairMoneyPanel', () => {
     })
     renderPanel({ moneyService })
     await screen.findByText('myDATA is optional. Repair payments can be recorded without the plugin.')
-    fireEvent.change(screen.getByRole('textbox', { name: 'Payment amount' }), { target: { value: '40.00' } })
+    openPayment()
     expect(screen.getByRole('button', { name: 'Collect payment' })).toBeDisabled()
     fireEvent.change(screen.getByRole('combobox', { name: 'Payment to refund' }), { target: { value: supplementPaymentId } })
     fireEvent.change(screen.getByRole('textbox', { name: 'Refund amount' }), { target: { value: '10.00' } })

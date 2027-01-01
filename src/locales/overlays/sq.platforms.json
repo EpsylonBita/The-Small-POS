@@ -58,6 +58,7 @@
         "refused": "Wolt e refuzoi këtë ndryshim.",
         "scheduleUnavailable": "Orari javor i Wolt nuk është i disponueshëm. Rifreskoni për ta kontrolluar sërish.",
         "openRequestUnconfirmed": "Wolt mori kërkesën për hapje në orën {{time}}. Kontrolli pasues nuk konfirmoi hapjen.",
+        "checkMerchant": "Kontrolloni statusin e dyqanit dhe oraret e veçanta në aplikacionin Wolt Merchant. Pastaj shtypni «Rifresko» këtu.",
         "closeRequestUnconfirmed": "Wolt mori kërkesën për mbyllje në orën {{time}}. Kontrolli pasues nuk konfirmoi mbylljen.",
         "unavailable": "Cilësimet aktuale të Wolt nuk u ngarkuan. Rifreskoni për të provuar sërish."
       },

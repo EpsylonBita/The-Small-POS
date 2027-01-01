@@ -255,7 +255,4 @@ Always include:
 
 ## References
 
-- `README.md`
-- `ARCHITECTURE.md`
-- `RELEASE.md`
-- `docs/security-native-migration/SECURITY_VERIFICATION_PACK.md`
+- [README.md](README.md)

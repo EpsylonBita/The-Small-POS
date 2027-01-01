@@ -136,7 +136,7 @@ fn actor_attestation(valid: bool) -> String {
 /// A configured terminal whose SQLite mirror matches its keyring identity, so
 /// no modules answer rewrites the binding. With Repairs it holds an active
 /// entitled scope and a signed-in technician; without Repairs it has already
-/// settled one full revoke, as Tomikro and Le Petit Paris have.
+/// settled one full revoke, as both live shops have.
 fn till(kind: Kind) -> Terminal {
     let scope = active_scope_fixture();
     let entitlement = RepairEntitlementState {

@@ -141,7 +141,7 @@ pub(super) fn advertise_for_session(
 fn manifest() -> &'static Value {
     &contracts::shared().other["app_commands"]
 }
-fn schema(name: &str) -> &'static Value {
+pub(super) fn schema(name: &str) -> &'static Value {
     &contracts::shared().other["schemas"][name]
 }
 pub(super) fn consent_version() -> &'static str {
@@ -159,6 +159,16 @@ pub(super) fn handles(c: &contracts::Command) -> bool {
         && c.payload["step"] == "action"
         && c.payload["action"]["action_id"] == manifest()["action_id"]
 }
+pub(super) fn committed_money_run(c: &contracts::Command, data: &Value) -> bool {
+    let step = input(c);
+    handles(c)
+        && step["mode"] == "run"
+        && data["status"] == "done"
+        && step["operation"]
+            .as_str()
+            .is_some_and(|op| manifest()["registry"][op]["effect_class"] == "money")
+}
+
 fn input(c: &contracts::Command) -> &Value {
     &c.payload["action"]["inputs"]
 }
@@ -411,6 +421,7 @@ pub(super) fn result_for_error(c: &contracts::Command, code: &str, now: i64) -> 
         | "APP_COMMAND_DENIED: z"
         | "APP_COMMAND_DENIED: fiscal_document"
         | "APP_COMMAND_DENIED: paid_order"
+        | "APP_COMMAND_DENIED: refund_drawer_required"
         | "APP_COMMAND_DENIED: approver_session"
         | "APP_COMMAND_DENIED: payment_plugin"
         | business::NAMED_ONLY => DENIED,
@@ -696,8 +707,8 @@ trait MutationProof: Sized {
         None
     }
     fn set_owner_writes(&mut self, _: Value) {}
-    fn owner_write_rules(&self) -> (&'static [&'static str], &'static str) {
-        (&[], EFFECT)
+    fn owner_write_rules(&self) -> owner::WriteRules<'_> {
+        (&[], EFFECT, None)
     }
     fn adopt_owner_preview(&mut self, effect: &Value, _: &Value) -> Result<(), String> {
         self.set_owner_writes(effect["writes"].clone());
@@ -1648,6 +1659,41 @@ pub(super) async fn preflight_fiscal(
         }
         if business::has_audit(&conn, c)? {
             return Ok(Some((scope, handoff, None)));
+        }
+    }
+    if input(c)["operation"] == "payment.record" {
+        let db = app.state::<crate::db::DbState>();
+        let binding = || {
+            let conn = Connection::open_with_flags(
+                &db.db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(guards::error)?;
+            if identity::local(&conn)? != scope {
+                return Err(EFFECT.into());
+            }
+            record_payment::server_order(&conn, &scope, c)
+        };
+        // A committed replay above needs no read. Never hold a writer across the request.
+        if let Some(remote) = binding()? {
+            let (base, key) = crate::resolve_admin_endpoint(Some(&db))
+                .await
+                .map_err(|_| NOT_PROVEN)?;
+            record_payment::require_empty_ledger(
+                crate::sync::fetch_order_payment_ledger_with_scope(
+                    &base,
+                    &key,
+                    &remote,
+                    Duration::from_secs(5),
+                )
+                .await,
+            )?;
+            if handoff.is_cancelled() || gate.active() {
+                return Err(BUSY.into());
+            }
+            if binding()?.as_ref() != Some(&remote) {
+                return Err(EFFECT.into());
+            }
         }
     }
     if input(c)["operation"] == "order.create" {

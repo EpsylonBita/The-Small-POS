@@ -26,7 +26,7 @@ interface DriverAssignmentModalProps {
   onClose: () => void;
   /**
    * `change`: "Change driver" from an order's Edit options (founder request,
-   * Tomikro 26/10/2026). The current driver is shown and cannot be picked
+   * field incident). The current driver is shown and cannot be picked
    * again; the parent announces the outcome and closes the picker once the
    * change is saved (it may first ask for an approval PIN).
    */
@@ -125,7 +125,6 @@ export const DriverAssignmentModal: React.FC<DriverAssignmentModalProps> = ({
     }
     if (driver.assignable !== false) {
       onDriverAssign(driver);
-      toast.success(t('modals.driverAssignment.assignedTo', { name: driver.name }));
       onClose();
     } else if (driver.availabilityReason === 'missing_shift' || driver.status !== 'available') {
       toast.error(t('modals.driverAssignment.notAvailable', { name: driver.name }));

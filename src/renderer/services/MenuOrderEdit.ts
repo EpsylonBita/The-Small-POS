@@ -1,4 +1,5 @@
 import type { EditSettlementOrderUpdates, OrderFinancialsUpdateParams, OrderEditSettlementAction, OrderEditSettlementPreview, PlatformBridge } from '../../lib/ipc-adapter';
+import { normalizePosOrderItem } from '../../shared/utils/pos-order-items';
 import { getEditSettlementItemsSubtotal } from '../utils/editSettlementFinancials';
 import { roundMoney } from '@shared/utils/money';
 
@@ -18,6 +19,24 @@ export class RendererEditRefusal extends Error {
 export interface MenuEditHeaders {
   orderUpdates?: Partial<EditSettlementOrderUpdates>;
   deliveryFee?: number;
+}
+
+// A restored cart can contain additions made before the module ended.
+export function isReductionOnlyEdit(original: Record<string, any>, lines: Record<string, any>[], type: string) {
+  if ((original.order_type ?? original.orderType) !== type || !Array.isArray(original.items)) return false;
+  const quantities = new Map<string, number>();
+  const lineId = (line: Record<string, any>) => line.order_item_id ?? line.orderItemId ??
+    line.source_order_item_id ?? line.sourceOrderItemId ?? line.original_order_item_id ?? line.originalOrderItemId ?? line.id;
+  for (const line of original.items) {
+    const id = String(lineId(line) ?? normalizePosOrderItem(line).id);
+    quantities.set(id, (quantities.get(id) ?? 0) + Number(line.quantity ?? 1));
+  }
+  return lines.every(line => {
+    const id = String(lineId(line));
+    const left = (quantities.get(id) ?? 0) - Number(line.quantity);
+    quantities.set(id, left);
+    return left >= 0 && Number(line.quantity) > 0;
+  });
 }
 
 /** Staging is pure: selecting another type/address must never mutate the order. */

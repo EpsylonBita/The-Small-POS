@@ -30,5 +30,12 @@ test('named queue and repair calls participate in the IPC contract', () => {
   const queue = scan('SyncQueueBridge.ts');
   assert.ok(queue.has('sync_queue_enqueue_table_batch'));
   assert.ok(queue.has('sync_queue_list_conflicts'));
-  assert.ok(scan('RepairMoneyApiService.ts').has('repair_reporting_projection_invalidate'));
+  const adapter = readFileSync(path.resolve('src/lib/ipc-adapter.ts'), 'utf8');
+  assert.ok(collectInvokedChannels('ipc-adapter.ts', adapter).has('repairs_money_request'));
+  const service = readFileSync(path.resolve('src/renderer/services/RepairMoneyApiService.ts'), 'utf8');
+  assert.match(service, /this\.bridge\.repairs\.moneyRequest\(/);
+  // Native settlement invalidates an incomplete projection in the receipt transaction.
+  const transport = readFileSync(path.resolve('src-tauri/src/repair_transport.rs'), 'utf8');
+  assert.match(transport, /fn settle_money_reply\b[\s\S]*?crate::zreport::invalidate_repair_projection_locked\(/);
+  assert.ok(!scan('RepairMoneyApiService.ts').has('repair_reporting_projection_invalidate'));
 });

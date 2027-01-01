@@ -1,9 +1,10 @@
 import { z } from 'zod'
 
 import { getBridge } from '../../../lib/ipc-adapter'
-import { currentCustomerMessagingAssignment } from '../../services/store-acquisitions'
+import { currentCustomerMessagingAssignment, storeLacksModule } from '../../services/store-acquisitions'
 import type {
   CustomerMessagingBridge,
+  StaffRequest,
   CustomerMessagingHistoryInput,
   CustomerMessagingLinkInput,
   CustomerMessagingPreferenceInput,
@@ -11,6 +12,13 @@ import type {
   CustomerMessagingSendInput,
 } from './contracts'
 import {
+  type CustomerMessagingInterestEventType,
+  type CustomerMessagingInterestRegisterRequest,
+  customerMessagingInterestCatalogResponseSchema,
+  customerMessagingInterestListResponseSchema,
+  customerMessagingInterestRegisterRequestSchema,
+  customerMessagingInterestRegisterResponseSchema,
+  customerMessagingInterestRevokeResponseSchema,
   customerMessagingManualSendResponseSchema,
   customerMessagingPosWorkspaceSchema,
   customerMessagingRetryResponseSchema,
@@ -46,12 +54,18 @@ function sessionIdFrom(value: unknown): string {
   return sessionId
 }
 
+function assertCatalog(eventType: CustomerMessagingInterestEventType) {
+  if (storeLacksModule(eventType === 'product.available' ? 'product_catalog' : 'service_catalog')) {
+    throw new Error('CUSTOMER_MESSAGING_CATALOG_UNAVAILABLE')
+  }
+}
+
 export class CustomerMessagingService {
-  constructor(private readonly bridge: CustomerMessagingServiceBridge = getBridge()) {}
+  constructor(private readonly bridge: CustomerMessagingServiceBridge = getBridge(), private readonly shiftStaffId?: string) {}
 
   // Never consult the server for a grant here. A revoke or Sync Now during
   // either await invalidates this operation, even on the same terminal.
-  private async withSession<T>(request: (staffSessionId: string) => Promise<T>): Promise<T> {
+  private async withSession<T>(request: (staff: StaffRequest) => Promise<T>): Promise<T> {
     const assignment = currentCustomerMessagingAssignment()
     const assertCurrent = () => {
       if (assignment === null || assignment !== currentCustomerMessagingAssignment()) {
@@ -61,38 +75,71 @@ export class CustomerMessagingService {
     assertCurrent()
     const sessionId = sessionIdFrom(await this.bridge.staffAuth.getSession())
     assertCurrent()
-    const result = await request(sessionId)
+    const result = await request({ staffSessionId: sessionId, shiftStaffId: this.shiftStaffId })
     assertCurrent()
     return result
   }
 
   async history(customerId: string, before?: string) {
-    const result = await this.withSession(staffSessionId => this.bridge.customerMessaging.history({
-      staffSessionId, customerId, before, limit: 25,
+    const result = await this.withSession(staff => this.bridge.customerMessaging.history({
+      ...staff, customerId, before, limit: 25,
     } satisfies CustomerMessagingHistoryInput))
-    return customerMessagingPosWorkspaceSchema.parse(result)
+    const workspace = customerMessagingPosWorkspaceSchema.parse(result)
+    if (workspace.customerId !== customerId) throw new Error('CUSTOMER_MESSAGING_RESPONSE_INVALID')
+    return workspace
   }
 
-  async send(input: Omit<CustomerMessagingSendInput, 'staffSessionId'>) {
+  async interests(customerId: string) {
+    const result = await this.withSession(staff =>
+      this.bridge.customerMessaging.interests({ ...staff, customerId }))
+    return customerMessagingInterestListResponseSchema.parse(result).interests
+  }
+
+  async catalog(eventType: CustomerMessagingInterestEventType, query: string, page: number) {
+    const result = await this.withSession(staff => {
+      assertCatalog(eventType)
+      return this.bridge.customerMessaging.catalog({ ...staff, eventType, query, page })
+    })
+    return customerMessagingInterestCatalogResponseSchema.parse(result)
+  }
+
+  async registerInterest(input: CustomerMessagingInterestRegisterRequest) {
+    const request = customerMessagingInterestRegisterRequestSchema.parse(input)
+    const result = await this.withSession(staff => {
+      assertCatalog(request.eventType)
+      return this.bridge.customerMessaging.registerInterest({ ...request, ...staff })
+    })
+    return customerMessagingInterestRegisterResponseSchema.parse(result)
+  }
+
+  async revokeInterest(customerId: string, interestId: string) {
+    const result = await this.withSession(staff =>
+      this.bridge.customerMessaging.revokeInterest({ ...staff, customerId, interestId }))
+    const response = customerMessagingInterestRevokeResponseSchema.parse(result)
+    if (response.interestId !== interestId) throw new Error('CUSTOMER_MESSAGING_RESPONSE_INVALID')
+    return response
+  }
+
+  async send(input: Omit<CustomerMessagingSendInput, keyof StaffRequest>) {
     return customerMessagingManualSendResponseSchema.parse(
-      await this.withSession(staffSessionId => this.bridge.customerMessaging.send({ ...input, staffSessionId })),
+      await this.withSession(staff => this.bridge.customerMessaging.send({ ...input, ...staff })),
     )
   }
 
-  async preference(input: Omit<CustomerMessagingPreferenceInput, 'staffSessionId'>) {
+  async preference(input: Omit<CustomerMessagingPreferenceInput, keyof StaffRequest>) {
     return customerMessagingPreferenceResponseSchema.parse(
-      await this.withSession(staffSessionId => this.bridge.customerMessaging.preference({ ...input, staffSessionId })),
+      await this.withSession(staff => this.bridge.customerMessaging.preference({ ...input, ...staff })),
     )
   }
 
-  async retry(input: Omit<CustomerMessagingRetryInput, 'staffSessionId'>) {
+  async retry(input: Omit<CustomerMessagingRetryInput, keyof StaffRequest>) {
     return customerMessagingRetryResponseSchema.parse(
-      await this.withSession(staffSessionId => this.bridge.customerMessaging.retry({ ...input, staffSessionId })),
+      await this.withSession(staff => this.bridge.customerMessaging.retry({ ...input, ...staff })),
     )
   }
 
-  async link(input: Omit<CustomerMessagingLinkInput, 'staffSessionId'>) {
-    const result = await this.withSession(staffSessionId => this.bridge.customerMessaging.link({ ...input, staffSessionId }))
+  async link(input: Omit<CustomerMessagingLinkInput, keyof StaffRequest>) {
+    const result = await this.withSession(staff => this.bridge.customerMessaging.link({ ...input, ...staff }))
     if (
       !CANONICAL_UUID.test(result.sessionId) ||
       !/^https:\/\/t\.me\/[^\s]{1,1000}$/.test(result.deepLink) ||

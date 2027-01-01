@@ -6,7 +6,7 @@
  *
  * @since 2.1.0 - Migrated from direct Supabase to API via IPC
  */
-import { getBridge, offEvent, onEvent } from '../../lib';
+import { getBridge } from '../../lib';
 import { offlineUpdateRoomStatus } from './offline-mutations';
 
 // Types
@@ -135,7 +135,6 @@ class RoomsService {
   private bridge = getBridge();
   private branchId: string = '';
   private organizationId: string = '';
-  private realtimeUnsubscribe: (() => void) | null = null;
 
   setContext(branchId: string, organizationId: string): void {
     this.branchId = branchId;
@@ -255,43 +254,6 @@ class RoomsService {
 
   getUniqueFloors(rooms: Room[]): number[] {
     return [...new Set(rooms.map((r: Room) => r.floor))].sort((a, b) => a - b);
-  }
-
-  subscribeToUpdates(callback: (room: Room) => void): void {
-    // Real-time updates are now handled via Supabase Realtime subscriptions
-    // set up elsewhere (e.g., in the RoomsPage component or a dedicated sync service)
-    // This method is kept for API compatibility but uses event-based updates
-    if (this.realtimeUnsubscribe) {
-      this.unsubscribeFromUpdates();
-    }
-
-    if (!this.branchId) {
-      console.warn('[RoomsService] Cannot subscribe without branchId');
-      return;
-    }
-
-    // Listen for room updates from compat event bridge (if emitted).
-    const handler = (payload: { room: RoomFromAPI }) => {
-      if (payload.room) {
-        console.log('[RoomsService] Received room update via IPC');
-        callback(transformFromAPI(payload.room));
-      }
-    };
-
-    onEvent('rooms:updated', handler);
-    this.realtimeUnsubscribe = () => {
-      offEvent('rooms:updated', handler);
-    };
-
-    console.log('[RoomsService] Subscribed to room updates via IPC');
-  }
-
-  unsubscribeFromUpdates(): void {
-    if (this.realtimeUnsubscribe) {
-      this.realtimeUnsubscribe();
-      this.realtimeUnsubscribe = null;
-      console.log('[RoomsService] Unsubscribed from room updates');
-    }
   }
 }
 

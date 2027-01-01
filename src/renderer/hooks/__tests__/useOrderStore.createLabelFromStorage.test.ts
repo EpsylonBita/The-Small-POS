@@ -35,6 +35,7 @@ vi.mock('react-hot-toast', () => ({
   }),
 }));
 
+import { buildTableSessionOpenPayload } from '../../utils/tableOrderFlow';
 import { useOrderStore } from '../useOrderStore';
 
 const checkout = {
@@ -50,6 +51,18 @@ describe('useOrderStore.createOrder: the label on screen comes from storage', ()
   beforeEach(() => {
     createOrder.mockReset();
     useOrderStore.setState({ orders: [], pendingExternalOrders: [] });
+  });
+
+  it('opens the same table event at the stored order time on first send and repair', async () => {
+    const order = { id: 'table-order', clientRequestId: 'request', created_at: '2026-06-12 19:59:59' };
+    createOrder.mockResolvedValue(order);
+    const result = await useOrderStore.getState().createOrder({ ...checkout, orderType: 'dine-in' } as any);
+    const input = { table: { id: 'table', tableNumber: '1' }, orderId: result.orderId };
+    const first = buildTableSessionOpenPayload({ ...input, orderResult: result });
+    const repair = buildTableSessionOpenPayload({ ...input, orderData: order });
+    expect(first.client_event_id).toBe(repair.client_event_id);
+    expect(first.created_at).toBe('2026-06-12T19:59:59.000Z');
+    expect(first.created_at).toBe(repair.created_at);
   });
 
   it('shows pending, never the caller claim, when the stored order could not be read back', async () => {

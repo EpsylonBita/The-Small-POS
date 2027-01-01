@@ -110,6 +110,19 @@ fn parity_g7_factory_reset_leaves_no_state_behind() {
             [],
         )
         .expect("seed parity_sync_queue row");
+        assert_eq!(
+            crate::core_helpers::ensure_no_unsent_money(&conn).unwrap_err(),
+            "UNSYNCED_QUEUE"
+        );
+        assert!(!fake_keyring::is_empty());
+        conn.execute_batch(
+            "UPDATE orders SET sync_status='synced';
+             UPDATE order_payments SET sync_status='synced', sync_state='applied';
+             UPDATE sync_queue SET status='applied';
+             UPDATE parity_sync_queue SET status='superseded';",
+        )
+        .expect("acknowledge both receipts and queues before reset");
+        crate::core_helpers::ensure_no_unsent_money(&conn).unwrap();
     }
 
     // Explicit close-of-connection before file wipe so Windows doesn't

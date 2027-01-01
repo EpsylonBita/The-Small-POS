@@ -12,7 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // honours that flag and keeps 'wolt' in its local id set as the fallback for
 // older servers that still report Wolt as POS-configurable.
 
+vi.mock('../../hooks/useSupportSession', () => ({
+  useSupportSession: () => mocks.support ? { snapshot: { state: 'connected', session_id: 'support' } } : null,
+}))
+
 const mocks = vi.hoisted(() => ({
+  support: true,
   getSetting: vi.fn((_section: string, key: string) => {
     if (key === 'branch_id') return 'branch-1'
     if (key === 'organization_id') return 'org-1'
@@ -173,6 +178,7 @@ const expectNoCredentialSurface = () => {
 
 describe('Wolt card is Admin-Dashboard-managed on the till', () => {
   beforeEach(() => {
+    mocks.support = true
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     localStorage.clear()
     localStorage.setItem('admin_dashboard_url', 'https://admin.example/')
@@ -235,6 +241,17 @@ describe('Wolt card is Admin-Dashboard-managed on the till', () => {
     expect(mocks.posApiPost).not.toHaveBeenCalled()
   })
 
+  it('keeps ambiguous token errors neutral and hides support details from staff', async () => {
+    mocks.support = false
+    serve([woltItem({ status: 'connected', last_error: 'Provider token write failed' })])
+    render(<IntegrationsPage />)
+    await screen.findByText('Wolt')
+    const card = cardInfo('Wolt')
+    expect(card.getByText('The connection reported a problem. Check its settings in the dashboard.')).toBeVisible()
+    expect(card.queryByText('Provider token write failed')).toBeNull()
+    expect(card.queryByText('Support details')).toBeNull()
+  })
+
   it('shows connected state plus the server-reported last error read-only', async () => {
     serve([woltItem({ status: 'connected', last_error: 'Wolt token rotation could not be saved' })])
     render(<IntegrationsPage />)
@@ -243,7 +260,11 @@ describe('Wolt card is Admin-Dashboard-managed on the till', () => {
     const card = cardInfo('Wolt')
     expect(card.getByText('Connected')).toBeInTheDocument()
     expect(card.getByText(WOLT_ADMIN_MANAGED_LINE)).toBeInTheDocument()
-    expect(card.getByText('Last error: Wolt token rotation could not be saved')).toBeInTheDocument()
+    expect(card.getByText('Wolt could not save the renewed connection. Reconnect this shop before the session expires.')).toBeVisible()
+    const details = card.getByText('Wolt token rotation could not be saved').closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(card.getByText('Support details'))
+    expect(details).toHaveAttribute('open')
     expectNoCredentialSurface()
     expect(screen.getByRole('button', { name: 'Open Admin Dashboard' })).toBeInTheDocument()
   })
@@ -263,6 +284,17 @@ describe('Wolt card is Admin-Dashboard-managed on the till', () => {
     expect(mocks.posApiPost).not.toHaveBeenCalled()
   })
 
+  it.each(['error', 'disabled'])('never calls efood %s pending or prints the server state', async state => {
+    serve([woltItem({ plugin_id: 'efood', provider: 'efood', name: 'efood',
+      status: state, onboarding_status: state, is_active: true, is_enabled: true })])
+    render(<IntegrationsPage />)
+    await screen.findByRole('heading', { name: 'efood' })
+    const card = cardInfo('efood')
+    expect(card.queryByText(state)).toBeNull()
+    expect(card.queryByText('Pending')).toBeNull()
+    expect(card.getByText(state === 'error' ? 'Error' : 'Not Connected')).toBeVisible()
+  })
+
   it('keeps the efood production connection unchanged', async () => {
     serve([woltItem({
       plugin_id: 'efood', provider: 'efood', name: 'efood',
@@ -271,7 +303,7 @@ describe('Wolt card is Admin-Dashboard-managed on the till', () => {
     })])
     render(<IntegrationsPage />)
     await screen.findByRole('heading', { name: 'efood' })
-    expect(cardInfo('efood').getByText('production_connected')).toBeInTheDocument()
+    expect(cardInfo('efood').getByText('Connected')).toBeInTheDocument()
     expect(mocks.posApiPost).not.toHaveBeenCalled()
   })
 

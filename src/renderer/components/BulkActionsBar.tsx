@@ -58,7 +58,7 @@ const labelMotion: Variants = {
 };
 
 // Keep press feedback on the native button independent of the drop's shape.
-function ActionDrop({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+export function ActionDrop({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <motion.div className="order-action-drop" layout="position" variants={dropMotion}>
       <button type="button" {...props}>
@@ -70,7 +70,7 @@ function ActionDrop({ children, ...props }: React.ButtonHTMLAttributes<HTMLButto
   );
 }
 
-function SelectionDrops({ count, children }: { count: number; children: React.ReactNode }) {
+export function SelectionDrops({ count, children }: { count: number; children: React.ReactNode }) {
   const { t } = useI18n();
   const present = useIsPresent();
   const reduced = useReducedMotion();
@@ -102,7 +102,7 @@ function SelectionDrops({ count, children }: { count: number; children: React.Re
 
 type ButtonVariant = 'primary' | 'secondary' | 'warning' | 'danger' | 'success' | 'reset' | 'info' | 'map' | 'neutral';
 
-function getButtonStyles(
+export function getButtonStyles(
   variant: ButtonVariant,
   _isCompact = false
 ) {

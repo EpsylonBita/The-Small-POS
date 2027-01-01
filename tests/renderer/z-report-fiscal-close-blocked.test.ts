@@ -11,7 +11,7 @@ import {
 } from '../../src/lib/fiscal-closeout';
 import { formatOperatorFacingError } from '../../src/lib/payment-integrity';
 
-// Field incident 29/09/2026 (Le Petit Paris, Android POS 1.0.12): a Z was
+// Field incident 29/09/2026 (a live shop, Android POS 1.0.12): a Z was
 // refused over two queued fiscal submissions with «Close blocked: 2 fiscal
 // submission(s)…», an English sentence built in native code, detected with
 // startsWith('Close blocked') — a check a translation would have switched

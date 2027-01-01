@@ -155,11 +155,6 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
 
         if (result?.success) {
             console.log('[LoginPage] PIN setup successful');
-            // Explicitly clear the flag locally to prevent re-sync from re-asserting it
-            bridge.settings.updateLocal({
-                settingType: 'terminal',
-                settings: { pin_reset_required: false },
-            }).catch(() => {});
             setShowPinSetup(false);
             setNoPinSet(false);
             setPinResetRequired(false);
@@ -209,10 +204,13 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
 
     // Check if PIN is set on mount and when window gains focus
     useEffect(() => {
+        let latestRead = 0;
         const checkPin = async () => {
+            const read = ++latestRead;
             try {
                 console.log('[LoginPage] Checking if PIN is configured...');
                 const snapshot = await bridge.settings.getLocal();
+                if (read !== latestRead) return;
                 setCheckFailed(false);
                 // Native status fields keep PIN verifiers out of the renderer.
                 const adminPinConfigured = (snapshot?.['staff.admin_pin_configured'] ?? snapshot?.staff?.admin_pin_configured) === true;
@@ -288,6 +286,7 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
                     }
                 }
 
+                if (read !== latestRead) return;
                 const noPinConfigured = !hasConfiguredPin;
                 console.log('[LoginPage] PIN check result - noPinConfigured:', noPinConfigured, 'adminPinConfigured:', adminPinConfigured, 'staffPinConfigured:', staffPinConfigured);
                 setNoPinSet(noPinConfigured);
@@ -308,14 +307,13 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
                     snapshot?.terminal?.pinResetRequired;
                 const resetRequired = rawResetFlag === true || rawResetFlag === 'true';
 
-                if (resetRequired && hasConfiguredPin) {
-                    // Stale flag — user already has a PIN set. Auto-clear.
-                    console.log('[LoginPage] pin_reset_required is true but a PIN is configured. Auto-clearing stale flag.');
+                const requested = snapshot?.['terminal.pin_reset_requested_at'] ?? snapshot?.terminal?.pin_reset_requested_at;
+                const handled = snapshot?.['terminal.pin_reset_handled_at'] ?? snapshot?.terminal?.pin_reset_handled_at;
+                const setAt = Date.parse(snapshot?.['terminal.pin_set_at'] ?? snapshot?.terminal?.pin_set_at ?? '');
+                // Only older installations lack a request marker. Keep server precision.
+                const replay = handled == null ? setAt > Date.parse(requested) : requested === handled;
+                if (resetRequired && hasConfiguredPin && (!requested || replay)) {
                     setPinResetRequired(false);
-                    bridge.settings.updateLocal({
-                        settingType: 'terminal',
-                        settings: { pin_reset_required: false },
-                    }).catch((e: unknown) => console.warn('[LoginPage] Failed to clear stale pin_reset_required:', e));
                 } else {
                     setPinResetRequired(resetRequired);
                     if (resetRequired) {
@@ -323,6 +321,7 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
                     }
                 }
             } catch (err) {
+                if (read !== latestRead) return;
                 console.error('[LoginPage] Failed to check PIN:', err);
                 // A failed read cannot establish that a new administrator PIN is needed.
                 setNoPinSet(false);
@@ -348,6 +347,7 @@ export default function LoginPage({ onLogin, exitPhase = null, onLeft }: LoginPa
         onEvent('settings:update', handleSettingsUpdate);
 
         return () => {
+            latestRead++;
             window.removeEventListener('focus', handleFocus);
             offEvent('settings:update', handleSettingsUpdate);
         };

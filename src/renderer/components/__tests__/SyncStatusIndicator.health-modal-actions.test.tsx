@@ -635,7 +635,7 @@ describe('SyncStatusIndicator Health modal: day close, stuck rows and the one re
   })
 
   /**
-   * Store incident, Tomikro Parisi, 1.4.119, 30/09/2026: from 03:25 every
+   * Store incident, a live shop, 1.4.119, 30/09/2026: from 03:25 every
    * print job stayed pending behind a print lane nothing released, nothing
    * ever failed, and this view said "Printer: Ready". The whole-queue
    * aggregate (printerStatus.pendingJobs) is what shows it.

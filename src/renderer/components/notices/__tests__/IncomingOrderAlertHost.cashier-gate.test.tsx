@@ -1,4 +1,4 @@
-/** Tomikro 26/10/2026: a live alert was fenced above every cashier recovery path. */
+/** field incident: a live alert was fenced above every cashier recovery path. */
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';

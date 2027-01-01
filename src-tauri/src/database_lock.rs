@@ -1,6 +1,6 @@
 //! Traced access to a SQLite connection mutex, and a watchdog for long holds.
 //!
-//! Tomikro, 20/10/2026, 1.4.133: around 16:34Z the till window froze and
+//! field incident, 1.4.133: around 16:34Z the till window froze and
 //! "Complete order" in the cart did nothing for 7–15 minutes, and the support
 //! bundle held no refusal code. Twenty-six Tauri commands, among them the
 //! checkout draft save, were plain synchronous `fn`s. Tauri 2 runs those on the

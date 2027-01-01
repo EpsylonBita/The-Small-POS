@@ -216,6 +216,75 @@ fn update_tables_cached_payload(
     Err("Table not found in local cache".into())
 }
 
+// Keep the large catalogue serialized across IPC and SQLite.
+fn product_catalog_scope(
+    conn: &rusqlite::Connection,
+    arg: &Value,
+) -> Result<(String, String), String> {
+    let current = crate::table_session_cache::current_scope(conn)?;
+    let scope = json!([current.organization, current.branch, current.terminal]).to_string();
+    if arg["scope"].as_str() != Some(scope.as_str()) {
+        return Err("Catalogue scope changed".into());
+    }
+    Ok((current.branch, scope))
+}
+
+fn read_product_catalog(
+    conn: &rusqlite::Connection,
+    arg: &Value,
+) -> Result<Option<String>, String> {
+    let (branch, scope) = product_catalog_scope(conn, arg)?;
+    conn.query_row(
+        "SELECT payload_json FROM branch_ops_cache
+         WHERE branch_id=?1 AND cache_key='product_catalog' AND scope_key=?2",
+        params![branch, scope],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+fn save_product_catalog(conn: &rusqlite::Connection, arg: &Value) -> Result<(), String> {
+    let (branch, scope) = product_catalog_scope(conn, arg)?;
+    match arg.get("snapshot") {
+        Some(Value::String(snapshot)) => conn.execute(
+            "INSERT INTO branch_ops_cache(branch_id,cache_key,scope_key,synced_at,payload_json)
+             VALUES(?1,'product_catalog',?2,?3,?4)
+             ON CONFLICT(branch_id,cache_key,scope_key) DO UPDATE SET
+               synced_at=excluded.synced_at,payload_json=excluded.payload_json",
+            params![branch, scope, Utc::now().to_rfc3339(), snapshot],
+        ),
+        Some(Value::Null) => conn.execute(
+            "DELETE FROM branch_ops_cache
+             WHERE branch_id=?1 AND cache_key='product_catalog' AND scope_key=?2",
+            params![branch, scope],
+        ),
+        _ => return Err("Missing catalogue snapshot".into()),
+    }
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn product_catalog_snapshot_read(arg0: Value) -> Result<Option<String>, String> {
+    run_blocking_command("product_catalog_snapshot_read", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        read_product_catalog(&conn, &arg0)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn product_catalog_snapshot_save(arg0: Value) -> Result<(), String> {
+    run_blocking_command("product_catalog_snapshot_save", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        save_product_catalog(&conn, &arg0)
+    })
+    .await
+}
+
 fn cache_payload(
     conn: &rusqlite::Connection,
     branch_id: &str,
@@ -624,6 +693,164 @@ fn coupons_from_payload(payload: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn finishing_tables(conn: &rusqlite::Connection, branch: &str) -> Result<Value, String> {
+    let scope = crate::table_session_cache::current_scope(conn)?;
+    if scope.branch != branch {
+        return Err("Table cache scope changed".into());
+    }
+    let directory = read_cache_entry(conn, branch, CACHE_KEY_TABLES, "all")?;
+    let mut data = json!({"tables":[]});
+    let mut since = String::new();
+    if let Some(entry) = directory {
+        since = entry.synced_at;
+        let rows = entry
+            .payload
+            .as_array()
+            .or_else(|| entry.payload["tables"].as_array());
+        if let Some(rows) = rows {
+            data["tables"] = Value::Array(
+                rows.iter()
+                    .filter(|row| {
+                        row["organization_id"] == scope.organization && row["branch_id"] == branch
+                    })
+                    .cloned()
+                    .collect(),
+            );
+        }
+    }
+    // A scoped check snapshot is durable even when no floor plan was downloaded.
+    crate::table_session_cache::schema(conn)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT snapshot_json, captured_at < ?5 FROM table_session_snapshots_v1
+         WHERE organization_id=?1 AND branch_id=?2 AND terminal_id=?3 AND owner_terminal_id=?4
+           AND (json_extract(snapshot_json, '$.status') NOT IN ('closed','cancelled','canceled')
+                OR session_id IN (SELECT value FROM json_each(?6)))
+         ORDER BY captured_at, session_id",
+        )
+        .map_err(|e| e.to_string())?;
+    let linked: Vec<_> = data["tables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|table| table["table_session_id"].as_str())
+        .collect();
+    let rows = stmt
+        .query_map(
+            params![
+                scope.organization,
+                branch,
+                scope.terminal,
+                scope.owner,
+                since,
+                json!(linked).to_string()
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (raw, older) = row.map_err(|e| e.to_string())?;
+        let session: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        apply_open_sessions(&mut data, &[session], older);
+    }
+    Ok(data)
+}
+
+fn apply_open_sessions(data: &mut Value, sessions: &[Value], older: bool) {
+    let Some(tables) = data["tables"].as_array_mut() else {
+        return;
+    };
+    for session in sessions {
+        let Some(session_id) = session["id"].as_str() else {
+            continue;
+        };
+        let closed = matches!(
+            session["status"].as_str(),
+            Some("closed" | "cancelled" | "canceled")
+        );
+        let links = session["tables"].as_array();
+        let mut ids: Vec<&str> = links
+            .into_iter()
+            .flatten()
+            .filter(|link| link["released_at"].is_null())
+            .filter_map(|link| link["table_id"].as_str())
+            .collect();
+        if links.is_none() {
+            if let Some(id) = session["primary_table_id"].as_str() {
+                ids.push(id);
+            }
+        }
+        // Absence from a limited list says nothing about another session.
+        for table in tables
+            .iter_mut()
+            .filter(|table| table["table_session_id"] == session_id)
+        {
+            if closed || (!older && !ids.iter().any(|id| table["id"] == *id)) {
+                table["status"] = json!("available");
+                table["released_session_id"] = json!(session_id);
+                for key in [
+                    "table_session_id",
+                    "current_order_id",
+                    "occupied_since",
+                    "guest_count",
+                    "current_waiter_id",
+                    "current_waiter_name",
+                    "customer_name",
+                    "balance",
+                    "unpaid_balance",
+                    "seat_summary",
+                    "balance_unavailable",
+                ] {
+                    table[key] = Value::Null;
+                }
+            }
+        }
+        if closed {
+            continue;
+        }
+        for id in ids {
+            let existing = tables.iter().position(|table| table["id"] == id);
+            // A partial LAN write can include just the occupied tile, without its check.
+            if older
+                && existing.is_some_and(|index| {
+                    let row = &tables[index];
+                    row["status"] != "occupied"
+                        || !row["balance"].is_null()
+                        || (!row["table_session_id"].is_null()
+                            && row["table_session_id"] != session_id)
+                })
+            {
+                continue;
+            }
+            let index = existing.unwrap_or_else(|| {
+                let number = session.get("primary_table_number").or_else(|| session.get("table_number"))
+                    .or_else(|| session.pointer("/order/table_display_number"))
+                    .or_else(|| session.pointer("/order/table_number"));
+                tables.push(json!({
+                    "id": id, "organization_id": session["organization_id"], "branch_id": session["branch_id"],
+                    "table_number": number, "capacity": session["guest_count"].as_u64().unwrap_or(0),
+                    "shape":"rectangle", "position_x":0, "position_y":0
+                }));
+                tables.len() - 1
+            });
+            let table = &mut tables[index];
+            table["status"] = json!("occupied");
+            table["released_session_id"] = Value::Null;
+            table["table_session_id"] = json!(session_id);
+            table["current_order_id"] = session["active_order_id"].clone();
+            table["occupied_since"] = session["opened_at"].clone();
+            table["guest_count"] = session["guest_count"].clone();
+            table["current_waiter_id"] = session["metadata"]["current_waiter_id"].clone();
+            table["current_waiter_name"] = session["metadata"]["current_waiter_name"].clone();
+            table["seat_summary"] = session["seat_summary"].clone();
+            table["customer_name"] = session["order"]["customer_name"].clone();
+            table["balance"] = session["balance"].clone();
+            table["unpaid_balance"] = session["balance"]["outstanding_balance"].clone();
+            table["balance_unavailable"] = json!(table["unpaid_balance"].is_null());
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn branch_data_get_tables(
     arg0: Option<Value>,
@@ -634,7 +861,25 @@ pub async fn branch_data_get_tables(
         .transpose()
         .unwrap_or_default()
         .unwrap_or_default();
-    let branch_id = resolve_branch_id(&db, payload.branch_id)?;
+    let (branch_id, local) = run_blocking_command("branch_data_get_tables", move || {
+        let db = crate::main_thread::state::<db::DbState>();
+        let branch_id = resolve_branch_id(&db, payload.branch_id)?;
+        let local = if read_module_cache(&db).is_ok_and(|cache| {
+            cache["finish_only"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == "tables"))
+        }) {
+            let conn = db.conn.lock().map_err(|error| error.to_string())?;
+            Some(finishing_tables(&conn, &branch_id)?)
+        } else {
+            None
+        };
+        Ok::<_, String>((branch_id, local))
+    })
+    .await?;
+    if let Some(data) = local {
+        return Ok(local_first_success(data, "cache", None, None));
+    }
     let path = format!("/api/pos/tables?branch_id={branch_id}");
     fetch_branch_scoped_payload(&db, &branch_id, CACHE_KEY_TABLES, "all", path).await
 }
@@ -1338,6 +1583,40 @@ mod stale_write_tests {
     use super::*;
 
     #[test]
+    fn till_screen_catalogue_is_scoped_and_replaced_atomically() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::run_migrations_for_test(&conn);
+        for (key, value) in [
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+            ("terminal_id", "till"),
+        ] {
+            db::set_setting(&conn, "terminal", key, value).unwrap();
+        }
+        let scope = json!(["org", "branch", "till"]).to_string();
+        let mut arg =
+            json!({"scope":scope, "snapshot":json!({"rows":["a".repeat(6_000_000)]}).to_string()});
+        save_product_catalog(&conn, &arg).unwrap();
+        assert_eq!(
+            read_product_catalog(&conn, &arg).unwrap().unwrap().len(),
+            6_000_013
+        );
+        arg["snapshot"] = json!("new");
+        save_product_catalog(&conn, &arg).unwrap();
+        assert_eq!(
+            read_product_catalog(&conn, &arg).unwrap().as_deref(),
+            Some("new")
+        );
+        db::set_setting(&conn, "terminal", "organization_id", "other").unwrap();
+        assert!(read_product_catalog(&conn, &arg).is_err());
+        assert!(save_product_catalog(&conn, &arg).is_err());
+        db::set_setting(&conn, "terminal", "organization_id", "org").unwrap();
+        arg["snapshot"] = Value::Null;
+        save_product_catalog(&conn, &arg).unwrap();
+        assert!(read_product_catalog(&conn, &arg).unwrap().is_none());
+    }
+
+    #[test]
     fn retired_customer_display_feed_is_local_only_and_never_missing_cloud_data() {
         let status = customer_display_feed_status();
         assert_eq!(status.cache_key, "customer_display_feed");
@@ -1372,6 +1651,132 @@ mod stale_write_tests {
                 { "id": "table-2", "status": "available" }
             ]
         })
+    }
+
+    #[test]
+    fn finish_work_table_refresh_replaces_both_balances_and_releases_closed_checks() {
+        let mut data = cached_tables();
+        data["tables"][0]["unpaid_balance"] = json!(30);
+        for due in [json!(10), json!(0), Value::Null] {
+            apply_open_sessions(
+                &mut data,
+                &[json!({
+                    "primary_table_id":"table-1", "id":"open", "active_order_id":"order",
+                    "balance":if due.is_null() { Value::Null } else { json!({"outstanding_balance":due}) }
+                })],
+                false,
+            );
+            assert_eq!(data["tables"][0]["unpaid_balance"], due);
+        }
+        apply_open_sessions(
+            &mut data,
+            &[json!({"primary_table_id":"table-1","id":"open","status":"closed"})],
+            false,
+        );
+        let table = &data["tables"][0];
+        assert_eq!(table["status"], "available");
+        for key in [
+            "current_order_id",
+            "table_session_id",
+            "balance",
+            "unpaid_balance",
+            "occupied_since",
+            "guest_count",
+        ] {
+            assert!(table[key].is_null(), "{key}");
+        }
+    }
+
+    #[test]
+    fn finish_work_reopens_scoped_checks_without_a_directory() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::run_migrations_for_test(&conn);
+        for (key, value) in [
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+            ("terminal_id", "till"),
+        ] {
+            db::set_setting(&conn, "terminal", key, value).unwrap();
+        }
+        let snapshot = json!({
+            "id":"11111111-1111-4111-8111-111111111111","organization_id":"org","branch_id":"branch",
+            "active_order_id":"22222222-2222-4222-8222-222222222222","status":"open","snapshot_revision":3,
+            "primary_table_id":"table","primary_table_number":"12",
+            "order":{"id":"22222222-2222-4222-8222-222222222222","owner_terminal_id":"till","order_items":[]},
+            "payments":[],"items":[],"tables":[{"table_id":"table","released_at":null}],
+            "balance":{"order_total":40,"outstanding_balance":40,"paid_total":0,"tip_total":0}
+        });
+        crate::table_session_cache::save(&conn, &snapshot).unwrap();
+        let first = finishing_tables(&conn, "branch").unwrap();
+        assert_eq!(first["tables"][0]["unpaid_balance"], 40);
+        assert_eq!(first, finishing_tables(&conn, "branch").unwrap());
+        // A partial directory write for a different table cannot close this one.
+        cache_payload(
+            &conn,
+            "branch",
+            CACHE_KEY_TABLES,
+            "all",
+            &json!({"tables":[
+                {"id":"other","organization_id":"org","branch_id":"branch","status":"available"}
+            ]}),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE table_session_snapshots_v1 SET captured_at='2025-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+        let again = finishing_tables(&conn, "branch").unwrap();
+        assert_eq!(again["tables"][1]["unpaid_balance"], 40);
+        cache_payload(&conn, "branch", CACHE_KEY_TABLES, "all", &json!({"tables":[
+            {"id":"table","organization_id":"org","branch_id":"branch","status":"occupied","table_number":"12"}
+        ]})).unwrap();
+        assert_eq!(
+            finishing_tables(&conn, "branch").unwrap()["tables"][0]["unpaid_balance"],
+            40
+        );
+        db::set_setting(&conn, "terminal", "organization_id", "other").unwrap();
+        assert_eq!(
+            finishing_tables(&conn, "branch").unwrap()["tables"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn finish_work_partial_snapshot_preserves_unseen_tables_and_adds_missing_tiles() {
+        let mut data = cached_tables();
+        data["tables"][0]["table_session_id"] = json!("unseen");
+        apply_open_sessions(
+            &mut data,
+            &[
+                json!({"primary_table_id":"new","id":"session","status":"open",
+            "table_number":"12","balance":{"outstanding_balance":40}}),
+            ],
+            false,
+        );
+        assert_eq!(data["tables"][0]["table_session_id"], "unseen");
+        assert_eq!(data["tables"][2]["table_session_id"], "session");
+        assert_eq!(data["tables"][2]["unpaid_balance"], 40);
+    }
+
+    #[test]
+    fn finish_only_tables_use_saved_geometry_and_live_open_checks() {
+        let mut tables = cached_tables();
+        tables["tables"][1]["table_session_id"] = json!("closed");
+        apply_open_sessions(
+            &mut tables,
+            &[
+                json!({
+                    "id":"open", "primary_table_id":"table-1", "active_order_id":"old-order"
+                }),
+                json!({"id":"closed","status":"closed"}),
+            ],
+            false,
+        );
+        assert_eq!(tables["tables"][0]["current_order_id"], "old-order");
+        assert_eq!(tables["tables"][0]["table_session_id"], "open");
+        assert!(tables["tables"][1]["table_session_id"].is_null());
     }
 
     #[test]

@@ -1867,7 +1867,7 @@ pub async fn gift_card_redeem_for_order(
     // fresh debit, so no balance is taken that the register cannot fiscalise.
     let gate = super::gift_card_fiscal::FreshDebitGate {
         access: &*mgr,
-        cloud: super::gift_card_fiscal::fetch_cloud_route(&db).await,
+        cloud: super::gift_card_fiscal::store_acquisitions(&db),
     };
     redeem_for_local_order_gated(&db, &request, &local_order_id, Some(&gate)).await
 }

@@ -1,6 +1,8 @@
+import { SavedChargeRetry } from './SavedChargeRetry';
+import { HotelCouponField } from './HotelCouponField';
 import { HotelSettlementModal } from './HotelSettlementModal';
 import { HotelVatField } from './HotelVatField';
-import { hotelErrorCode, postHotelCharge, printHotelFolio } from '../../../services/HotelSettlementService';
+import { hotelErrorCode, postHotelCharge, printHotelFolio, savedHotelCharges } from '../../../services/HotelSettlementService';
 import { canChargeFolio, recordedFolioCurrency } from '../../../utils/folio-currency';
 import { getStoreCurrency } from '../../../utils/store-currency';
 /**
@@ -60,6 +62,7 @@ const statusConfig: Record<RoomStatus, { color: string; bgClass: string; icon: t
 type ModalType = 'none' | 'checkin' | 'reservation' | 'checkoutPayment' | 'charge' | 'action' | 'chooseCreate';
 
 interface CheckoutPaymentData {
+  couponId?: string;
   room: Room;
   folioId: string;
   amount: string;
@@ -140,11 +143,13 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
   };
 
   const { resolvedTheme } = useTheme();
-  const { organizationId, isModuleEnabled } = useModules();
+  const { organizationId, isModuleEnabled, finishOnly = [] } = useModules();
   const isDark = resolvedTheme === 'dark';
   // Self-gate (the room views used to check only guest_billing/reservations): an
   // organization without the module gets one clear line instead of a board that 403s.
-  const hasRoomsModule = isModuleEnabled('rooms' as any);
+  const finishingRooms = finishOnly.includes('rooms');
+  const canStartStay = !finishingRooms && !finishOnly.includes('guest_billing');
+  const hasRoomsModule = isModuleEnabled('rooms' as any) || finishingRooms;
 
   const [branchId, setBranchId] = useState<string | null>(null);
   const [localOrgId, setLocalOrgId] = useState<string | null>(null);
@@ -161,7 +166,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
 
   // Modal states
   const [modalType, setModalType] = useState<ModalType>('none');
-  const [actionRoom, setActionRoom] = useState<Room | null>(null);
+  const [actionRoomId, setActionRoomId] = useState<string | null>(null);
   // Round 236: when driven from the Orders hub Room flow, a room tap routes straight to the
   // check-in / reservation path instead of the generic action sheet.
   const [hubMode, setHubMode] = useState<'checkin' | 'reservation' | null>(null);
@@ -172,11 +177,12 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
   const [checkinData, setCheckinData] = useState({ roomId: '' });
   const [reservationData, setReservationData] = useState({ roomId: '' });
   const { clock } = useHotelClock();
-  const [settlementRequest, setSettlementRequest] = useState<{ folioId: string; amountCents: number; room: Room } | null>(null);
+  const [settlementRequest, setSettlementRequest] = useState<{ folioId: string; amountCents: number; room: Room; couponId?: string } | null>(null);
   const [checkoutPaymentData, setCheckoutPaymentData] = useState<CheckoutPaymentData | null>(null);
   const [folioChargeData, setFolioChargeData] = useState<FolioChargeData | null>(null);
 
   const hasGuestBilling = isModuleEnabled('guest_billing' as any);
+  const canAddCharge = hasGuestBilling && !finishingRooms;
   const hasReservations = isModuleEnabled('reservations' as any);
 
   useEffect(() => {
@@ -241,8 +247,10 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
     branchId: branchId || '',
     organizationId: effectiveOrgId || '',
     filters,
-    enableRealtime: true,
+    refreshOnReturn: !finishingRooms,
   });
+
+  const actionRoom = allRooms.find(room => room.id === actionRoomId);
 
   // Each status chip counts the whole branch, not the filtered grid.
   const roomStatusCounts = useMemo(() => {
@@ -265,7 +273,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
       openReservationModal(room);
       return;
     }
-    setActionRoom(room);
+    setActionRoomId(room.id);
     setModalType('action');
   };
 
@@ -278,16 +286,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
   };
 
   const handleStatusChange = async (roomId: string, newStatus: RoomStatus) => {
-    const updated = await updateStatus(roomId, newStatus);
-    // Only sync the open modal on success, and sync BOTH status and effectiveStatus from
-    // the returned room so getRoomEffectiveStatus(actionRoom) no longer shows the old
-    // status in the summary. Merge into prev to preserve folio/guest fields the status
-    // response may omit.
-    if (updated && actionRoom?.id === roomId) {
-      setActionRoom(prev =>
-        prev ? { ...prev, status: updated.status, effectiveStatus: updated.effectiveStatus } : null,
-      );
-    }
+    await updateStatus(roomId, newStatus);
   };
 
   const openCheckinModal = (room?: Room) => {
@@ -329,13 +328,17 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
     }
 
     setModalType('none');
-    setActionRoom(null);
+    setActionRoomId(null);
     await refetch();
     toast.success(t('roomsView.toasts.checkoutQueued', { defaultValue: 'Checkout queued for sync' }));
     return true;
   };
 
   const submitRoomCheckout = async (room: Room): Promise<boolean> => {
+    if (room.activeFolio && savedHotelCharges(room.activeFolio.id).length) {
+      toast.error(t('hotelMoney.errors.CHARGE_REQUEST_CONFLICT'));
+      return false;
+    }
     if (!isOnline) {
       return completeCheckoutLocally(room);
     }
@@ -373,7 +376,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
 
     const body = response.data;
     setModalType('none');
-    setActionRoom(null);
+    setActionRoomId(null);
     setCheckoutPaymentData(null);
     await refetch();
 
@@ -416,7 +419,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
       return;
     }
 
-    setSettlementRequest({ folioId: checkoutPaymentData.folioId, amountCents: Math.round(amount * 100), room: checkoutPaymentData.room });
+    setSettlementRequest({ folioId: checkoutPaymentData.folioId, couponId: checkoutPaymentData.couponId, amountCents: Math.round(amount * 100), room: checkoutPaymentData.room });
     setModalType('none');
   };
 
@@ -481,6 +484,10 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
       );
 
       if (!response.success || response.data?.success === false) {
+        if (/MODULE_REQUIRED/.test(response.error || response.data?.error || response.code || '')) {
+          toast.error(t('guestBilling.errors.moduleRequired'));
+          return;
+        }
         throw new Error(response.error || response.data?.error || 'Failed to post charge');
       }
 
@@ -602,7 +609,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
           reservations are enabled, otherwise opens check-in directly so the
           accessible label always matches what the button actually does.
           Hidden when embedded in the Orders hub, which owns the New Order FAB. */}
-      {!embedded && (
+      {!embedded && canStartStay && (
         <FloatingActionButton
           onClick={() => setModalType(hasReservations ? 'chooseCreate' : 'checkin')}
           aria-label={
@@ -617,7 +624,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
       {/* Create choice - lets staff pick between a new check-in and a new
           reservation. Rendered through the shared Modal (app-level portal,
           z-[1200], backdrop blur). Only reachable when reservations exist. */}
-      {modalType === 'chooseCreate' && hasReservations && (
+      {canStartStay && modalType === 'chooseCreate' && hasReservations && (
         <Modal
           title={t('roomsView.newCheckinOrReservation', { defaultValue: 'New Check-in or Reservation' })}
           onClose={() => setModalType('none')}
@@ -646,7 +653,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
           isOpen
           className="pos-service-window room-detail-window"
           title={t('roomsView.roomTitle', { number: actionRoom.roomNumber, defaultValue: 'Room {{number}}' })}
-          onClose={() => { setModalType('none'); setActionRoom(null); }}
+          onClose={() => { setModalType('none'); setActionRoomId(null); }}
           titleAccessory={
             <span className={`room-status-pill ${statusConfig[getRoomEffectiveStatus(actionRoom)].color}`} role="status">
               {getStatusLabel(getRoomEffectiveStatus(actionRoom))}
@@ -690,7 +697,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
               </AnimatePresence>
 
               <div className="room-detail-actions">
-                {getRoomEffectiveStatus(actionRoom) === 'available' && (
+                {canStartStay && getRoomEffectiveStatus(actionRoom) === 'available' && (
                   <>
                     <RoomAction icon={Users} label={t('roomsView.actions.checkin', { defaultValue: 'Check-in' })} primary onClick={() => openCheckinModal(actionRoom)} />
                     {hasReservations && (
@@ -701,18 +708,20 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
                 {getRoomEffectiveStatus(actionRoom) === 'occupied' && (
                   <>
                     <RoomAction icon={ReceiptText} label={t('roomsView.actions.checkout', { defaultValue: 'Checkout' })} primary onClick={handleCheckout} />
-                    {hasGuestBilling && actionRoom.activeFolio && (
+                    {actionRoom.activeFolio &&
+                      <SavedChargeRetry folioId={actionRoom.activeFolio.id} refresh={refetch} />}
+                    {canAddCharge && actionRoom.activeFolio && (
                       <RoomAction icon={Banknote} label={t('roomsView.actions.addCharge', { defaultValue: 'Add Charge' })} onClick={() => openFolioChargeModal(actionRoom)} />
                     )}
                   </>
                 )}
-                {getRoomEffectiveStatus(actionRoom) === 'reserved' && (
+                {canStartStay && getRoomEffectiveStatus(actionRoom) === 'reserved' && (
                   <RoomAction icon={Users} label={t('roomsView.actions.checkin', { defaultValue: 'Check-in' })} primary onClick={() => openCheckinModal(actionRoom)} />
                 )}
               </div>
             </div>
 
-            <fieldset className="room-status-picker">
+            {!finishingRooms && <fieldset className="room-status-picker">
               <legend>{t('roomsView.changeStatus', { defaultValue: 'Change Status' })}</legend>
               <div className="room-status-track">
                 {(Object.keys(statusConfig) as RoomStatus[]).map(status => {
@@ -733,12 +742,12 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
                   );
                 })}
               </div>
-            </fieldset>
+            </fieldset>}
           </div>
         </LiquidGlassModal>
       )}
 
-      {settlementRequest && <HotelSettlementModal folioId={settlementRequest.folioId} amountCents={settlementRequest.amountCents}
+      {settlementRequest && <HotelSettlementModal couponId={settlementRequest.couponId} folioId={settlementRequest.folioId} amountCents={settlementRequest.amountCents}
         onClose={() => { setSettlementRequest(null); void refetch(); }} onCollected={async () => {
           const room = settlementRequest.room; setSettlementRequest(null);
           try {
@@ -771,6 +780,8 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
               isDark={isDark}
               required
             />
+            <HotelCouponField amount={Number(checkoutPaymentData.amount)} branchId={branchId}
+              onChange={couponId => setCheckoutPaymentData(prev => prev && { ...prev, couponId })} />
 
             <div className="flex gap-3 px-6 pb-5 pt-2">
               <button
@@ -790,7 +801,7 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
         </Modal>
       )}
 
-      {modalType === 'charge' && folioChargeData && (
+      {canAddCharge && modalType === 'charge' && folioChargeData && (
         <Modal
           title={t('roomsView.addChargeTitle', { number: folioChargeData.room.roomNumber, defaultValue: 'Add Charge - Room {{number}}' })}
           onClose={() => setModalType('action')}
@@ -882,9 +893,9 @@ export const RoomsView: React.FC<RoomsViewProps> = memo(({
         </Modal>
       )}
 
-      {(modalType === 'checkin' || modalType === 'reservation') && (() => {
+      {canStartStay && (modalType === 'checkin' || modalType === 'reservation') && (() => {
         const selected = allRooms.find((item) => item.id === (modalType === 'checkin' ? checkinData.roomId : reservationData.roomId));
-        const close = () => { setModalType('none'); setActionRoom(null); };
+        const close = () => { setModalType('none'); setActionRoomId(null); };
         const props = { branchId: branchId || '', organizationId: effectiveOrgId || '', updateRoomStatus: updateStatus, refetchRooms: refetch, onClose: close, onCompleted: close };
         return selected
           ? modalType === 'checkin' ? <RoomCheckinModal key={selected.id} room={selected} {...props} /> : <RoomReservationModal key={selected.id} room={selected} {...props} />

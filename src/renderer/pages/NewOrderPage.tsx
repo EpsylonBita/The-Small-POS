@@ -22,6 +22,7 @@ import { useShift } from '../contexts/shift-context';
 import { useTerminalSettings } from '../hooks/useTerminalSettings';
 import { useResolvedPosIdentity } from '../hooks/useResolvedPosIdentity';
 import { usePaymentPrintPrompt, type PaymentPrintPromptContext } from '../hooks/usePaymentPrintPrompt';
+import { registerRefusal } from '../utils/registerRefusal';
 import toast from 'react-hot-toast';
 import { paymentRefusalMessage } from '../utils/paymentRefusalMessage';
 import { customerService } from '../services';
@@ -482,10 +483,10 @@ const NewOrderPage: React.FC<NewOrderPageProps> = () => {
     }
 
     const fiscalResult: any = await bridge.ecr.fiscalPrint(orderId);
-    if (fiscalResult?.skipped) {
-      return;
+    if (fiscalResult?.success === false) {
+      toast.error(registerRefusal(t, fiscalResult));
     }
-  }, [askForPaymentPrint, bridge]);
+  }, [askForPaymentPrint, bridge, t]);
 
   // Fix review 30/09/2026: one checkout id per cart, reused by every press
   // of Pay until the checkout ends, so a slow card terminal is never paid

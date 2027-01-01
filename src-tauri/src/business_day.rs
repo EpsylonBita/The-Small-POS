@@ -23,6 +23,15 @@ pub(crate) fn order_financial_timestamp_expr(order_alias: &str) -> String {
                 WHERE op_fin.order_id = {order_alias}.id
                   AND op_fin.status = 'completed'
             ),
+            (
+                SELECT MIN(reversed.created_at)
+                FROM order_payments reversed
+                WHERE reversed.order_id = {order_alias}.id
+                  AND reversed.status IN ('refunded','voided')
+                  AND reversed.payment_origin='sync_reconstructed'
+                  AND json_valid(reversed.metadata)
+                  AND json_extract(reversed.metadata,'$.server_created_at') IS NOT NULL
+            ),
             CASE
                 WHEN LOWER(COALESCE({order_alias}.status, '')) IN ('completed', 'delivered', 'refunded')
                     THEN COALESCE({order_alias}.updated_at, {order_alias}.created_at)
@@ -47,6 +56,8 @@ pub(crate) fn open_table_tab_expr(order_alias: &str) -> String {
         "(
             LOWER(TRIM(COALESCE({order_alias}.order_type, ''))) IN ('dine-in', 'dine_in', 'table')
             AND LOWER(TRIM(COALESCE({order_alias}.payment_status, ''))) = 'pending'
+            AND NOT EXISTS (SELECT 1 FROM local_settings claim
+                WHERE claim.setting_category='remote_payment_claim' AND claim.setting_key={order_alias}.id)
             AND (
                 TRIM(COALESCE({order_alias}.table_number, '')) <> ''
                 OR TRIM(COALESCE({order_alias}.table_id, '')) <> ''
@@ -84,6 +95,21 @@ pub(crate) fn open_unsettled_table_tab_expr(order_alias: &str) -> String {
                   AND op_tab.status IN ('completed', 'refunded')
             )
         )"
+    )
+}
+
+pub(crate) fn erased_order_closed_expr() -> String {
+    let open_tab = open_unsettled_table_tab_expr("o");
+    let financial = order_financial_timestamp_expr("o");
+    // A refreshed header alone cannot move a historical order into today's sales.
+    format!(
+        "(EXISTS (SELECT 1 FROM local_settings s
+             WHERE s.setting_category IN ('z_order','recovered_z_order')
+               AND s.setting_key IN ('client:'||o.id, 'client:'||o.client_request_id, 'server:'||o.supabase_id))
+          OR (NOT {open_tab} AND julianday(CASE
+            WHEN EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id=o.id
+                         AND p.status IN ('completed','voided','refunded'))
+            THEN {financial} ELSE o.created_at END) <= julianday(?1)))"
     )
 }
 
@@ -127,7 +153,7 @@ fn parse_rfc3339(value: &str) -> Option<DateTime<chrono::FixedOffset>> {
 // starts with the first check-in after the last Z and ends with the Z — and
 // never a clock hour. The 07:00 `DEFAULT_BUSINESS_DAY_START_HOUR` and the
 // synced `business_day_start_hour` / `business_day_start` settings used to
-// decide when a pending Z appeared and which date it carried: at Tomikro
+// decide when a pending Z appeared and which date it carried: at a live shop
 // (13/10/2026) the Z only became available after 07:00, so the Z button at
 // 06:40 opened the check-in instead and a fresh shift survived the Z. Those
 // settings may still arrive through the terminal-settings sync whitelist
@@ -728,6 +754,25 @@ pub(crate) const PENDING_Z_REPORT_CONTEXT_KEY: &str = "pending_z_report_context"
 /// The cutoff of a Z issued on this branch whose local day rollover has not
 /// run yet (`frozen` pending context newer than the last Z), else `None`.
 pub(crate) fn issued_z_cutoff(conn: &Connection, branch_id: &str) -> Option<String> {
+    if let Some(cutoff) = frozen_context_cutoff(conn, branch_id) {
+        return Some(cutoff);
+    }
+    // Older submissions could commit the issued window before saving the context.
+    conn.query_row(
+        "SELECT window_cutoff FROM z_reports
+        WHERE (?1='' OR branch_id=?1) AND close_state IS NULL AND window_period_start IS NOT NULL
+          AND julianday(window_cutoff)>julianday(?2)
+        ORDER BY julianday(window_cutoff) DESC LIMIT 1",
+        rusqlite::params![
+            branch_id,
+            last_z_anchor_utc(conn).unwrap_or_else(|| EPOCH_RFC3339.to_owned())
+        ],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+fn frozen_context_cutoff(conn: &Connection, branch_id: &str) -> Option<String> {
     let raw = db::get_setting(conn, "system", PENDING_Z_REPORT_CONTEXT_KEY)?;
     let context: serde_json::Value = serde_json::from_str(&raw).ok()?;
     if context.get("frozen").and_then(serde_json::Value::as_bool) != Some(true) {

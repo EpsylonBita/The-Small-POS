@@ -381,7 +381,7 @@ pub fn load_payments_need_review_blockers(
 ) -> Result<Vec<UnsettledPaymentBlocker>, String> {
     let payments =
         crate::payment_review::load_unresolved_set_aside_payments(conn, branch_id, cutoff_at)?;
-    Ok(payments
+    let mut blockers: Vec<_> = payments
         .into_iter()
         .map(|payment| {
             let amount = Cents::new(payment.amount_cents);
@@ -471,7 +471,28 @@ pub fn load_payments_need_review_blockers(
                 platform_held: false,
             }
         })
-        .collect())
+        .collect();
+    // An amountless settlement needs the ledger, never a duplicate-refund action.
+    let sql = format!("{} FROM orders o WHERE (?1='' OR o.branch_id=?1 OR o.branch_id IS NULL)
+        AND EXISTS(SELECT 1 FROM order_payments p WHERE p.order_id=o.id AND p.status='completed'
+            AND json_valid(p.metadata) AND json_extract(p.metadata,'$.verify_platform_payment') IS NOT NULL
+            AND (?2 IS NULL OR julianday(p.created_at)<=julianday(?2)))", order_blocker_row_select(conn)?);
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![branch_id, cutoff_at], read_blocker_row)
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let row = row.map_err(|e| e.to_string())?;
+        let mut blocker = build_blocker(
+            &row,
+            "platform_settlement_missing",
+            "The platform settlement amount is unconfirmed.".into(),
+            "Restore the platform receipt from the server.".into(),
+        );
+        blocker.platform_held = true;
+        blockers.push(blocker);
+    }
+    Ok(blockers)
 }
 
 /// `payments_not_saved`: one blocker per card payment this till charged and
@@ -903,11 +924,15 @@ fn classify_blocker_row(row: RawBlockerRow) -> Option<UnsettledPaymentBlocker> {
         ));
     }
 
-    if remaining.is_zero() {
+    if remaining.is_zero() && row.payment_status != "awaiting_return" {
         return None;
     }
 
-    if row.completed_payment_count <= 0 && row.payment_status == "paid" {
+    if matches!(
+        row.payment_status.as_str(),
+        "awaiting_ledger" | "awaiting_return"
+    ) || (row.completed_payment_count <= 0 && row.payment_status == "paid")
+    {
         return Some(build_blocker(
             &row,
             "missing_local_payment_row",
@@ -980,6 +1005,15 @@ fn classify_blocker_row(row: RawBlockerRow) -> Option<UnsettledPaymentBlocker> {
     })
 }
 
+// A canonical reversal explains the original collection only with its matching ledger entries.
+pub(crate) const RETURNED_MIRROR_SQL: &str = "(op.payment_origin='sync_reconstructed'
+    AND op.status IN ('refunded','voided') AND NULLIF(op.remote_payment_id,'') IS NOT NULL
+    AND CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.canonical_return_status') END=op.status
+    AND COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER))=(
+        SELECT SUM(COALESCE(a.amount_cents,CAST(ROUND(a.amount*100) AS INTEGER)))
+        FROM payment_adjustments a WHERE a.payment_id=op.id AND a.order_id=op.order_id
+          AND a.imported_remote=1 AND a.adjustment_type IN ('refund','void')))";
+
 fn order_blocker_row_select(conn: &Connection) -> Result<String, String> {
     // W6: column 5 (payment_method) is derived via a subquery matching
     // `payments::derive_payment_method`. The stored `orders.payment_method`
@@ -1012,7 +1046,9 @@ fn order_blocker_row_select(conn: &Connection) -> Result<String, String> {
             WHERE op.order_id = o.id
               AND $COUNTED_OP
         ), 0),
-        LOWER(TRIM(COALESCE(o.payment_status, 'pending'))),
+        COALESCE((SELECT CASE WHEN s.setting_value='refunded' THEN 'awaiting_return' ELSE 'awaiting_ledger' END
+                  FROM local_settings s WHERE s.setting_category='remote_payment_claim' AND s.setting_key=o.id),
+                 LOWER(TRIM(COALESCE(o.payment_status, 'pending')))),
         COALESCE((
             SELECT CASE
                 WHEN COUNT(DISTINCT LOWER(TRIM(method))) > 1
@@ -1039,7 +1075,7 @@ fn order_blocker_row_select(conn: &Connection) -> Result<String, String> {
               -- THE-437 platform settlements are method='other' BY DESIGN:
               -- bank money the platform remits, never drawer cash and never
               -- the card terminal. They must not read as 'unsupported' — the
-              -- first live settlements (01/09/2026, Το Μικρό Παρίσι) blocked
+              -- first live settlements (01/09/2026, a live shop) blocked
               -- the shift checkout of a fully settled day. Recognized by the
               -- one settlement classifier both apps share (round 3 review,
               -- R1: `payments::platform_settlement_row_sql`).
@@ -1183,7 +1219,7 @@ fn order_blocker_row_select(conn: &Connection) -> Result<String, String> {
                 MAX(COALESCE(op.amount_cents, CAST(ROUND(op.amount * 100) AS INTEGER), 0), 0)
             )), $ORDER_TIP)
             FROM order_payments op
-            WHERE op.order_id = o.id AND $COUNTED_OP
+            WHERE op.order_id = o.id AND ($COUNTED_OP OR $RETURNED_MIRROR)
         ), 0),
         -- 19: retained coverage for overpayment, each receipt net of its
         -- returns (principal first, then its tip). A gift row nets
@@ -1207,6 +1243,7 @@ fn order_blocker_row_select(conn: &Connection) -> Result<String, String> {
                 WHERE op.order_id = o.id AND $COUNTED_OP
             ) retained
         ), 0)"
+        .replace("$RETURNED_MIRROR", RETURNED_MIRROR_SQL)
         .replace(
             "$EXTERNAL_PLATFORM_PREDICATE",
             &crate::platforms::external_marketplace_sql_predicate("o.plugin"),
@@ -1607,7 +1644,7 @@ mod tests {
         assert_eq!(wire["orderStatus"], "completed");
     }
 
-    /// Live 05/09/2026 (Το Μικρό Παρίσι): the 03:36Z Z-report closed the
+    /// Live 05/09/2026 (a live shop): the 03:36Z Z-report closed the
     /// 04/09 day and its rollover deleted those orders' local payment rows
     /// by design. Later touches (remote snapshot refresh every sweep pass,
     /// platform ack replays) bumped their `updated_at` into the evening

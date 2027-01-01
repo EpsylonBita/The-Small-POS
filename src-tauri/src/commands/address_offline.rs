@@ -76,7 +76,7 @@ fn normalize_number(value: Option<String>) -> Option<String> {
 }
 
 /// A usable delivery point: finite, inside the WGS84 range and not the exact
-/// (0, 0) placeholder. About two thirds of Tomikro's saved addresses have no
+/// (0, 0) placeholder. About two thirds of the shop's saved addresses have no
 /// coordinates; an absent point used to be read as (0, 0) ("Null Island"),
 /// checked against the zone and reported as out of zone. An address that was
 /// never located must stay *unchecked*, never "outside the delivery area".

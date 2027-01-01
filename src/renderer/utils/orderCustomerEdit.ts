@@ -6,8 +6,10 @@ import { parseSpecialAddressInput } from './specialAddress';
 const text = (...values: unknown[]): string => values.find(value => typeof value === 'string' && value.trim()) as string || '';
 const trimmed = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
+type CustomerDestination = Pick<EditCustomerInfoFormData, 'address' | 'city' | 'postal_code'>;
+
 /** Destination identity excludes contact/access instructions such as floor and bell. */
-export function isSameCustomerEditDestination(a: EditCustomerInfoFormData, b: EditCustomerInfoFormData): boolean {
+export function isSameCustomerEditDestination(a: CustomerDestination, b: CustomerDestination): boolean {
   return ['address', 'city', 'postal_code'].every(key => trimmed(a[key as keyof typeof a]) === trimmed(b[key as keyof typeof b]));
 }
 
@@ -44,10 +46,38 @@ export function orderCustomerEditSnapshot(order: any): EditCustomerInfoFormData 
   };
 }
 
-export function customerInfoEditUpdate(info: EditCustomerInfoFormData, original: EditCustomerInfoFormData) {
-  const metadataOnly = info.destinationChanged === false;
-  const sameDestination = metadataOnly || (info.destinationChanged !== true && isSameCustomerEditDestination(info, original));
-  const point = toValidLatLng(info.coordinates, info.latitude, info.longitude);
+const editableFields = ['name', 'phone', 'address', 'city', 'postal_code', 'delivery_floor', 'name_on_ringer', 'notes'] as const;
+
+export function hasCustomerEditChanges(info: EditCustomerInfoFormData, initial: EditCustomerInfoFormData) {
+  return editableFields.some(key => trimmed(info[key]) !== trimmed(initial[key]));
+}
+
+export function customerEditSelection(rows: EditCustomerInfoFormData[]): EditCustomerInfoFormData {
+  if (rows.length === 1) return rows[0];
+  const mixed = editableFields.filter(key => rows.some(row => trimmed(row[key]) !== trimmed(rows[0][key])));
+  const selection: EditCustomerInfoFormData = {
+    name: '', phone: '', address: '', mixed, targets: rows,
+    orderType: rows.some(row => row.orderType === 'delivery') ? 'delivery' : 'pickup',
+  };
+  for (const key of editableFields) selection[key] = mixed.includes(key) ? '' : rows[0]?.[key] ?? '';
+  return selection;
+}
+
+export function mergedCustomerDestination(info: EditCustomerInfoFormData, original: EditCustomerInfoFormData, selection: EditCustomerInfoFormData) {
+  const field = (key: 'address' | 'city' | 'postal_code') =>
+    trimmed(info[key]) === trimmed(selection[key]) ? trimmed(original[key]) : trimmed(info[key]);
+  return { address: field('address'), city: field('city'), postal_code: field('postal_code') };
+}
+
+export function customerInfoEditUpdate(info: EditCustomerInfoFormData, original: EditCustomerInfoFormData, selection?: EditCustomerInfoFormData | null) {
+  const bulk = !!selection?.mixed;
+  const changed = (key: typeof editableFields[number]) => !bulk ||
+    (trimmed(info[key]) !== trimmed(selection[key]) && trimmed(info[key]) !== trimmed(original[key]));
+  const destination = bulk ? mergedCustomerDestination(info, original, selection) : info;
+  const sameDestination = bulk ? isSameCustomerEditDestination(destination, original)
+    : info.destinationChanged === false || (info.destinationChanged !== true && isSameCustomerEditDestination(info, original));
+  const location = bulk ? info.locations?.get(original) : info;
+  const point = toValidLatLng(location?.coordinates, location?.latitude, location?.longitude);
   // The editor corrects the linked customer's contact; it never re-links the
   // order. Without the id the server was asked to create a customer for a
   // phone that already belonged to this one and refused the edit (06/10/2026).
@@ -55,17 +85,24 @@ export function customerInfoEditUpdate(info: EditCustomerInfoFormData, original:
   return {
     expectedVersion: original.expectedVersion ?? info.expectedVersion,
     ...(original.expectedLocalVersion === undefined ? {} : { expectedLocalVersion: original.expectedLocalVersion }),
-    ...(customerId ? { customerId } : {}),
-    customerName: info.name.trim(), customerPhone: info.phone.trim(), deliveryAddress: metadataOnly ? original.address.trim() : info.address.trim(),
-    deliveryFloor: info.delivery_floor?.trim() || null, nameOnRinger: info.name_on_ringer?.trim() || null,
-    deliveryNotes: info.notes?.trim() || null,
+    ...(customerId && changed('name') && changed('phone') ? { customerId } : {}),
+    ...(changed('name') ? { customerName: info.name.trim() } : {}),
+    ...(changed('phone') ? { customerPhone: info.phone.trim() } : {}),
+    ...(changed('address') ? { deliveryAddress: info.destinationChanged === false ? original.address.trim() : info.address.trim() } : {}),
+    ...(changed('delivery_floor') ? { deliveryFloor: info.delivery_floor?.trim() || null } : {}),
+    ...(changed('name_on_ringer') ? { nameOnRinger: info.name_on_ringer?.trim() || null } : {}),
+    ...(changed('notes') ? { deliveryNotes: info.notes?.trim() || null } : {}),
     // Missing renderer coordinates are not permission to erase the native
     // destination. Metadata-only saves carry no location or financial write.
     ...(!sameDestination ? {
-      deliveryAddressId: info.addressId ?? null, deliveryCity: info.city?.trim() || null,
-      deliveryPostalCode: info.postal_code?.trim() || null,
-      deliveryLatitude: point?.lat ?? null, deliveryLongitude: point?.lng ?? null,
-      deliveryAddressFingerprint: info.addressFingerprint ?? null,
+      ...(changed('city') ? { deliveryCity: destination.city?.trim() || null } : {}),
+      ...(changed('postal_code') ? { deliveryPostalCode: destination.postal_code?.trim() || null } : {}),
+      ...(!bulk || original.addressId ? { deliveryAddressId: location?.addressId ?? null } : {}),
+      ...(!bulk || point || original.coordinates || original.latitude != null || original.longitude != null
+        ? { deliveryLatitude: point?.lat ?? null, deliveryLongitude: point?.lng ?? null } : {}),
+      ...(!bulk || location?.addressFingerprint || original.addressFingerprint
+        ? { deliveryAddressFingerprint: location?.addressFingerprint ?? null } : {}),
+      ...(bulk ? { deliveryZoneId: null } : {}),
     } : {}),
   };
 }

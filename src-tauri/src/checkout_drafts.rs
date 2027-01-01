@@ -169,7 +169,7 @@ fn support_renderer_read(conn: &Connection, input: &Value) -> Result<Value, Stri
 /// Every draft transaction writes (`read` keeps the slot row), so it takes the
 /// write lock first. A DEFERRED one read and then upgraded: SQLite fails that
 /// upgrade at once (`database is locked`) while another of this till's
-/// connections writes, without waiting `busy_timeout` (Tomikro 21/10/2026,
+/// connections writes, without waiting `busy_timeout` (field incident,
 /// `checkout_save_storage_busy`). IMMEDIATE waits for the lock instead.
 fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, String> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
@@ -363,7 +363,7 @@ pub(crate) fn write(conn: &Connection, input: &Value, deleting: bool) -> Result<
 
 // Every draft command runs on Tokio's blocking pool, never the window thread
 // or a runtime worker: a wait for the connection must not freeze the till or
-// stall the runtime (Tomikro 20/10/2026, see database_lock.rs).
+// stall the runtime (field incident, see database_lock.rs).
 #[tauri::command]
 pub async fn checkout_draft_check_admission(
     arg0: Value,
@@ -534,7 +534,7 @@ fn failure_event(operation: DraftOperation, error: &str) -> String {
 }
 
 /// The renderer's own refusal of a checkout save or read, which never became a
-/// native error (Tomikro 21/10/2026: a failed freeze left no trace). One fixed
+/// native error (field incident: a failed freeze left no trace). One fixed
 /// code from the allow-listed classes; never text, cart or customer.
 fn renderer_failure_event(input: &Value) -> Option<(String, &'static str)> {
     let operation = match input.get("operation").and_then(Value::as_str)? {
@@ -573,7 +573,7 @@ pub async fn checkout_draft_report_failure(arg0: Value) -> Result<Value, String>
     Ok(json!({"success": true}))
 }
 
-/// Tomikro 21/10/2026: a failed new-order checkout write left no trace in the
+/// field incident: a failed new-order checkout write left no trace in the
 /// support log. Its fixed class (`checkout_create_<class>`), never the native
 /// text, the order or the customer; `None` for a saved order.
 pub(crate) fn create_failure_class(answer: &Result<Value, String>) -> Option<&'static str> {
@@ -818,6 +818,19 @@ fn is_checkout_direct_sale(receipt: Option<&str>, request: &str) -> bool {
         })
 }
 
+fn initial_attempt_matches(receipt: &Value, scope: &Scope, request: &str) -> bool {
+    let proof = &receipt["initialFiscalAttempt"];
+    proof["version"].as_u64() == Some(1)
+        && proof["organizationId"] == scope.organization
+        && proof["branchId"] == scope.branch
+        && proof["terminalId"] == scope.terminal
+        && proof["ownerTerminalId"] == scope.owner
+        && proof["orderReference"] == request
+        && proof["requestFingerprint"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+}
+
 fn refusal_outcome(
     conn: &Connection,
     scope: &Scope,
@@ -879,21 +892,9 @@ fn refusal_outcome(
         let Some(receipt) = receipt.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
             return Ok(None);
         };
-        let proof = &receipt["initialFiscalAttempt"];
-        if proof["version"].as_u64() != Some(1)
-            || proof["organizationId"].as_str() != Some(scope.organization.as_str())
-            || proof["branchId"].as_str() != Some(scope.branch.as_str())
-            || proof["terminalId"].as_str() != Some(scope.terminal.as_str())
-            || proof["ownerTerminalId"].as_str() != Some(scope.owner.as_str())
-            || proof["orderReference"].as_str() != Some(request)
-            || proof["requestFingerprint"]
-                .as_str()
-                .is_none_or(|value| value.is_empty())
-            || receipt["dispatchProof"].as_str() != Some("not_sent")
-            || !matches!(
-                receipt["notSentReason"].as_str(),
-                Some("disconnected" | "invalid_print_mode")
-            )
+        if !initial_attempt_matches(&receipt, scope, request)
+            || receipt["dispatchProof"] != "not_sent"
+            || !crate::commands::ecr::proven_unsent_reason(receipt["notSentReason"].as_str())
         {
             return Ok(None);
         }
@@ -1008,7 +1009,7 @@ fn orphaned_approval(conn: &Connection, request: &str) -> Result<bool, String> {
     .map_err(|error| error.to_string())
 }
 
-/// Tomikro 21/10/2026: whether a new-order card for `request` can only have
+/// field incident: whether a new-order card for `request` can only have
 /// been charged outside this till. No terminal row of any status and no
 /// orphaned approval names it, and no cash register would charge the card
 /// (the fiscal checkout's own device selection). A failed lookup is never
@@ -1124,16 +1125,55 @@ fn inspect_attempt(
         })
         .map(|entry| crate::unsaved_payments::summary_json(&entry))
         .collect::<Vec<_>>();
-    let mut stmt=conn.prepare("SELECT e.id,e.status,e.transaction_type FROM ecr_transactions e WHERE e.order_id IN (?1,?2)
+    let mut stmt = conn.prepare(&format!("SELECT e.id,e.status,e.transaction_type,e.receipt_data,
+        EXISTS(SELECT 1 FROM order_payments p WHERE p.order_id=?2 AND p.method='cash'
+            AND p.status='completed' AND (p.transaction_ref=e.id OR p.idempotency_key=e.id)
+            AND UPPER(TRIM(p.currency))=UPPER(TRIM(e.currency))
+            AND COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER))=
+                CASE WHEN json_valid(e.receipt_data) THEN json_extract(e.receipt_data,'$.collectedCents') END)
+        FROM ecr_transactions e WHERE e.order_id IN (?1,?2)
+        AND NOT {}
         AND LOWER(TRIM(e.transaction_type)) IN ('sale','fiscal_receipt')
         AND LOWER(TRIM(e.status)) <> 'declined'
         AND COALESCE((CASE WHEN json_valid(e.receipt_data) THEN json_extract(e.receipt_data,'$.returnedToCustomer') END),0) <> 1
-        AND NOT (LOWER(TRIM(e.status))='approved' AND EXISTS(SELECT 1 FROM order_payments p WHERE p.order_id=?2
+        AND NOT (LOWER(TRIM(e.status))='approved'
+            AND CASE WHEN json_valid(e.receipt_data) THEN json_extract(e.receipt_data,'$.collectedCents') END IS NULL
+            AND EXISTS(SELECT 1 FROM order_payments p WHERE p.order_id=?2
             AND p.status='completed' AND (p.transaction_ref=e.id OR p.idempotency_key=e.id)
             AND COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER))=e.amount
-            AND UPPER(TRIM(p.currency))=UPPER(TRIM(e.currency))))").map_err(|e|e.to_string())?;
-    let ecr=stmt.query_map(params![request,order],|r|Ok(json!({"id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"transactionType":r.get::<_,String>(2)?})))
-        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+            AND UPPER(TRIM(p.currency))=UPPER(TRIM(e.currency))))",
+            crate::commands::ecr::UNSENT_PRINT_SQL)).map_err(|e|e.to_string())?;
+    let ecr = stmt
+        .query_map(params![request, order], |r| {
+            let status = r.get::<_, String>(1)?;
+            let kind = r.get::<_, String>(2)?;
+            if order.is_some() && kind == "fiscal_receipt" {
+                if let Some(receipt) = r
+                    .get::<_, Option<String>>(3)?
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                {
+                    if initial_attempt_matches(&receipt, scope, request)
+                        && receipt["intendedMethod"] == "cash"
+                    {
+                        let unsent = status == "not_sent"
+                            && receipt["dispatchProof"] == "not_sent"
+                            && crate::commands::ecr::proven_unsent_reason(
+                                receipt["notSentReason"].as_str(),
+                            );
+                        if unsent || (status == "approved" && r.get::<_, bool>(4)?) {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+            Ok(Some(
+                json!({"id":r.get::<_,String>(0)?,"status":status,"transactionType":kind}),
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::transpose)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     // Order acceptance is not proof that an in-flight charge was recorded.
     // Preserve the frozen checkout until held or unknown money is reconciled.
     let outcome = if !payments.is_empty() {
@@ -1285,7 +1325,7 @@ pub async fn checkout_draft_inspect(arg0: Value, app: tauri::AppHandle) -> Resul
             .map_err(|e| e.to_string())?;
         let mut reply = inspect(&conn, &arg0)?;
         // A press still running may yet write its order: nothing is released
-        // while it runs (Tomikro 21/10/2026).
+        // while it runs (field incident).
         if let Some(request) = arg0.get("clientRequestId").and_then(Value::as_str) {
             reply["checkoutInProgress"] =
                 json!(crate::commands::orders::checkout_in_progress(&db, request));
@@ -1548,7 +1588,7 @@ pub(crate) fn park_in_transaction(
     Ok(reply)
 }
 
-/// Tomikro 21/10/2026: one frozen card checkout with no evidence anywhere
+/// field incident: one frozen card checkout with no evidence anywhere
 /// blocked every new order, because this slot holds one draft per terminal.
 /// A manager sets aside what recovery cannot settle. The proof is checked
 /// before the approval is asked (a refused park never consumes a grant) and
@@ -2207,7 +2247,7 @@ mod tests {
         );
         assert!(read(&conn, &scope(&conn, &input).unwrap()).unwrap()["draft"].is_null());
     }
-    /// Tomikro 22/10/2026: serde_json without `float_roundtrip` read about 9%
+    /// field incident: serde_json without `float_roundtrip` read about 9%
     /// of full-precision floats back one bit off (40.658475344543604 became
     /// 40.6584753445436), so a frozen delivery never matched its cash
     /// confirmation and the order could not be completed for 12 minutes. A
@@ -2294,6 +2334,36 @@ mod tests {
         let answer = inspect(&conn, &input).unwrap();
         assert_eq!(answer["outcome"], json!("not_found"));
         assert_eq!(answer["canCollect"], json!(false));
+    }
+
+    #[test]
+    fn saved_cash_tip_matches_only_the_scoped_collected_amount() {
+        let db = crate::tests::harness::TestDb::open();
+        let conn = db.state.conn.lock().unwrap();
+        let mut input = seed(&conn);
+        input["clientRequestId"] = json!("original");
+        conn.execute("INSERT INTO ecr_devices(id,name,device_type,brand,protocol,connection_type,connection_details)
+            VALUES('decline-device','Register','cash_register','test','test','network','{}')",[]).unwrap();
+        let owner = scope(&conn, &input).unwrap();
+        conn.execute("INSERT INTO orders(id,client_request_id,status,sync_status,items,total_amount,organization_id,branch_id,owner_terminal_id,created_at,updated_at) VALUES('local-order','original','pending','synced','[]',7,'org','branch',?1,'now','now')",[input["terminalId"].as_str().unwrap()]).unwrap();
+        let receipt = json!({"intendedMethod":"cash","collectedCents":700,
+            "initialFiscalAttempt":{"version":1,"organizationId":owner.organization,"branchId":owner.branch,
+            "terminalId":owner.terminal,"ownerTerminalId":owner.owner,"orderReference":"original","requestFingerprint":"native-hash"}});
+        crate::db::ecr_insert_transaction(&conn,&json!({"id":"tx","deviceId":"decline-device","transactionType":"fiscal_receipt",
+            "amount":600,"currency":"EUR","orderId":"original","status":"approved","receiptData":receipt})).unwrap();
+        conn.execute_batch("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,transaction_ref,created_at,updated_at)
+            VALUES('p','local-order','card',7,700,'EUR','completed','tx','now','now');").unwrap();
+        assert_eq!(inspect(&conn, &input).unwrap()["outcome"], "uncertain");
+        conn.execute_batch("UPDATE order_payments SET method='cash'")
+            .unwrap();
+        assert_eq!(inspect(&conn, &input).unwrap()["outcome"], "saved");
+        conn.execute_batch("UPDATE order_payments SET amount=6,amount_cents=600")
+            .unwrap();
+        assert_eq!(inspect(&conn, &input).unwrap()["outcome"], "uncertain");
+        conn.execute_batch("UPDATE order_payments SET amount=7,amount_cents=700")
+            .unwrap();
+        conn.execute_batch("UPDATE ecr_transactions SET receipt_data=json_set(receipt_data,'$.initialFiscalAttempt.branchId','other')").unwrap();
+        assert_eq!(inspect(&conn, &input).unwrap()["outcome"], "uncertain");
     }
 
     #[test]
@@ -2524,6 +2594,19 @@ mod tests {
                 "{key}"
             );
         }
+        for reason in [
+            "orderDashboard.registerVatMissing:17",
+            "orderDashboard.registerVatUnreadable",
+        ] {
+            let mut vat = receipt.clone();
+            vat["notSentReason"] = json!(reason);
+            conn.execute(
+                "UPDATE ecr_transactions SET receipt_data=?1 WHERE id='original-preflight'",
+                [vat.to_string()],
+            )
+            .unwrap();
+            assert_eq!(inspect(&conn, &input).unwrap()["outcome"], "not_sent");
+        }
         let mut invalid = receipt.clone();
         invalid["notSentReason"] = json!("timeout");
         conn.execute(
@@ -2555,7 +2638,7 @@ mod tests {
         );
     }
 
-    // Tomikro 21/10/2026: a card admitted before the till closed, and nothing
+    // field incident: a card admitted before the till closed, and nothing
     // anywhere on the till. Only then may the cashier answer from the bank POS.
     #[test]
     fn checkout_admitted_card_without_any_evidence_is_only_the_cashiers_to_confirm() {
@@ -2982,7 +3065,7 @@ mod tests {
         }
     }
 
-    // Tomikro 21/10/2026: another connection of this till (sync loop, print
+    // field incident: another connection of this till (sync loop, print
     // worker) writing at the same moment made a draft save fail at once with
     // "database is locked". It now waits for the lock and saves.
     #[test]

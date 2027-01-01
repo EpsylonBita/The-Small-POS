@@ -67,6 +67,13 @@ pub fn apply_repair_reporting_projection(
     db: &DbState,
     projection: &RepairReportingProjection,
 ) -> Result<Value, String> {
+    apply_repair_reporting_projection_with_vat(db, projection, None)
+}
+
+fn apply_repair_tender(
+    conn: &Connection,
+    projection: &RepairReportingProjection,
+) -> Result<Value, String> {
     if projection.source != "repair_canonical_tender_projection_v1"
         || Uuid::parse_str(&projection.staff_shift_id).is_err()
         || projection.projection_version <= 0
@@ -87,7 +94,6 @@ pub fn apply_repair_reporting_projection(
         return Err("REPAIR_REPORTING_EVIDENCE_INVALID".to_string());
     }
 
-    let conn = db.conn.lock().map_err(|error| error.to_string())?;
     let current = conn
         .query_row(
             "SELECT COALESCE(repair_projection_version, 0),
@@ -124,12 +130,8 @@ pub fn apply_repair_reporting_projection(
     if current.0 > projection.projection_version {
         return Ok(serde_json::json!({ "applied": false, "stale": true }));
     }
-    if current.0 == projection.projection_version {
+    if current.0 == projection.projection_version && current.1.is_some() {
         let same = current.1.as_deref() == Some(projection.projected_at.as_str())
-            && (current.2 - projection.overall_tender).abs() <= 0.000001
-            && (current.3 - projection.overall_cash).abs() <= 0.000001
-            && (current.4 - projection.overall_card).abs() <= 0.000001
-            && current.5 == projection.overall_orders_count
             && (current.6 - projection.repair_tender).abs() <= 0.000001
             && (current.7 - projection.repair_cash).abs() <= 0.000001
             && (current.8 - projection.repair_card).abs() <= 0.000001
@@ -146,8 +148,10 @@ pub fn apply_repair_reporting_projection(
                 total_orders_count=?5, repair_tender_sales=?6,
                 repair_cash_sales=?7, repair_card_sales=?8,
                 repair_orders_count=?9, repair_projection_version=?10,
-                repair_projection_synced_at=?11, updated_at=?11
-          WHERE id=?1 AND COALESCE(repair_projection_version, 0) < ?10",
+                repair_projection_synced_at=?11, updated_at=?11,
+                total_sales_amount_cents=?12, total_cash_sales_cents=?13,total_card_sales_cents=?14
+          WHERE id=?1 AND (COALESCE(repair_projection_version, 0) < ?10
+              OR (repair_projection_version = ?10 AND repair_projection_synced_at IS NULL))",
         params![
             projection.staff_shift_id,
             projection.overall_tender,
@@ -160,9 +164,17 @@ pub fn apply_repair_reporting_projection(
             projection.repair_orders_count,
             projection.projection_version,
             projection.projected_at,
+            Cents::round_half_even(projection.overall_tender).as_i64(),
+            Cents::round_half_even(projection.overall_cash).as_i64(),
+            Cents::round_half_even(projection.overall_card).as_i64(),
         ],
     )
     .map_err(|error| format!("apply repair reporting projection: {error}"))?;
+    crate::shifts::refresh_drawer_after_receipt(
+        conn,
+        &projection.staff_shift_id,
+        &Utc::now().to_rfc3339(),
+    )?;
     Ok(serde_json::json!({ "applied": true, "wasReplay": false }))
 }
 
@@ -177,33 +189,29 @@ pub fn invalidate_repair_reporting_projection(
         .conn
         .lock()
         .map_err(|_| "repair reporting database unavailable".to_string())?;
-    let updated = if let Some(shift_id) = staff_shift_id {
-        if shift_id.trim().is_empty() || shift_id.len() > 128 {
-            return Err("REPAIR_REPORTING_SHIFT_INVALID".to_string());
-        }
-        conn.execute(
+    invalidate_repair_projection_locked(&conn, staff_shift_id)
+}
+
+pub(crate) fn invalidate_repair_projection_locked(
+    conn: &Connection,
+    staff_shift_id: Option<&str>,
+) -> Result<bool, String> {
+    let Some(shift_id) = staff_shift_id else {
+        return Ok(false);
+    };
+    if shift_id.trim().is_empty() || shift_id.len() > 128 {
+        return Err("REPAIR_REPORTING_SHIFT_INVALID".to_string());
+    }
+    let updated = conn
+        .execute(
             "UPDATE staff_shifts
-                SET repair_projection_version = MAX(
-                      COALESCE(repair_projection_version, 0), 1
-                    ),
-                    repair_projection_synced_at = NULL,
-                    updated_at = datetime('now')
-              WHERE id = ?1",
+            SET repair_projection_version = MAX(COALESCE(repair_projection_version, 0), 1),
+                repair_projection_synced_at = NULL,
+                updated_at = datetime('now')
+          WHERE id = ?1 AND role_type IN ('cashier','manager')",
             [shift_id],
         )
-    } else {
-        conn.execute(
-            "UPDATE staff_shifts
-                SET repair_projection_version = MAX(
-                      COALESCE(repair_projection_version, 0), 1
-                    ),
-                    repair_projection_synced_at = NULL,
-                    updated_at = datetime('now')
-              WHERE status IN ('active', 'open')",
-            [],
-        )
-    }
-    .map_err(|error| format!("invalidate repair reporting projection: {error}"))?;
+        .map_err(|error| format!("invalidate repair reporting projection: {error}"))?;
     Ok(updated > 0)
 }
 
@@ -267,7 +275,18 @@ pub fn apply_repair_reporting_projection_with_vat(
     projection: &RepairReportingProjection,
     vat: Option<&Value>,
 ) -> Result<Value, String> {
-    let mut result = apply_repair_reporting_projection(db, projection)?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::payment_review::with_savepoint(&conn, "repair_projection", || {
+        apply_repair_projection_locked(&conn, projection, vat)
+    })
+}
+
+pub(crate) fn apply_repair_projection_locked(
+    conn: &Connection,
+    projection: &RepairReportingProjection,
+    vat: Option<&Value>,
+) -> Result<Value, String> {
+    let mut result = apply_repair_tender(conn, projection)?;
     let vat_status = match vat.filter(|value| !value.is_null()) {
         None => "absent",
         Some(raw) => match parse_repair_vat_projection(
@@ -276,7 +295,7 @@ pub fn apply_repair_reporting_projection_with_vat(
             projection.projection_version,
         ) {
             None => "invalid",
-            Some(parsed) => match store_repair_vat_projection(db, &parsed) {
+            Some(parsed) => match store_repair_vat_projection_locked(conn, &parsed) {
                 Ok(true) => "stored",
                 Ok(false) => "skipped",
                 Err(error) => {
@@ -293,11 +312,19 @@ pub fn apply_repair_reporting_projection_with_vat(
 }
 
 /// Store only while the shift's tender projection is at the same version.
+#[cfg(test)]
 fn store_repair_vat_projection(
     db: &DbState,
     projection: &RepairVatProjection,
 ) -> Result<bool, String> {
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
+    store_repair_vat_projection_locked(&conn, projection)
+}
+
+fn store_repair_vat_projection_locked(
+    conn: &Connection,
+    projection: &RepairVatProjection,
+) -> Result<bool, String> {
     let current: Option<i64> = conn
         .query_row(
             "SELECT COALESCE(repair_projection_version, 0) FROM staff_shifts WHERE id = ?1",
@@ -565,6 +592,7 @@ fn stage_rollover_protection(
 }
 
 pub(crate) struct PreparedZReportSubmission {
+    branch_id: String,
     pub generated: Value,
     pub z_report_id: Option<String>,
     pub created_new_z_report: bool,
@@ -907,6 +935,35 @@ fn load_pending_z_report_context(
     }
 
     synthesize_pending_z_report_context(conn, branch_id)
+}
+
+fn freeze_submission_window(
+    conn: &Connection,
+    branch_id: &str,
+    window: &EffectiveZReportWindow,
+    cutoff: &str,
+) -> Result<(), String> {
+    if let Some(other) = other_branch_issued_z_context(conn, branch_id) {
+        warn!(
+            branch_id = %branch_id,
+            pending_branch_id = %other.branch_id,
+            pending_report_date = %other.report_date,
+            pending_cutoff_at = %other.cutoff_at,
+            "Issued Z replaces another branch's pending Z window in the single slot"
+        );
+    }
+    persist_pending_z_report_context(
+        conn,
+        &PendingZReportContext {
+            branch_id: branch_id.to_string(),
+            report_date: window.report_date.clone(),
+            cutoff_at: cutoff.to_string(),
+            period_start_at: window.period_start_at.clone(),
+            day_start_at: window.day_start_at.clone(),
+            frozen: true,
+        },
+    )?;
+    Ok(())
 }
 
 fn persist_pending_z_report_context(
@@ -1325,7 +1382,7 @@ fn rollover_order_predicate(conn: &Connection, cutoff_param: &str) -> Result<Str
         };
         later_money.push(format!(
             "EXISTS (SELECT 1 FROM payment_adjustments pa_later
-                     WHERE COALESCE(pa_later.imported_remote, 0) = 0 AND (pa_later.order_id = o.id {via_payment})
+                     WHERE (pa_later.order_id = o.id {via_payment})
                        AND julianday(pa_later.created_at) > julianday({cutoff_param}))"
         ));
     }
@@ -1556,7 +1613,7 @@ const ACTIVE_CLOSEOUT_SHIFT_PREDICATE: &str = "status = 'active'
                     OR julianday(check_in_time) <= julianday(?2))";
 
 /// Every shift still checked in blocks STARTING a Z, whatever its role and
-/// whenever it started (founder rule R3, 13/10/2026). At Tomikro (13/10/2026)
+/// whenever it started (founder rule R3, 13/10/2026). At a live shop (13/10/2026)
 /// a shift that checked in after a cutoff frozen at the last checkout was
 /// exempt, so the Z closed the day while the 03:45 cashier stayed active, and
 /// that shift and its drawer survived the Z. A shift is never closed for the
@@ -2441,7 +2498,9 @@ fn classify_gift_close_candidates(
         // The adopted mirror must still hold the proof: an ordinary repair or
         // auto-close must never replace the gift original's count or expected.
         let mirror_holds_proof = candidate.drawer_closing_cents == Some(adopted.counted_cents())
-            && candidate.drawer_expected_cents == Some(adopted.expected_cents())
+            && (candidate.drawer_expected_cents == Some(adopted.expected_cents())
+                || closing::has_pending_drawer(conn, &original, candidate.drawer_expected_cents)
+                    .unwrap_or(false))
             && candidate
                 .drawer_branch_id
                 .as_deref()
@@ -2546,10 +2605,33 @@ fn ensure_gift_close_snapshot_current(
             let Some(stored) = matching.next() else {
                 return true;
             };
-            matching.next().is_some()
-                || !PROOF_FIELDS
+            if matching.next().is_some() {
+                return true;
+            }
+            let matches = |proof: &Value| {
+                PROOF_FIELDS
                     .iter()
-                    .all(|key| stored.get(*key) == expected.get(*key))
+                    .all(|key| stored.get(*key) == proof.get(*key))
+            };
+            if matches(&expected) {
+                return false;
+            }
+            // A later verified correction leaves the earlier, issued Z intact.
+            let Some(previous) = stored["expected_cents"].as_i64() else {
+                return true;
+            };
+            if !crate::gift_financial_closing::prior_expected_was_confirmed(
+                conn,
+                &row.drawer_id,
+                previous,
+            ) {
+                return true;
+            }
+            let mut before = (**row).clone();
+            before.expected_cents = previous;
+            before.ordinary_expected_cents = previous - before.gift_cash_cents;
+            before.variance_cents = before.counted_cents - previous;
+            !matches(&before.to_value())
         })
         .map(|row| row.shift_id.as_str())
         .collect::<Vec<_>>();
@@ -2604,6 +2686,9 @@ fn discard_generated_z_report(conn: &Connection, z_report_id: &str) -> Result<()
         )
         .map_err(|e| format!("delete z_report sync queue entry: {e}"))?;
 
+        conn.execute("UPDATE local_settings SET setting_value=json_remove(setting_value,'$.reportId')
+            WHERE setting_category='repair_money_checked' AND json_extract(setting_value,'$.reportId')=?1",
+            [z_report_id]).map_err(|e|e.to_string())?;
         conn.execute("DELETE FROM z_reports WHERE id = ?1", params![z_report_id])
             .map_err(|e| format!("delete z_report row: {e}"))?;
 
@@ -3126,7 +3211,21 @@ fn build_staff_cash_breakdown_row(
     let refund_is_cash = crate::refunds::refund_counts_as_cash_sql("pa", "op");
     let refund_paid_by_drawer = crate::refunds::refund_paid_by_drawer_sql("pa", "o");
     let handler_filter = if role_type == "driver" {
-        format!("NOT {refund_paid_by_drawer}")
+        // The fallback omits fully refunded cash legs. A reset can also
+        // net a payout against a different cash leg of the same order.
+        format!(
+            "NOT {refund_paid_by_drawer}
+             AND NOT COALESCE(op.method = 'cash' AND op.status = 'refunded', 0)
+             AND NOT EXISTS (
+                 SELECT 1 FROM order_payments returned
+                 JOIN staff_shifts holder ON holder.id = returned.staff_shift_id
+                 WHERE returned.order_id = pa.order_id AND returned.method = 'cash'
+                   AND holder.role_type IN ('cashier', 'manager')
+                   AND CASE WHEN json_valid(returned.metadata)
+                       THEN CAST(json_extract(returned.metadata, '$.delivery_driver_refund_cents') AS INTEGER) > 0
+                       ELSE 0 END
+             )"
+        )
     } else {
         refund_paid_by_drawer
     };
@@ -3769,7 +3868,7 @@ fn load_drawer_rows_for_period(
                     COALESCE(cds.driver_cash_returned_cents, CAST(ROUND(cds.driver_cash_returned * 100) AS INTEGER), 0),
                     COALESCE(cds.cash_drops_cents, CAST(ROUND(cds.cash_drops * 100) AS INTEGER), 0),
                     COALESCE(cds.total_staff_payments_cents, CAST(ROUND(cds.total_staff_payments * 100) AS INTEGER), 0),
-                    cds.opened_at, cds.closed_at, cds.reconciled, cds.terminal_id, COALESCE(ss.repair_cash_sales, 0)
+                    cds.opened_at, cds.closed_at, cds.reconciled, cds.terminal_id, COALESCE(ss.repair_cash_sales, 0), ss.role_type
              FROM cash_drawer_sessions cds
              LEFT JOIN staff_shifts ss ON ss.id = cds.staff_shift_id
              WHERE {opened_at_predicate}
@@ -3804,6 +3903,7 @@ fn load_drawer_rows_for_period(
                 "closedAt": closed_at,
                 "reconciled": reconciled,
                 "terminalId": row.get::<_, Option<String>>(16)?,
+                "role": row.get::<_, Option<String>>(18)?,
             }))
         })
         .map_err(|e| format!("query drawer rows for period: {e}"))?
@@ -3813,47 +3913,89 @@ fn load_drawer_rows_for_period(
     Ok(rows)
 }
 
-fn money_in_drawer_from_rows(drawer_rows: &[Value]) -> f64 {
-    let mut latest_by_terminal = HashMap::<String, f64>::new();
-    for drawer in drawer_rows {
-        let terminal_id = drawer
-            .get("terminalId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("__default_terminal__")
-            .to_string();
-        let amount = drawer
-            .get("closing")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| {
-                drawer
-                    .get("expected")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0)
-                    + drawer
-                        .get("variance")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0)
-            });
-        latest_by_terminal.insert(terminal_id, amount);
+// Only the first float and the last count in each handover chain belong to the day.
+fn drawer_day_cents(rows: &[Value]) -> (i64, i64, i64) {
+    struct Drawer<'a> {
+        terminal: &'a Value,
+        role: &'a Value,
+        opened: Option<DateTime<Utc>>,
+        closed: Option<DateTime<Utc>>,
+        opening: i64,
+        expected: i64,
+        counted: i64,
     }
-    latest_by_terminal.values().sum()
-}
-
-fn opening_in_drawer_from_rows(drawer_rows: &[Value]) -> f64 {
-    let mut first_by_terminal = HashMap::<String, f64>::new();
-    for drawer in drawer_rows {
-        let terminal_id = drawer
-            .get("terminalId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("__default_terminal__")
-            .to_string();
-        first_by_terminal
-            .entry(terminal_id)
-            .or_insert_with(|| drawer.get("opening").and_then(Value::as_f64).unwrap_or(0.0));
+    let mut drawers = rows
+        .iter()
+        .map(|row| {
+            let time = |key: &str| {
+                let value = row[key].as_str()?;
+                DateTime::parse_from_rfc3339(value)
+                    .ok()
+                    .map(|t| t.with_timezone(&Utc))
+                    .or_else(|| {
+                        chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
+                            .ok()
+                            .map(|t| t.and_utc())
+                    })
+            };
+            let cents =
+                |key: &str| Cents::round_half_even(row[key].as_f64().unwrap_or_default()).as_i64();
+            let expected = cents("expected");
+            Drawer {
+                terminal: &row["terminalId"],
+                role: &row["role"],
+                opened: time("openedAt"),
+                closed: time("closedAt"),
+                opening: cents("opening"),
+                expected,
+                counted: if row["closedAt"].is_null() {
+                    expected
+                } else {
+                    cents("closing")
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    drawers.sort_by_key(|d| d.opened);
+    let mut available: Vec<Drawer<'_>> = Vec::new();
+    let mut opening = 0;
+    let mut movement = 0;
+    for next in drawers {
+        let previous = available
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                let (Some(start), Some(end), Some(opened)) = (d.opened, d.closed, next.opened)
+                else {
+                    return false;
+                };
+                d.terminal == next.terminal
+                    && start < opened
+                    && next.closed.is_none_or(|closed| end <= closed)
+                    && (end <= opened
+                        || next.opening.max(next.counted - next.expected) * 2 > d.counted)
+            })
+            .min_by_key(|(_, d)| {
+                (
+                    d.role != next.role,
+                    d.counted.abs_diff(next.opening),
+                    std::cmp::Reverse(d.closed),
+                )
+            })
+            .map(|(i, _)| i);
+        if let Some(i) = previous {
+            available.remove(i);
+        } else {
+            opening += next.opening;
+        }
+        movement += next.expected - next.opening;
+        available.push(next);
     }
-    first_by_terminal.values().sum()
+    (
+        opening,
+        opening + movement,
+        available.iter().map(|d| d.counted).sum(),
+    )
 }
 
 fn load_drawer_rows_for_shift(conn: &Connection, shift_id: &str) -> Result<Vec<Value>, String> {
@@ -4009,6 +4151,7 @@ fn load_sales_by_type_for_shift(conn: &Connection, shift_id: &str) -> Result<Val
              FROM order_payments op
              JOIN orders o ON o.id = op.order_id
              WHERE COALESCE(op.staff_shift_id, o.staff_shift_id) = ?1
+               AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND op.staff_shift_id IS NULL)
                AND NOT {returned_history_payment}
                AND (op.status = 'completed' AND NOT (COALESCE(op.payment_origin, '') = 'sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id, '')) = ''))
                AND COALESCE(o.is_ghost, 0) = 0
@@ -5010,14 +5153,28 @@ fn load_server_repair_projection(
     branch_id: &str,
     period_start: &str,
     period_end: &str,
+    lower_bound_mode: LowerBoundMode,
+    include_active_shifts: bool,
 ) -> Result<Value, String> {
+    // Use the report's shift window for the evidence, tenders and VAT alike.
+    // A shift at the initial boundary belongs to the first Z. A shift at an
+    // already closed boundary must not contribute again to the following Z.
+    let shift_window = format!(
+        "branch_id = ?1 AND {} AND {}
+         AND julianday(COALESCE(check_out_time, check_in_time)) <= julianday(?3)",
+        lower_bound_mode.sql_predicate("check_in_time", "?2"),
+        if include_active_shifts {
+            "status IN ('active', 'closed')"
+        } else {
+            "status = 'closed'"
+        }
+    );
     let invalid_evidence: i64 = conn
         .query_row(
-            "SELECT COUNT(*)
+            &format!(
+                "SELECT COUNT(*)
                FROM staff_shifts
-              WHERE branch_id = ?1
-                AND julianday(check_in_time) >= julianday(?2)
-                AND julianday(check_in_time) <= julianday(?3)
+              WHERE {shift_window}
                 AND (
                   COALESCE(repair_projection_version, 0) > 0
                   OR ABS(COALESCE(repair_tender_sales, 0)) > 0.000001
@@ -5029,7 +5186,8 @@ fn load_server_repair_projection(
                   COALESCE(repair_projection_version, 0) <= 0
                   OR repair_projection_synced_at IS NULL
                   OR trim(repair_projection_synced_at) = ''
-                )",
+                )"
+            ),
             params![branch_id, period_start, period_end],
             |row| row.get(0),
         )
@@ -5040,30 +5198,28 @@ fn load_server_repair_projection(
 
     let (orders, total, cash, card): (i64, f64, f64, f64) = conn
         .query_row(
-            "SELECT
+            &format!(
+                "SELECT
                 COALESCE(SUM(repair_orders_count), 0),
                 COALESCE(SUM(repair_tender_sales), 0),
                 COALESCE(SUM(repair_cash_sales), 0),
                 COALESCE(SUM(repair_card_sales), 0)
                FROM staff_shifts
-              WHERE branch_id = ?1
-                AND julianday(check_in_time) >= julianday(?2)
-                AND julianday(check_in_time) <= julianday(?3)
-                AND COALESCE(repair_projection_version, 0) > 0",
+              WHERE {shift_window}
+                AND COALESCE(repair_projection_version, 0) > 0"
+            ),
             params![branch_id, period_start, period_end],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(|error| format!("load server repair projection: {error}"))?;
     // #180: the repair VAT of the same shifts, each at its own tender version.
     let mut statement = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT id, COALESCE(repair_projection_version, 0), COALESCE(repair_orders_count, 0)
                FROM staff_shifts
-              WHERE branch_id = ?1
-                AND julianday(check_in_time) >= julianday(?2)
-                AND julianday(check_in_time) <= julianday(?3)
-                AND COALESCE(repair_projection_version, 0) > 0",
-        )
+              WHERE {shift_window}
+                AND COALESCE(repair_projection_version, 0) > 0"
+        ))
         .map_err(|error| format!("prepare repair VAT shifts: {error}"))?;
     let shifts = statement
         .query_map(params![branch_id, period_start, period_end], |row| {
@@ -6023,10 +6179,22 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
     // same rule as the date-based aggregates, or the single-shift Z reports
     // uncollected tab money as revenue.
     let single_shift_open_tab = business_day::open_unsettled_table_tab_expr("o");
-    let returned_history_order = returned_history_order_filter_sql(&terminal_id);
+    let returned_history_order = format!(
+        "({} AND NOT EXISTS(SELECT 1 FROM order_payments foreign_receipt
+              WHERE foreign_receipt.order_id=o.id AND foreign_receipt.payment_origin='sync_reconstructed'
+                AND foreign_receipt.staff_shift_id IS NULL
+                AND NOT EXISTS(SELECT 1 FROM order_payments original
+                               WHERE original.order_id=o.id AND (original.staff_shift_id=?1
+                                 OR (original.staff_shift_id IS NULL AND COALESCE(original.payment_origin,'')<>'sync_reconstructed'
+                                   AND original.status IN ('completed','refunded','voided'))))))",
+        returned_history_order_filter_sql(&terminal_id)
+    );
     let returned_history_payment = returned_reconstructed_history_sql("op", &terminal_id);
     // The orders of this shift's `sales.totalSales`. The printed VAT below
     // sums over these same rows.
+    // Only a local receipt without a collector inherits the order's shift.
+    let shift_receipt = "(op.staff_shift_id = ?1 OR (op.staff_shift_id IS NULL
+        AND o.staff_shift_id = ?1 AND COALESCE(op.payment_origin,'') <> 'sync_reconstructed'))";
     let single_shift_orders_from = format!(
         "FROM orders o
          WHERE o.staff_shift_id = ?1
@@ -6107,7 +6275,7 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
                     COALESCE(SUM(CASE WHEN op.method = 'twint' AND o.status IN ('cancelled','canceled','refunded') THEN COALESCE(op.amount_cents, CAST(ROUND(op.amount * 100) AS INTEGER)) ELSE 0 END),0) as retained_total
              FROM order_payments op
              JOIN orders o ON o.id = op.order_id
-             WHERE op.staff_shift_id = ?1
+             WHERE {shift_receipt}
                AND NOT {returned_history_payment}
                AND (op.status = 'completed' AND NOT (COALESCE(op.payment_origin, '') = 'sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id, '')) = ''))
                AND COALESCE(o.is_ghost, 0) = 0
@@ -6189,11 +6357,12 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
         }
     }
 
-    let (tender_reconciliation, _, _) = load_tender_reconciliation(
+    let (tender_reconciliation, received, _) = load_tender_reconciliation(
         &conn,
-        &format!("op.staff_shift_id=?1 AND (?2='' OR o.branch_id=?2 OR o.branch_id IS NULL) AND NOT {returned_history_payment}"),
+        &format!("{shift_receipt} AND (?2='' OR o.branch_id=?2 OR o.branch_id IS NULL) AND NOT {returned_history_payment}"),
         params![shift_id,branch_id],
-        "COALESCE(pa.staff_shift_id,op.staff_shift_id,o.staff_shift_id)=?1 AND (?2='' OR o.branch_id=?2 OR o.branch_id IS NULL)",
+        "COALESCE(pa.staff_shift_id,op.staff_shift_id,o.staff_shift_id)=?1 AND (?2='' OR o.branch_id=?2 OR o.branch_id IS NULL) AND (COALESCE(pa.imported_remote,0)=0
+             OR (pa.staff_shift_id=?1 AND pa.cash_handler='cashier_drawer' AND op.remote_payment_id IS NOT NULL))",
         params![shift_id,branch_id],
         (repair_tender_sales,repair_cash_sales,repair_card_sales,repair_orders_count),
     )?;
@@ -6205,41 +6374,50 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
     // unassigned driver) still aggregate under the owning shift via the
     // order's shift_id. Previously the bare `op.staff_shift_id = ?1` filter
     // silently dropped these, under-reporting refunds/voids in the Z-report.
+    let effective_status = crate::payments::financial_payment_status_sql(&conn, "op")?;
+    let received_ids = serde_json::to_string(&received).map_err(|e| e.to_string())?;
     let mut adj_stmt = conn
-        .prepare(
+        .prepare(&format!(
             // W4b-iii: cents-with-real-fallback shim (removed in 4e).
             "SELECT pa.adjustment_type,
-                    COALESCE(SUM(COALESCE(pa.amount_cents, CAST(ROUND(pa.amount * 100) AS INTEGER))), 0)
+                    COALESCE(SUM(COALESCE(pa.amount_cents, CAST(ROUND(pa.amount * 100) AS INTEGER))), 0),
+                    SUM(CASE WHEN ({effective_status})='voided' AND op.id IN (SELECT value FROM json_each(?2)) THEN COALESCE(pa.amount_cents, CAST(ROUND(pa.amount * 100) AS INTEGER)) ELSE 0 END)
              FROM payment_adjustments pa
              JOIN order_payments op ON pa.payment_id = op.id
              JOIN orders o ON o.id = op.order_id
-             WHERE COALESCE(op.staff_shift_id, o.staff_shift_id) = ?1
-               AND COALESCE(pa.imported_remote, 0) = 0
+             WHERE COALESCE(pa.staff_shift_id, op.staff_shift_id, o.staff_shift_id) = ?1
+               AND (COALESCE(pa.imported_remote, 0) = 0
+                    OR (pa.staff_shift_id=?1 AND pa.cash_handler='cashier_drawer' AND op.remote_payment_id IS NOT NULL))
                AND COALESCE(o.is_ghost, 0) = 0
                AND COALESCE(o.is_test, 0) = 0
                AND COALESCE(o.order_context, '') <> 'repair_settlement'
                AND o.status NOT IN ('cancelled', 'canceled')
              GROUP BY pa.adjustment_type",
-        )
+        ))
         .map_err(|e| format!("prepare adjustment query: {e}"))?;
 
     let mut refunds_total = 0.0_f64;
     let mut voids_total = 0.0_f64;
+    let mut paired_voids = 0.0;
 
     let adj_rows = adj_stmt
-        .query_map(params![shift_id], |row| {
+        .query_map(params![shift_id, received_ids], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 Cents::new(row.get::<_, i64>(1)?).to_f64_dp2(),
+                Cents::new(row.get::<_, i64>(2)?).to_f64_dp2(),
             ))
         })
         .map_err(|e| format!("query adjustments: {e}"))?;
 
     for row in adj_rows.flatten() {
-        let (adj_type, amount) = row;
+        let (adj_type, amount, paired) = row;
         match adj_type.as_str() {
             "refund" => refunds_total = amount,
-            "void" => voids_total = amount,
+            "void" => {
+                voids_total = amount;
+                paired_voids = paired;
+            }
             _ => warn!("Unknown adjustment type: {adj_type}"),
         }
     }
@@ -6564,7 +6742,8 @@ pub fn generate_z_report(db: &DbState, payload: &Value) -> Result<Value, String>
     // double-deduction — it isn't.
     let revenue_refunds_total =
         refunds_total - hotel["transferRefundsTotal"].as_f64().unwrap_or(0.0);
-    let revenue_voids_total = voids_total - hotel["transferVoidsTotal"].as_f64().unwrap_or(0.0);
+    let revenue_voids_total =
+        (voids_total - paired_voids - hotel["transferVoidsTotal"].as_f64().unwrap_or(0.0)).max(0.0);
     let net_sales = gross_sales - revenue_refunds_total - revenue_voids_total - discounts_total;
     let opening = opening_cash;
     let closing = closing_cash.unwrap_or(0.0);
@@ -7645,7 +7824,7 @@ fn load_tender_reconciliation(
          FROM payment_adjustments pa JOIN orders o ON o.id=pa.order_id
          LEFT JOIN order_payments op ON op.id=pa.payment_id
          WHERE {refund_scope}
-           AND pa.adjustment_type IN ('refund','void') AND COALESCE(pa.imported_remote,0)=0
+           AND pa.adjustment_type IN ('refund','void')
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0
            AND COALESCE(o.order_context,'')<>'repair_settlement'"
     );
@@ -7723,25 +7902,36 @@ fn load_tender_reconciliation(
     ))
 }
 
-/// Returned server mirrors are history, not this till's sale. A recorded
-/// collecting shift on this terminal preserves master's original custody.
+/// Only a foreign mirror explicitly closed elsewhere can leave the day.
+/// A local collection keeps its place even if the order is marked closed.
 fn returned_reconstructed_history_sql(alias: &str, terminal_id: &str) -> String {
     let terminal = terminal_id.replace('\'', "''");
     format!(
         "(COALESCE({alias}.payment_origin,'') = 'sync_reconstructed'
-          AND (COALESCE(CASE WHEN json_valid({alias}.metadata) THEN json_extract({alias}.metadata,'$.canonical_return_status') END,'') IN ('refunded','voided')
-               OR EXISTS (SELECT 1 FROM payment_adjustments history_return
-                      WHERE history_return.payment_id={alias}.id
-                        AND history_return.imported_remote=1
-                        AND history_return.adjustment_type IN ('refund','void')))
+          AND EXISTS (SELECT 1 FROM orders parent JOIN local_settings proof
+                      ON proof.setting_category='sync'
+                       AND proof.setting_key='payments_closed_parent:'||COALESCE(NULLIF(parent.supabase_id,''),parent.id)
+                      WHERE parent.id={alias}.order_id AND '{terminal}'<>''
+                        AND NULLIF(TRIM(parent.terminal_id),'')<>'{terminal}'
+                        AND COALESCE(NULLIF(TRIM(parent.source_terminal_id),''),parent.terminal_id)<>'{terminal}'
+                        AND json_valid(proof.setting_value)
+                        AND NULLIF(TRIM(json_extract(proof.setting_value,'$.z_report_id')),'') IS NOT NULL
+                        AND NULLIF(TRIM(json_extract(proof.setting_value,'$.z_report_terminal_id')),'')<>'{terminal}'
+                        AND NOT EXISTS(SELECT 1 FROM local_settings owner WHERE owner.setting_category='terminal'
+                            AND owner.setting_key='owner_terminal_id'
+                            AND owner.setting_value=json_extract(proof.setting_value,'$.z_report_terminal_id'))
+                        AND NOT EXISTS(SELECT 1 FROM z_reports z WHERE z.id=json_extract(proof.setting_value,'$.z_report_id')
+                            AND z.terminal_id='{terminal}')
+                        AND NOT EXISTS(SELECT 1 FROM local_settings s WHERE s.setting_category='remote_payment_claim'
+                            AND s.setting_key=parent.id))
+          AND COALESCE(NULLIF(TRIM(CASE WHEN json_valid({alias}.metadata)
+                THEN json_extract({alias}.metadata,'$.server_terminal_id') END),''),'{terminal}')<>'{terminal}'
           AND NOT EXISTS (SELECT 1 FROM staff_shifts collector
                           WHERE collector.id={alias}.staff_shift_id
                             AND collector.terminal_id='{terminal}' AND '{terminal}'<>''))"
     )
 }
 
-/// Leave master's order population intact unless its only real receipts are
-/// returned history. In particular, an original local receipt keeps its order.
 fn returned_history_order_filter_sql(terminal_id: &str) -> String {
     let history = returned_reconstructed_history_sql("history_payment", terminal_id);
     let original = returned_reconstructed_history_sql("original_payment", terminal_id);
@@ -7773,6 +7963,16 @@ fn build_z_report_for_window(
 ) -> Result<BuiltDateZReport, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
 
+    build_z_report_locked(db, &conn, payload, include_active_shifts, closing_window)
+}
+
+fn build_z_report_locked(
+    db: &DbState,
+    conn: &Connection,
+    payload: &Value,
+    include_active_shifts: bool,
+    closing_window: Option<&EffectiveZReportWindow>,
+) -> Result<BuiltDateZReport, String> {
     let branch_id = str_field(payload, "branchId")
         .or_else(|| str_field(payload, "branch_id"))
         .unwrap_or_else(|| storage::get_credential("branch_id").unwrap_or_default());
@@ -7798,6 +7998,8 @@ fn build_z_report_for_window(
         branch_id.as_str(),
         period_start.as_str(),
         period_end.as_str(),
+        lower_bound_mode,
+        include_active_shifts,
     )?;
     let repair_orders_count = repair_projection
         .get("repairOrders")
@@ -7988,6 +8190,11 @@ fn build_z_report_for_window(
     // --- Payments: breakdown by method across all shifts ---
     let payment_scope_expr = business_day::order_financial_timestamp_expr("o");
     let payment_scope_predicate = lower_bound_mode.sql_predicate(&payment_scope_expr, "?1");
+    // Local split receipts retain their clock-skew allowance. A later import waits.
+    let late_leg_in_window = format!("(COALESCE(op.payment_origin,'')<>'sync_reconstructed'
+        OR COALESCE(CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.late_order') END,0)<>1
+        OR ({} AND julianday(op.created_at)<=julianday(COALESCE(?2,'now'))))",
+        lower_bound_mode.sql_predicate("op.created_at","?1"));
     let payment_order_window = format!(
         "({payment_scope_predicate}
           AND (?2 IS NULL OR julianday({payment_scope_expr}) <= julianday(?2)))"
@@ -8027,7 +8234,7 @@ fn build_z_report_for_window(
                 json_group_array(op.id)
          FROM order_payments op
          JOIN orders o ON o.id = op.order_id
-         WHERE ({payment_order_window} OR {older_payment_scope})
+         WHERE ({payment_order_window} OR {older_payment_scope}) AND {late_leg_in_window}
            AND (?3 = '' OR o.branch_id = ?3 OR o.branch_id IS NULL)
            AND NOT {returned_history_payment}
            AND (op.status = 'completed' AND NOT (COALESCE(op.payment_origin, '') = 'sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id, '')) = ''))
@@ -8171,6 +8378,7 @@ fn build_z_report_for_window(
                AND o.status NOT IN ('cancelled', 'canceled', 'refunded')
                AND {is_external_platform}
                AND {reportable_order}
+               AND {returned_history_order}
              GROUP BY platform, platform_fleet"
         );
         let mut platform_stmt = conn
@@ -8211,8 +8419,10 @@ fn build_z_report_for_window(
              WHERE (({platform_scope_predicate}
                AND (?2 IS NULL OR julianday({platform_scope_expr}) <= julianday(?2)))
                OR {older_payment_scope})
+               AND {late_leg_in_window}
                AND (?3 = '' OR o.branch_id = ?3 OR o.branch_id IS NULL)
                AND (op.status = 'completed' AND NOT (COALESCE(op.payment_origin, '') = 'sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id, '')) = ''))
+               AND NOT {returned_history_payment}
                AND (op.method IN ('cash', 'card')
                     OR COALESCE(op.transaction_ref, '') LIKE 'platform_settlement:online:%')
                AND COALESCE(o.is_ghost, 0) = 0
@@ -8267,23 +8477,42 @@ fn build_z_report_for_window(
         .collect();
 
     // --- Adjustments: refunds and voids across all shifts ---
-    let adjustment_scope_predicate = lower_bound_mode.sql_predicate("pa.created_at", "?1");
     let uncounted_adjustment_scope = z_report_uncounted_movement_sql("pa", "adjustmentIds");
     let uncounted_receipt_scope = z_report_uncounted_movement_sql("op", "paymentIds");
+    // Keep drawer custody at payout time. Only an uncounted pre-close return
+    // travels with its late receipt into the report that first sees it.
+    let payout_start = lower_bound_mode.sql_predicate("pa.created_at", "?1");
+    let receipt_start = lower_bound_mode.sql_predicate("op.created_at", "?1");
+    let adjustment_scope_predicate = format!(
+        "(({payout_start} AND (?2 IS NULL OR julianday(pa.created_at)<=julianday(?2)))
+          OR (NOT ({payout_start}) AND pa.imported_remote=1
+              AND op.payment_origin='sync_reconstructed'
+              AND CASE WHEN json_valid(op.metadata) THEN json_extract(op.metadata,'$.late_order') END=1
+              AND {uncounted_receipt_scope} AND {receipt_start}
+              AND (?2 IS NULL OR julianday(op.created_at)<=julianday(?2))))"
+    );
     // A later return must not move the original receipt into its payout day.
     let receipt_scope_expr = payment_scope_expr.replace(
         "op_fin.status = 'completed'",
         "op_fin.status IN ('completed','refunded','partially_refunded','voided')",
     );
     let receipt_scope_predicate = lower_bound_mode.sql_predicate(&receipt_scope_expr, "?1");
+    // A return can follow an earlier frozen receipt without selling the order again.
+    let eligible_return = format!(
+        "(COALESCE(pa.imported_remote,0)=0 OR
+          (op.remote_payment_id IS NOT NULL AND pa.staff_shift_id IS NOT NULL AND
+            (pa.cash_handler IN ('cashier_drawer','driver_shift') OR pa.refund_method IN ('card','other'))) OR
+          (op.remote_payment_id IS NOT NULL AND NOT {returned_history_payment}
+           AND (({receipt_scope_predicate} AND (?2 IS NULL OR julianday({receipt_scope_expr})<=julianday(?2)))
+                OR NOT ({uncounted_receipt_scope}))))"
+    );
     let (tender_reconciliation, reconciliation_payment_ids, reconciliation_adjustment_ids) = load_tender_reconciliation(
         &conn,
         &format!("(({receipt_scope_predicate} AND (?2 IS NULL OR julianday({receipt_scope_expr})<=julianday(?2)))
-                  OR {older_payment_scope}) AND {uncounted_receipt_scope}
+                  OR {older_payment_scope}) AND {uncounted_receipt_scope} AND {late_leg_in_window}
                   AND (?3='' OR o.branch_id=?3 OR o.branch_id IS NULL) AND NOT {returned_history_payment}"),
         params![period_start,cutoff_param,branch_id],
-        &format!("{adjustment_scope_predicate} AND {uncounted_adjustment_scope}
-                  AND (?2 IS NULL OR julianday(pa.created_at)<=julianday(?2))
+        &format!("{adjustment_scope_predicate} AND {uncounted_adjustment_scope} AND {eligible_return}
                   AND (?3='' OR o.branch_id=?3 OR o.branch_id IS NULL)"),
         params![period_start,cutoff_param,branch_id],
         (repair_tender_sales,repair_cash_sales,repair_card_sales,repair_orders_count),
@@ -8300,6 +8529,11 @@ fn build_z_report_for_window(
     let sales_adjustment_predicate = format!(
         "(o.status NOT IN ('cancelled', 'canceled', 'refunded') OR NOT ({sale_start_predicate}))"
     );
+    // A voided receipt received here explains tender movement only. A receipt
+    // already frozen by an earlier Z is absent from this exact set.
+    let effective_status = crate::payments::financial_payment_status_sql(&conn, "op")?;
+    let received_ids =
+        serde_json::to_string(&reconciliation_payment_ids).map_err(|e| e.to_string())?;
     let adjustment_scope_sql = format!(
         // W4b-iii: cents-with-real-fallback shim (removed in 4e).
         "SELECT COALESCE(o.order_context, ''), COALESCE(o.items, '[]'),
@@ -8309,13 +8543,16 @@ fn build_z_report_for_window(
                 COALESCE(SUM(CASE WHEN pa.adjustment_type = 'void'
                     THEN COALESCE(pa.amount_cents, CAST(ROUND(pa.amount * 100) AS INTEGER)) ELSE 0 END), 0),
                 CASE WHEN {sales_adjustment_predicate} THEN 1 ELSE 0 END,
-                json_group_array(pa.id)
+                json_group_array(pa.id),
+                SUM(CASE WHEN pa.adjustment_type='void' AND ({effective_status})='voided'
+                    AND op.id IN (SELECT value FROM json_each(?4))
+                    THEN COALESCE(pa.amount_cents,CAST(ROUND(pa.amount*100) AS INTEGER)) ELSE 0 END)
          FROM payment_adjustments pa
          JOIN orders o ON o.id = pa.order_id
+         LEFT JOIN order_payments op ON op.id=pa.payment_id
          WHERE {adjustment_scope_predicate}
            AND {uncounted_adjustment_scope}
-           AND COALESCE(pa.imported_remote, 0) = 0
-           AND (?2 IS NULL OR julianday(pa.created_at) <= julianday(?2))
+           AND {eligible_return}
            AND (?3 = '' OR o.branch_id = ?3 OR o.branch_id IS NULL)
            AND COALESCE(o.is_ghost, 0) = 0
            AND COALESCE(o.is_test, 0) = 0
@@ -8331,25 +8568,29 @@ fn build_z_report_for_window(
     // Tender-only returns still belong to the frozen movement ledger.
     counted_payment_ids.extend(reconciliation_payment_ids);
     let mut counted_adjustment_ids = reconciliation_adjustment_ids;
-    let (mut refunds_cents, mut voids_cents) = (0_i64, 0_i64);
+    let (mut refunds_cents, mut voids_cents, mut paired_voids_cents) = (0_i64, 0_i64, 0_i64);
     let (mut transfer_refunds_cents, mut transfer_voids_cents) = (0_i64, 0_i64);
 
     let adj_rows = adj_stmt
-        .query_map(params![period_start, cutoff_param, branch_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, bool>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        })
+        .query_map(
+            params![period_start, cutoff_param, branch_id, received_ids],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, bool>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            },
+        )
         .map_err(|e| format!("query adjustments: {e}"))?;
 
     for row in adj_rows {
-        let (context, items, total, refunds, voids, count_in_sales, ids) =
+        let (context, items, total, refunds, voids, count_in_sales, ids, paired) =
             row.map_err(|e| format!("read adjustments: {e}"))?;
         counted_adjustment_ids.extend(
             serde_json::from_str::<Vec<String>>(&ids)
@@ -8358,6 +8599,7 @@ fn build_z_report_for_window(
         if count_in_sales {
             refunds_cents += refunds;
             voids_cents += voids;
+            paired_voids_cents += paired;
         }
         if context == "folio_settlement" && total > 0 {
             let lines: Vec<Value> = serde_json::from_str(&items)
@@ -8383,7 +8625,7 @@ fn build_z_report_for_window(
                         as i64
                 };
                 transfer_refunds_cents += share(refunds);
-                transfer_voids_cents += share(refunds + voids) - share(refunds);
+                transfer_voids_cents += share(refunds + voids - paired) - share(refunds);
             }
         }
     }
@@ -8654,7 +8896,8 @@ fn build_z_report_for_window(
     // voids_total does not double-count against payment-level figures.
     let revenue_refunds_total =
         refunds_total - hotel["transferRefundsTotal"].as_f64().unwrap_or(0.0);
-    let revenue_voids_total = voids_total - hotel["transferVoidsTotal"].as_f64().unwrap_or(0.0);
+    let revenue_voids_total =
+        Cents::new(voids_cents - paired_voids_cents - transfer_voids_cents).to_f64_dp2();
     let net_sales = gross_sales - revenue_refunds_total - revenue_voids_total - discounts_total;
 
     // Driver/server amounts are wallets handed out from the till, not extra
@@ -8708,7 +8951,7 @@ fn build_z_report_for_window(
         }
     }
 
-    let terminal_id = storage::get_credential("terminal_id").unwrap_or_default();
+    let terminal_id = history_terminal_id;
     let terminal_name = resolve_terminal_display_name(&conn, None);
 
     let payments_breakdown = serde_json::json!({
@@ -8791,48 +9034,17 @@ fn build_z_report_for_window(
         drawer["cashSales"] = serde_json::json!(Cents::new(cash_cents).to_f64_dp2());
         drawer["repairCash"] = serde_json::json!(Cents::new(repair_cents).to_f64_dp2());
     }
-    let mut money_in_drawer = if drawer_rows.is_empty() {
-        if include_active_shifts {
-            total_expected + total_variance
-        } else {
-            total_closing
-        }
-    } else {
-        money_in_drawer_from_rows(&drawer_rows)
-    };
-
     if !drawer_rows.is_empty() {
-        total_opening = opening_in_drawer_from_rows(&drawer_rows);
-        total_closing = money_in_drawer;
-
-        let drawer_number = |key: &str| {
-            drawer_agg
-                .as_ref()
-                .and_then(|drawer| drawer.get(key))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-        };
-        let expected_cents = Cents::round_half_even(total_opening).as_i64()
-            + Cents::round_half_even(drawer_number("cashSales")).as_i64()
-            - Cents::round_half_even(drawer_number("totalRefunds")).as_i64()
-            - Cents::round_half_even(drawer_number("totalExpenses")).as_i64()
-            - Cents::round_half_even(drawer_number("staffPaymentsTotal")).as_i64()
-            - Cents::round_half_even(drawer_number("totalCashDrops")).as_i64()
-            - Cents::round_half_even(drawer_number("driverCashGiven")).as_i64()
-            + Cents::round_half_even(drawer_number("driverCashReturned")).as_i64()
-            // Adopted gift-bound closes: the canonical gift liability cash and
-            // canonical ordinary correction, each added exactly once.
-            + gift_close.gift_cash_cents()
-            + gift_close.ordinary_adjustment_cents();
-        let closing_cents = Cents::round_half_even(total_closing).as_i64();
-        total_expected = Cents::new(expected_cents).to_f64_dp2();
-        total_variance = Cents::new(closing_cents - expected_cents).to_f64_dp2();
-    } else {
-        // Keep the response and report JSON aligned for legacy days that only
-        // have cashier/manager shift snapshots.
-        total_closing = money_in_drawer;
+        // Each stored expected amount already includes its adopted gift close.
+        let (opening, expected, counted) = drawer_day_cents(&drawer_rows);
+        total_opening = Cents::new(opening).to_f64_dp2();
+        total_expected = Cents::new(expected).to_f64_dp2();
+        total_closing = Cents::new(counted).to_f64_dp2();
+        total_variance = Cents::new(counted - expected).to_f64_dp2();
+    } else if include_active_shifts {
+        total_closing = total_expected + total_variance;
     }
-    money_in_drawer = total_closing;
+    let money_in_drawer = total_closing;
 
     if let Some(ref mut drawer) = drawer_agg {
         if let Some(obj) = drawer.as_object_mut() {
@@ -9006,6 +9218,32 @@ fn build_z_report_for_window(
         &period_start,
         &period_end,
     )?;
+    let uncounted_leg = z_report_uncounted_movement_sql("prior", "paymentIds");
+    let late: (i64, i64, i64) = conn.query_row(
+        &format!("WITH arrivals AS (
+            SELECT op.id,op.order_id,op.method,COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER)) AS cents
+            FROM order_payments op WHERE op.id IN (SELECT value FROM json_each(?2))
+              AND op.payment_origin='sync_reconstructed' AND json_valid(op.metadata)
+              AND json_extract(op.metadata,'$.late_order')=1
+              AND NOT EXISTS (SELECT 1 FROM order_payments prior
+                              WHERE prior.order_id=op.order_id AND NOT ({uncounted_leg}))
+         ), movements AS (
+            SELECT order_id,method,cents FROM arrivals
+            UNION ALL
+            SELECT op.order_id,COALESCE(NULLIF(TRIM(a.refund_method),''),op.method),
+                   -COALESCE(a.amount_cents,CAST(ROUND(a.amount*100) AS INTEGER))
+            FROM payment_adjustments a JOIN arrivals op ON op.id=a.payment_id
+            WHERE a.id IN (SELECT value FROM json_each(?4))
+         )
+         SELECT COUNT(DISTINCT order_id),
+                COALESCE(SUM(CASE WHEN method='cash' THEN cents ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN method='card' THEN cents ELSE 0 END),0)
+         FROM movements"),
+        params![period_start, serde_json::json!(counted_payment_ids).to_string(),
+            branch_id, serde_json::json!(counted_adjustment_ids).to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).map_err(|e| format!("read late orders: {e}"))?;
+
     let mut report_json = serde_json::json!({
         "discardedCorrections": discarded_corrections,
         "countedMovements": { "paymentIds": counted_payment_ids, "adjustmentIds": counted_adjustment_ids },
@@ -9143,6 +9381,19 @@ fn build_z_report_for_window(
             );
         }
     }
+    let checked:i64=conn.query_row(
+        "SELECT COUNT(*) FROM local_settings WHERE setting_category='repair_money_checked'
+         AND json_extract(setting_value,'$.branchId')=?1 AND json_extract(setting_value,'$.terminalId')=?2
+         AND json_extract(setting_value,'$.reportId') IS NULL",
+        params![branch_id,terminal_id], |r|r.get(0)).map_err(|e|e.to_string())?;
+    if checked > 0 {
+        report_json["repairCheckedCount"] = serde_json::json!(checked);
+    }
+    if late.0 > 0 {
+        report_json["lateOrders"] = serde_json::json!({
+            "count":late.0, "cash":Cents::new(late.1).to_f64_dp2(), "card":Cents::new(late.2).to_f64_dp2()
+        });
+    }
     canonicalize_report_json_period(&mut report_json, period_start.as_str(), period_end.as_str());
     if let Some(obj) = report_json.as_object_mut() {
         obj.insert(
@@ -9209,7 +9460,10 @@ fn generate_z_report_for_window(
     closing_window: Option<&EffectiveZReportWindow>,
     phone_shifts: Option<&[Value]>,
 ) -> Result<Value, String> {
-    let mut built = build_z_report_for_window(db, payload, false, closing_window)?;
+    let conn = db
+        .lock_traced("z_report_generate_for_date")
+        .map_err(|e| e.to_string())?;
+    let mut built = build_z_report_locked(db, &conn, payload, false, closing_window)?;
     if built.shift_count == 0 {
         info!("No closed shifts in period — returning preview-only Z-report");
         return Ok(preview_response_from_built_date_z_report(&built, true));
@@ -9218,9 +9472,6 @@ fn generate_z_report_for_window(
         return Err(message);
     }
 
-    let conn = db
-        .lock_traced("z_report_generate_for_date")
-        .map_err(|e| e.to_string())?;
     let (period_start, period_end) = extract_period_bounds_from_report_json(&built.report_json);
     let period_start =
         period_start.ok_or("Missing reportJson.periodStart for Z-report persistence")?;
@@ -9261,6 +9512,9 @@ fn generate_z_report_for_window(
             &stored_sync_payload,
             &built.generated_at,
         )?;
+        if let Some(window) = closing_window {
+            freeze_submission_window(&conn, &built.branch_id, window, &period_end)?;
+        }
         let _ = prune_duplicate_local_z_reports_for_window(
             &conn,
             built.branch_id.as_str(),
@@ -9308,20 +9562,38 @@ fn generate_z_report_for_window(
     let lower_bound_mode = closing_window
         .map(|window| window.lower_bound_mode)
         .unwrap_or_else(|| resolve_lower_bound_mode(&conn));
-    let closed_order_client_ids = load_window_closed_order_client_ids(
-        &conn,
-        built.branch_id.as_str(),
-        period_start.as_str(),
-        period_end.as_str(),
-        lower_bound_mode,
-    )?;
+    let (closed_order_client_ids, closed_order_server_ids, complete) =
+        load_window_closed_order_ids(
+            &conn,
+            built.branch_id.as_str(),
+            period_start.as_str(),
+            period_end.as_str(),
+            lower_bound_mode,
+        )?;
     let not_on_server = load_not_on_server_entries(&conn, None, period_end.as_str())?;
     if let Some(report) = built.report_json.as_object_mut() {
         if !closed_order_client_ids.is_empty() {
             report.insert(
                 CLOSED_ORDER_CLIENT_IDS_REPORT_KEY.to_string(),
-                serde_json::json!(closed_order_client_ids),
+                serde_json::json!(closed_order_client_ids
+                    .iter()
+                    .take(CLOSED_ORDER_CLIENT_IDS_MAX as usize)
+                    .collect::<Vec<_>>()),
             );
+        }
+        if !closed_order_server_ids.is_empty() {
+            report.insert(
+                "closedOrderServerIds".into(),
+                serde_json::json!(closed_order_server_ids
+                    .iter()
+                    .take(CLOSED_ORDER_CLIENT_IDS_MAX as usize)
+                    .collect::<Vec<_>>()),
+            );
+        }
+        if complete {
+            if let Some(seen) = db::get_setting(&conn, "sync", "orders_seen_until") {
+                report.insert("serverOrdersSeenUntil".into(), Value::String(seen));
+            }
         }
         if !not_on_server.is_empty() {
             report.insert(
@@ -9489,9 +9761,37 @@ fn generate_z_report_for_window(
             ],
         )
         .map_err(|e| format!("store the z_report window: {e}"))?;
+        db::set_setting(
+            &conn,
+            "z_order",
+            &format!("report:{z_report_id}"),
+            &z_report_id,
+        )?;
+        // Keep complete local membership even when the wire lists are capped.
+        for (kind, ids) in [
+            ("client", &closed_order_client_ids),
+            ("server", &closed_order_server_ids),
+        ] {
+            for id in ids {
+                db::set_setting(&conn, "z_order", &format!("{kind}:{id}"), &z_report_id)?;
+            }
+        }
         attribute_not_on_server_entries(&conn, &z_report_id, &not_on_server)?;
+        if let Some(count) = built.report_json["repairCheckedCount"].as_u64() {
+            let attributed=conn.execute(
+                "UPDATE local_settings SET setting_value=json_set(setting_value,'$.reportId',?3)
+                 WHERE setting_category='repair_money_checked' AND json_extract(setting_value,'$.branchId')=?1
+                 AND json_extract(setting_value,'$.terminalId')=?2 AND json_extract(setting_value,'$.reportId') IS NULL",
+                params![built.branch_id,built.terminal_id,z_report_id]).map_err(|e|e.to_string())?;
+            if attributed as u64 != count {
+                return Err("REPAIR_REPORTING_EVIDENCE_REQUIRED".into());
+            }
+        }
 
         ensure_z_report_sync_queue_row(&conn, &z_report_id, &sync_payload, &built.generated_at)?;
+        if let Some(window) = closing_window {
+            freeze_submission_window(&conn, &built.branch_id, window, &period_end)?;
+        }
         Ok(())
     })();
 
@@ -9652,12 +9952,15 @@ fn prepare_z_report_submission_at_with_phone_shifts(
             &now_rfc3339,
         )?;
 
+        if crate::repairs::has_pending_money(&conn)? {
+            return Err("REPAIR_REPORTING_EVIDENCE_REQUIRED".into());
+        }
         // Submission always closes the current window. A date picker is
         // useful for historical preview, but must never choose the report
         // identity or rollover bounds for a commit.
         let window = closing_z_report_window_at(&conn, &branch_id, &now_rfc3339);
 
-        // R3: no check-in time exemption when starting a Z (Tomikro
+        // R3: no check-in time exemption when starting a Z (field incident
         // 13/10/2026: the 03:45 cashier was exempt from a Z frozen at 03:44,
         // and survived it). A Z already issued is only held by a shift that
         // was in by its frozen cutoff; the next day's shifts do not hold it.
@@ -9713,12 +10016,6 @@ fn prepare_z_report_submission_at_with_phone_shifts(
         }
     }
 
-    // Step 1: Generate the report (multi-shift or single-shift)
-    let has_shift_id = str_field(payload, "shiftId")
-        .or_else(|| str_field(payload, "shift_id"))
-        .is_some();
-    let has_branch_date =
-        str_field(payload, "branchId").is_some() || str_field(payload, "date").is_some();
     let window_payload = payload_for_z_report_window(payload, &branch_id, &window);
 
     // The phone shifts that closed inside this window (the frozen cutoff for
@@ -9731,11 +10028,9 @@ fn prepare_z_report_submission_at_with_phone_shifts(
         )
     });
 
-    let generated = if has_shift_id && !has_branch_date {
-        generate_z_report(db, payload)?
-    } else {
-        generate_z_report_for_window(db, &window_payload, Some(&window), phone_shifts.as_deref())?
-    };
+    // Submission closes the entire window, even for a legacy shift-only request.
+    let generated =
+        generate_z_report_for_window(db, &window_payload, Some(&window), phone_shifts.as_deref())?;
 
     let z_report_id = extract_z_report_id(&generated);
     let created_new_z_report = z_report_id.is_some() && !z_report_result_is_existing(&generated);
@@ -9745,40 +10040,6 @@ fn prepare_z_report_submission_at_with_phone_shifts(
         .clone()
         .ok_or("Missing Z-report cutoff for the local day rollover")?;
 
-    // The Z is issued: freeze its window. A retry, the post-submission sync
-    // gate (`unsynced_money_in_closing_window`) and the rollover read it.
-    {
-        let conn = db
-            .lock_traced("z_report_submit")
-            .map_err(|e| e.to_string())?;
-        // K5: the slot is single (founder decision). This Z is already
-        // written and queued and needs its frozen window for a safe retry,
-        // so it takes the slot; the other branch's queued Z still delivers.
-        // A till moved to another branch while a Z is pending is a known
-        // residual risk; the multi-slot pending-Z design (offline-week wave
-        // 2) is where it gets solved.
-        if let Some(other) = other_branch_issued_z_context(&conn, &branch_id) {
-            warn!(
-                branch_id = %branch_id,
-                pending_branch_id = %other.branch_id,
-                pending_report_date = %other.report_date,
-                pending_cutoff_at = %other.cutoff_at,
-                "Issued Z replaces another branch's pending Z window in the single slot"
-            );
-        }
-        persist_pending_z_report_context(
-            &conn,
-            &PendingZReportContext {
-                branch_id: branch_id.clone(),
-                report_date: window.report_date.clone(),
-                cutoff_at: rollover_timestamp.clone(),
-                period_start_at: window.period_start_at.clone(),
-                day_start_at: window.day_start_at.clone(),
-                frozen: true,
-            },
-        )?;
-    }
-
     info!(
         timestamp = %rollover_timestamp,
         z_report_id = ?z_report_id,
@@ -9786,6 +10047,7 @@ fn prepare_z_report_submission_at_with_phone_shifts(
     );
 
     Ok(PreparedZReportSubmission {
+        branch_id,
         generated,
         z_report_id,
         created_new_z_report,
@@ -9811,11 +10073,13 @@ pub(crate) fn finalize_prepared_z_report_submission(
     }
     // Step 2: Atomically advance the business-day cutoff, reset counters, and
     // clear the local operational day tables.
-    let cleanup = match apply_local_day_rollover(
+    let cleanup = match roll_over_day(
         db,
         &prepared.report_date,
         &prepared.rollover_timestamp,
+        Some(prepared),
     ) {
+        Ok(cleanup) if cleanup["localCloseRefused"] == "no_report" => return Ok(cleanup),
         Ok(cleanup) => cleanup,
         Err(error) => {
             if prepared.created_new_z_report {
@@ -10002,6 +10266,13 @@ fn finalize_end_of_day_counts(conn: &Connection, cutoff_at: &str) -> Result<Valu
     }
 
     let mut cleared = serde_json::Map::new();
+
+    conn.execute(
+        "DELETE FROM local_settings WHERE setting_category IN ('late_order','remote_payment_claim')
+          AND setting_key IN (SELECT id FROM temp_z_report_order_ids)",
+        [],
+    )
+    .map_err(|e| format!("clear counted order markers: {e}"))?;
 
     // 1. payment_adjustments linked to orders inside the closed business window.
     let c = safe_delete(
@@ -10251,7 +10522,7 @@ const PRINT_EVIDENCE_MAX_JOBS: i64 = 1000;
 /// The day close's print-queue step: delete the print jobs of the closed day,
 /// together with their attempts, and never one that holds a printer.
 ///
-/// Incident (Tomikro Parisi, desktop 1.4.119, 30/09/2026): from the closing Z
+/// Incident (a live shop, desktop 1.4.119, 30/09/2026): from the closing Z
 /// at 03:25 every print stayed "pending" with transport "not started", while
 /// Health said the printer was ready, and restarts did not help. This step
 /// used to be `DELETE FROM print_jobs WHERE created_at <= cutoff`. It ran
@@ -10483,10 +10754,127 @@ fn clear_closed_day_print_jobs(
     })
 }
 
+#[cfg(test)]
 fn apply_local_day_rollover(
     db: &DbState,
     report_date: &str,
     rollover_timestamp: &str,
+) -> Result<Value, String> {
+    roll_over_day(db, report_date, rollover_timestamp, None)
+}
+
+fn unreported_window_has_activity(
+    conn: &Connection,
+    branch: &str,
+    start: &str,
+    end: &str,
+) -> Result<bool, String> {
+    let financial = business_day::order_financial_timestamp_expr("o");
+    let mode = resolve_lower_bound_mode(conn);
+    for (source, stamp, owner) in [
+        ("orders o", financial.as_str(), "o.branch_id"),
+        (
+            "order_payments p LEFT JOIN orders o ON o.id=p.order_id",
+            "p.created_at",
+            "o.branch_id",
+        ),
+        (
+            "payment_adjustments a LEFT JOIN orders o ON o.id=a.order_id",
+            "a.created_at",
+            "o.branch_id",
+        ),
+        (
+            "driver_earnings d LEFT JOIN orders o ON o.id=d.order_id",
+            "d.created_at",
+            "COALESCE(d.branch_id,o.branch_id)",
+        ),
+        (
+            "staff_payments p LEFT JOIN staff_shifts s ON s.id=p.cashier_shift_id",
+            "p.created_at",
+            "s.branch_id",
+        ),
+        (
+            "shift_expenses e LEFT JOIN staff_shifts s ON s.id=e.staff_shift_id",
+            "e.created_at",
+            "COALESCE(e.branch_id,s.branch_id)",
+        ),
+        ("cash_drawer_sessions d", "d.opened_at", "d.branch_id"),
+        ("staff_order_cash_returns r", "r.occurred_at", "r.branch_id"),
+    ] {
+        if source.starts_with("staff_payments")
+            && !crate::payment_review::table_exists(conn, "staff_payments")?
+        {
+            continue;
+        }
+        let lower = mode.sql_predicate(stamp, "?1");
+        let found:bool=conn.query_row(&format!(
+            "SELECT EXISTS(SELECT 1 FROM {source} WHERE {lower} AND julianday({stamp})<=julianday(?2)
+               AND (?3='' OR {owner} IS NULL OR {owner}=?3))"
+        ),params![start,end,branch],|r|r.get(0)).map_err(|e|format!("check unreported activity in {source}: {e}"))?;
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// An import can finish after the report was frozen. Only move a new mirror,
+// never an original receipt or a payment included in the stored snapshot.
+fn retain_post_freeze_mirrors(conn: &Connection, report_id: Option<&str>) -> Result<(), String> {
+    let Some(id) = report_id else {
+        return Ok(());
+    };
+    let window: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT window_period_start,window_cutoff,COALESCE(branch_id,'') FROM z_reports
+         WHERE id=?1 AND window_period_start IS NOT NULL AND window_cutoff IS NOT NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((start, cutoff, branch)) = window else {
+        return Ok(());
+    };
+    let now = Utc::now().to_rfc3339();
+    let terminal = db::get_setting(conn, "terminal", "terminal_id")
+        .or_else(|| storage::get_credential("terminal_id"))
+        .unwrap_or_default();
+    let history = returned_reconstructed_history_sql("p", &terminal);
+    conn.execute(
+        &format!("UPDATE order_payments AS p SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END,
+              '$.server_created_at',COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.server_created_at') END,created_at),
+              '$.late_order',json('true')),created_at=?1
+         WHERE p.payment_origin='sync_reconstructed' AND p.remote_payment_id IS NOT NULL
+           AND julianday(p.created_at)>julianday(?2) AND julianday(p.created_at)<=julianday(?3)
+           AND NOT {history}
+           AND EXISTS(SELECT 1 FROM orders o WHERE o.id=p.order_id AND (o.branch_id=?4 OR o.branch_id IS NULL OR ?4=''))
+           AND EXISTS(SELECT 1 FROM z_reports z WHERE z.id=?5 AND json_type(z.report_json,'$.countedMovements.paymentIds')='array')
+           AND NOT EXISTS(SELECT 1 FROM z_reports z,json_each(z.report_json,'$.countedMovements.paymentIds') j
+             WHERE z.id=?5 AND j.value=p.id)"),
+        params![now, start, cutoff, branch, id]
+    ).map_err(|e|format!("retain uncovered payment mirrors: {e}"))?;
+    conn.execute(
+        &format!("UPDATE payment_adjustments AS a SET created_at=?1
+          WHERE a.imported_remote=1 AND julianday(a.created_at)<=julianday(?2)
+            AND EXISTS(SELECT 1 FROM order_payments p JOIN orders o ON o.id=p.order_id
+              JOIN z_reports z ON z.id=?3
+              WHERE p.id=a.payment_id AND (o.branch_id=?4 OR o.branch_id IS NULL OR ?4='')
+                AND NOT {history} AND json_type(z.report_json,'$.countedMovements.adjustmentIds')='array'
+                AND (p.created_at=?1 OR EXISTS(SELECT 1 FROM json_each(z.report_json,'$.countedMovements.paymentIds') WHERE value=p.id)
+                     OR julianday(a.created_at)>julianday(?5))
+                AND NOT EXISTS(SELECT 1 FROM json_each(z.report_json,'$.countedMovements.adjustmentIds') WHERE value=a.id))"),
+        params![now, cutoff, id, branch, start],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn roll_over_day(
+    db: &DbState,
+    report_date: &str,
+    rollover_timestamp: &str,
+    prepared: Option<&PreparedZReportSubmission>,
 ) -> Result<Value, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
 
@@ -10509,6 +10897,21 @@ fn apply_local_day_rollover(
         // delete it (invariant 1). The submission takes the local close
         // instead (`commands::analytics`); this refusal only guards the seam.
         refuse_rollover_over_unconfirmed_local_z(&conn, rollover_timestamp)?;
+        if let Some(prepared) = prepared {
+            if prepared.z_report_id.is_none()
+                && unreported_window_has_activity(
+                    &conn,
+                    &prepared.branch_id,
+                    &prepared.period_start_at,
+                    rollover_timestamp,
+                )?
+            {
+                return Ok(crate::commands::analytics::z_report_offline_refusal(
+                    "finalize",
+                    "no_report",
+                ));
+            }
+        }
         // THIS is the moment the working day closes — the founder's model has
         // no other: a day opens with its first activity and ends only here,
         // whether it ran two hours or five days. The marker anchors the local
@@ -10518,9 +10921,16 @@ fn apply_local_day_rollover(
         // transaction — the atomic rollover whose failure also discards the
         // freshly generated Z — never at Z *generation*, which previews
         // exercise and discard.
+        if let Some(prepared) = prepared {
+            retain_post_freeze_mirrors(&conn, prepared.z_report_id.as_deref())?;
+        }
         advance_day_cursor(&conn, rollover_timestamp)?;
 
-        let counts = finalize_end_of_day_counts(&conn, rollover_timestamp)?;
+        let counts = if prepared.is_some_and(|p| p.z_report_id.is_none()) {
+            serde_json::json!({})
+        } else {
+            finalize_end_of_day_counts(&conn, rollover_timestamp)?
+        };
         // Confirmed local windows below this cutoff were deleted with it.
         mark_confirmed_local_windows_swept(&conn, rollover_timestamp)?;
         // The deletion floor follows the day cursor on a confirmed Z.
@@ -10567,12 +10977,27 @@ pub(crate) const Z_CLOSE_STATE_SWEPT: &str = "swept";
 pub(crate) const Z_LOCAL_PENDING_REASON: &str = "z_local_pending";
 
 /// Advance the day cursor to `cutoff`: `last_z_report_timestamp`,
-/// `sync/orders_since`, the pending-context clear and the order counter
+/// the pending-context clear and the order counter
 /// reset. The online rollover and the local close share it, inside their own
 /// transaction. The deletion floor is not touched here.
-fn advance_day_cursor(conn: &Connection, cutoff: &str) -> Result<(), String> {
+pub(crate) fn advance_day_cursor(conn: &Connection, cutoff: &str) -> Result<(), String> {
+    let closed = business_day::erased_order_closed_expr();
+    conn.execute(
+        &format!(
+            "UPDATE orders AS o SET customer_name=NULL WHERE customer_name IS NOT NULL
+        AND id IN (SELECT setting_key FROM local_settings WHERE setting_category='erased_order')
+        AND {closed}"
+        ),
+        [cutoff],
+    )
+    .map_err(|e| format!("clear closed customer names: {e}"))?;
+    conn.execute(
+        "DELETE FROM local_settings WHERE setting_category='erased_order'
+        AND NOT EXISTS(SELECT 1 FROM orders WHERE id=local_settings.setting_key)",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
     db::set_setting(conn, "system", "last_z_report_timestamp", cutoff)?;
-    db::set_setting(conn, "sync", "orders_since", cutoff)?;
     clear_pending_z_report_context(conn)?;
 
     conn.execute(
@@ -10657,7 +11082,7 @@ pub(crate) fn must_close_behind_local_zs(
 }
 
 /// The local close of a prepared Z (Ω3 α), one transaction (invariant 2):
-/// the day cursor, `sync/orders_since`, the pending-context clear, the
+/// the day cursor, the pending-context clear, the
 /// counter reset, and `close_state = 'closed_local'` with the frozen window.
 /// The stored report and its queued submission were written by the prepare.
 /// Nothing is deleted: the window is swept once the server confirms the Z
@@ -10681,6 +11106,7 @@ fn apply_local_day_close(
                 &floor,
             )?;
         }
+        retain_post_freeze_mirrors(conn, prepared.z_report_id.as_deref())?;
         advance_day_cursor(conn, &prepared.rollover_timestamp)?;
         let closed = conn
             .execute(
@@ -10847,6 +11273,8 @@ fn sweep_one_confirmed_window(
         return Err(format!("begin the Z window sweep: {e}"));
     }
     let result = (|| -> Result<Value, String> {
+        // An offline window may have received more mirrors while waiting for confirmation.
+        retain_post_freeze_mirrors(conn, Some(z_report_id))?;
         let counts = finalize_end_of_day_counts(conn, cutoff)?;
         let marked = conn
             .execute(
@@ -11250,13 +11678,13 @@ const CLOSED_ORDER_CLIENT_IDS_MAX: i64 = 5_000;
 /// by the id the order sync sends as `client_order_id` (`client_request_id`,
 /// else the local id). Open table tabs, repair settlements, test and ghost
 /// orders and orders an earlier Z closed are not listed.
-fn load_window_closed_order_client_ids(
+fn load_window_closed_order_ids(
     conn: &Connection,
     branch_id: &str,
     period_start: &str,
     period_end: &str,
     lower_bound_mode: LowerBoundMode,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>, bool), String> {
     let financial_expr = business_day::order_financial_timestamp_expr("o");
     let financial_predicate = lower_bound_mode.sql_predicate(&financial_expr, "?1");
     let reportable_order = business_day::z_report_reportable_order_expr("o", "?4");
@@ -11265,7 +11693,7 @@ fn load_window_closed_order_client_ids(
         .unwrap_or_default();
     let returned_history_order = returned_history_order_filter_sql(&history_terminal_id);
     let sql = format!(
-        "SELECT DISTINCT COALESCE(NULLIF(TRIM(COALESCE(o.client_request_id, '')), ''), o.id)
+        "SELECT DISTINCT COALESCE(NULLIF(TRIM(COALESCE(o.client_request_id, '')), ''), o.id), NULLIF(TRIM(o.supabase_id), '')
          FROM orders o
          WHERE {financial_predicate}
            AND julianday({financial_expr}) <= julianday(?2)
@@ -11275,8 +11703,7 @@ fn load_window_closed_order_client_ids(
            AND COALESCE(o.order_context, '') <> 'repair_settlement'
            AND {reportable_order}
            AND {returned_history_order}
-         ORDER BY 1
-         LIMIT {CLOSED_ORDER_CLIENT_IDS_MAX}"
+         ORDER BY 1, 2"
     );
     let mut statement = conn
         .prepare(&sql)
@@ -11289,18 +11716,28 @@ fn load_window_closed_order_client_ids(
                 branch_id,
                 business_day::last_z_anchor_utc(conn)
             ],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .map_err(|e| format!("query the window's order ids: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("read the window's order ids: {e}"))?;
-    if ids.len() as i64 >= CLOSED_ORDER_CLIENT_IDS_MAX {
-        warn!(
-            count = ids.len(),
-            "The Z lists the most order ids the server accepts; the rest close by window"
-        );
+    let (mut clients, mut servers) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for (client, server) in ids {
+        clients.insert(client);
+        if let Some(id) = server {
+            servers.insert(id);
+        }
     }
-    Ok(ids)
+    let limit = CLOSED_ORDER_CLIENT_IDS_MAX as usize;
+    let complete = clients.len() <= limit && servers.len() <= limit;
+    Ok((
+        clients.into_iter().collect(),
+        servers.into_iter().collect(),
+        complete,
+    ))
 }
 
 /// One record of a Z's "not on the server" list.
@@ -11591,6 +12028,21 @@ pub fn generate_z_report_file(
         format!("Tel: {store_phone}<br/>")
     };
 
+    let checked_line = report_json["repairCheckedCount"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map(|count| {
+            let language =
+                db::get_setting(&conn, "general", "language").unwrap_or_else(|| "en".to_string());
+            format!(
+                "{} · {count}<br/>",
+                crate::receipt_renderer::receipt_label(
+                    &language,
+                    "repairs.money.handCheck.reportLine"
+                )
+            )
+        })
+        .unwrap_or_default();
     let payment_rows_html = if report_json["tenderReconciliation"]["version"] == 1
         && report_json["tenderReconciliation"]["lines"].is_array()
     {
@@ -11628,7 +12080,7 @@ pub fn generate_z_report_file(
 Z - R E P O R T</div>
 <hr style="border:none;border-top:2px solid #000;"/>
 <div style="margin:4px 0;">
-{shift_line}Staff: {staff_name}<br/>
+{shift_line}{checked_line}Staff: {staff_name}<br/>
 Date: {report_date}<br/>
 Generated: {generated_at}<br/>
 Currency: {currency}
@@ -12034,6 +12486,7 @@ mod tests {
                         "event": "shift_close",
                         "shift_id": GC_SHIFT,
                         "drawer_id": GC_DRAWER,
+                        "cashDrawer": {"total_cash_sales_cents":2345, "total_refunds_cents":0, "driver_cash_returned_cents":0},
                         "closing_key": GC_CLOSING_KEY,
                         "closing_cash_cents": 14_000,
                         "closed_at": GC_CLOSED_AT
@@ -12133,6 +12586,49 @@ mod tests {
             }
             tx.commit().expect("commit the adoption");
         }
+    }
+
+    #[test]
+    fn w6_pending_gift_return_preserves_the_confirmed_close_and_frozen_report() {
+        use crate::gift_financial_closing as closing;
+        let db = test_db();
+        seed_gift_close(&db, GiftCloseStage::Adopted);
+        let pending = {
+            let conn = db.conn.lock().unwrap();
+            let original = closing::load_original(&conn, GC_CLOSING_KEY)
+                .unwrap()
+                .unwrap();
+            conn.execute("UPDATE cash_drawer_sessions SET total_refunds_cents=500,total_refunds=5,
+                expected_amount_cents=13845,expected_amount=138.45,variance_amount_cents=155,variance_amount=1.55
+                WHERE id=?1", [GC_DRAWER]).unwrap();
+            let body = closing::correction_body(&conn, &original, "2026-09-30T19:00:00Z").unwrap();
+            crate::sync_queue::queue_gift_close_correction(&conn, &original, &body).unwrap();
+            closing::pending_close(&conn, original).unwrap()
+        };
+        let built = build_z_report_for_date(&db, &gc_payload(), false).unwrap();
+        assert!(built.gift_close.is_ready());
+        assert_eq!(Cents::round_half_even(built.total_expected).as_i64(), 13845);
+        let generated = generate_z_report_for_date(&db, &gc_payload()).unwrap();
+        let id = generated["zReportId"].as_str().unwrap();
+        let frozen = gc_stored_report_text(&db, id);
+        {
+            let conn = db.conn.lock().unwrap();
+            let mut proof = closing::load_adopted(&conn, GC_CLOSING_KEY)
+                .unwrap()
+                .unwrap()
+                .proof;
+            proof.drawer.expected_cents = 13845;
+            proof.drawer.ordinary_expected_cents = 11845;
+            proof.variance_cents = 155;
+            assert!(closing::accept_correction(&conn, &pending, proof).unwrap());
+            conn.execute(
+                "DELETE FROM parity_sync_queue WHERE id=?1",
+                [&pending.queue_item_id],
+            )
+            .unwrap();
+        }
+        generate_z_report_for_date(&db, &gc_payload()).unwrap();
+        assert_eq!(gc_stored_report_text(&db, id), frozen);
     }
 
     #[test]
@@ -13072,6 +13568,573 @@ mod tests {
     }
 
     /// Insert a closed shift with associated data for testing.
+    #[test]
+    fn frozen_parent_does_not_cover_a_new_leg_or_return() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let at = "2026-02-16T20:00:00Z"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        let prepared =
+            prepare_z_report_submission_at(&db, &serde_json::json!({"branchId":"branch-1"}), at)
+                .unwrap();
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute_batch("UPDATE order_payments SET remote_payment_id='original' WHERE id='pay-2';
+                INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,sync_state,imported_remote,created_at,updated_at)
+                VALUES('later','pay-2','ord-2','refund',3,300,'','applied',1,'2026-02-16T19:59:00Z','2026-02-16T19:59:00Z');
+                INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,currency,payment_origin,remote_payment_id,sync_state,sync_status,created_at,updated_at)
+                VALUES('later-leg','ord-3','card',5,500,'completed','EUR','sync_reconstructed','new','applied','synced','2026-02-16T19:59:00Z','2026-02-16T19:59:00Z');").unwrap();
+        }
+        finalize_prepared_z_report_submission(&db, &prepared).unwrap();
+        {
+            let c = db.conn.lock().unwrap();
+            let kept: (i64,i64) = c.query_row("SELECT
+                (SELECT COUNT(*) FROM payment_adjustments a JOIN order_payments p ON p.id=a.payment_id WHERE a.id='later'),
+                (SELECT COUNT(*) FROM order_payments WHERE id='later-leg')",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert_eq!(kept, (1, 1));
+        }
+        let next = build_z_report_for_date(
+            &db,
+            &serde_json::json!({"branchId":"branch-1","cutoffAt":"2099-02-16T20:00:00Z"}),
+            false,
+        )
+        .unwrap();
+        let report = next.report_json;
+        assert_eq!(report["sales"]["grossSales_cents"], 0);
+        assert_eq!(report["sales"]["refundsTotal_cents"], 300);
+        assert_eq!(
+            report["countedMovements"]["paymentIds"],
+            serde_json::json!(["later-leg"])
+        );
+    }
+
+    #[test]
+    fn paid_split_waits_for_both_legs_even_after_a_close_signal() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let c = db.conn.lock().unwrap();
+        db::set_setting(&c, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
+        let row = serde_json::json!({"id":"split","branch_id":"branch-1","created_at":"2026-02-16T10:00:00Z",
+            "order_type":"dine-in","table_number":"8","status":"completed","payment_status":"paid","total_amount":12,"items":[]});
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(&c, vec![row.clone()]),
+            None
+        );
+        let local: String = c
+            .query_row("SELECT id FROM orders WHERE supabase_id='split'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        c.execute(
+            "UPDATE orders SET order_type='dine-in',table_number='8'",
+            [],
+        )
+        .unwrap();
+        let blockers = || {
+            crate::payment_integrity::load_branch_window_payment_blockers(
+                &c,
+                "branch-1",
+                "2026-02-16T00:00:00Z",
+                None,
+                true,
+            )
+            .unwrap()
+        };
+        let before = blockers();
+        for (method, amount) in [("cash", 7), ("card", 5)] {
+            let payment = serde_json::json!({"id":method,"order_id":"split","payment_method":method,"amount":amount,
+                "currency":"EUR","status":"completed","created_at":"2026-02-16T10:00:00Z"});
+            crate::sync::sync_remote_payment_into_local_for_test(&c, &payment).unwrap();
+            if amount == 7 {
+                assert_eq!(
+                    crate::sync::apply_remote_orders_page_for_test(&c, vec![row.clone()]),
+                    None
+                );
+                assert_eq!(
+                    crate::sync::paid_orders_missing_local_mirror_candidates(&c).unwrap(),
+                    vec![local.clone()]
+                );
+                assert_eq!(blockers()[0].reason_code, "missing_local_payment_row");
+                crate::sync::remember_closed_payment_parent(
+                    &c,
+                    &serde_json::json!({"id":"split","is_closed":true}),
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(before[0].reason_code, "missing_local_payment_row");
+        assert!(blockers().is_empty());
+        assert!(crate::sync::paid_orders_missing_local_mirror_candidates(&c)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn late_pickup_has_no_drawer_to_reassign() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let shift = seed_closed_shift(&db);
+        let c = db.conn.lock().unwrap();
+        c.execute_batch(r#"UPDATE orders SET order_type='pickup',branch_id='branch-1',terminal_id='term-1',staff_id='staff-1' WHERE id='ord-2';
+            UPDATE cash_drawer_sessions SET closed_at='2026-02-16T18:00:00Z';
+            INSERT INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,check_in_time,status,created_at,updated_at)
+              VALUES('today','cashier-2','branch-1','term-1','cashier','2026-02-17T09:00:00Z','active','now','now');
+            INSERT INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,opening_amount,opening_amount_cents,
+                total_cash_sales,total_cash_sales_cents,opened_at,created_at,updated_at)
+              VALUES('new','today','cashier-2','branch-1','term-1',0,0,40,4000,'2026-02-17T09:00:00Z','now','now');
+            UPDATE order_payments SET payment_origin='sync_reconstructed',remote_payment_id='late',
+            created_at='2026-02-17T11:00:00Z',metadata='{"late_order":true,"server_created_at":"2026-02-16T17:00:00Z"}'
+            WHERE id='pay-2';"#).unwrap();
+        assert_eq!(
+            order_ownership::repair_historical_pickup_financial_attribution(
+                &c,
+                "branch-1",
+                "2026-02-17T12:00:00Z"
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT staff_shift_id FROM order_payments WHERE id='pay-2'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            shift
+        );
+        for (id, expected) in [("cds-1", 6000), ("new", 4000)] {
+            assert_eq!(
+                c.query_row(
+                    "SELECT total_cash_sales_cents FROM cash_drawer_sessions WHERE id=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn issued_window_survives_a_lost_context() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let cutoff = "2026-02-16T20:00:00Z";
+        let window = closing_z_report_window_at(&db.conn.lock().unwrap(), "branch-1", cutoff);
+        generate_z_report_for_window(
+            &db,
+            &serde_json::json!({"branchId":"branch-1"}),
+            Some(&window),
+            None,
+        )
+        .unwrap();
+        let c = db.conn.lock().unwrap();
+        assert!(load_stored_pending_z_report_context(&c, "branch-1").is_some());
+        clear_pending_z_report_context(&c).unwrap();
+        assert!(business_day::issued_z_cutoff(&c, "branch-1").is_some());
+        assert!(business_day::issued_z_cutoff(&c, "another").is_none());
+    }
+
+    #[test]
+    fn platform_ack_waits_for_the_amount_and_rotates() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let c = db.conn.lock().unwrap();
+        c.execute_batch(r#"CREATE TEMP TABLE temp_z_report_order_ids(id TEXT);
+            UPDATE order_payments SET method='other',transaction_ref='platform_settlement:online:box',
+            metadata='{"verify_platform_payment":"server"}' WHERE id IN ('pay-2','pay-3');"#).unwrap();
+        let at = "2026-02-16T20:00:00Z";
+        assert_eq!(
+            crate::payment_review::count_unresolved_set_aside_payments_for_cleanup(&c, at).unwrap(),
+            2
+        );
+        assert_eq!(
+            crate::payment_review::mark_ledger_restore_failed(&c, "ord-2", at).unwrap(),
+            1
+        );
+        assert_eq!(
+            crate::payment_review::orders_awaiting_ledger_restore(&c, 1).unwrap(),
+            vec!["ord-3"]
+        );
+        let window = closing_z_report_window_at(&c, "branch-1", at);
+        assert_eq!(
+            load_unsettled_payment_blockers_for_window(&c, "branch-1", &window)
+                .unwrap()
+                .iter()
+                .filter(|b| b.reason_code == "platform_settlement_missing")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn frozen_z_does_not_sweep_a_later_import() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let payload = serde_json::json!({"branchId":"branch-1"});
+        let at = DateTime::parse_from_rfc3339("2026-02-16T20:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        crate::db::set_setting(
+            &db.conn.lock().unwrap(),
+            "sync",
+            "orders_seen_until",
+            "2026-02-16T19:58:00Z",
+        )
+        .unwrap();
+        let prepared = prepare_z_report_submission_at(&db, &payload, at).unwrap();
+        assert!(prepared.z_report_id.is_some());
+        {
+            let conn = db.conn.lock().unwrap();
+            // State written by the post-prepare pull, with no outstanding local sends.
+            conn.execute_batch("
+                INSERT INTO orders(id,branch_id,order_number,items,total_amount,total_amount_cents,status,order_type,
+                    payment_status,sync_status,created_at,updated_at)
+                VALUES ('post','branch-1','#post','[]',12,1200,'completed','pickup','paid','synced',
+                    '2026-02-16T19:59:00Z','2026-02-16T19:59:00Z');
+                INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,currency,payment_origin,
+                    remote_payment_id,sync_state,sync_status,created_at,updated_at)
+                VALUES ('post-pay','post','cash',12,1200,'completed','EUR','sync_reconstructed',
+                    'server-pay','applied','synced','2026-02-16T19:59:00Z','2026-02-16T19:59:00Z');
+            ").unwrap();
+            conn.execute_batch(r#"UPDATE orders SET terminal_id='other' WHERE id='post';
+                UPDATE order_payments SET metadata='{"server_terminal_id":"other"}' WHERE id='post-pay';"#).unwrap();
+            db::set_setting(&conn, "terminal", "terminal_id", "term-1").unwrap();
+            conn.execute_batch("SAVEPOINT foreign_close").unwrap();
+            db::set_setting(
+                &conn,
+                "sync",
+                "payments_closed_parent:post",
+                r#"{"id":"post","is_closed":true,"z_report_id":"foreign-z","z_report_terminal_id":"other"}"#,
+            )
+            .unwrap();
+            retain_post_freeze_mirrors(&conn, prepared.z_report_id.as_deref()).unwrap();
+            assert_eq!(
+                conn.query_row(
+                    "SELECT created_at FROM order_payments WHERE id='post-pay'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "2026-02-16T19:59:00Z"
+            );
+            conn.execute_batch("ROLLBACK TO foreign_close; RELEASE foreign_close")
+                .unwrap();
+        }
+        finalize_prepared_z_report_submission(&db, &prepared).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let retained: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orders o JOIN order_payments p ON p.order_id=o.id
+            WHERE o.id='post' AND p.amount_cents=1200",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, 1, "the frozen report had no post-pay receipt");
+    }
+
+    #[test]
+    fn legacy_submit_cannot_sweep_two_shifts_for_one_report() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let first = seed_closed_shift(&db);
+        seed_second_closed_shift(&db);
+        let at = DateTime::parse_from_rfc3339("2026-02-16T23:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        crate::db::set_setting(
+            &db.conn.lock().unwrap(),
+            "sync",
+            "orders_seen_until",
+            "2026-02-16T22:50:00Z",
+        )
+        .unwrap();
+        let payload = serde_json::json!({"shiftId":first,"branch_id":"branch-1"});
+        let prepared = prepare_z_report_submission_at(&db, &payload, at).unwrap();
+        let report = &prepared.generated["report"]["reportJson"];
+        assert_eq!(report["sales"]["totalSales_cents"], 22000);
+        assert_eq!(report["serverOrdersSeenUntil"], "2026-02-16T22:50:00Z");
+    }
+
+    #[test]
+    fn unmarked_old_orders_are_skipped_on_pull_and_direct_recovery() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        crate::db::set_setting(
+            &conn,
+            "system",
+            "last_z_report_timestamp",
+            "2026-02-16T20:00:00Z",
+        )
+        .unwrap();
+        let rows:Vec<_>=(0..300).map(|i|serde_json::json!({"id":format!("old-{i}"),"branch_id":"branch-1",
+            "created_at":"2026-02-14T10:00:00Z","updated_at":"2026-02-17T20:00:00Z","is_closed":false,
+            "status":"completed","payment_status":"paid","total_amount":12,"items":[]})).collect();
+        for _ in 0..2 {
+            assert_eq!(
+                crate::sync::apply_remote_orders_page_for_test(&conn, rows.clone()),
+                None
+            );
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            assert!(rows
+                .iter()
+                .all(|o| crate::sync::remote_order_import_z_closed(
+                    &conn,
+                    o["id"].as_str().unwrap(),
+                    o
+                )));
+            conn.execute(
+                "DELETE FROM local_settings WHERE setting_category IN ('sync','system')",
+                [],
+            )
+            .unwrap();
+            db::set_setting(&conn, "sync", "bootstrap_mode", "bootstrap_remote_rebuild").unwrap();
+            assert_eq!(
+                crate::sync::apply_remote_orders_page_for_test(&conn, rows.clone()),
+                None
+            );
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            db::set_setting(&conn, "sync", "orders_open_from", "2026-02-16T20:00:00Z").unwrap();
+            db::set_setting(&conn, "sync", "orders_closed_until", "2026-02-16T20:00:00Z").unwrap();
+        }
+    }
+
+    #[test]
+    fn offline_identity_survives_upgrade_and_later_server_creation() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let c = db.conn.lock().unwrap();
+        db::set_setting(
+            &c,
+            "system",
+            "last_z_report_timestamp",
+            "2026-02-16T20:00:00Z",
+        )
+        .unwrap();
+        c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for i in 0..400 {
+            let report = serde_json::json!({"closedOrderClientIds":[format!("saved-{i}")],"closedOrderServerIds":[format!("server-{i}")]});
+            c.execute("INSERT INTO z_reports(id,shift_id,branch_id,terminal_id,report_date,generated_at,report_json,window_cutoff,created_at,updated_at)
+               VALUES(?1,?1,'branch-1','term-1','2026-02-16','now',?2,'2026-02-16T20:00:00Z','now','now')",
+               params![i.to_string(),report.to_string()]).unwrap();
+        }
+        let rows = (0..1000).map(|i|serde_json::json!({"id":format!("remote-{i}"),"client_order_id":format!("saved-{}",i%400),
+            "created_at":"2026-02-16T21:00:00Z","branch_id":"branch-1","items":[]})).collect();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(&c, rows),
+            None
+        );
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(!crate::sync::remote_order_import_z_closed(
+            &c,
+            "new",
+            &serde_json::json!({"created_at":"2026-02-16T21:00:00Z","is_closed":false})
+        ));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn old_order_pull_budget_with_four_hundred_reports() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let c = db.conn.lock().unwrap();
+        crate::db::set_setting(
+            &c,
+            "system",
+            "last_z_report_timestamp",
+            "2026-02-16T20:00:00Z",
+        )
+        .unwrap();
+        c.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+        for i in 0..400 {
+            c.execute("INSERT INTO z_reports(id,shift_id,branch_id,terminal_id,report_date,generated_at,report_json,created_at,updated_at)
+                VALUES(?1,?1,'branch-1','term-1','2026-02-16','2026-02-16T20:00:00Z',?2,'now','now')",
+                rusqlite::params![i.to_string(),serde_json::json!({"periodEnd":"2026-02-16T20:00:00Z","closedOrderClientIds":vec!["some-id";500]}).to_string()]).unwrap();
+        }
+        let orders=(0..1000).map(|i|serde_json::json!({"id":format!("old-{i}"),"created_at":"2026-02-15T14:00:00Z","branch_id":"branch-1","items":[]})).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(&c, orders),
+            None
+        );
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn closed_drawer_only_counts_captured_late_receipts() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let id = seed_closed_shift(&db);
+        let c = db.conn.lock().unwrap();
+        c.execute_batch(
+            "UPDATE order_payments SET created_at='2026-02-16T08:30:00-02:00' WHERE id='pay-1';
+            UPDATE order_payments SET created_at='2026-02-16T20:15:00Z' WHERE id='pay-2';",
+        )
+        .unwrap();
+        crate::shifts::refresh_drawer_after_receipt(&c, &id, "2026-02-16T21:00:00Z").unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT total_cash_sales_cents FROM staff_shifts WHERE id=?1",
+                [&id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2500
+        );
+        let correction: String=c.query_row("SELECT data FROM parity_sync_queue WHERE table_name='staff_shifts' AND record_id=?1", [&id], |r|r.get(0)).unwrap();
+        let correction: Value = serde_json::from_str(&correction).unwrap();
+        assert_eq!(correction["updatedAt"], "2026-02-16T21:00:00Z");
+        assert_eq!(correction["closingCash"], 235.0);
+        assert_eq!(correction["cashDrawer"]["totalCashSales"], 25.0);
+        assert_eq!(
+            c.query_row(
+                "SELECT total_cash_sales_cents FROM cash_drawer_sessions",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2500
+        );
+    }
+
+    #[test]
+    fn late_repair_preserves_the_count_and_corrects_expected() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let id = Uuid::new_v4().to_string();
+        db.conn.lock().unwrap().execute_batch(&format!("PRAGMA foreign_keys=OFF;
+            UPDATE staff_shifts SET id='{id}'; UPDATE cash_drawer_sessions SET staff_shift_id='{id}';
+            UPDATE orders SET staff_shift_id='{id}'; UPDATE order_payments SET staff_shift_id='{id}';
+            UPDATE payment_adjustments SET staff_shift_id='{id}'; PRAGMA foreign_keys=ON;")).unwrap();
+        let at = "2026-02-16T22:00:00Z";
+        let before = {
+            let c = db.conn.lock().unwrap();
+            crate::shifts::refresh_drawer_after_receipt(&c, &id, at).unwrap();
+            c.query_row(
+                "SELECT expected_amount_cents FROM cash_drawer_sessions",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        let projection = RepairReportingProjection {
+            source: "repair_canonical_tender_projection_v1".into(),
+            staff_shift_id: id,
+            projection_version: 3,
+            projected_at: at.into(),
+            overall_tender: 112.0,
+            overall_cash: 72.0,
+            overall_card: 40.0,
+            overall_orders_count: 4,
+            repair_tender: 12.0,
+            repair_cash: 12.0,
+            repair_card: 0.0,
+            repair_orders_count: 1,
+        };
+        apply_repair_reporting_projection(&db, &projection).unwrap();
+        assert_eq!(
+            apply_repair_reporting_projection(&db, &projection).unwrap()["wasReplay"],
+            true
+        );
+        let c = db.conn.lock().unwrap();
+        let queued: Vec<String> = c
+            .prepare(
+                "SELECT data FROM parity_sync_queue WHERE table_name='staff_shifts'
+            AND operation='UPDATE' ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(queued.len(), 2, "earlier unconfirmed correction was erased");
+        let second: Value = serde_json::from_str(&queued[1]).unwrap();
+        assert_eq!(second["repair_projection_version"], 3);
+        assert_eq!(second["repair_cash_sales_cents"], 1200);
+        assert_eq!(second["expected_cash_cents"], before + 1200);
+        assert_eq!(c.query_row("SELECT expected_amount_cents,closing_amount_cents,variance_amount_cents FROM cash_drawer_sessions",[],
+            |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap(),(before+1200,23500,23500-before-1200));
+    }
+
+    #[test]
+    fn issued_window_protects_the_drawer() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let id = seed_closed_shift(&db);
+        let conn = db.conn.lock().unwrap();
+        crate::db::set_setting(&conn,"system","pending_z_report_context",
+            &serde_json::json!({"frozen":true,"branchId":"branch-1","cutoffAt":"2026-02-16T21:00:00Z"}).to_string()).unwrap();
+        assert_eq!(
+            crate::shifts::refresh_drawer_after_receipt(&conn, &id, "2026-02-16T21:01:00Z")
+                .unwrap_err(),
+            "PAID_EDIT_DRAWER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn current_server_claim_waits_for_ledger() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        db::set_setting(&conn, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
+        let row = serde_json::json!({"id":"remote","branch_id":"branch-1","created_at":"2026-02-16T10:00:00Z",
+            "status":"completed","payment_status":"paid","total_amount":12,"items":[]});
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(&conn, vec![row]),
+            None
+        );
+        assert_eq!(
+            crate::sync::paid_orders_missing_local_mirror_candidates(&conn)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_ne!(
+            conn.query_row(
+                "SELECT payment_status FROM orders WHERE supabase_id='remote'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "paid"
+        );
+    }
+
     fn seed_closed_shift(db: &DbState) -> String {
         let conn = db.conn.lock().unwrap();
         let shift_id = "shift-zr-1";
@@ -13188,6 +14251,44 @@ mod tests {
         shift_id.to_string()
     }
 
+    #[test]
+    fn finish_work_unassigned_delivery_void_pairs_once_in_single_shift() {
+        for split in [false, true] {
+            let db = test_db();
+            let shift = seed_closed_shift(&db);
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute_batch("DELETE FROM payment_adjustments;
+                    DELETE FROM order_payments WHERE id <> 'pay-1';
+                    DELETE FROM orders WHERE id <> 'ord-1';
+                    UPDATE orders SET order_type='delivery', total_amount=15, total_amount_cents=1500,
+                        discount_amount=5, discount_amount_cents=500;
+                    UPDATE order_payments SET staff_shift_id=NULL, status='voided', amount=15, amount_cents=1500;
+                    INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,staff_shift_id,currency,created_at,updated_at)
+                    SELECT 'replacement',id,'card',15,1500,'completed',staff_shift_id,'EUR',created_at,updated_at FROM orders;
+                    INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,staff_shift_id,created_at,updated_at)
+                    SELECT 'void','pay-1',id,'void',15,1500,'correction',staff_shift_id,created_at,updated_at FROM orders;").unwrap();
+                if split {
+                    conn.execute_batch("UPDATE order_payments SET amount=10,amount_cents=1000;
+                        UPDATE payment_adjustments SET amount=10,amount_cents=1000;
+                        UPDATE orders SET tip_amount=1,tip_amount_cents=100;
+                        INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,currency,created_at,updated_at)
+                        SELECT 'split',id,'cash',5,500,'completed','EUR',created_at,updated_at FROM orders;
+                        INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,staff_shift_id,created_at,updated_at)
+                        SELECT 'refund','replacement',id,'refund',2,200,'return',staff_shift_id,created_at,updated_at FROM orders;").unwrap();
+                }
+            }
+            for _ in 0..2 {
+                let result = generate_z_report(&db, &serde_json::json!({"shiftId":shift})).unwrap();
+                assert_eq!(
+                    result["report"]["netSales"],
+                    if split { 13.0 } else { 15.0 }
+                );
+                assert_eq!(result["report"]["cashSales"], if split { 5.0 } else { 0.0 });
+            }
+        }
+    }
+
     fn rule10_staff_seed() -> DbState {
         let db = test_db();
         seed_closed_shift(&db);
@@ -13251,6 +14352,50 @@ mod tests {
         assert_eq!(
             after.report_json["cashDrawer"],
             before.report_json["cashDrawer"]
+        );
+    }
+
+    #[test]
+    fn reviewed_split_keeps_one_sale_and_the_same_collections_on_z_and_slip() {
+        let db = rule10_staff_seed();
+        let shift = "collector-b";
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("UPDATE orders SET total_amount=10,total_amount_cents=1000;
+                UPDATE order_payments SET amount=3.1,amount_cents=310 WHERE id='a';
+                UPDATE order_payments SET amount=6.9,amount_cents=690 WHERE id='b';
+                UPDATE staff_shifts SET total_orders_count=0,calculation_version=2,currency='EUR' WHERE id='collector-b';").unwrap();
+            db::set_setting(
+                &conn,
+                "shift_net_collections_v1",
+                shift,
+                r#"{"version":1,"receivedCents":0,"totalCents":0,"tenders":[],"paymentCount":0}"#,
+            )
+            .unwrap();
+            crate::shifts::refresh_reviewed_collection(&conn, "b", "2026-02-16T19:00:00Z").unwrap();
+        }
+        let report = rule8_report(&db, &rule5_window(false));
+        assert_eq!(report.gross_sales, 10.0);
+        assert_eq!(rule10_staff_block(&report, "shift-zr-1")["totalCents"], 310);
+        let block = rule10_staff_block(&report, shift);
+        assert_eq!(block["totalCents"], 690);
+        assert_eq!(block["tenders"][0]["keptCents"], 690);
+        assert_eq!(
+            crate::shifts::get_shift_summary(&db, shift).unwrap()["netCollections"],
+            block
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("UPDATE order_payments SET status='duplicate_review' WHERE id='b'")
+                .unwrap();
+            crate::shifts::refresh_reviewed_collection(&conn, "b", "2026-02-16T19:05:00Z").unwrap();
+        }
+        let after = rule8_report(&db, &rule5_window(false));
+        let block = rule10_staff_block(&after, shift);
+        assert_eq!(block["totalCents"], 0);
+        assert_eq!(
+            crate::shifts::get_shift_summary(&db, shift).unwrap()["netCollections"],
+            block
         );
     }
 
@@ -13844,7 +14989,8 @@ mod tests {
                 0
             );
             conn.execute_batch(
-                "INSERT INTO orders(id,supabase_id,items,total_amount,total_amount_cents,status,
+                "UPDATE staff_shifts SET status='active',check_out_time=NULL;
+                 INSERT INTO orders(id,supabase_id,items,total_amount,total_amount_cents,status,
                    payment_status,branch_id,currency,created_at,updated_at)
                  VALUES('restored-order','remote-history','[]',100,10000,'completed','paid',
                    'branch-1','EUR','2026-02-15T12:00:00Z','2026-02-16T12:00:00Z');",
@@ -13874,6 +15020,11 @@ mod tests {
         .unwrap();
         {
             let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE staff_shifts SET status='closed',check_out_time='2026-02-16T18:00:00Z'",
+                [],
+            )
+            .unwrap();
             conn.execute("UPDATE payment_adjustments SET created_at='2026-02-16T13:00:00Z' WHERE order_id='restored-order'", []).unwrap();
             assert_eq!(
                 conn.query_row(
@@ -13986,7 +15137,24 @@ mod tests {
             let day = build_z_report_for_date(&db, &serde_json::json!({"branchId":"branch-1","date":"2026-02-16","cutoffAt":"2026-02-16T23:00:00Z"}), false).unwrap();
             let single = generate_z_report(&db, &serde_json::json!({"shiftId":shift})).unwrap();
             let single_json = &single["report"]["reportJson"];
-            for report in [&day.report_json, single_json] {
+            let refund = Cents::new(returned_cents).to_f64_dp2();
+            assert_eq!(day.report_json["sales"]["grossSales"], 85.0);
+            assert_eq!(day.report_json["sales"]["refundsTotal"], refund);
+            assert_eq!(day.report_json["sales"]["netSales"], 85.0 - refund);
+            let cash = if returned_cents == 1000 { 35.0 } else { 45.0 };
+            let report = &day.report_json;
+            assert_eq!(report["sales"]["cashSales"], cash);
+            assert_eq!(report["sales"]["cardSales"], 40.0);
+            assert_eq!(report["sales"]["twintSales"], 0.0);
+            assert_eq!(report["sales"]["voidsTotal"], 0.0);
+            assert_eq!(report["sales"]["totalSales"], 85.0);
+            assert_eq!(report["sales"]["dineInSales"], 85.0);
+            assert_eq!(report["daySummary"]["total"], cash + 40.0);
+            assert_eq!(report["sales"]["byType"]["instore"]["cash"]["total"], cash);
+            for tender in ["other", "twint", "platform_online", "platform_cod"] {
+                assert_eq!(report["paymentsBreakdown"][tender]["total"], 0.0);
+            }
+            for report in [single_json] {
                 for (key, expected) in [
                     ("cashSales", 35.0),
                     ("cardSales", 40.0),
@@ -14013,12 +15181,212 @@ mod tests {
     }
 
     #[test]
-    fn partial_remote_refund_on_reconstructed_receipt_never_enters_z_totals() {
+    fn w6x_foreign_receipt_keeps_only_the_local_payout() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        for (kind, amount) in [("refund", 300), ("void", 1200)] {
+            let db = rule8_seed();
+            {
+                let c = db.conn.lock().unwrap();
+                c.execute_batch(r#"DELETE FROM orders WHERE id<>'ord-1';
+                    UPDATE orders SET total_amount=12,total_amount_cents=1200,discount_amount=2,
+                        discount_amount_cents=200,tip_amount=1,tip_amount_cents=100,
+                        created_at='2026-02-16T11:00:00Z',supabase_id=id,terminal_id='other';
+                    UPDATE order_payments SET method='card',amount=12,amount_cents=1200,
+                        created_at='2026-02-16T11:00:00Z',payment_origin='sync_reconstructed',
+                        staff_shift_id=NULL,remote_payment_id='mirror',metadata='{"server_terminal_id":"other"}';"#).unwrap();
+            }
+            let window = rule8_window(true, LowerBoundMode::Exclusive);
+            let seller = rule8_report(&db, &window);
+            assert_eq!(seller.net_sales, 12.0);
+            crate::sync::remember_closed_payment_parent(&db.conn.lock().unwrap(),
+                &serde_json::json!({"id":"ord-1","z_report_id":"other-z","z_report_terminal_id":"other"})).unwrap();
+            rule8_adjustment(&db, kind, amount, "2026-02-16T13:00:00Z", false);
+            let day = rule8_report(&db, &window);
+            assert_eq!(day.gross_sales, 0.0);
+            assert_eq!(rule7_line(&day.report_json, "cash")["keptCents"], -amount);
+            assert_eq!(
+                day.net_sales + seller.net_sales,
+                (1200 - amount) as f64 / 100.0
+            );
+        }
+    }
+
+    #[test]
+    fn w6x_late_flag_does_not_follow_an_independent_refund() {
+        let db = rule8_seed();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                r#"DELETE FROM orders WHERE id<>'ord-1';
+            UPDATE order_payments SET payment_origin='sync_reconstructed',remote_payment_id='mirror',
+                metadata='{"late_order":true}';"#,
+            )
+            .unwrap();
+        rule8_adjustment(&db, "refund", 300, "2026-02-16T13:00:00Z", false);
+        let day = rule8_report(&db, &rule8_window(true, LowerBoundMode::Exclusive));
+        assert_eq!(rule7_line(&day.report_json, "cash")["keptCents"], -300);
+        assert!(day.report_json.get("lateOrders").is_none());
+    }
+
+    #[test]
+    fn w6x_closed_receipt_recovers_only_its_new_return() {
+        check_closed_return("cash", Some("cashier_drawer"));
+    }
+
+    #[test]
+    fn closed_card_return_needs_no_cash_handler() {
+        check_closed_return("card", None);
+    }
+
+    fn check_closed_return(method: &str, handler: Option<&str>) {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = rule8_seed();
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute_batch(
+                "DELETE FROM orders WHERE id<>'ord-1';
+                UPDATE orders SET supabase_id='remote';
+                UPDATE order_payments SET method='card',remote_payment_id='original';",
+            )
+            .unwrap();
+            crate::sync::remember_closed_payment_parent(
+                &c,
+                &serde_json::json!({"id":"remote","is_closed":true}),
+            )
+            .unwrap();
+            let p = serde_json::json!({"id":"original","order_id":"remote","payment_method":"card",
+                "amount":100,"currency":"EUR","created_at":"2026-02-15T12:00:00Z","status":"completed",
+                "adjustments":[{"id":"returned","adjustment_type":"refund","amount_cents":300,
+                "refund_method":method,"currency":"EUR","created_at":"2026-02-16T14:00:00Z",
+                "terminal_id":"term-1","staff_shift_id":"shift-zr-1","cash_handler":handler,
+                "client_occurred_at":"2026-02-16T12:00:00Z"}]});
+            for _ in 0..2 {
+                crate::sync::sync_remote_payment_into_local_for_test(&c, &p).unwrap();
+            }
+            assert_eq!(
+                c.query_row("SELECT COUNT(*) FROM payment_adjustments", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                c.query_row("SELECT COUNT(*) FROM order_payments", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+        let day = rule8_report(&db, &rule8_window(true, LowerBoundMode::Exclusive));
+        assert_eq!(day.net_sales, -3.0);
+        assert_eq!(rule7_line(&day.report_json, method)["keptCents"], -300);
+    }
+
+    #[test]
+    fn w6_closing_terminal_decides_foreign_mirror_custody() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let payload = serde_json::json!({"branchId":"branch-1","date":"2026-02-16","cutoffAt":"2026-02-16T23:00:00Z"});
+        for (closing, expected) in [
+            (Some("other"), 6500),
+            (Some("term-1"), 10000),
+            (None, 10000),
+        ] {
+            {
+                let c = db.conn.lock().unwrap();
+                db::set_setting(&c, "terminal", "terminal_id", "term-1").unwrap();
+                c.execute_batch(r#"UPDATE orders SET supabase_id=id,terminal_id='other';
+                    UPDATE order_payments SET payment_origin='sync_reconstructed',remote_payment_id='mirror',
+                        staff_shift_id=NULL,metadata='{"server_terminal_id":"other"}' WHERE id='pay-2';"#).unwrap();
+                let row = serde_json::json!({"id":"ord-2","is_closed":true,"z_report_id":"z",
+                    "z_report_terminal_id":closing,"terminal_id":"other"});
+                assert_eq!(
+                    crate::sync::apply_remote_orders_page_for_test(&c, vec![row]),
+                    None
+                );
+            }
+            let day = build_z_report_for_date(&db, &payload, false).unwrap();
+            assert_eq!(
+                day.report_json["sales"]["totalSales_cents"], expected,
+                "{closing:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn w6_restored_card_and_cash_return_keep_both_movements() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        for cents in [300, 1200] {
+            let db = test_db();
+            seed_closed_shift(&db);
+            {
+                let c = db.conn.lock().unwrap();
+                c.execute_batch("DELETE FROM payment_adjustments; DELETE FROM order_payments;
+                    DELETE FROM orders WHERE id<>'ord-1';
+                    UPDATE orders SET total_amount=12,total_amount_cents=1200,supabase_id='remote',currency='EUR';").unwrap();
+                let p = serde_json::json!({"id":"card","order_id":"remote","payment_method":"card","amount":12,
+                    "currency":"EUR","status":if cents==1200 {"refunded"} else {"completed"},
+                    "created_at":"2026-02-16T12:00:00Z","updated_at":"2026-02-16T13:00:00Z",
+                    "adjustments":[{"id":"cash","adjustment_type":"refund","amount_cents":cents,
+                    "refund_method":"cash","currency":"EUR","created_at":"2026-02-16T13:00:00Z"}]});
+                for _ in 0..2 {
+                    crate::sync::sync_remote_payment_into_local_for_test(&c, &p).unwrap();
+                }
+            }
+            let day = build_z_report_for_date(&db,&serde_json::json!({"branchId":"branch-1","date":"2026-02-16","cutoffAt":"2026-02-16T23:00:00Z"}),false).unwrap();
+            assert_eq!(rule7_line(&day.report_json, "card")["keptCents"], 1200);
+            assert_eq!(rule7_line(&day.report_json, "cash")["keptCents"], -cents);
+            assert_eq!(day.report_json["sales"]["netSales_cents"], 1200 - cents);
+        }
+    }
+
+    #[test]
+    fn only_a_closed_foreign_mirror_leaves_the_day() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_closed_shift(&db);
+        let payload = serde_json::json!({"branchId":"branch-1","date":"2026-02-16","cutoffAt":"2026-02-16T23:00:00Z"});
+        {
+            let c = db.conn.lock().unwrap();
+            db::set_setting(&c, "terminal", "terminal_id", "term-1").unwrap();
+            c.execute_batch("UPDATE orders SET supabase_id=id,terminal_id='other';
+                UPDATE order_payments SET payment_origin='sync_reconstructed',remote_payment_id='mirror',staff_shift_id=NULL WHERE id='pay-2';").unwrap();
+            c.execute_batch(r#"UPDATE orders SET plugin='box' WHERE id='ord-2';
+                UPDATE order_payments SET metadata='{"server_terminal_id":"other"}' WHERE id='pay-2';"#).unwrap();
+            for id in ["ord-1", "ord-2"] {
+                let row = serde_json::json!({"id":id,"is_closed":true,"z_report_id":"other-z","z_report_terminal_id":"other","terminal_id":"other","status":"completed"});
+                assert_eq!(
+                    crate::sync::apply_remote_orders_page_for_test(&c, vec![row]),
+                    None
+                );
+            }
+        }
+        let day = build_z_report_for_date(&db, &payload, false).unwrap();
+        assert_eq!(day.report_json["sales"]["totalSales_cents"], 6500);
+        assert_eq!(day.report_json["sales"]["cashSales_cents"], 2500);
+        assert_eq!(day.report_json["sales"]["platforms"], serde_json::json!([]));
+        for proof in [r#"{"server_terminal_id":"term-1"}"#, "{}"] {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE order_payments SET metadata=?1 WHERE id='pay-2'",
+                    [proof],
+                )
+                .unwrap();
+            let day = build_z_report_for_date(&db, &payload, false).unwrap();
+            assert_eq!(day.report_json["sales"]["totalSales_cents"], 10000);
+        }
+    }
+
+    #[test]
+    fn partial_remote_refund_on_reconstructed_receipt_enters_day_once() {
         assert_returned_reconstructed_receipt_z_totals(600);
     }
 
     #[test]
-    fn full_remote_refund_on_reconstructed_receipt_never_enters_z_totals() {
+    fn full_remote_refund_on_reconstructed_receipt_enters_day_once() {
         assert_returned_reconstructed_receipt_z_totals(1000);
     }
 
@@ -14038,6 +15406,7 @@ mod tests {
 
     #[test]
     fn local_and_imported_refunds_match_master_financials_with_separate_z_custody() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         for amount in [6.0, 10.0] {
             let local = test_db();
             let imported = test_db();
@@ -14050,12 +15419,30 @@ mod tests {
                     UPDATE order_payments SET amount=10,amount_cents=1000 WHERE id='pay-1';
                     UPDATE cash_drawer_sessions SET total_cash_sales=45,total_cash_sales_cents=4500,total_refunds=0,total_refunds_cents=0;").unwrap();
             }
+            local
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch(
+                    "UPDATE staff_shifts SET status='active',check_out_time=NULL;
+                 UPDATE cash_drawer_sessions SET closed_at=NULL;",
+                )
+                .unwrap();
             crate::refunds::refund_payment(&local, &serde_json::json!({"paymentId":"pay-1","amount":amount,"reason":"customer return","refundMethod":"cash"})).unwrap();
             {
                 let conn = local.conn.lock().unwrap();
                 // Keep the real native return inside this historical fixture's
                 // report window; its money and custody come from refund_payment.
-                conn.execute("UPDATE payment_adjustments SET created_at='2026-02-16T13:00:00Z',updated_at='2026-02-16T13:00:00Z',staff_shift_id=?1", [&local_shift]).unwrap();
+                conn.execute_batch("UPDATE staff_shifts SET status='closed',check_out_time='2026-02-16T18:00:00Z';
+                    UPDATE cash_drawer_sessions SET closed_at='2026-02-16T18:00:00Z';
+                    UPDATE payment_adjustments SET created_at='2026-02-16T13:00:00Z',updated_at='2026-02-16T13:00:00Z';").unwrap();
+                assert_eq!(
+                    conn.query_row("SELECT staff_shift_id FROM payment_adjustments", [], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .unwrap(),
+                    local_shift
+                );
             }
             {
                 let conn = imported.conn.lock().unwrap();
@@ -15032,7 +16419,7 @@ mod tests {
         assert_eq!(efood["vendorOnline"], 0.0);
     }
 
-    /// Founder, 20/12/2026 (Το Μικρό Παρίσι): the Z gave a driver 6.60 of card
+    /// Founder, 20/12/2026 (a live shop): the Z gave a driver 6.60 of card
     /// while they had also carried 104.00 of BOX orders paid online, and its
     /// platforms section said «BOX · cash 0.00». Every card of a driver is one
     /// figure now, and the section names the money paid online.
@@ -15662,7 +17049,7 @@ mod tests {
         let shift_id = seed_closed_shift(&db);
         {
             let conn = db.conn.lock().unwrap();
-            // Tomikro: the switch is off; the old owner rate no longer counts.
+            // field incident: the switch is off; the old owner rate no longer counts.
             db::set_setting(&conn, "tax", "vat_print_on_receipt", "false").unwrap();
             db::set_setting(&conn, "tax", "default_tax_rate", "8.1").unwrap();
             // The cents column wins over a stale REAL value; a row written
@@ -15871,6 +17258,41 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0]["id"], "drawer-branch-1");
         }
+    }
+
+    #[test]
+    fn repair_money_recognition_is_claimed_only_by_the_stored_day() {
+        let db = test_db();
+        seed_closed_shift(&db);
+        seed_second_closed_shift(&db);
+        {
+            let conn = db.conn.lock().unwrap();
+            db::set_setting(&conn, "terminal", "terminal_id", "term-1").unwrap();
+            for (id, terminal) in [("mine", "term-1"), ("other", "term-2")] {
+                db::set_setting(&conn,"repair_money_checked",id,&serde_json::json!({
+                    "branchId":"branch-1","terminalId":terminal,"checkedBy":"manager","checkedAt":"2026-02-16T12:01:00Z"
+                }).to_string()).unwrap();
+            }
+        }
+        let payload = serde_json::json!({"branchId":"branch-1","date":"2026-02-16"});
+        for _ in 0..2 {
+            assert_eq!(
+                build_z_report_for_date(&db, &payload, true)
+                    .unwrap()
+                    .report_json["repairCheckedCount"],
+                1
+            );
+        }
+        generate_z_report_for_date(&db, &payload).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let checked = |id| {
+            serde_json::from_str::<serde_json::Value>(
+                &db::get_setting(&conn, "repair_money_checked", id).unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(checked("mine")["reportId"].is_string());
+        assert!(checked("other")["reportId"].is_null());
     }
 
     #[test]
@@ -16728,29 +18150,53 @@ mod tests {
     }
 
     #[test]
-    fn money_in_drawer_uses_each_terminal_latest_count_instead_of_summing_handoffs() {
-        let drawer_rows = vec![
-            serde_json::json!({
-                "terminalId": "terminal-1",
-                "closing": 200.0,
-                "expected": 198.0,
-                "variance": 2.0
-            }),
-            serde_json::json!({
-                "terminalId": "terminal-1",
-                "closing": 250.0,
-                "expected": 249.0,
-                "variance": 1.0
-            }),
-            serde_json::json!({
-                "terminalId": "terminal-2",
-                "closing": 80.0,
-                "expected": 80.0,
-                "variance": 0.0
-            }),
-        ];
+    fn drawer_takeover_vectors() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../shared/reports/__fixtures__/z-drawer-takeover-vectors.json"
+        ))
+        .unwrap();
+        for case in fixture["scenarios"].as_array().unwrap() {
+            let rows: Vec<_> = case["drawers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "id":d["id"], "terminalId":d["terminal"], "role":d["role"],
+                        "openedAt":d["openedAt"], "closedAt":d["closedAt"],
+                        "opening":d["openingCents"].as_f64().unwrap()/100.0,
+                        "expected":d["expectedCents"].as_f64().unwrap()/100.0,
+                        "closing":d["countedCents"].as_f64().unwrap()/100.0
+                    })
+                })
+                .collect();
+            let (opening, expected, counted) = drawer_day_cents(&rows);
+            assert_eq!(
+                serde_json::json!({"openingCents":opening,"expectedCents":expected,
+                "countedCents":counted,"varianceCents":counted-expected}),
+                case["expect"],
+                "{}",
+                case["name"]
+            );
+        }
+    }
 
-        assert_eq!(money_in_drawer_from_rows(&drawer_rows), 330.0);
+    #[test]
+    fn drawer_takeover_uses_instants_and_expected_cash_while_open() {
+        let rows = vec![
+            serde_json::json!({"terminalId":"one","role":"cashier","openedAt":"2026-12-26T09:00:00Z",
+                "opening":50,"expected":70,"closing":0}),
+            serde_json::json!({"terminalId":"one","role":"cashier","openedAt":"2026-12-26T10:00:00+02:00",
+                "closedAt":"2026-12-26T11:00:00+02:00","opening":20,"expected":55,"closing":50}),
+        ];
+        assert_eq!(drawer_day_cents(&rows), (2000, 7500, 7000));
+        let takeover = [
+            serde_json::json!({"terminalId":"one","role":"cashier","openedAt":"2026-12-26T08:00:00Z",
+                "closedAt":"2026-12-26T09:00:00Z","opening":100,"expected":500,"closing":500}),
+            serde_json::json!({"terminalId":"one","role":"cashier","openedAt":"2026-12-26T09:00:00Z",
+                "opening":500,"expected":900,"closing":0}),
+        ];
+        assert_eq!(drawer_day_cents(&takeover), (10000, 90000, 90000));
     }
 
     #[test]
@@ -17495,7 +18941,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Tomikro Parisi, 30/09/2026 (desktop 1.4.119): the closing Z deleted
+    /// a live shop, 30/09/2026 (desktop 1.4.119): the closing Z deleted
     /// every print job created before the cutoff, including one whose raw_tcp
     /// attempt was still `submitting`. Foreign keys are off during the
     /// rollover, so that attempt survived with no job above it and blocked
@@ -17673,7 +19119,7 @@ mod tests {
             conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
             seed_print_attempt(&conn, "pa-legacy-sent", "pj-long-gone", "sent");
             seed_print_attempt(&conn, "pa-legacy-cancelled", "pj-repaired", "cancelled");
-            seed_print_attempt(&conn, "pa-legacy-submitting", "pj-tomikro", "submitting");
+            seed_print_attempt(&conn, "pa-legacy-submitting", "pj-field", "submitting");
             conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
         }
 
@@ -17714,7 +19160,7 @@ mod tests {
         {
             let conn = db.conn.lock().unwrap();
             conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
-            seed_print_attempt(&conn, "pa-tomikro", "pj-deleted-at-z", "submitting");
+            seed_print_attempt(&conn, "pa-field", "pj-deleted-at-z", "submitting");
             conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
 
             let manager =
@@ -17753,9 +19199,9 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(action_id, "print_orphan_attempt_closed");
-            assert_eq!(entity_id, "pa-tomikro");
+            assert_eq!(entity_id, "pa-field");
             let payload: Value = serde_json::from_str(&payload).unwrap();
-            assert_eq!(payload["attemptId"], "pa-tomikro");
+            assert_eq!(payload["attemptId"], "pa-field");
             assert_eq!(payload["printJobId"], "pj-deleted-at-z");
             assert_eq!(payload["previousState"], "submitting");
             assert_eq!(payload["transport"], "raw_tcp");
@@ -18011,10 +19457,9 @@ mod tests {
         let conn = db.conn.lock().unwrap();
         let stored = db::get_setting(&conn, "system", "last_z_report_timestamp");
         assert!(stored.is_some(), "timestamp should be stored in settings");
-        let orders_since = db::get_setting(&conn, "sync", "orders_since");
-        assert_eq!(
-            orders_since, stored,
-            "orders_since cursor should advance with z-report submit"
+        assert!(
+            db::get_setting(&conn, "sync", "orders_since").is_none(),
+            "a Z cannot manufacture a server pull position"
         );
         assert!(
             db::get_setting(&conn, "system", PENDING_Z_REPORT_CONTEXT_KEY).is_none(),
@@ -19378,10 +20823,10 @@ mod tests {
         .expect("insert day drawer");
     }
 
-    /// The Tomikro day of 12-13/10/2026 (terminal-d80762ac, Greece UTC+3):
+    /// The shop day of 12-13/10/2026 (terminal-d80762ac, Greece UTC+3):
     /// previous Z 12/10 04:04Z; the night cashier checked out 03:30Z, then two
     /// short shifts 03:40:32→03:40:53Z and 03:43:17→03:44:10Z.
-    fn seed_tomikro_13_10_day(db: &DbState) {
+    fn seed_field_13_10_day(db: &DbState) {
         let conn = db.conn.lock().unwrap();
         db::set_setting(
             &conn,
@@ -19417,7 +20862,7 @@ mod tests {
             "INSERT INTO orders (id, order_number, items, total_amount, total_amount_cents, status,
                                  order_type, payment_status, staff_shift_id, branch_id,
                                  sync_status, created_at, updated_at)
-             VALUES ('tomikro-night-order', '#1', '[]', 12.5, 1250, 'completed', 'pickup', 'paid',
+             VALUES ('field-night-order', '#1', '[]', 12.5, 1250, 'completed', 'pickup', 'paid',
                      'night', 'branch-1', 'synced', '2026-10-12T20:00:00Z', '2026-10-12T20:00:00Z')",
             [],
         )
@@ -19425,7 +20870,7 @@ mod tests {
         conn.execute(
             "INSERT INTO order_payments (id, order_id, method, amount, amount_cents, status,
                                          staff_shift_id, currency, created_at, updated_at)
-             VALUES ('tomikro-night-payment', 'tomikro-night-order', 'cash', 12.5, 1250,
+             VALUES ('field-night-payment', 'field-night-order', 'cash', 12.5, 1250,
                      'completed', 'night', 'EUR', '2026-10-12T20:00:00Z', '2026-10-12T20:00:00Z')",
             [],
         )
@@ -19438,7 +20883,7 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    /// Incident replay (Tomikro, desktop 1.4.127, 13/10/2026). Before: at
+    /// Incident replay (field incident, desktop 1.4.127, 13/10/2026). Before: at
     /// 06:45 local no Z was pending (the clock said 07:00), the sidebar Z
     /// opened the check-in, a cashier checked in at 03:45:32Z, and the Z at
     /// 04:05Z closed a window frozen at 03:44:10Z while that shift and its
@@ -19446,9 +20891,9 @@ mod tests {
     /// checkout, dated 12/10 (the day started with the night cashier), and at
     /// 03:45Z it closes the whole day: no shift, drawer or order survives.
     #[test]
-    fn test_tomikro_13_10_incident_z_is_offered_after_last_checkout_and_clears_the_day() {
+    fn test_field_13_10_incident_z_is_offered_after_last_checkout_and_clears_the_day() {
         let db = test_db();
-        seed_tomikro_13_10_day(&db);
+        seed_field_13_10_day(&db);
         let payload = serde_json::json!({ "branchId": "branch-1" });
 
         let status =
@@ -19514,9 +20959,9 @@ mod tests {
     /// a Z attempt at 04:05Z is refused naming it; the shift and its drawer
     /// are left exactly as they are.
     #[test]
-    fn test_tomikro_13_10_check_in_before_the_z_blocks_it_naming_the_shift() {
+    fn test_field_13_10_check_in_before_the_z_blocks_it_naming_the_shift() {
         let db = test_db();
-        seed_tomikro_13_10_day(&db);
+        seed_field_13_10_day(&db);
         {
             let conn = db.conn.lock().unwrap();
             insert_day_shift(
@@ -19985,6 +21430,89 @@ mod tests {
     }
 
     #[test]
+    fn delivery_cash_z_fallback_skips_only_refunds_already_in_the_drawer_balance() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let at = "2026-12-31T10:00:00Z";
+        insert_day_shift(&conn, "driver", "Courier", "driver", at, None);
+        insert_day_shift(&conn, "drawer", "Cashier", "cashier", at, None);
+
+        // The driver paid both refunds in cash against the card leg.
+        for (order, shift, metadata) in [
+            ("held", "driver", None),
+            (
+                "reset",
+                "drawer",
+                Some(r#"{"delivery_driver_refund_cents":300}"#),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO orders (id,order_number,items,total_amount,total_amount_cents,status,
+                     order_type,payment_status,staff_shift_id,branch_id,sync_status,created_at,updated_at)
+                 VALUES (?1,?1,'[]',15,1500,'pending','delivery','paid',?2,'branch-1','pending',?3,?3)",
+                params![order, shift, at],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO order_payments (id,order_id,method,amount,amount_cents,status,
+                     staff_shift_id,currency,metadata,created_at,updated_at)
+                 VALUES (?1 || '-cash',?1,'cash',11,1100,'completed',?2,'EUR',?3,?4,?4),
+                        (?1 || '-card',?1,'card',4,400,'completed',?2,'EUR',NULL,?4,?4)",
+                params![order, shift, metadata, at],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO payment_adjustments (id,payment_id,order_id,adjustment_type,amount,
+                     amount_cents,reason,staff_shift_id,refund_method,cash_handler,sync_state,created_at,updated_at)
+                 VALUES (?1 || '-return',?1 || '-card',?1,'refund',3,300,'Return','driver',
+                         'cash','driver_shift','pending',?2,?2)",
+                params![order, at],
+            ).unwrap();
+        }
+
+        let row = build_staff_cash_breakdown_row(&conn, "driver", None, "driver", 100.0).unwrap();
+        assert_eq!(row["cashCollected"], 11.0);
+        assert_eq!(row["cashRefunds"], 3.0);
+        assert_eq!(row["cashToReturn"], 108.0);
+    }
+
+    #[test]
+    fn delivery_cash_z_fallback_does_not_debit_a_fully_returned_split_leg_after_reset() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let at = "2026-12-31T10:00:00Z";
+        insert_day_shift(&conn, "driver", "Courier", "driver", at, None);
+        insert_day_shift(&conn, "drawer", "Cashier", "cashier", at, None);
+        conn.execute(
+            "INSERT INTO orders (id,order_number,items,total_amount,total_amount_cents,status,
+                 order_type,payment_status,staff_shift_id,branch_id,sync_status,created_at,updated_at)
+             VALUES ('reset','1','[]',15,1500,'pending','delivery','partially_paid','drawer',
+                     'branch-1','pending',?1,?1)",
+            [at],
+        )
+        .unwrap();
+        // The returned portion stays on the driver's shift. Only the other leg moves.
+        conn.execute(
+            "INSERT INTO order_payments (id,order_id,method,amount,amount_cents,status,
+                 staff_shift_id,currency,created_at,updated_at)
+             VALUES ('returned','reset','cash',4,400,'refunded','driver','EUR',?1,?1),
+                    ('moved','reset','cash',11,1100,'completed','drawer','EUR',?1,?1)",
+            [at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO payment_adjustments (id,payment_id,order_id,adjustment_type,amount,
+                 amount_cents,reason,staff_shift_id,refund_method,cash_handler,sync_state,created_at,updated_at)
+             VALUES ('refund','returned','reset','refund',4,400,'Return','driver','cash',
+                     'driver_shift','pending',?1,?1)",
+            [at],
+        ).unwrap();
+        let row = build_staff_cash_breakdown_row(&conn, "driver", None, "driver", 100.0).unwrap();
+        assert_eq!(row["cashCollected"], 0.0);
+        assert_eq!(row["cashRefunds"], 0.0);
+        assert_eq!(row["cashToReturn"], 100.0);
+    }
+
+    #[test]
     fn server_repair_projection_covers_cross_day_refund_and_fails_closed_without_evidence() {
         let state = test_db();
         let conn = state.conn.lock().unwrap();
@@ -20024,6 +21552,8 @@ mod tests {
             "branch-1",
             "2026-05-01T00:00:00Z",
             "2026-05-03T00:00:00Z",
+            LowerBoundMode::Inclusive,
+            false,
         )
         .expect("authoritative projection");
         assert_eq!(projection["repairOrders"], 2);
@@ -20041,10 +21571,72 @@ mod tests {
                 "branch-1",
                 "2026-05-01T00:00:00Z",
                 "2026-05-03T00:00:00Z",
+                LowerBoundMode::Inclusive,
+                false,
             )
             .unwrap_err(),
             "REPAIR_REPORTING_EVIDENCE_REQUIRED",
         );
+    }
+
+    #[test]
+    fn mixed_retail_repair_z_counts_the_tender_once_even_with_a_settlement_mirror() {
+        let db = test_db();
+        seed_original_currency_report(&db);
+        let conn = db.conn.lock().unwrap();
+        // The ordinary pickup in this in-memory fixture is 10 paid in cash.
+        // The repair was taken in several days earlier and paid by card now.
+        conn.execute_batch(
+            "INSERT INTO orders(id,order_number,items,total_amount,total_amount_cents,status,order_type,
+               order_context,payment_status,staff_shift_id,branch_id,currency,created_at,updated_at)
+             VALUES ('repair-mirror','R1028','[]',100,10000,'completed','pickup','repair_settlement',
+               'paid','currency-shift','branch-1','CHF','2026-02-12T13:00:00Z','2026-02-16T13:00:00Z');
+             INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,staff_shift_id,currency,created_at,updated_at)
+             VALUES ('repair-payment','repair-mirror','card',100,10000,'completed','currency-shift','CHF',
+               '2026-02-16T13:00:00Z','2026-02-16T13:00:00Z');
+             UPDATE staff_shifts SET repair_tender_sales=100,repair_cash_sales=0,repair_card_sales=100,
+               repair_orders_count=1,repair_projection_version=2,repair_projection_synced_at='2026-02-16T13:00:01Z'
+             WHERE id='currency-shift';",
+        ).expect("mixed retail and repair fixture");
+        let projected = |mode, end: &str| {
+            load_server_repair_projection(
+                &conn,
+                "branch-1",
+                "2026-02-16T09:00:00Z",
+                end,
+                mode,
+                false,
+            )
+            .unwrap()["repairOrders"]
+                .as_i64()
+                .unwrap()
+        };
+        assert_eq!(
+            projected(LowerBoundMode::Inclusive, "2026-02-16T18:00:00Z"),
+            1
+        );
+        assert_eq!(
+            projected(LowerBoundMode::Exclusive, "2026-02-16T18:00:00Z"),
+            0
+        );
+        assert_eq!(
+            projected(LowerBoundMode::Inclusive, "2026-02-16T17:59:59Z"),
+            0
+        );
+        drop(conn);
+        let day = rule8_report(&db, &rule5_window(false));
+        let sales = &day.report_json["sales"];
+        assert_eq!(sales["totalOrders"], 2, "{sales}");
+        assert_eq!(sales["repairOrders"], 1);
+        assert_eq!(sales["repairSales_cents"], 10000);
+        assert_eq!(sales["totalSales_cents"], 11000);
+        assert_eq!(sales["cashSales_cents"], 1000);
+        assert_eq!(sales["cardSales_cents"], 10000);
+        assert!(rule5_has_order(&day, "currency-order"));
+        assert!(!rule5_has_order(&day, "repair-mirror"));
+        let tomorrow = rule8_report(&db, &rule5_window(true));
+        assert_eq!(tomorrow.report_json["sales"]["totalSales_cents"], 0);
+        assert_eq!(tomorrow.report_json["sales"]["repairOrders"], 0);
     }
 
     #[test]
@@ -20088,6 +21680,15 @@ mod tests {
             apply_repair_reporting_projection(&state, &projection).unwrap()["wasReplay"],
             true
         );
+        assert!(invalidate_repair_reporting_projection(&state, Some(shift_id)).unwrap());
+        assert_eq!(
+            apply_repair_reporting_projection(&state, &projection).unwrap()["applied"],
+            true
+        );
+        assert_eq!(
+            apply_repair_reporting_projection(&state, &projection).unwrap()["wasReplay"],
+            true
+        );
         let mut stale = projection.clone();
         stale.projection_version = 2;
         stale.projected_at = "2026-08-25T10:10:00Z".to_string();
@@ -20096,7 +21697,7 @@ mod tests {
             true
         );
         let mut collision = projection.clone();
-        collision.overall_tender = 179.0;
+        collision.repair_tender += 1.0;
         assert_eq!(
             apply_repair_reporting_projection(&state, &collision).unwrap_err(),
             "REPAIR_REPORTING_EVIDENCE_COLLISION"
@@ -20247,7 +21848,7 @@ mod tests {
 
         // The tender projection's own errors are unchanged.
         let mut collision = projection.clone();
-        collision.overall_tender = 999.0;
+        collision.repair_cash += 1.0;
         assert_eq!(
             apply_repair_reporting_projection_with_vat(&state, &collision, Some(&vat(2, shift_id)))
                 .unwrap_err(),
@@ -20386,6 +21987,33 @@ mod tests {
                 "the Z's VAT includes the repair VAT"
             );
         }
+    }
+
+    #[test]
+    fn repair_invalidation_never_guesses_a_shift() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let state = test_db();
+        for role in ["cashier", "manager", "driver", "server"] {
+            state.conn.lock().unwrap().execute(
+                "INSERT INTO staff_shifts (id, staff_id, role_type, branch_id, terminal_id,
+                    check_in_time, status, created_at, updated_at)
+                 VALUES (?1, ?1, ?1, 'branch-1', 'term-1', '2026-08-25T09:00:00Z', 'active', 'now', 'now')",
+                [role]).unwrap();
+        }
+        for shift in [None, Some("driver"), Some("server")] {
+            assert!(!invalidate_repair_reporting_projection(&state, shift).unwrap());
+        }
+        assert!(invalidate_repair_reporting_projection(&state, Some("cashier")).unwrap());
+        let conn = state.conn.lock().unwrap();
+        let changed: String = conn
+            .query_row(
+                "SELECT group_concat(id) FROM staff_shifts
+            WHERE repair_projection_version>0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(changed, "cashier");
     }
 
     #[test]
@@ -21468,7 +23096,7 @@ mod tests {
     }
 }
 
-/// Field incident 29/09/2026 (Le Petit Paris): the Z was held by fiscal rows
+/// Field incident 29/09/2026 (a live shop): the Z was held by fiscal rows
 /// of a store with no fiscal plugin, through a guard that checked today's
 /// UTC date and answered in English. On the desktop that guard only ran in a
 /// command the renderer never calls. These pin the window the guard checks,
@@ -22459,6 +24087,479 @@ mod offline_week_tests {
         .unwrap()
     }
 
+    #[test]
+    fn empty_window_ignores_other_branches_and_previous_cutoff() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let c = db.conn.lock().unwrap();
+            db::set_setting(&c, "system", "last_z_report_timestamp", T0).unwrap();
+            for (id, branch, time) in [
+                ("other", "branch-2", "2026-10-19T12:00:00Z"),
+                ("boundary", BRANCH, T0),
+            ] {
+                c.execute("INSERT INTO orders(id,branch_id,order_number,items,total_amount,status,order_type,payment_status,sync_status,created_at,updated_at)
+                    VALUES(?1,?2,?1,'[]',12,'completed','pickup','pending','synced',?3,?3)",rusqlite::params![id,branch,time]).unwrap();
+            }
+        }
+        let prepared =
+            prepare_z_report_submission_at(&db, &payload(), utc("2026-10-20T02:30:00Z")).unwrap();
+        let result = finalize_prepared_z_report_submission(&db, &prepared).unwrap();
+        assert_eq!(result["success"], true);
+        assert_eq!(
+            count(
+                &db.conn.lock().unwrap(),
+                "SELECT COUNT(*) FROM orders WHERE id='other'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn online_z_without_a_shift_still_closes_an_empty_window() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let prepared =
+            prepare_z_report_submission_at(&db, &payload(), utc("2026-10-20T02:30:00Z")).unwrap();
+        assert!(prepared.z_report_id.is_none());
+        let result = finalize_prepared_z_report_submission(&db, &prepared).unwrap();
+        assert_eq!(result["success"], true);
+        assert_eq!(
+            db::get_setting(
+                &db.conn.lock().unwrap(),
+                "system",
+                "last_z_report_timestamp"
+            ),
+            Some(prepared.rollover_timestamp)
+        );
+    }
+
+    #[test]
+    fn online_z_without_a_shift_preserves_a_paid_order() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let conn = db.conn.lock().unwrap();
+            seed_day(&conn, &day_one());
+            conn.execute_batch(
+                "UPDATE orders SET staff_shift_id=NULL;
+                UPDATE order_payments SET staff_shift_id=NULL;
+                DELETE FROM cash_drawer_sessions;
+                DELETE FROM staff_shifts;",
+            )
+            .unwrap();
+        }
+        let prepared =
+            prepare_z_report_submission_at(&db, &payload(), utc("2026-10-20T02:30:00Z")).unwrap();
+        assert!(prepared.z_report_id.is_none());
+        let answer = finalize_prepared_z_report_submission(&db, &prepared).unwrap();
+        assert_eq!(answer["localCloseRefused"], "no_report");
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM orders"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM order_payments"), 1);
+        assert_eq!(
+            db::get_setting(&conn, "system", "last_z_report_timestamp").as_deref(),
+            Some(T0)
+        );
+    }
+
+    #[test]
+    fn offline_confirmation_preserves_a_return_received_after_local_close() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        seed_day(&db.conn.lock().unwrap(), &day_one());
+        let (_, id) = close_locally(&db, "2026-10-20T02:30:00Z");
+        let c = db.conn.lock().unwrap();
+        let frozen = stored_and_queued(&c, &id).0;
+        c.execute_batch(
+            "INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,
+            amount,amount_cents,reason,sync_state,imported_remote,created_at,updated_at)
+            VALUES('arrived','pay-ord-d1','ord-d1','refund',3,300,'','applied',1,
+                '2026-10-19T21:00:00Z','2026-10-19T21:00:00Z')",
+        )
+        .unwrap();
+        on_z_report_confirmed(&c, &id).unwrap();
+        assert_eq!(z_state(&c, &id).0.as_deref(), Some(Z_CLOSE_STATE_SWEPT));
+        assert_eq!(stored_and_queued(&c, &id).0, frozen);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM payment_adjustments a JOIN order_payments p
+            ON p.id=a.payment_id WHERE a.id='arrived' AND a.amount_cents=300
+            AND julianday(a.created_at)>julianday('2026-10-20T02:30:00Z')"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn late_full_return_keeps_sale_and_refund_in_the_open_day() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_one());
+            db::set_setting(&c, "sync", "orders_seen_until", T0).unwrap();
+        }
+        close_locally(&db, "2026-10-20T02:30:00Z");
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_two());
+            let at = "2026-10-19T21:00:00Z";
+            let order = serde_json::json!({"id":"late-return","client_order_id":"returned","branch_id":BRANCH,
+                "terminal_id":"term-1","order_type":"pickup","status":"completed","payment_status":"paid",
+                "total_amount":12,"currency":"EUR","items":[],"created_at":at,"updated_at":at});
+            let p = serde_json::json!({"id":"returned-payment","order_id":"late-return","status":"refunded",
+                "payment_method":"card","amount":12,"currency":"EUR","created_at":at,"updated_at":at,
+                "adjustments":[{"id":"return","adjustment_type":"refund","amount_cents":1200,"currency":"EUR","created_at":at}]});
+            for _ in 0..2 {
+                assert_eq!(
+                    crate::sync::apply_remote_orders_page_for_test(&c, vec![order.clone()]),
+                    None
+                );
+                crate::sync::sync_remote_payment_into_local_for_test(&c, &p).unwrap();
+            }
+        }
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute_batch(
+                "SAVEPOINT missing_proof;
+                UPDATE payment_adjustments SET amount_cents=1100 WHERE id='return';",
+            )
+            .unwrap();
+            let window = closing_z_report_window_at(&c, BRANCH, "2099-02-17T20:00:00Z");
+            assert_eq!(
+                load_unsettled_payment_blockers_for_window(&c, BRANCH, &window)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            c.execute_batch("ROLLBACK TO missing_proof; RELEASE missing_proof")
+                .unwrap();
+        }
+        let day = build_z_report_for_date(&db, &payload(), false)
+            .unwrap()
+            .report_json;
+        assert_eq!(day["sales"]["grossSales_cents"], 2450);
+        assert_eq!(day["sales"]["netSales_cents"], 1250);
+        assert_eq!(
+            day["lateOrders"],
+            serde_json::json!({"count":1,"cash":0.0,"card":0.0})
+        );
+        let prepared = prepare_z_report_submission_at(
+            &db,
+            &payload(),
+            Utc::now() + chrono::Duration::seconds(2),
+        )
+        .unwrap();
+        let c = db.conn.lock().unwrap();
+        let (stored, _) = stored_and_queued(&c, prepared.z_report_id.as_deref().unwrap());
+        assert_eq!(stored["sales"]["netSales_cents"], 1250);
+    }
+
+    #[test]
+    fn refunded_header_waits_for_both_receipt_and_return() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        for at in ["2026-10-19T21:00:00Z", "2026-10-20T19:00:00Z"] {
+            let db = test_db();
+            {
+                let c = db.conn.lock().unwrap();
+                seed_day(&c, &day_one());
+                db::set_setting(&c, "sync", "orders_seen_until", T0).unwrap();
+            }
+            close_locally(&db, "2026-10-20T02:30:00Z");
+            {
+                let c = db.conn.lock().unwrap();
+                seed_day(&c, &day_two());
+                let order = serde_json::json!({"id":"late-return","client_order_id":"returned","branch_id":BRANCH,
+                "terminal_id":"term-1","order_type":"pickup","status":"completed","payment_status":"refunded",
+                "total_amount":12,"currency":"EUR","items":[],"created_at":at,"updated_at":at});
+                let p = serde_json::json!({"id":"returned-payment","order_id":"late-return","status":"refunded",
+                "payment_method":"card","amount":12,"currency":"EUR","created_at":at,"updated_at":at,
+                "adjustments":[{"id":"return","adjustment_type":"refund","amount_cents":1200,"currency":"EUR","created_at":at}]});
+                for pass in 0..2 {
+                    assert_eq!(
+                        crate::sync::apply_remote_orders_page_for_test(&c, vec![order.clone()]),
+                        None
+                    );
+                    if pass == 0 {
+                        assert_eq!(
+                            crate::sync::paid_orders_missing_local_mirror_candidates(&c).unwrap(),
+                            vec!["returned"]
+                        );
+                        let mut receipt = p.clone();
+                        receipt["status"] = "completed".into();
+                        receipt["adjustments"] = serde_json::json!([]);
+                        crate::sync::sync_remote_payment_into_local_for_test(&c, &receipt).unwrap();
+                        assert_eq!(
+                            crate::sync::paid_orders_missing_local_mirror_candidates(&c).unwrap(),
+                            vec!["returned"]
+                        );
+                        let window = closing_z_report_window_at(&c, BRANCH, "2099-02-17T20:00:00Z");
+                        assert_eq!(
+                            load_unsettled_payment_blockers_for_window(&c, BRANCH, &window)
+                                .unwrap()
+                                .len(),
+                            1
+                        );
+                    }
+                    crate::sync::sync_remote_payment_into_local_for_test(&c, &p).unwrap();
+                    assert!(crate::sync::paid_orders_missing_local_mirror_candidates(&c)
+                        .unwrap()
+                        .is_empty());
+                }
+            }
+
+            let day = build_z_report_for_date(&db, &payload(), false).unwrap();
+            assert_eq!(day.net_sales, 12.5);
+            assert!(prepare_z_report_submission_at(
+                &db,
+                &payload(),
+                Utc::now() + chrono::Duration::seconds(2)
+            )
+            .unwrap()
+            .z_report_id
+            .is_some());
+        }
+    }
+
+    #[test]
+    fn late_drawer_refund_counts_once_without_moving_the_payout() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_one());
+            db::set_setting(&c, "sync", "orders_seen_until", "2026-10-19T20:00:00Z").unwrap();
+        }
+        close_locally(&db, "2026-10-20T02:30:00Z");
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_two());
+            let at = "2026-10-19T20:30:00Z";
+            let payout = "2026-10-19T20:45:00Z";
+            let order = serde_json::json!({"id":"late-sale","client_order_id":"late-local","branch_id":BRANCH,
+                "terminal_id":"term-1","order_type":"pickup","status":"completed","payment_status":"paid",
+                "total_amount":12,"currency":"EUR","items":[],"created_at":at,"updated_at":at});
+            assert_eq!(
+                crate::sync::apply_remote_orders_page_for_test(&c, vec![order]),
+                None
+            );
+            let payment = serde_json::json!({"order_id":"late-sale","id":"late-cash","status":"completed",
+                "payment_method":"cash","amount":12,"currency":"EUR","created_at":at,"updated_at":payout,
+                "adjustments":[{"id":"drawer-return","adjustment_type":"refund","amount_cents":300,
+                    "currency":"EUR","refund_method":"cash","created_at":payout,"client_occurred_at":payout,
+                    "staff_shift_id":"shift-d1","cash_handler":"cashier_drawer","terminal_id":"term-1"}]});
+            for _ in 0..2 {
+                crate::sync::sync_remote_payment_into_local_for_test(&c, &payment).unwrap();
+            }
+            let recorded: String = c.query_row(
+                "SELECT created_at FROM payment_adjustments WHERE id='drawer-return' AND staff_shift_id='shift-d1'",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(recorded, payout);
+        }
+        let day = build_z_report_for_date(&db, &payload(), false)
+            .unwrap()
+            .report_json;
+        assert_eq!(
+            day["lateOrders"],
+            serde_json::json!({"count":1,"cash":9.0,"card":0.0})
+        );
+        assert_eq!(day["sales"]["netSales_cents"], 2150);
+        assert_eq!(day["tenderReconciliation"]["totals"]["refundedCents"], 300);
+        assert_eq!(
+            day["countedMovements"]["adjustmentIds"],
+            serde_json::json!(["drawer-return"])
+        );
+    }
+
+    #[test]
+    fn recovered_cash_return_corrects_the_closed_drawer_once() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_one());
+            db::set_setting(&c, "sync", "orders_seen_until", "2026-10-19T20:00:00Z").unwrap();
+        }
+        close_locally(&db, "2026-10-20T02:30:00Z");
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_two());
+            let at = "2026-10-19T20:30:00Z";
+            let payout = "2026-10-20T17:00:00Z";
+            let order = serde_json::json!({"id":"late-sale","client_order_id":"late-local","branch_id":BRANCH,
+                "terminal_id":"term-1","order_type":"pickup","status":"completed","payment_status":"paid",
+                "total_amount":12,"currency":"EUR","items":[],"created_at":at,"updated_at":at});
+            assert_eq!(
+                crate::sync::apply_remote_orders_page_for_test(&c, vec![order]),
+                None
+            );
+            let payment = serde_json::json!({"order_id":"late-sale","id":"late-cash","status":"completed",
+                "payment_method":"card","amount":12,"currency":"EUR","created_at":at,"updated_at":payout,
+                "adjustments":[{"id":"drawer-return","adjustment_type":"refund","amount_cents":300,
+                    "currency":"EUR","refund_method":"cash","created_at":payout,"client_occurred_at":payout,
+                    "staff_shift_id":"shift-d2","cash_handler":"cashier_drawer","terminal_id":"term-1"}]});
+            for _ in 0..2 {
+                crate::sync::sync_remote_payment_into_local_for_test(&c, &payment).unwrap();
+            }
+            let recorded: String = c.query_row(
+                "SELECT created_at FROM payment_adjustments WHERE id='drawer-return' AND staff_shift_id='shift-d2'",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(recorded, payout);
+        }
+        let day = build_z_report_for_date(&db, &payload(), false)
+            .unwrap()
+            .report_json;
+
+        assert_eq!(day["sales"]["netSales_cents"], 2150);
+        assert_eq!(day["cashDrawer"]["expected_cents"], 10950);
+        assert_eq!(day["cashDrawer"]["closing_cents"], 11250);
+        assert_eq!(day["cashDrawer"]["totalVariance_cents"], 300);
+        assert_eq!(db.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM parity_sync_queue WHERE table_name='staff_shifts' AND record_id='shift-d2' AND operation='UPDATE'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+
+    #[test]
+    fn late_split_uses_the_order_time_and_nets_each_return() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_one());
+            db::set_setting(&c, "sync", "orders_seen_until", T0).unwrap();
+        }
+        close_locally(&db, "2026-10-20T02:30:00Z");
+        {
+            let c = db.conn.lock().unwrap();
+            seed_day(&c, &day_two());
+            let at = "2026-10-19T21:00:00Z";
+            let order = serde_json::json!({"id":"late-split","client_order_id":"split","branch_id":BRANCH,
+                "terminal_id":"term-1","order_type":"pickup","status":"completed","payment_status":"paid",
+                "total_amount":12,"currency":"EUR","items":[],"created_at":at,"updated_at":at});
+            assert_eq!(
+                crate::sync::apply_remote_orders_page_for_test(&c, vec![order]),
+                None
+            );
+            for (method, amount, stamp) in [("cash", 7, at), ("card", 5, "2026-10-20T03:20:00Z")] {
+                let mut p = serde_json::json!({"order_id":"late-split","id":method,"status":"completed",
+                    "payment_method":method,"amount":amount,"currency":"EUR","created_at":stamp,"updated_at":stamp,"metadata":{}});
+                if method == "cash" {
+                    p["adjustments"] = serde_json::json!([{"id":"return","adjustment_type":"refund",
+                        "amount_cents":300,"currency":"EUR","refund_method":"card","created_at":at}]);
+                }
+                crate::sync::sync_remote_payment_into_local_for_test(&c, &p).unwrap();
+                crate::sync::sync_remote_payment_into_local_for_test(&c, &p).unwrap();
+            }
+        }
+        let day = build_z_report_for_date(&db, &payload(), false).unwrap();
+        assert_eq!(
+            day.report_json["lateOrders"],
+            serde_json::json!({"count":1,"cash":7.0,"card":2.0})
+        );
+        assert_eq!(day.report_json["sales"]["netSales_cents"], 2150);
+        db.conn.lock().unwrap().execute("UPDATE order_payments SET created_at='2099-01-01T00:00:00Z' WHERE remote_payment_id='card'",[]).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE orders SET plugin='box' WHERE supabase_id='late-split'",
+                [],
+            )
+            .unwrap();
+        let expected = serde_json::json!({"count":1,"cash":7.0,"card":-3.0});
+        let day = build_z_report_for_date(&db, &payload(), false).unwrap();
+        assert_eq!(day.report_json["lateOrders"], expected);
+        let window = closing_z_report_window_at(
+            &db.conn.lock().unwrap(),
+            BRANCH,
+            &(Utc::now() + chrono::Duration::seconds(2)).to_rfc3339(),
+        );
+        let closing = build_z_report_for_window(&db, &payload(), false, Some(&window)).unwrap();
+        assert_eq!(closing.report_json["lateOrders"], expected);
+        assert_eq!(closing.report_json["sales"]["cardSales_cents"], 0);
+        let platform = &closing.report_json["sales"]["platforms"][0];
+        assert_eq!(platform["vendorCash_cents"], 700);
+        assert_eq!(platform["vendorCard_cents"], 0);
+    }
+
+    #[test]
+    fn offline_z_late_payment_is_counted_once_on_the_next_day() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let paid = "2026-10-19T21:00:00Z";
+        let remote = "20000000-0000-4000-8000-000000000001";
+        let payment = serde_json::json!({"id":"20000000-0000-4000-8000-000000000002",
+            "order_id":remote,"payment_method":"cash","status":"completed","amount":7.5,
+            "currency":"EUR","created_at":paid,"updated_at":paid,"metadata":{}});
+        let order = serde_json::json!({"id":remote,"branch_id":BRANCH,"terminal_id":"term-1",
+            "client_order_id":"late","status":"completed","is_closed":false,"order_type":"pickup",
+            "payment_status":"paid","order_number":"A-0999","items":[],"currency":"EUR",
+            "total_amount":7.5,"subtotal":7.5,"created_at":paid,"updated_at":paid});
+        {
+            let conn = db.conn.lock().unwrap();
+            seed_day(&conn, &day_one());
+            db::set_setting(&conn, "sync", "orders_seen_until", T0).unwrap();
+            db::set_setting(&conn, "sync", "orders_since", T0).unwrap();
+        }
+        close_locally(&db, "2026-10-20T02:30:00Z");
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                db::get_setting(&conn, "sync", "orders_since").as_deref(),
+                Some(T0)
+            );
+            assert_eq!(crate::sync::order_import_floor(&conn).as_deref(), Some(T0));
+            seed_day(&conn, &day_two());
+            let pull = || {
+                assert_eq!(
+                    crate::sync::apply_remote_orders_page_for_test(&conn, vec![order.clone()]),
+                    None
+                );
+                crate::sync::sync_remote_payment_into_local_for_test(&conn, &payment).unwrap();
+                conn.query_row(
+                    "SELECT created_at FROM order_payments WHERE order_id='late'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap()
+            };
+            let imported = pull();
+            let source:String=conn.query_row("SELECT json_extract(metadata,'$.server_created_at') FROM order_payments WHERE order_id='late'",[],|r|r.get(0)).unwrap();
+            assert_eq!(source, paid);
+            assert!(utc(&imported) > utc("2026-10-20T02:30:00Z"));
+            assert_eq!(pull(), imported);
+            assert_eq!(
+                count(
+                    &conn,
+                    "SELECT COUNT(*) FROM order_payments WHERE order_id='late'"
+                ),
+                1
+            );
+        }
+        let prepared = prepare_z_report_submission_at(
+            &db,
+            &payload(),
+            Utc::now() + chrono::Duration::seconds(2),
+        )
+        .unwrap();
+        let conn = db.conn.lock().unwrap();
+        let (report, queued) = stored_and_queued(&conn, prepared.z_report_id.as_deref().unwrap());
+        assert_eq!(report["sales"]["totalSales_cents"], 2000);
+        assert_eq!(report["sales"]["cashSales_cents"], 2000);
+        assert_eq!(report["closedOrderServerIds"], serde_json::json!([remote]));
+        assert_eq!(
+            queued["report_data"]["closedOrderServerIds"],
+            report["closedOrderServerIds"]
+        );
+        assert_eq!(report["serverOrdersSeenUntil"], T0);
+        assert_eq!(
+            report["lateOrders"],
+            serde_json::json!({"count":1,"cash":7.5,"card":0.0})
+        );
+    }
+
     /// An offline Z without a fiscal plugin closes the day on this till: the
     /// day cursor moves, the deletion floor does not, nothing is deleted, the
     /// queued submission stays, and the next check-in opens a new POS day
@@ -22469,6 +24570,8 @@ mod offline_week_tests {
         {
             let conn = db.conn.lock().unwrap();
             seed_day(&conn, &day_one());
+            db::set_setting(&conn, "sync", "orders_since", T0).unwrap();
+            db::set_setting(&conn, "sync", "orders_seen_until", T0).unwrap();
             // The day's payment never reached the server.
             queue_row(
                 &conn,
@@ -22485,6 +24588,9 @@ mod offline_week_tests {
         let cutoff = prepared.rollover_timestamp.clone();
 
         let conn = db.conn.lock().unwrap();
+        let (report, queued) = stored_and_queued(&conn, &z_id);
+        assert_eq!(report["serverOrdersSeenUntil"], T0);
+        assert_eq!(queued["report_data"]["serverOrdersSeenUntil"], T0);
         assert_eq!(
             db::get_setting(&conn, "system", "last_z_report_timestamp").as_deref(),
             Some(cutoff.as_str()),
@@ -22497,7 +24603,7 @@ mod offline_week_tests {
         );
         assert_eq!(
             db::get_setting(&conn, "sync", "orders_since").as_deref(),
-            Some(cutoff.as_str())
+            Some(T0)
         );
         assert_eq!(
             db::get_setting(&conn, "orders", "order_counter").as_deref(),
@@ -22821,6 +24927,43 @@ mod offline_week_tests {
             pending: false,
             frozen: false,
             lower_bound_mode: LowerBoundMode::Exclusive,
+        }
+    }
+
+    #[test]
+    fn repeated_void_of_a_replaced_split_preserves_the_stored_sale() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        {
+            let conn = db.conn.lock().unwrap();
+            seed_day(&conn, &day_one());
+            conn.execute(
+                "UPDATE order_payments SET amount=7.5,amount_cents=750 WHERE id='pay-ord-d1'",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,currency,created_at,updated_at)
+                VALUES ('replacement','ord-d1','cash',5,500,'completed','EUR','2026-10-19T20:02:00Z','2026-10-19T20:02:00Z')",[]).unwrap();
+            for id in ["first", "second"] {
+                conn.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,currency,created_at,updated_at)
+                    VALUES (?1,'ord-d1','card',5,500,'voided','EUR','2026-10-19T20:00:00Z','2026-10-19T20:00:00Z')",[id]).unwrap();
+                conn.execute("INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,sync_state,created_at,updated_at)
+                    VALUES (?1,?1,'ord-d1','void',5,500,'correction','applied','2026-10-19T20:01:00Z','2026-10-19T20:01:00Z')",[id]).unwrap();
+            }
+        }
+        let (_, id) = close_locally(&db, "2026-10-20T02:30:00Z");
+        let (stored, queued) = stored_and_queued(&db.conn.lock().unwrap(), &id);
+        for report in [&stored, &queued["report_data"]] {
+            assert_eq!(report["sales"]["netSales_cents"], 1250);
+            assert_eq!(report["sales"]["revenueVoidsTotal_cents"], 0);
+            assert_eq!(
+                report["tenderReconciliation"]["totals"]["receivedCents"],
+                2250
+            );
+            assert_eq!(
+                report["tenderReconciliation"]["totals"]["refundedCents"],
+                1000
+            );
         }
     }
 

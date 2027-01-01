@@ -167,17 +167,36 @@ describe('card provider mark', () => {
     await pending;
     expect(cardProviderState()).toBe('connected');
   });
-  it('subscribes to updates, clears on reset/disable, reloads on re-pair and unsubscribes', async () => {
+  it('subscribes to updates, clears on disable, reloads on re-pair and unsubscribes', async () => {
     const stop = startCardProviderMark();
     m.listeners.get('ecr:device-admission-updated')!(snapshot()); expect(cardProviderConnected()).toBe(true);
-    m.listeners.get('app:reset')!({}); expect(cardProviderConnected()).toBe(false);
-    applyCardProviderSnapshot(snapshot()); m.listeners.get('terminal-disabled')!({});
+    m.listeners.get('terminal-disabled')!({});
     expect(cardProviderConnected()).toBe(false);
     applyCardProviderSnapshot(snapshot()); m.read.mockResolvedValue(snapshot(false));
     m.listeners.get('terminal-credentials-updated')!({}); expect(cardProviderConnected()).toBe(false);
     await vi.waitFor(() => expect(lastNoProviderAnswerAt()).toBe(at));
     stop(); expect(m.listeners.size).toBe(0);
   });
+});
+
+it('skips split tip device discovery once memory knows there is no register', () => {
+  for (const file of ['orders', 'payments']) {
+    const code = readFileSync('src-tauri/src/commands/' + file + '.rs', 'utf8');
+    const call = code.indexOf('crate::commands::ecr::split_tip_instruction(');
+    expect(call).toBeGreaterThan(0);
+    expect(code.slice(call - 420, call)).toContain('device_admission::register_absent()');
+  }
+});
+
+it('checks the in-memory register mark before a full card sale or outstanding payment looks up a device', () => {
+  const code = readFileSync('src-tauri/src/commands/ecr.rs', 'utf8');
+  const checkout = code.match(/pub\(crate\) async fn fiscal_checkout_for_order_payload\([\s\S]*?\n}/)?.[0] ?? '';
+  const lookup = checkout.indexOf('db::ecr_get_default_device(');
+  expect(lookup).toBeGreaterThan(0);
+  const gate = checkout.slice(0, lookup).indexOf('device_admission::register_absent()');
+  expect(gate).toBeGreaterThan(0);
+  expect(gate).toBeLessThan(checkout.indexOf('acquire_terminal_binding_lease('));
+  expect(gate).toBeLessThan(checkout.indexOf('db.conn.lock('));
 });
 
 it('publishes explicit refreshes, maps their event, and never refreshes admission on a card path', () => {
@@ -234,7 +253,10 @@ it('keeps the combined read on its 5-minute cadence and dispatches the stored ca
 });
 
 it('leaves the terminal binding code untouched: a re-pair is covered by strict identity alone', () => {
-  expect(readFileSync('src-tauri/src/commands/settings.rs', 'utf8')).not.toMatch(/device_admission::|TERMINAL_CONFIG_APP/);
+  // Its Rust tests may read the mark; the shipped code may not.
+  const [shipped, tests] = readFileSync('src-tauri/src/commands/settings.rs', 'utf8').split(/#\[cfg\(test\)\]\r?\nmod dto_tests/);
+  expect(tests).toBeTruthy();
+  expect(shipped).not.toMatch(/device_admission::|TERMINAL_CONFIG_APP/);
   // A stored answer for the previous store is void the moment the cached identity changes, before any re-read.
   applyCardProviderSnapshot(snapshot());
   expect(cardProviderState()).toBe('connected');

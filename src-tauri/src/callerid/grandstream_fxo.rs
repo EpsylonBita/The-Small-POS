@@ -1460,15 +1460,13 @@ impl ActivationCadence {
     }
 }
 
-/// The store's module list names no plugins at all. A list that is missing or
-/// empty says nothing (founder, 07/12/2026).
-fn store_has_no_plugins(cache: &serde_json::Value) -> bool {
-    cache["apiModules"].as_array().is_some_and(|modules| {
-        !modules.is_empty()
-            && modules
-                .iter()
-                .all(|module| module["module_id"] != "plugin_integrations")
-    })
+/// The till knows its store has not bought Caller ID, and no activation runs
+/// here. Nothing is asked then (the user, 23/12/2026). A running activation is
+/// still asked about, so that the server's own answer is what ends it.
+fn known_without_caller_id(db: &crate::db::DbState, applied: &AppliedActivation) -> bool {
+    applied.desired.is_empty()
+        && applied.lease_expires_at.is_none()
+        && crate::core_helpers::store_lacks_plugin(db, "caller_id")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1580,6 +1578,7 @@ async fn run_connector_supervisor(
     // One online check now; later checks only renew the lease or retry a
     // failure. There is no periodic configuration polling.
     let mut next_check = tokio::time::Instant::now();
+    let mut dormant = false;
     let mut worker_health = tokio::time::interval_at(
         tokio::time::Instant::now() + LOCAL_WORKER_HEALTH_INTERVAL,
         LOCAL_WORKER_HEALTH_INTERVAL,
@@ -1593,7 +1592,27 @@ async fn run_connector_supervisor(
                 cancel_active_lines(&mut active).await;
                 return;
             }
+            // The till learned its modules or plugins: look at them again now.
+            _ = crate::core_helpers::STORE_LEARNED.notified() => {
+                if dormant {
+                    next_check = tokio::time::Instant::now();
+                }
+            }
             _ = tokio::time::sleep_until(next_check) => {
+                dormant = known_without_caller_id(
+                    &app_handle.state::<crate::db::DbState>(),
+                    &applied,
+                );
+                if dormant {
+                    manager.set_error(
+                        generation,
+                        "Caller ID configuration is unavailable".into(),
+                        CallerIdStatusReason::AuthFailed,
+                    );
+                    // Only the till's own memory is read again, never the server.
+                    next_check = tokio::time::Instant::now() + ACTIVATION_RENEWAL_INTERVAL;
+                    continue;
+                }
                 let Some(check) = run_activation_check(
                     &app_handle,
                     &manager,
@@ -1613,13 +1632,6 @@ async fn run_connector_supervisor(
                         cadence.after_verified_snapshot(lease_expires_at, Utc::now())
                     }
                     ActivationCheck::Unavailable => cadence.after_unavailable_check(),
-                    // Asking again within the day learns nothing there.
-                    ActivationCheck::Refused
-                        if crate::read_module_cache(&app_handle.state::<crate::db::DbState>())
-                            .is_ok_and(|cache| store_has_no_plugins(&cache)) =>
-                    {
-                        ACTIVATION_RENEWAL_INTERVAL
-                    }
                     ActivationCheck::Refused => cadence.after_refused_check(),
                 };
                 next_check = tokio::time::Instant::now() + delay;
@@ -4591,15 +4603,39 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_list_without_plugins_stops_the_retries_of_a_refusal() {
-        let cache = |ids: &[&str]| serde_json::json!({ "apiModules": ids.iter().map(|id| serde_json::json!({ "module_id": id })).collect::<Vec<_>>() });
-        assert!(store_has_no_plugins(&cache(&["orders", "delivery"])));
-        assert!(!store_has_no_plugins(&cache(&[
-            "orders",
-            "plugin_integrations"
-        ])));
-        assert!(!store_has_no_plugins(&cache(&[])));
-        assert!(!store_has_no_plugins(&serde_json::json!({})));
+    fn only_a_till_that_knows_and_runs_nothing_stays_silent() {
+        let _keyring = crate::tests::fake_keyring::install_seeded([
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+            ("terminal_id", "till"),
+            ("admin_dashboard_url", "https://admin.example.test"),
+        ]);
+        let test_db = crate::tests::harness::TestDb::open();
+        let db = &test_db.state;
+        let idle = AppliedActivation::default();
+        assert!(!known_without_caller_id(db, &idle), "nothing learned yet");
+        let learn = |purchased: bool| {
+            crate::commands::api_bridge::cache_admin_get_response(
+                db,
+                "/api/pos/integrations",
+                &serde_json::json!({ "success": true, "integrations": [
+                    { "plugin_id": "caller_id", "branch_id": "branch", "is_purchased": purchased },
+                ] }),
+            )
+            .unwrap();
+        };
+        learn(false);
+        assert!(known_without_caller_id(db, &idle));
+        let running = AppliedActivation {
+            lease_expires_at: Some(Utc::now()),
+            ..AppliedActivation::default()
+        };
+        assert!(
+            !known_without_caller_id(db, &running),
+            "the server ends a running activation"
+        );
+        learn(true);
+        assert!(!known_without_caller_id(db, &idle));
     }
 
     /// Simulated clock: drives the real cadence the way the supervisor does and

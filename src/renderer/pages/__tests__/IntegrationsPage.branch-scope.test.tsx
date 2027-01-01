@@ -265,7 +265,8 @@ describe('IntegrationsPage branch-scoped plugin licences', () => {
     } else {
       await waitFor(() => expect(mocks.posApiPost).toHaveBeenCalledTimes(1))
       expect(mocks.posApiPost.mock.calls[0][1].credentials.commission_pct).toBe(expected)
-      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('Try again'))
+      await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('Failed to save configuration'))
+      expect(mocks.toastError).not.toHaveBeenCalledWith('Try again')
       expect(screen.getByRole('dialog', { name: 'Smood settings' })).toBeInTheDocument()
       expect(input).toHaveValue(draft)
     }

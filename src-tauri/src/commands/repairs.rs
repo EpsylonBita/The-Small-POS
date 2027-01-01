@@ -184,6 +184,10 @@ pub(crate) async fn repairs_ensure_right(input: RepairRightInput) -> Result<&'st
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RepairListInput {
     pub(crate) staff_session_id: String,
+    #[serde(default)]
+    pub(crate) board: bool,
+    #[serde(default)]
+    pub(crate) cache_only: bool,
     pub(crate) status: Option<String>,
     pub(crate) search: Option<String>,
     pub(crate) limit: u16,
@@ -218,6 +222,8 @@ pub(crate) struct RepairCustomerDevicesSnapshot {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RepairListItemSnapshot {
     pub(crate) id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) closed_at: Option<String>,
     pub(crate) display_number: String,
     pub(crate) aliases: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -247,6 +253,12 @@ pub(crate) struct RepairPaginationSnapshot {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RepairListSnapshot {
     pub(crate) scope_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_closed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) board_server_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) board_server_ids: Option<Vec<String>>,
     pub(crate) source: &'static str,
     pub(crate) repairs: Vec<RepairListItemSnapshot>,
     pub(crate) pagination: RepairPaginationSnapshot,
@@ -263,6 +275,8 @@ pub(crate) struct RepairWorkspaceInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RepairSettingsInput {
     pub(crate) staff_session_id: String,
+    #[serde(default)]
+    pub(crate) include_intake_categories: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -341,6 +355,7 @@ pub(crate) struct RepairAttachmentPolicySnapshot {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RepairSettingsProjection {
+    pub(crate) intake_categories: Vec<RepairIntakeCategory>,
     pub(crate) source: String,
     pub(crate) number_prefix: String,
     pub(crate) currency: String,
@@ -986,6 +1001,8 @@ struct RemoteDeviceResponse {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemoteSettingsProjection {
+    #[serde(default)]
+    intake_categories: Vec<RepairIntakeCategory>,
     source: String,
     number_prefix: String,
     currency: String,
@@ -997,6 +1014,24 @@ struct RemoteSettingsProjection {
     repair_deposit_supported: bool,
     attachment_policy: RemoteAttachmentPolicy,
     updated_at: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RepairIntakeCategory {
+    id: String,
+    name: String,
+    icon: String,
+    models: Vec<String>,
+    fields: Vec<RepairIntakeField>,
+    issues: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepairIntakeField {
+    label: String,
+    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -1016,6 +1051,7 @@ struct RemoteSettingsResponse {
 impl From<RemoteSettingsProjection> for RepairSettingsProjection {
     fn from(remote: RemoteSettingsProjection) -> Self {
         Self {
+            intake_categories: remote.intake_categories,
             source: remote.source,
             number_prefix: remote.number_prefix,
             currency: remote.currency,
@@ -1224,6 +1260,7 @@ fn project_list_row(
         .map(|staff_id| staff_id.map(str::to_owned));
     RepairListItemSnapshot {
         id: row.repair_id,
+        closed_at: row.closed_at,
         display_number: row.display_number,
         aliases: row.aliases,
         assigned_staff_id,
@@ -2199,49 +2236,73 @@ pub(crate) async fn repairs_list(
     input: RepairListInput,
 ) -> Result<RepairListSnapshot, String> {
     let access = acquire_access(&db, &input.staff_session_id, "repairs.read")?;
-    let authoritative = match read_disposition(
-        db.clone(),
-        input.staff_session_id.clone(),
-        crate::repair_transport::RepairJsonRequest::List {
-            status: input.status.clone(),
-            search: input.search.clone(),
-            limit: input.limit,
-            offset: input.offset,
-        },
-    )
-    .await?
-    {
-        ReadDisposition::Authoritative(value) => {
-            let connection = db
-                .conn
-                .lock()
-                .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
-            crate::repairs::cache_authoritative_list(&connection, &access, &value)?;
-            emit_cache_changed(&app, access.scope_token(), None, "authoritative_list");
-            Some(value)
+    // Once the server page count has been exhausted, remaining local pages
+    // (including pending offline tickets) must not repeat the remote request.
+    let authoritative = if input.board && input.cache_only {
+        None
+    } else {
+        match read_disposition(
+            db.clone(),
+            input.staff_session_id.clone(),
+            crate::repair_transport::RepairJsonRequest::List {
+                board: input.board,
+                status: input.status.clone(),
+                search: input.search.clone(),
+                limit: input.limit,
+                offset: input.offset,
+            },
+        )
+        .await?
+        {
+            ReadDisposition::Authoritative(value) => {
+                let connection = db
+                    .conn
+                    .lock()
+                    .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
+                crate::repairs::cache_authoritative_list(&connection, &access, &value)?;
+                emit_cache_changed(&app, access.scope_token(), None, "authoritative_list");
+                Some(value)
+            }
+            ReadDisposition::LocalFallback => None,
         }
-        ReadDisposition::LocalFallback => None,
     };
-    let (rows, count) = {
+    let (rows, count, last_closed_at) = {
         let connection = db
             .conn
             .lock()
             .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
-        crate::repairs::read_cached_list(
+        let (rows, count) = crate::repairs::read_cached_list(
             &connection,
             &access,
             input.status.as_deref(),
             input.search.as_deref(),
             input.limit,
             input.offset,
-        )?
+            input.board,
+        )?;
+        let last_closed_at = input
+            .board
+            .then(|| crate::business_day::last_z_anchor_utc(&connection))
+            .flatten();
+        (rows, count, last_closed_at)
     };
+    let board_page = authoritative.as_ref().filter(|_| input.board);
     let assignments = authoritative
         .as_ref()
         .map(list_assignments)
         .unwrap_or_default();
     Ok(RepairListSnapshot {
         scope_token: access.scope_token().to_string(),
+        last_closed_at,
+        board_server_count: board_page.and_then(|page| page["pagination"]["count"].as_u64()),
+        board_server_ids: board_page
+            .and_then(|page| page["repairs"].as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                    .collect()
+            }),
         source: if authoritative.is_some() {
             "authoritative_cache"
         } else {
@@ -2311,15 +2372,26 @@ pub(crate) async fn repairs_settings(
     let source = match read_disposition(
         db.clone(),
         input.staff_session_id,
-        crate::repair_transport::RepairJsonRequest::Settings,
+        if input.include_intake_categories {
+            crate::repair_transport::RepairJsonRequest::IntakeSettings
+        } else {
+            crate::repair_transport::RepairJsonRequest::Settings
+        },
     )
     .await?
     {
-        ReadDisposition::Authoritative(value) => {
+        ReadDisposition::Authoritative(mut value) => {
             let connection = db
                 .conn
                 .lock()
                 .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
+            if input.include_intake_categories {
+                let categories = value["settings"]
+                    .as_object_mut()
+                    .and_then(|settings| settings.remove("intake_categories"))
+                    .unwrap_or_else(|| serde_json::json!([]));
+                crate::repairs::cache_intake_categories(&connection, &access, &categories)?;
+            }
             crate::repairs::cache_authoritative_settings(&connection, &access, &value)?;
             "authoritative_cache"
         }
@@ -2330,7 +2402,12 @@ pub(crate) async fn repairs_settings(
             .conn
             .lock()
             .map_err(|_| "REPAIR_NATIVE_STATE_UNAVAILABLE".to_string())?;
-        crate::repairs::read_authoritative_settings(&connection, &access)?
+        let mut value = crate::repairs::read_authoritative_settings(&connection, &access)?;
+        if input.include_intake_categories {
+            value["settings"]["intake_categories"] =
+                crate::repairs::read_intake_categories(&connection, &access)?;
+        }
+        value
     };
     let remote: RemoteSettingsResponse =
         serde_json::from_value(value).map_err(|_| "REPAIR_SETTINGS_CACHE_CORRUPT".to_string())?;
@@ -2955,6 +3032,7 @@ mod tests {
     ) -> crate::repairs::RepairCachedWorkspace {
         crate::repairs::RepairCachedWorkspace {
             row: crate::repairs::RepairCachedListRow {
+                closed_at: None,
                 repair_id: TEST_REPAIR_ID.to_string(),
                 display_number: "R-OFF-A9F0-000001".to_string(),
                 aliases: vec!["R-OFF-A9F0-000001".to_string()],
@@ -3476,6 +3554,7 @@ mod tests {
         ));
         assert!(!is_money_request(
             &crate::repair_transport::RepairJsonRequest::List {
+                board: false,
                 status: None,
                 search: None,
                 limit: 10,

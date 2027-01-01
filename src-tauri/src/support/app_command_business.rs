@@ -32,6 +32,10 @@ pub(super) trait BusinessOwner: Sized {
     const UPDATES_ONLY: &'static [&'static str] = &[];
     type Plan;
 
+    fn collections_shift(_plan: &Self::Plan) -> Option<&str> {
+        None
+    }
+
     fn prepare(
         conn: &Connection,
         scope: &guards::Scope,
@@ -431,8 +435,12 @@ impl<O: BusinessOwner> MutationProof for BusinessProof<O> {
     fn owner_tables(&self) -> Option<&'static [&'static str]> {
         Some(O::TABLES)
     }
-    fn owner_write_rules(&self) -> (&'static [&'static str], &'static str) {
-        (O::UPDATES_ONLY, NAMED_ONLY)
+    fn owner_write_rules(&self) -> super::owner::WriteRules<'_> {
+        (
+            O::UPDATES_ONLY,
+            NAMED_ONLY,
+            O::collections_shift(&self.plan),
+        )
     }
     fn set_owner_writes(&mut self, writes: Value) {
         self.effect["writes"] = writes;

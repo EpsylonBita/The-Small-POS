@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => {
   const noop = () => undefined;
   return {
     browser: true,
+    authenticate: vi.fn(async () => undefined),
     order: [] as string[],
     logout: null as Promise<void> | null,
     shiftApi: null as ReturnType<(typeof import('../contexts/shift-context'))['useShift']> | null,
@@ -29,11 +30,15 @@ const fixture = vi.hoisted(() => {
       staffAuth: { validateSession: vi.fn() },
       auth: { login: vi.fn(), logout: vi.fn() },
       printer: { listJobs: vi.fn() },
+      reports: { getEndOfDayStatus: async () => ({ status: 'idle' }) },
       terminalConfig: {
         getOrganizationId: vi.fn(), getBranchId: vi.fn(), getTerminalId: vi.fn(), getSetting: vi.fn(),
         getSettings: vi.fn(), getFullConfig: vi.fn(), refresh: vi.fn(), syncFromAdmin: vi.fn(),
       },
-      shifts: { getActive: vi.fn(), getActiveByTerminal: vi.fn(), getActiveByTerminalLoose: vi.fn(), getById: vi.fn() },
+      shifts: {
+        getActive: vi.fn(), getActiveByTerminal: vi.fn(), getActiveByTerminalLoose: vi.fn(), getById: vi.fn(),
+        getActiveCashierByTerminal: vi.fn(), getActiveCashierByTerminalLoose: vi.fn(),
+      },
       shiftFinancialOpening: { begin: vi.fn(), authorize: vi.fn(), status: vi.fn(), clearAuthorization: vi.fn() },
     },
   };
@@ -108,6 +113,8 @@ vi.mock('../components/CaptureNotificationManager', () => ({ CaptureNotification
 vi.mock('../components/notices/CancellationNoticeManager', () => ({ CancellationNoticeManager: () => null }));
 // The release's global incoming-order alert (1.4.120) mounts in App too.
 vi.mock('../components/notices/IncomingOrderAlertManager', () => ({ IncomingOrderAlertManager: () => null }));
+vi.mock('../components/notices/MissedPlatformOrdersNoticeManager', () => ({ MissedPlatformOrdersNoticeManager: () => null }));
+vi.mock('../components/notices/WaiterServiceRequestManager', () => ({ WaiterServiceRequestManager: () => null }));
 // The driver return and acceptance notices mount in App too and listen to native events.
 vi.mock('../components/notices/DriverReturnNoticeManager', () => ({ DriverReturnNoticeManager: () => null }));
 vi.mock('../components/notices/DriverAcceptanceNoticeManager', () => ({ DriverAcceptanceNoticeManager: () => null }));
@@ -126,11 +133,24 @@ vi.mock('../components/FullscreenAwareLayout', () => ({ default: ({ children }: 
 vi.mock('../components/UpdateDialog', () => ({ UpdateDialog: () => null }));
 vi.mock('../services/ActivityTracker', () => ({ ActivityTracker: { setContext: () => undefined } }));
 vi.mock('../services/ScreenCaptureHandler', () => ({ screenCaptureHandler: { setIdleSessionPollingEnabled: () => undefined } }));
-vi.mock('../services/RealtimeManager', () => ({ DesktopRealtimeManager: class {} }));
-vi.mock('../services/RealtimeAuthService', () => ({ RealtimeAuthService: class {} }));
-vi.mock('../services/DesktopRealtimeLifecycleCoordinator', () => ({ DesktopRealtimeLifecycleCoordinator: class {} }));
-vi.mock('../services/terminal-realtime-client', () => ({ createTerminalRealtimeSession: () => null }));
+vi.mock('../services/RealtimeManager', () => ({ DesktopRealtimeManager: class {
+  getConnectionStatus() { return 'disconnected'; }
+  disconnect() {}
+} }));
+vi.mock('../services/RealtimeAuthService', () => ({ RealtimeAuthService: class {
+  subscribe() { return () => {}; }
+  stop() {}
+  ensureAuthenticated = fixture.authenticate;
+  getHealth() { return { status: 'disconnected', reason: 'permanent-denial' }; }
+} }));
+vi.mock('../services/supabase-runtime-key', () => ({
+  SUPABASE_RUNTIME_KEY_EVENT: 'runtime-key-update',
+  currentSupabasePublicCredentials: () => ({ url: 'https://example.test', key: 'test' }),
+  applyRuntimeSupabaseKey: () => {},
+}));
+vi.mock('../services/terminal-realtime-client', () => ({ createTerminalRealtimeSession: () => ({ authClient: {} }) }));
 vi.mock('../services/ParitySyncCoordinator', () => ({
+  startScheduledParityRetry: () => () => {},
   emitParityQueueStatus: () => undefined,
   runParitySyncCycle: async () => undefined,
   PARITY_QUEUE_STATUS_EVENT: 'parity-queue-status',
@@ -208,6 +228,7 @@ async function mountSignedIn() {
 describe('App dedicated financial authority lifecycle', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
     // secure-session-cache reads the adapter bridge directly.
     setBridge(fixture.bridge as unknown as Parameters<typeof setBridge>[0]);
     localStorage.clear();
@@ -237,6 +258,8 @@ describe('App dedicated financial authority lifecycle', () => {
     bridge.shifts.getActive.mockResolvedValue(null);
     bridge.shifts.getActiveByTerminal.mockResolvedValue(null);
     bridge.shifts.getActiveByTerminalLoose.mockResolvedValue(null);
+    bridge.shifts.getActiveCashierByTerminal.mockImplementation(async () => fixture.shiftApi?.activeShift ?? null);
+    bridge.shifts.getActiveCashierByTerminalLoose.mockImplementation(async () => fixture.shiftApi?.activeShift ?? null);
     bridge.shifts.getById.mockResolvedValue(null);
     native.begin.mockResolvedValue({ success: true, opening: opening({ state: 'pending', usable: false }) });
     native.authorize.mockResolvedValue({ success: true, opening: opening() });
@@ -251,6 +274,7 @@ describe('App dedicated financial authority lifecycle', () => {
     await financialOpening.clearAuthorization();
     await new Promise((resolve) => setTimeout(resolve, 0));
     resetBridge();
+    vi.unstubAllGlobals();
   });
 
   it('keeps connection recovery behind staff login and resumes it after a valid PIN', async () => {
@@ -367,7 +391,6 @@ describe('App dedicated financial authority lifecycle', () => {
   });
 
   it.each([
-    ['app:reset', ['clear', 'session-clear']],
     ['terminal-auth-paused', ['clear']],
   ])('%s always fences dedicated financial authority', async (event, expected) => {
     await mountSignedIn();
@@ -409,13 +432,30 @@ describe('App dedicated financial authority lifecycle', () => {
     expect(clears()).toBe(1);
   });
 
+  it.each([true, false])('restarts a late live channel once after authorization returns (replaced: %s)', async (replaced) => {
+    await mountSignedIn();
+    fixture.browser = false;
+    act(() => { window.dispatchEvent(new Event('runtime-key-update')); });
+    await settle();
+    expect(fixture.authenticate).toHaveBeenCalledOnce();
+    act(() => { emitCompatEvent('sync:status', { remoteAuthPaused: true }); });
+    if (replaced) act(() => { window.dispatchEvent(new Event('runtime-key-update')); });
+    await settle();
+    const beforeResume = fixture.authenticate.mock.calls.length;
+    act(() => { emitCompatEvent('sync:status', { remoteAuthPaused: false }); });
+    await settle();
+    act(() => { emitCompatEvent('terminal-auth-resumed', { remoteAuthPaused: false }); });
+    await settle();
+    expect(fixture.authenticate).toHaveBeenCalledTimes(beforeResume + 1);
+  });
+
   it('a connected display window never mounts the financial lifecycle or its listeners', async () => {
     fixture.browser = false;
     window.history.replaceState(null, '', '/#/?externalDisplay=customer');
     render(<App />);
     await appears('customer-display');
     for (const event of ['terminal-settings-updated', 'terminal-config-updated', 'terminal-credentials-updated',
-      'terminal-auth-paused', 'app:reset', 'session-timeout']) {
+      'terminal-auth-paused', 'session-timeout']) {
       act(() => { emitCompatEvent(event, {}); });
     }
     await settle();

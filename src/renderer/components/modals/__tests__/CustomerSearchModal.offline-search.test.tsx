@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  lacksCustomers: false,
   posApiGet: vi.fn(),
   lookupByPhone: vi.fn(),
   search: vi.fn(),
@@ -32,6 +33,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../utils/api-helpers', () => ({
   posApiGet: mocks.posApiGet,
   posApiDelete: mocks.posApiDelete,
+}))
+
+vi.mock('../../../services/store-acquisitions', () => ({
+  storeLacksCustomers: () => mocks.lacksCustomers,
+  useCustomerMessagingAssignment: () => null,
 }))
 
 vi.mock('../../../services/terminal-credentials', () => ({
@@ -225,6 +231,24 @@ describe('CustomerSearchModal offline search', () => {
     expect(await screen.findByText('Νίκος Παπαδάκης')).toBeInTheDocument()
     expect(screen.getByText('Μαρία Παπαδοπούλου')).toBeInTheDocument()
     expect(mocks.search).toHaveBeenCalledWith('6948', { cacheOnly: true })
+  })
+
+  it('asks the server nothing when the store lacks the customers module', async () => {
+    mocks.lacksCustomers = true
+    mocks.search.mockResolvedValue([savedMaria])
+    const first = render(
+      <CustomerSearchModal isOpen lookupOnly initialSearchTerm="Παπαδοπ" searchRequestKey="no-module" onClose={vi.fn()} />,
+    )
+    expect(await screen.findByText('Μαρία Παπαδοπούλου')).toBeInTheDocument()
+    first.unmount()
+
+    mocks.search.mockResolvedValue([])
+    render(
+      <CustomerSearchModal isOpen lookupOnly initialSearchTerm="Unknown" searchRequestKey="no-module-miss" onClose={vi.fn()} />,
+    )
+    expect(await screen.findByText('Customer not found')).toBeInTheDocument()
+    expect(mocks.posApiGet).not.toHaveBeenCalled()
+    mocks.lacksCustomers = false
   })
 
   it('still says the search failed when nothing is saved for the query', async () => {

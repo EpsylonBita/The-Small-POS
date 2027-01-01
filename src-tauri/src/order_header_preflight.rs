@@ -620,14 +620,14 @@ mod shape_tests {
     }
 
     #[test]
-    fn order_header_preflight_tomikro_already_equal_without_manual_marker_or_raw_relation() {
+    fn order_header_preflight_field_already_equal_without_manual_marker_or_raw_relation() {
         let data: Value =
             serde_json::from_str(include_str!("tests/fixtures/order-header-shapes.json")).unwrap();
         let case = data["fixtures"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|v| v["name"] == "manual_tomikro")
+            .find(|v| v["name"] == "manual_field")
             .unwrap();
         // Call the pre-existing settlement normalizer directly, removing only
         // transport line identity exactly as the original header comparator did.

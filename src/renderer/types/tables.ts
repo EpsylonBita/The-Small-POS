@@ -34,6 +34,8 @@ export interface RestaurantTable {
   tableSessionId?: string | null;
   guestCount?: number | null;
   unpaidBalance?: number;
+  balanceUnavailable?: boolean;
+  releasedSessionId?: string | null;
   balance?: {
     order_total?: number;
     paid_total?: number;
@@ -107,6 +109,8 @@ export interface TableAPIResponse {
   customer_name?: string | null;
   occupied_since?: string | null;
   unpaid_balance?: number | null;
+  balance_unavailable?: boolean;
+  released_session_id?: string | null;
   balance?: RestaurantTable['balance'];
   seat_summary?: RestaurantTable['seatSummary'];
 }
@@ -139,7 +143,9 @@ export function transformTableFromAPI(apiTable: TableAPIResponse): RestaurantTab
     currentWaiterName: apiTable.current_waiter_name || null,
     customerName: apiTable.customer_name || null,
     occupiedSince: apiTable.occupied_since || undefined,
-    unpaidBalance: Number(apiTable.unpaid_balance || apiTable.balance?.outstanding_balance || 0),
+    unpaidBalance: apiTable.balance_unavailable ? undefined : Number(apiTable.unpaid_balance ?? apiTable.balance?.outstanding_balance ?? 0),
+    balanceUnavailable: apiTable.balance_unavailable,
+    releasedSessionId: apiTable.released_session_id,
     balance: apiTable.balance || null,
     seatSummary: apiTable.seat_summary || [],
   };

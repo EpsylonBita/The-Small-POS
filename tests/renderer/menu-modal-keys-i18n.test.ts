@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// Tomikro 22/10/2026: modals.menu.orderNotSavedCartKept existed in no locale,
+// field incident: modals.menu.orderNotSavedCartKept existed in no locale,
 // so a failed checkout told the Greek cashier, in English, to press Pay again.
 // Every modals.menu key MenuModal asks for resolves in all six languages once
 // the base locale and its overlays are merged, as src/locales/bundles.ts does.

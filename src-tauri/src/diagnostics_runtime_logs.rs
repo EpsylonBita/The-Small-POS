@@ -2,7 +2,7 @@
 //! path, stack, identifier, or arbitrary field is included in the returned JSON.
 //! Shared contract: shared/pos/health/runtime-log-events.ts and its fixtures.
 
-// Database-lock lines (database_lock.rs, Tomikro 20/10/2026) keep their fixed
+// Database-lock lines (database_lock.rs, field incident) keep their fixed
 // code and their lock-site labels, from these fixed lists only. Equal to
 // shared/pos/health/__fixtures__/runtime-log-db-lock.json (tests compare).
 use crate::database_lock::{EVENT_CODES as DB_LOCK_EVENT_CODES, LOCK_LABELS as DB_LOCK_LABELS};
@@ -760,7 +760,7 @@ fn contains_any(text: &str, patterns: &[&str]) -> bool {
 
 // A checkout code is `checkout_<operation>_<class>` from these fixed lists.
 // Keep both aligned with shared/pos/health/runtime-log-events.
-// `edit`: an order edit refused or adopted from the server (Tomikro 25-26/10/2026).
+// `edit`: an order edit refused or adopted from the server (field incident).
 const CHECKOUT_OPERATIONS: &[&str] = &["save", "read", "delete", "create", "edit"];
 const CHECKOUT_FAILURE_CLASSES: &[&str] = &[
     "scope_transition",
@@ -995,6 +995,7 @@ pub(crate) const RUNTIME_ERROR_CODES: &[&str] = &[
     "REPAIR_MODULE_REQUIRED",
     "REPAIR_NATIVE_STATE_UNAVAILABLE",
     "REPAIR_OFFLINE_LEASE_EXHAUSTED",
+    "REPAIR_REPORTING_EVIDENCE_REQUIRED",
     "REPAIR_RESERVED_OWNER_QUARANTINED",
     "REPAIR_RESET_PENDING",
     "REPAIR_SCOPE_EPOCH_MISMATCH",
@@ -1731,7 +1732,7 @@ mod tests {
 
     #[test]
     fn runtime_logs_keep_an_early_refusal_that_later_warnings_pushed_out() {
-        // Tomikro 19/10: the till logged its refusal, then enough warnings for
+        // field incident: the till logged its refusal, then enough warnings for
         // the newest 50 to cover minutes. The history still has the refusal.
         let root = root();
         let mut log = String::from("2026-10-19T14:42:07.118254Z WARN the_small_pos_lib::sync: Parity sync failed: TERMINAL_REBIND_PENDING terminal_id=ID_CANARY\n");

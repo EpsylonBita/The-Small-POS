@@ -26,6 +26,7 @@ import { usePrivilegedActionConfirmation } from '../../hooks/usePrivilegedAction
 import { useFeatures } from '../../hooks/useFeatures';
 import { useModules } from '../../contexts/module-context';
 import { tillHealthTone, type TillHealthHeadline } from '../recovery/till-health-model';
+import { BusinessAccountNotice } from '../BusinessAccountNotice';
 import PrintQueuePanel from '../printing/PrintQueuePanel';
 import { DirtyFooter, SegmentedControl, SettingsDirtyProvider, SettingsGroup, SettingsRow, StatusLine, TechDisclosure, solidButton, useSettingsDirtyRegistry, type StatusTone } from '../settings/SettingsKit';
 import { buildSettingsNavGroups, resolveSettingsDeepLink, type SettingsDeepLink, type SettingsNavGroupId, type SettingsSectionId } from '../settings/settings-sections';
@@ -40,6 +41,7 @@ import { emitCompatEvent, getBridge, offEvent, onEvent, type DiagnosticsAboutInf
 import { resolveTerminalConfigHealth } from '../../utils/terminal-config-health';
 import { requireSettingsSuccess } from '../../utils/settings-operation';
 import { rememberLoginPinLength } from '../../utils/loginPinLength';
+import { openExternalUrl } from '../../utils/external-url';
 import { SettingsRuntimePreferences } from '../settings/SettingsRuntimePreferences';
 import { SeasonalThemeSettings } from '../settings/SeasonalThemeSettings';
 import {
@@ -47,7 +49,7 @@ import {
   looksLikeRawApiKey,
   normalizeAdminDashboardUrl,
 } from '../../utils/connection-code';
-import { getErrorMessage } from '../../utils/privileged-actions';
+import { getErrorMessage, privilegedActionFeedback } from '../../utils/privileged-actions';
 
 // Loaded only when the driver phones section opens (it reads the dispatch routes).
 const DriverPhonesSettingsPane = lazy(() => import('../../features/delivery-dispatch/DriverPhonesSettingsPane'));
@@ -64,6 +66,13 @@ const CANCEL_BTN_MD = solidButton('secondary', 'md');
 // disclosure, so they are never openly mixed with normal maintenance.
 const DB_REPAIR_BTN_MD = solidButton('secondary', 'md');
 const DB_DANGER_BTN_MD = solidButton('danger', 'md');
+
+function isUnsentMoney(error: unknown): boolean {
+  return error === 'UNSYNCED_QUEUE' || (typeof error === 'object' && error !== null && (
+    ('code' in error && error.code === 'UNSYNCED_QUEUE') ||
+    ('message' in error && error.message === 'UNSYNCED_QUEUE')
+  ))
+}
 
 interface Props {
   isOpen: boolean
@@ -121,6 +130,29 @@ const getNestedSetting = (
 // Search the localized labels that the user sees. Ignore accents and Greek final sigma.
 const foldSearch = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\u03c2/g, '\u03c3')
 
+function LegalLinks() {
+  const { t } = useTranslation()
+  const [online, setOnline] = useState(navigator.onLine)
+  useEffect(() => {
+    const connected = () => setOnline(true)
+    const disconnected = () => setOnline(false)
+    window.addEventListener('online', connected)
+    window.addEventListener('offline', disconnected)
+    return () => {
+      window.removeEventListener('online', connected)
+      window.removeEventListener('offline', disconnected)
+    }
+  }, [])
+  const link = (url: string, label: string) => online
+    ? <button type="button" className="min-h-11 min-w-11 px-2 underline active:scale-95" onClick={() => void openExternalUrl(url)}>{label}</button>
+    : <span className="px-2">{label}</span>
+  return <div className="flex min-h-11 items-center justify-center text-sm">
+    {link('https://www.the-small.ai/privacy', t('settings.privacyPolicy', 'Privacy policy'))}
+    <span aria-hidden="true">·</span>
+    {link('https://www.the-small.ai/terms', t('settings.termsOfUse', 'Terms of use'))}
+  </div>
+}
+
 const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSection = null, connectionRequest = 0, onCheckForUpdates, tillHealthState, onOpenTillHealth }) => {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
@@ -146,6 +178,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
 
   // Factory reset confirmation dialogs
   const [showFactoryResetWarning, setShowFactoryResetWarning] = useState(false)
+  const [resetNotice, setResetNotice] = useState('')
   const [showFactoryResetFinal, setShowFactoryResetFinal] = useState(false)
   const [isResetting, setIsResetting] = useState(false)
 
@@ -209,6 +242,16 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
   const [loyaltyEnabled, setLoyaltyEnabled] = useState(false)
   const { runWithPrivilegedConfirmation, confirmationModal } =
     usePrivilegedActionConfirmation()
+
+  const deletionError = (error: unknown, fallback: string) =>
+    isUnsentMoney(error) ? t('settings.database.unsentMoney') : privilegedActionFeedback(error, t) ?? fallback
+
+  const connectionError = (error: unknown, fallback: string) => {
+    const message = error instanceof Error ? error.message : ''
+    return error === 'terminal_auth_paused' || message === 'terminal_auth_paused'
+      ? t('system.remoteAuthPausedRefreshFailed')
+      : message || fallback
+  }
 
   const { status: hardwareStatus, refresh: refreshHardware, loading: hardwareLoading, error: hardwareError } = useHardwareManager(isOpen)
 
@@ -778,14 +821,20 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
 
     try {
       console.log('[ConnectionSettings] Updating terminal credentials...')
-      requireSettingsSuccess(await bridge.settings.updateTerminalCredentials({
-        terminalId: nextTerminalId,
-        apiKey: nextApiKey,
-        adminUrl: normalizedAdminDashboardUrl,
-        adminDashboardUrl: normalizedAdminDashboardUrl,
-        supabaseUrl: nextSupabaseUrl,
-        supabaseAnonKey: nextSupabaseAnonKey,
-      }))
+      // Native sync can resume before the new credentials reach the renderer.
+      emitCompatEvent('terminal-credentials-updating', true)
+      try {
+        requireSettingsSuccess(await bridge.settings.updateTerminalCredentials({
+          terminalId: nextTerminalId,
+          apiKey: nextApiKey,
+          adminUrl: normalizedAdminDashboardUrl,
+          adminDashboardUrl: normalizedAdminDashboardUrl,
+          supabaseUrl: nextSupabaseUrl,
+          supabaseAnonKey: nextSupabaseAnonKey,
+        }))
+      } finally {
+        emitCompatEvent('terminal-credentials-updating', false)
+      }
       localStorage.removeItem('activeShift')
       localStorage.removeItem('staff')
       const syncResult = requireSettingsSuccess(await bridge.terminalConfig.syncFromAdmin())
@@ -811,12 +860,11 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
       )
       setSavedConnectionCode(connectionCode)
       pulseSaved('connection')
-    } catch (e: any) {
+    } catch (e) {
       console.warn('Failed to update credentials or trigger sync:', e)
-      const unsyncedQueue = e === 'UNSYNCED_QUEUE' || e?.code === 'UNSYNCED_QUEUE' || e?.message === 'UNSYNCED_QUEUE'
-      toast.error(unsyncedQueue
+      toast.error(isUnsentMoney(e)
         ? t('modals.connectionSettings.unsyncedQueue')
-        : e?.message || t('modals.connectionSettings.networkError'))
+        : connectionError(e, t('modals.connectionSettings.networkError')))
     }
   }
 
@@ -836,9 +884,9 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
       setPinResetRequired(parseBooleanSetting(getNestedSetting(settingsMap, 'terminal', 'pin_reset_required')))
 
       toast.success(t('settings.deviceSetup.synced', 'Settings synced'))
-    } catch (error: any) {
+    } catch (error) {
       console.error('[ConnectionSettings] Failed to sync settings:', error)
-      toast.error(error?.message || t('settings.deviceSetup.syncFailed', 'Could not sync settings'))
+      toast.error(connectionError(error, t('settings.deviceSetup.syncFailed', 'Could not sync settings')))
     } finally {
       setIsSyncingSettings(false)
     }
@@ -866,7 +914,6 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     // The PIN screen signs in by itself at the PIN's length: keep the new staff PIN's digit count.
     void rememberLoginPinLength(bridge, ['staff'], pin.length)
     toast.success(t('modals.connectionSettings.pinSaved'))
-    setPinResetRequired(false)
     setEditingPin(false)
   }
 
@@ -1017,8 +1064,23 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
     }
   }
 
-  // Opens the first factory reset warning dialog
-  const handleClearDatabase = () => {
+  const readResetCount = () => bridge.settings.get('local', 'factory_reset_unsent_count').catch(() => null)
+  const showResetRefusal = (count: unknown) => {
+    setResetNotice(typeof count === 'number' && Number.isSafeInteger(count) && count > 0
+      ? t('settings.database.factoryResetBlocked', {
+          count,
+          defaultValue: 'You cannot reset this till yet. Connect to the internet and wait for the pending entries ({{count}}) to be sent. If any remain, open Health or call support.',
+        }) + ' ' + t('settings.database.factoryResetRecovery',
+          'Check cash handovers from phones. Review payments and receipts in the Z report. If a card terminal or gift card charge is unclear, call support. Do not charge again.')
+      : t('settings.database.factoryResetUnknown', 'You cannot reset this till yet. We could not check whether all entries were sent. Open Health or call support.'))
+  }
+
+  const handleClearDatabase = async () => {
+    setIsResetting(true)
+    const count = await readResetCount()
+    setIsResetting(false)
+    if (count !== 0) return showResetRefusal(count)
+    setResetNotice('')
     setShowFactoryResetWarning(true)
   }
 
@@ -1054,7 +1116,11 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
         throw new Error(result?.error || 'Unknown error')
       }
     } catch (e) {
-      console.error('Failed to perform factory reset', e)
+      if (isUnsentMoney(e)) {
+        setShowFactoryResetFinal(false)
+        showResetRefusal(await readResetCount())
+        return
+      }
       toast.error(
         getErrorMessage(e, t('settings.database.clearFailed'), t)
       )
@@ -1290,6 +1356,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
             the bottom. Technical fields and build details stay behind a "for technicians" row. */}
         {activeSettingsSection === 'status' && (
         <div id="settings-section-status" data-settings-status className="space-y-4">
+          <BusinessAccountNotice />
           <SettingsGroup id="settings-status-register" title={t('settings.settingsHub.status.register', 'This register')}>
             <SettingsRow title={resolvedTerminalTypeLabel} help={terminalOwnerLabel ?? undefined} />
             {onOpenTillHealth && tillHealthState && <SettingsRow
@@ -1446,6 +1513,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                 </button>
               ) : undefined}
             />
+            <LegalLinks />
             <TechDisclosure title={t('settings.status.deviceDetails', 'Device details')}>
               {aboutData ? (
                 <>
@@ -1678,7 +1746,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                           }
                         } catch (e) {
                           console.error('Failed to clear sync queue:', e)
-                          toast.error(getErrorMessage(e, t('settings.database.syncQueueClearFailed'), t))
+                          toast.error(deletionError(e, t('settings.database.syncQueueClearFailed')))
                         }
                       }}
                       className={DB_REPAIR_BTN_MD}
@@ -1781,7 +1849,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                           }
                         } catch (e) {
                           console.error('Failed to clear all orders:', e)
-                          toast.error(getErrorMessage(e, t('settings.database.allOrdersClearFailed', 'Failed to clear all orders'), t))
+                          toast.error(deletionError(e, t('settings.database.allOrdersClearFailed', 'Failed to clear all orders')))
                         }
                       }}
                       className={DB_DANGER_BTN_MD}
@@ -1814,11 +1882,13 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
                     </div>
                     <button
                       onClick={handleClearDatabase}
+                      disabled={isResetting}
                       className={DB_DANGER_BTN_MD}
                     >
                       {t('settings.database.dangerFactoryResetButton', 'Factory reset')}
                     </button>
                   </div>
+                  {resetNotice && <p role="alert" className="text-sm font-medium text-red-800 dark:text-red-300">{resetNotice}</p>}
                   </div>
                 </details>
           </div>
@@ -2171,7 +2241,7 @@ const ConnectionSettingsModal: React.FC<Props> = ({ isOpen, onClose, initialSect
           }
         } catch (e) {
           console.error('Failed to clear operational data:', e)
-          toast.error(getErrorMessage(e, t('settings.database.operationalClearFailed', 'Failed to clear operational data'), t))
+          toast.error(deletionError(e, t('settings.database.operationalClearFailed', 'Failed to clear operational data')))
         } finally {
           setIsClearingOperational(false)
         }

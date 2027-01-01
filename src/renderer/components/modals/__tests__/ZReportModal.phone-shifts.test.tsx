@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => {
         resolvePaymentBlocker: vi.fn(),
       },
       shifts: { unitReadiness: vi.fn() },
+      sync: { getNetworkStatus: vi.fn() },
       auth: { logout: vi.fn(async () => ({ success: true })) },
     },
     clearShift: vi.fn(),
@@ -210,6 +211,7 @@ beforeEach(() => {
   mocks.bridge.reports.generateZReport.mockReset();
   mocks.bridge.reports.submitZReport.mockReset();
   mocks.bridge.shifts.unitReadiness.mockReset().mockResolvedValue(readiness());
+  mocks.bridge.sync.getNetworkStatus.mockReset().mockResolvedValue({ isOnline: true });
 });
 
 afterEach(() => {
@@ -327,6 +329,21 @@ describe('ZReportModal phone shifts', () => {
     modal.rerender(<ZReportModal isOpen onClose={vi.fn()} branchId="branch-1" />);
     await waitFor(() => expect(phoneShiftLines()).not.toContain('workCard.zHint'));
     expect(resolveButton()).toBeEnabled();
+  });
+
+  it('keeps the last known open phone shift blocking during a database outage', async () => {
+    serveReport(liveReport());
+    mocks.bridge.shifts.unitReadiness.mockResolvedValueOnce(readiness({ open: [openShift()] }));
+    const first = renderModal();
+    await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
+    first.unmount();
+
+    mocks.bridge.sync.getNetworkStatus.mockResolvedValue({ isOnline: true, ready: false });
+    mocks.bridge.shifts.unitReadiness.mockRejectedValueOnce(new Error('unavailable'));
+    renderModal();
+    await waitFor(() => expect(phoneShiftLines()).toHaveLength(1));
+    expect(resolveButton()).toBeEnabled();
+    expect(mocks.bridge.reports.submitZReport).not.toHaveBeenCalled();
   });
 
   it('names every open phone shift and holds the commit', async () => {

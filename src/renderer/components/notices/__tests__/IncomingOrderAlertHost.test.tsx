@@ -1,7 +1,7 @@
 /**
  * The incoming-order alert dialog: on every page, with a watchdog that
  * escalates when an order waits without its approval panel on screen
- * (Tomikro, desktop 1.4.119, 30/09/2026 — see services/incomingOrderAlert.ts).
+ * (field incident, desktop 1.4.119, 30/09/2026 — see services/incomingOrderAlert.ts).
  * The sound comes from the loop module (services/incomingOrderAlertLoop.ts),
  * started here as IncomingOrderAlertManager starts it in the app.
  */

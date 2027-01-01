@@ -103,6 +103,32 @@ describe('Health follows the till at once', () => {
   })
   afterEach(cleanup)
 
+  it('shows only the business account notice and clears it on acceptance', async () => {
+    bridge.sync.getStatus.mockResolvedValue({ businessAccount: 'closed' })
+    render(<SyncStatusIndicator showDetails />)
+    await waitFor(() => expect(refreshButton()).toBeEnabled())
+    expect(screen.queryByText('settings.businessAccountClosed')).toBeVisible()
+    await act(async () => { events.get('business-account-changed')?.('inactive') })
+    await act(async () => { events.get('sync:status')?.({ isOnline: false, error: 'private server text' }) })
+    expect(screen.getByText('settings.businessAccountInactive')).toBeVisible()
+    expect(screen.queryByText('private server text')).toBeNull()
+    await act(async () => { events.get('business-account-changed')?.(null) })
+    expect(screen.queryByText(/settings.businessAccount/)).toBeNull()
+  })
+
+  it('ignores stale account samples in sync events after acceptance or denial', async () => {
+    bridge.sync.getStatus.mockResolvedValue({ businessAccount: 'closed' })
+    render(<SyncStatusIndicator showDetails />)
+    await waitFor(() => expect(screen.getByText('settings.businessAccountClosed')).toBeVisible())
+    await act(async () => { events.get('business-account-changed')?.(null) })
+    await act(async () => { events.get('sync:status')?.({ businessAccount: 'closed' }) })
+    expect(screen.queryByText(/settings.businessAccount/)).toBeNull()
+    await act(async () => { events.get('business-account-changed')?.('inactive') })
+    await act(async () => { events.get('sync:status')?.({ businessAccount: null }) })
+    expect(screen.getByText('settings.businessAccountInactive')).toBeVisible()
+    await act(async () => { events.get('business-account-changed')?.(null) })
+  })
+
   it('reads again on the till’s own announcement, from this till only', async () => {
     render(<SyncStatusIndicator showDetails />)
     await waitFor(() => expect(reads()).toHaveLength(1))

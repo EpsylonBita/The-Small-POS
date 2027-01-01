@@ -36,7 +36,7 @@ Open the latest release, choose the signed Windows x64 `.exe` installer under **
 - `src-tauri/`: Rust backend, Tauri config/capabilities, build metadata
 - `src/`: React renderer, bridge contracts, runtime adapters
 - `scripts/`: parity/security checks, smoke runner, release helpers
-- `docs/`: security migration artifacts and archived parity material
+- `docs/media/`: the picture on this page
 
 ## Prerequisites
 
@@ -131,27 +131,8 @@ Build Windows installer:
 npm run pos:tauri:bundle:win
 ```
 
-Release/manifest/signing details are documented in `RELEASE.md`.
+## Documentation
 
-## Documentation Map
+- [SUPPORT.md](SUPPORT.md): diagnostics, common incident playbooks, data locations
 
-Current architecture and operations:
-
-- `ARCHITECTURE.md`: runtime topology, offline sync model, security boundaries
-- `RELEASE.md`: release automation, version sync, updater contract
-- `SUPPORT.md`: diagnostics, common incident playbooks, data locations
-- `docs/README.md`: documentation index and ownership
-
-Security/native migration program:
-
-- `docs/security-native-migration/README.md`: artifact index and refresh workflow
-- `docs/security-native-migration/EXECUTION_BACKLOG.md`: implementation ledger
-- `docs/security-native-migration/AUDIT_REPORT.md`: findings and risk classes
-- `docs/security-native-migration/SECURITY_VERIFICATION_PACK.md`: regression scenarios
-
-Parity and phase history:
-
-- `PARITY_GATES.md`: active parity gate definitions and execution model
-- `PARITY_CHECKLIST.md`: active parity status tracker
-- `docs/archive/parity/`: archived legacy parity tables and legacy gate document
-- `PHASE2_NOTES.md`, `PHASE4_NOTES.md`, `PHASE8_COMPLETE.md`, `PHASE8_SUMMARY.md`: migration history notes
+This page and the support page are also shown in the public repository, which holds only the program. The internal documents are listed in `docs/README.md` of the private repository.

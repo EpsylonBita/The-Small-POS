@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { useOrderStore } from '../hooks/useOrderStore';
 import type { Order } from '../types/orders';
 import OrderCard from './order/OrderCard';
+import { RepairOrderCard } from './order/RepairOrderCard';
+import type { RepairCardRow } from '../../../../shared/types/repair-board';
 import SkeletonLoader from './ui/SkeletonLoader';
 import { OrderLane } from './OrderLane';
 import { shouldShowInCompletedOrderLane, shouldShowInStandardOrderLane } from '../utils/tableOrderFlow';
@@ -18,6 +20,9 @@ const isCancelledOrderStatus = (status: unknown): boolean => {
 
 interface OrderGridProps {
   orders?: Order[];
+  repairs?: RepairCardRow[];
+  selectedRepairId?: string | null;
+  onSelectRepair?: (id: string) => void;
   selectedOrders: string[];
   onToggleOrderSelection: (orderId: string) => void;
   onOrderDoubleClick?: (orderId: string) => void;
@@ -27,6 +32,9 @@ interface OrderGridProps {
 
 const OrderGrid = memo<OrderGridProps>(({
   orders: ordersProp,
+  repairs = [],
+  selectedRepairId,
+  onSelectRepair,
   selectedOrders,
   onToggleOrderSelection,
   onOrderDoubleClick,
@@ -105,7 +113,7 @@ const OrderGrid = memo<OrderGridProps>(({
   const orderCards = useMemo(() => 
     filteredOrders.map((order, index) => (
       // A new order (or the cards of a newly opened tab) fades in once; CSS only.
-      <div key={order.id} className="pos-enter">
+      <div key={order.id} data-order-id={order.id} className="pos-enter">
         <OrderCard
           order={order}
           orderIndex={index}
@@ -127,9 +135,10 @@ const OrderGrid = memo<OrderGridProps>(({
   // A refresh of an already empty lane must not unmount Pip before the
   // first incoming order can trigger its exit. Keep initial loading unchanged.
   const [wasEmpty, setWasEmpty] = useState(false);
-  const showPip = emptyQueue && !filteredOrders.length && (!isLoading || wasEmpty);
+  const empty = !filteredOrders.length && !repairs.length;
+  const showPip = emptyQueue && empty && (!isLoading || wasEmpty);
   useLayoutEffect(() => { setWasEmpty(showPip); }, [showPip]);
-  const loading = isLoading && !showPip && (!filteredOrders.length || activeTab !== 'orders');
+  const loading = isLoading && !showPip && !repairs.length && (!filteredOrders.length || activeTab !== 'orders');
 
   return (
     <div className="order-grid-stage">
@@ -139,6 +148,7 @@ const OrderGrid = memo<OrderGridProps>(({
       <OrderLane
         active={activeTab === 'orders'}
         rows={loading ? [] : filteredOrders}
+        hasRepairs={repairs.length > 0}
         orders={storeOrders ?? []}
         className={`flex h-full min-h-0 flex-col gap-2 overflow-y-auto pr-1 scrollbar-hide touch-scroll sm:gap-3 sm:pr-2 ${className}`}
       >
@@ -153,11 +163,15 @@ const OrderGrid = memo<OrderGridProps>(({
               </div>
             ))}
           </div>
-        ) : filteredOrders.length === 0 && !emptyQueue ? (
+        ) : empty && !emptyQueue ? (
           <div data-orders-empty className="orders-empty" role="status">
             <h2>{t('dashboard.noOrders', 'No orders found')}</h2>
           </div>
-        ) : orderCards}
+        ) : <>
+          {repairs.map(row => <RepairOrderCard key={`repair:${row.id}`} row={row}
+            selected={row.id === selectedRepairId} onSelect={onSelectRepair} />)}
+          {orderCards}
+        </>}
       </OrderLane>
     </div>
   );

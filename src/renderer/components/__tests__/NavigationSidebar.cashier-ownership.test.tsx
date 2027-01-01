@@ -45,7 +45,7 @@ describe('real sidebar cashier-day admission', () => {
     expect(onStartShift).not.toHaveBeenCalled();
   });
 
-  // Founder rule R6 (13/10/2026, Tomikro): with nobody on shift and no pending Z,
+  // Founder rule R6 (13/10/2026, field incident): with nobody on shift and no pending Z,
   // the Z button opened the check-in, and the shift started there survived the Z.
   it.each([
     { locked: true, pending: false },

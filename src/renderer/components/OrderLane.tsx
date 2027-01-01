@@ -6,6 +6,7 @@ import './order-departure.css';
 interface LaneProps {
   active: boolean;
   rows: readonly Order[];
+  hasRepairs?: boolean;
   orders: readonly Order[];
   className: string;
   children: React.ReactNode;
@@ -87,7 +88,7 @@ export class OrderLane extends React.Component<LaneProps, Record<string, never>,
       const rect = node.getBoundingClientRect();
       if (rect.top >= measureUntil) break;
       if (!rect.width || !rect.height || rect.bottom <= bounds.top) continue;
-      const leaves = leaving.has(previous.rows[i]?.id);
+      const leaves = !node.hasAttribute('data-repair-id') && leaving.has(node.dataset.orderId ?? previous.rows[i]?.id);
       // Also lift the next cards into view, without dropping offscreen ones.
       if (leaves) {
         measureUntil += rect.height + gap;
@@ -170,7 +171,7 @@ export class OrderLane extends React.Component<LaneProps, Record<string, never>,
   }
 
   render() {
-    if (!this.props.rows.length) return this.props.children;
+    if (!this.props.rows.length && !this.props.hasRepairs) return this.props.children;
     return <div ref={this.viewport} className={this.props.className}>{this.props.children}</div>;
   }
 }

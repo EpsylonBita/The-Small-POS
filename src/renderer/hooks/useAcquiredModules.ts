@@ -60,6 +60,7 @@ export interface UseAcquiredModulesReturn {
   /** Whether a sync operation is in progress */
   isSyncing: boolean;
   /** Check if a specific module is acquired */
+  isFinishOnly: (moduleId: string) => boolean;
   hasModule: (moduleId: string) => boolean;
   /** Check if the Delivery module is acquired */
   hasDeliveryModule: boolean;
@@ -133,6 +134,7 @@ export function useAcquiredModules(
 
   // Get module data from the existing ModuleContext
   const {
+    finishOnly,
     enabledModules,
     isLoading,
     error,
@@ -210,6 +212,7 @@ export function useAcquiredModules(
     error,
     isSyncing,
     hasModule,
+    isFinishOnly: id => finishOnly?.includes(id) === true,
     hasDeliveryModule,
     hasTablesModule,
     hasRoomsModule,

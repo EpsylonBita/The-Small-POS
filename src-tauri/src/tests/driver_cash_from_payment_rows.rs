@@ -29,6 +29,96 @@ const CASHIER_SHIFT: &str = "shift-cashier";
 const OPENING: f64 = 20.0;
 const NOW: &str = "2026-09-30T12:00:00Z";
 
+#[test]
+fn cash_refund_handler_scenarios() {
+    let _keyring = fake_keyring::install_seeded([("terminal_id", TERMINAL), ("branch_id", BRANCH)]);
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../shared/pos/refunds/__fixtures__/cash-refund-handler-scenarios.json"
+    ))
+    .unwrap();
+    for case in cases["scenarios"].as_array().unwrap() {
+        let td = TestDb::open();
+        {
+            let conn = td.state.conn.lock().unwrap();
+            seed_shifts(&conn);
+            seed_delivery(&conn, "delivery");
+            let payments = case["payments"].as_array().unwrap();
+            let total: i64 = payments
+                .iter()
+                .map(|p| p["amountCents"].as_i64().unwrap())
+                .sum();
+            conn.execute("UPDATE orders SET total_amount=?1/100.0,total_amount_cents=?1,tip_amount=0,tip_amount_cents=0", [total]).unwrap();
+            if case["driver"] != "none" {
+                assign(&conn, "delivery");
+            }
+            for p in payments {
+                let shift = if p["collector"] == "counter" {
+                    CASHIER_SHIFT
+                } else {
+                    DRIVER_SHIFT
+                };
+                let id = p["id"].as_str().unwrap();
+                add_payment(
+                    &conn,
+                    id,
+                    "delivery",
+                    p["method"].as_str().unwrap(),
+                    p["amountCents"].as_i64().unwrap(),
+                    shift,
+                );
+                conn.execute("UPDATE order_payments SET staff_id=(SELECT staff_id FROM staff_shifts WHERE id=?1),
+                    metadata=json_object('staff_shift_id',?1) WHERE id=?2", [shift,id]).unwrap();
+            }
+            if case["driver"] != "none" {
+                recount(&conn, "delivery");
+            }
+            if case["driver"] == "transferred" {
+                conn.execute("UPDATE driver_earnings SET is_transferred=1", [])
+                    .unwrap();
+            }
+            for earlier in case["earlierRefunds"].as_array().unwrap() {
+                legacy_refund(
+                    &conn,
+                    "earlier",
+                    earlier["payment"].as_str().unwrap(),
+                    "delivery",
+                    earlier["amountCents"].as_i64().unwrap(),
+                    earlier["method"].as_str(),
+                );
+                conn.execute(
+                    "UPDATE payment_adjustments SET cash_handler=?1 WHERE id='earlier'",
+                    [earlier["handler"].as_str().unwrap()],
+                )
+                .unwrap();
+            }
+        }
+        if case["driver"] == "checked_out" {
+            close_expected(&td);
+        }
+        let r = &case["refund"];
+        let result = crate::refunds::refund_payment(
+            &td.state,
+            &json!({
+                "paymentId":r["payment"], "amount":r["amountCents"].as_f64().unwrap()/100.0,
+                "reason":"Item missing", "refundMethod":r["method"], "staffShiftId":CASHIER_SHIFT
+            }),
+        )
+        .unwrap();
+        let handler: Option<String> = td
+            .state
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT cash_handler FROM payment_adjustments WHERE id=?1",
+                [result["adjustmentId"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(json!(handler), case["expect"], "{}", case["name"]);
+    }
+}
+
 fn seed_shifts(conn: &Connection) {
     // Assignment now checks the same scoped notices as the card before its
     // incidental completion. Model a configured till, without keyring guesses.
@@ -377,7 +467,7 @@ fn driver_preview_reads_receipts_after_assignment_changes_local_attribution() {
             CASHIER_SHIFT,
         );
         // Assignment moves the receipt to the courier's shift and only then
-        // reads the courier's money (Tomikro 21/10/2026: it used to read the
+        // reads the courier's money (field incident: it used to read the
         // pre-assignment snapshot and save 0/0 while the preview showed 13.00).
         assign(&conn, "assigned-after-payment");
         assert_eq!(earning(&conn, "assigned-after-payment"), (1300, 0, 1300));
@@ -385,7 +475,7 @@ fn driver_preview_reads_receipts_after_assignment_changes_local_attribution() {
     assert_eq!(amount_to_return(&td), OPENING + 13.0 - 1.0);
 }
 
-/// Tomikro 21/10/2026: the cashier recorded the cash of two delivery orders
+/// field incident: the cashier recorded the cash of two delivery orders
 /// (8.10 and 15.70), then assigned the courier. Each earning was saved 0/0, so
 /// Health reported cash missing from the courier record while the preview and
 /// the courier's checkout counted it.
@@ -395,7 +485,7 @@ fn cash_the_cashier_recorded_before_assigning_is_the_couriers_in_the_saved_earni
     let td = TestDb::open();
     let conn = td.state.conn.lock().unwrap();
     seed_shifts(&conn);
-    for (order, cents) in [("tomikro-00003", 810), ("tomikro-00053", 1570)] {
+    for (order, cents) in [("field-00003", 810), ("field-00053", 1570)] {
         seed_delivery(&conn, order);
         add_payment(
             &conn,
@@ -1204,5 +1294,125 @@ fn the_rule_not_the_caller_names_who_handed_a_cash_refund_back() {
     assert_eq!(
         drawer_refunds, 300,
         "only the settled order's refund left the drawer"
+    );
+}
+
+#[test]
+fn split_counter_leg_spends_courier_cash() {
+    let _keys = fake_keyring::install_seeded([("terminal_id", TERMINAL), ("branch_id", BRANCH)]);
+    let td = TestDb::open();
+    {
+        let c = td.state.conn.lock().unwrap();
+        seed_shifts(&c);
+        seed_delivery(&c, "delivery");
+        c.execute("UPDATE orders SET total_amount=18,total_amount_cents=1800,tip_amount=0,tip_amount_cents=0", []).unwrap();
+        assign(&c, "delivery");
+        for (id, shift, cents) in [
+            ("counter", CASHIER_SHIFT, 1100),
+            ("driver", DRIVER_SHIFT, 700),
+        ] {
+            add_payment(&c, id, "delivery", "cash", cents, shift);
+            c.execute("UPDATE order_payments SET staff_id=(SELECT staff_id FROM staff_shifts WHERE id=?1),
+                        metadata=json_object('staff_shift_id',?1) WHERE id=?2", [shift,id]).unwrap();
+        }
+        recount(&c, "delivery");
+        assert_eq!(
+            crate::order_ownership::courier_order_tender_cents(&c, "delivery")
+                .unwrap()
+                .cash_cents,
+            700
+        );
+    }
+    refund(&td, "counter", 500, "driver_shift", CASHIER_SHIFT);
+    let c = td.state.conn.lock().unwrap();
+    assert_eq!(
+        c.query_row(
+            "SELECT cash_handler FROM payment_adjustments WHERE payment_id='counter'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "driver_shift"
+    );
+    assert_eq!(
+        crate::order_ownership::courier_order_tender_cents(&c, "delivery")
+            .unwrap()
+            .cash_cents,
+        200
+    );
+    assert!(!crate::refunds::courier_still_holds_order_cash(&c, "delivery", 500).unwrap());
+}
+
+#[test]
+fn no_shift_supplied_after_checkout() {
+    let _keys = fake_keyring::install_seeded([("terminal_id", TERMINAL), ("branch_id", BRANCH)]);
+    let td = TestDb::open();
+    {
+        let c = td.state.conn.lock().unwrap();
+        seed_shifts(&c);
+        seed_delivery(&c, "delivery");
+        c.execute("UPDATE orders SET total_amount=13,total_amount_cents=1300,tip_amount=0,tip_amount_cents=0", []).unwrap();
+        assign(&c, "delivery");
+        add_payment(&c, "driver", "delivery", "cash", 1300, DRIVER_SHIFT);
+        recount(&c, "delivery");
+    }
+    close_expected(&td);
+    td.state
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE staff_shifts SET role_type='manager' WHERE id=?1",
+            [CASHIER_SHIFT],
+        )
+        .unwrap();
+    crate::refunds::refund_payment(
+        &td.state,
+        &json!({"paymentId":"driver","amount":5.0,"reason":"Item missing","refundMethod":"cash"}),
+    )
+    .unwrap();
+    assert_eq!(
+        td.state
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT total_refunds_cents FROM cash_drawer_sessions WHERE staff_shift_id=?1",
+                [CASHIER_SHIFT],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        500
+    );
+}
+
+#[test]
+fn card_return_keeps_checked_out_earning() {
+    let _keys = fake_keyring::install_seeded([("terminal_id", TERMINAL), ("branch_id", BRANCH)]);
+    let td = TestDb::open();
+    {
+        let c = td.state.conn.lock().unwrap();
+        seed_shifts(&c);
+        seed_delivery(&c, "delivery");
+        add_payment(&c, "driver", "delivery", "card", 1300, DRIVER_SHIFT);
+        assign(&c, "delivery");
+        recount(&c, "delivery");
+        c.execute(
+            "UPDATE staff_shifts SET status='closed',check_out_time=datetime('now') WHERE id=?1",
+            [DRIVER_SHIFT],
+        )
+        .unwrap();
+    }
+    crate::refunds::refund_payment(&td.state,&json!({"paymentId":"driver","amount":5.0,"reason":"Item missing","refundMethod":"card","staffShiftId":CASHIER_SHIFT})).unwrap();
+    let c = td.state.conn.lock().unwrap();
+    assert_eq!(earning(&c, "delivery").1, 1300);
+    assert_eq!(
+        c.query_row(
+            "SELECT amount_cents FROM payment_adjustments WHERE payment_id='driver'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        500
     );
 }

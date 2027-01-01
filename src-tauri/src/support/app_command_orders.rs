@@ -354,11 +354,12 @@ impl Order {
         scope: &guards::Scope,
     ) -> Result<bool, String> {
         conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM gift_card_fiscal_operations
+            &format!("SELECT EXISTS(SELECT 1 FROM gift_card_fiscal_operations
                 WHERE organization_id=?3 AND branch_id=?4 AND local_order_id IN (?1,?2))
              OR EXISTS(SELECT 1 FROM ecr_transactions
                 WHERE (order_id IN (?1,?2,?5) OR (instr(order_id,':collect-outstanding:')>0
                     AND substr(order_id,1,instr(order_id,':collect-outstanding:')-1) IN (?1,?2,?5)))
+                AND NOT {}
                 AND (LOWER(TRIM(transaction_type))='fiscal_receipt' OR fiscal_receipt_number IS NOT NULL))
              OR EXISTS(SELECT 1 FROM local_settings WHERE setting_category='fiscal_admission_owed'
                 AND setting_key IN (?1,?2))
@@ -368,7 +369,7 @@ impl Order {
                     OR (table_name='orders' AND CASE WHEN json_valid(data) THEN
                         json_type(data,'$.fiscal_receipt_number') NOT IN ('null')
                         OR json_type(data,'$.fiscalReceiptNumber') NOT IN ('null')
-                        OR json_type(data,'$.mydata_mark') NOT IN ('null') END)))",
+                        OR json_type(data,'$.mydata_mark') NOT IN ('null') END)))", crate::commands::ecr::UNSENT_PRINT_SQL),
             params![self.id, self.remote, scope.organization_id, scope.branch_id, self.request],
             |r| r.get(0),
         )

@@ -162,6 +162,13 @@ struct HistoricalPaymentRepairContext {
     recorded_at: String,
 }
 
+impl HistoricalPaymentRepairContext {
+    fn recounts_collections(&self, conn: &Connection) -> Result<bool, String> {
+        Ok(self.shift_status == "closed"
+            && shifts::gift_opening_key_for_shift(conn, &self.shift_id)?.is_none())
+    }
+}
+
 fn load_shift_role_status_and_staff(
     conn: &Connection,
     shift_id: &str,
@@ -400,6 +407,7 @@ pub(crate) struct PaymentRecordInput {
     pub amount: f64,
     pub currency: String,
     pub tip_amount: f64,
+    register_card_pending: bool,
     pub cash_received: Option<f64>,
     pub change_given: Option<f64>,
     pub transaction_ref: Option<String>,
@@ -418,6 +426,23 @@ pub(crate) struct PaymentRecordInput {
     pub collected_by: Option<String>,
     pub metadata: Option<Value>,
     items: Vec<PaymentItemInput>,
+}
+
+impl PaymentRecordInput {
+    pub(crate) fn table_allocation(&self) -> Value {
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "orderItemId": item.order_item_id,
+                    "quantity": item.item_quantity,
+                    "amountCents": Cents::round_half_even(item.item_amount).as_i64(),
+                })
+            })
+            .collect();
+        serde_json::json!({"seatNumber": self.seat_number, "items": items})
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -444,6 +469,8 @@ pub(crate) struct PaymentInsertOptions {
     /// Record the payment set aside for review instead of as a collection
     /// (`payment_review`): money that moved but found the order covered.
     pub set_aside: Option<SetAsideInsert>,
+    /// A reviewed receipt keeps the original collector, even after checkout.
+    pub reviewed_collector: Option<(Option<String>, Option<String>)>,
     /// Internal platform bookkeeping, never deserialized from renderer input.
     platform_settlement: bool,
 }
@@ -473,6 +500,7 @@ impl PaymentInsertOptions {
             updated_at: None,
             applied_canonical_provenance: None,
             set_aside: None,
+            reviewed_collector: None,
             platform_settlement: false,
         }
     }
@@ -491,6 +519,7 @@ impl PaymentInsertOptions {
             updated_at: None,
             applied_canonical_provenance: None,
             set_aside: None,
+            reviewed_collector: None,
             platform_settlement: false,
         }
     }
@@ -523,6 +552,7 @@ impl PaymentInsertOptions {
             updated_at: None,
             applied_canonical_provenance: None,
             set_aside: Some(set_aside),
+            reviewed_collector: None,
             platform_settlement: false,
         }
     }
@@ -971,6 +1001,7 @@ pub(crate) fn build_payment_record_input(payload: &Value) -> Result<PaymentRecor
             .get("metadata")
             .filter(|value| value.is_object())
             .cloned(),
+        register_card_pending: payload["registerCardPending"] == true,
         items: parse_payment_items(payload),
     })
 }
@@ -2189,7 +2220,7 @@ pub(crate) fn settle_order_label_down_to_counted_rows(
 /// server-held completed rows, net of refunds, to cover the total;
 /// `partially_paid` needs some of them. A row this till took and has not
 /// sent yet does not count: its own POST moves the server's order, and a
-/// claim sent ahead of it labelled Tomikro 7c2f75dd (30/09/2026, 10.20 held
+/// claim sent ahead of it labelled field incident 7c2f75dd (30/09/2026, 10.20 held
 /// + 5.00 unsent of 15.20) paid for 10 s with the difference unrecorded.
 ///
 /// Exempt, as on Android (`paymentClaim.paymentStatusForServerWrite`) and on
@@ -2745,9 +2776,13 @@ fn resolve_local_payment_currency_and_collector(
         String,
     ) = conn
         .query_row(
-            "SELECT COALESCE(branch_id, ''), staff_shift_id, table_session_id,
+            "SELECT COALESCE(branch_id, ''),
+                    CASE WHEN ?2='cash' AND LOWER(order_type)='delivery'
+                         THEN (SELECT s.id FROM staff_shifts s WHERE s.id=orders.staff_shift_id
+                               AND s.branch_id=orders.branch_id)
+                         ELSE staff_shift_id END, table_session_id,
                     COALESCE(order_type, 'dine-in') FROM orders WHERE id = ?1",
-            params![input.order_id],
+            params![input.order_id, input.method],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(|error| match error {
@@ -2775,7 +2810,7 @@ fn resolve_local_payment_currency_and_collector(
         && table_session
             .as_deref()
             .is_some_and(|id| !id.trim().is_empty());
-    // Tomikro #00055 (27/10/2026): a paid edit's card difference sent without
+    // field incident #00055 (27/10/2026): a paid edit's card difference sent without
     // collector IDs fell back to the order's historical shift, which this
     // till no longer had, and the currency lookup refused with free text.
     // New money at the till belongs to the cashier now collecting it, so the
@@ -2883,6 +2918,15 @@ pub(crate) fn prepare_local_payment_currency(
         resolve_local_payment_currency_and_collector(conn, &input, &mut collecting_cashier)?;
     let fields = payload.as_object_mut().ok_or("PAYMENT_INVALID_REQUEST")?;
     fields.insert("currency".to_string(), Value::String(currency));
+    // This balance already includes the unpaid tip. Never increase the charge.
+    if fields.remove("includeOutstandingTip") == Some(Value::Bool(true)) && input.tip_amount == 0.0
+    {
+        if let Ok(tip) = load_order_tip_capacity_cents(conn, &input.order_id) {
+            if tip > 0 && tip <= Cents::round_half_even(input.amount).as_i64() {
+                fields.insert("tipAmount".into(), serde_json::json!(tip as f64 / 100.0));
+            }
+        }
+    }
     if let Some((shift, staff)) = collecting_cashier {
         // Freeze the validated collector before fiscal/card dispatch. Recovery
         // then retains this original context instead of a later active cashier.
@@ -3083,6 +3127,16 @@ pub(crate) fn record_payment_in_connection(
             return Err("PAYMENT_CURRENCY_MISMATCH".into());
         }
         resolved_input.currency = original;
+    } else if options.reviewed_collector.is_some() {
+        // Money already received belongs to the original ledger, even after checkout.
+        if input.currency
+            != crate::fiscal::payload_builder::resolve_order_document_currency(
+                conn,
+                &input.order_id,
+            )?
+        {
+            return Err("PAYMENT_CURRENCY_MISMATCH".into());
+        }
     } else if options.enqueue_sync {
         let mut collecting_cashier = None;
         resolved_input.currency =
@@ -3312,9 +3366,22 @@ pub(crate) fn record_payment_in_connection(
             .filter(|value| !value.is_empty())
             .is_none();
 
-    let cashier_collected_delivery_cash = order_type.eq_ignore_ascii_case("delivery")
+    // A screen's drawer default names the operator. Historical repairs carry
+    // their own timestamp and retain the recorded collector.
+    let delivery_cash = order_type.eq_ignore_ascii_case("delivery")
         && input.method == "cash"
-        && matches!(input.collected_by.as_deref(), Some("cashier_drawer"));
+        && options.enqueue_sync
+        && input.payment_origin != "sync_reconstructed"
+        && options.reviewed_collector.is_none()
+        && options.created_at.is_none();
+    let carrying_driver = driver_id
+        .as_deref()
+        .filter(|_| delivery_cash)
+        .and_then(|driver| {
+            order_ownership::delivery_cash_shift(conn, &input.order_id, driver)
+                .map(|shift| (shift, driver.to_owned()))
+        });
+    let delivery_drawer = delivery_cash && carrying_driver.is_none();
     let explicit_cashier_drawer_shift =
         matches!(input.collected_by.as_deref(), Some("cashier_drawer"))
             && input
@@ -3349,7 +3416,9 @@ pub(crate) fn record_payment_in_connection(
         None
     };
     let (resolved_shift_id, resolved_staff_id) =
-        if let Some(provenance) = options.applied_canonical_provenance.as_ref() {
+        if let Some(collector) = &options.reviewed_collector {
+            collector.clone()
+        } else if let Some(provenance) = options.applied_canonical_provenance.as_ref() {
             // A canonical receipt already names its collector. Missing historical
             // provenance stays unknown, even if this till has an active cashier.
             (
@@ -3360,6 +3429,24 @@ pub(crate) fn record_payment_in_connection(
             // A later cashier or country change cannot take ownership of an old
             // platform receivable that is only now reaching this terminal.
             (order_staff_shift_id.clone(), order_staff_id.clone())
+        } else if let Some((shift, driver)) = &carrying_driver {
+            (Some(shift.clone()), Some(driver.clone()))
+        } else if delivery_drawer {
+            // A signed-in driver is not a drawer owner.
+            conn.query_row(
+                "SELECT s.id,s.staff_id FROM staff_shifts s
+                 LEFT JOIN cash_drawer_sessions d ON d.staff_shift_id=s.id
+                 WHERE s.branch_id=?2 AND s.role_type IN ('cashier','manager')
+                   AND s.status='active' AND s.check_out_time IS NULL
+                   AND s.closing_cash_amount IS NULL AND s.closing_cash_amount_cents IS NULL
+                   AND d.closed_at IS NULL AND COALESCE(d.reconciled,0)=0
+                   AND d.closing_amount IS NULL AND d.closing_amount_cents IS NULL
+                 ORDER BY (s.id=?1) DESC, (s.terminal_id=?3) DESC,
+                          (d.id IS NOT NULL) DESC, s.check_in_time DESC, s.id LIMIT 1",
+                params![input.requested_staff_shift_id, branch_id, terminal_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap_or_default()
         } else if explicit_cashier_drawer_shift {
             let shift_id = input
                 .requested_staff_shift_id
@@ -3390,8 +3477,6 @@ pub(crate) fn record_payment_in_connection(
             (order_staff_shift_id.clone(), order_staff_id.clone())
         } else if keep_delivery_unassigned {
             (None, None)
-        } else if cashier_collected_delivery_cash {
-            return Err("PAYMENT_COLLECTOR_SHIFT_REQUIRED".to_string());
         } else {
             order_ownership::resolve_order_owner(
                 conn,
@@ -3435,7 +3520,14 @@ pub(crate) fn record_payment_in_connection(
         None
     };
     let (tip_recipient_role, tip_recipient_staff_id, tip_recipient_staff_shift_id) =
-        if let Some((shift, staff)) = waiter_recipient {
+        if options.reviewed_collector.is_some() {
+            // A later shift cannot take the original employee's tip.
+            (
+                input.requested_tip_recipient_role.clone(),
+                input.requested_tip_recipient_staff_id.clone(),
+                input.requested_tip_recipient_staff_shift_id.clone(),
+            )
+        } else if let Some((shift, staff)) = waiter_recipient {
             (Some("waiter".to_string()), Some(staff), Some(shift))
         } else {
             resolve_tip_recipient(
@@ -3458,6 +3550,7 @@ pub(crate) fn record_payment_in_connection(
 
     if options.sync_order_owner_with_payment
         && !is_table_check
+        && !delivery_drawer
         && (resolved_shift_id != order_staff_shift_id || resolved_staff_id != order_staff_id)
     {
         let update_sql = if options.mark_order_sync_pending_on_owner_change {
@@ -3519,7 +3612,7 @@ pub(crate) fn record_payment_in_connection(
             "completed",
             if let Some(provenance) = options.applied_canonical_provenance.as_ref() {
                 provenance.metadata.as_ref().map(Value::to_string)
-            } else if input.method == "twint" {
+            } else if input.method == "twint" || options.reviewed_collector.is_some() {
                 input.metadata.as_ref().map(Value::to_string)
             } else {
                 manual_card_admission_metadata(input).map(|metadata| metadata.to_string())
@@ -3564,6 +3657,35 @@ pub(crate) fn record_payment_in_connection(
         ],
     )?;
 
+    if options.applied_canonical_provenance.is_some()
+        && input.method == "cash"
+        && order_type.eq_ignore_ascii_case("delivery")
+    {
+        if let Some(driver) = driver_id.as_deref() {
+            if let Some(shift) = order_ownership::delivery_cash_shift(conn, &input.order_id, driver)
+            {
+                order_ownership::move_delivery_receipts(
+                    conn,
+                    &input.order_id,
+                    (&branch_id, order_staff_shift_id.as_deref()),
+                    (&shift, driver),
+                    true,
+                    Some(&payment_id),
+                    &updated_at,
+                )?;
+            }
+        }
+    }
+
+    if input.register_card_pending
+        && input.method == "card"
+        && input.payment_origin == "manual"
+        && options.set_aside.is_none()
+    {
+        // Local reminder only. It is committed with the receipt and never sent to a device.
+        crate::db::set_setting(conn, "register_card_pending", &payment_id, &branch_id)?;
+    }
+
     for item in &input.items {
         let item_id = Uuid::new_v4().to_string();
         // W4c dual-write: populate `item_amount_cents` alongside REAL.
@@ -3607,14 +3729,15 @@ pub(crate) fn record_payment_in_connection(
 
     if order_type.eq_ignore_ascii_case("delivery")
         && options.applied_canonical_provenance.is_none()
-        && matches!(input.collected_by.as_deref(), Some("driver_shift"))
+        && input.collected_by.as_deref() == Some("driver_shift")
+        && (input.method != "cash" || carrying_driver.is_some())
     {
         match input.method.as_str() {
             "cash" => {
-                // W4c dual-write: mirror cash_collected / cash_to_return onto cents.
-                let updated = conn
-                    .execute(
-                        "UPDATE driver_earnings
+                // Checkout reads receipts. A missing or stale earning must
+                // never roll the payment back.
+                let _ = conn.execute(
+                    "UPDATE driver_earnings
                      SET cash_collected = COALESCE(cash_collected, 0) + ?1,
                          cash_collected_cents = COALESCE(cash_collected_cents, 0) + ?2,
                          cash_to_return = COALESCE(cash_to_return, 0) + ?1,
@@ -3624,15 +3747,18 @@ pub(crate) fn record_payment_in_connection(
                             ELSE 'cash'
                          END,
                          updated_at = ?3
-                     WHERE order_id = ?4
+                     WHERE order_id = ?4 AND staff_shift_id = ?5 AND driver_id = ?6
                        AND COALESCE(settled, 0) = 0
                        AND COALESCE(is_transferred, 0) = 0",
-                        params![input.amount, amount_cents, updated_at, input.order_id],
-                    )
-                    .map_err(crate::edit_settlement_recovery::storage_error)?;
-                if updated == 0 {
-                    return Err("PAYMENT_DRIVER_EARNING_REQUIRED".into());
-                }
+                    params![
+                        input.amount,
+                        amount_cents,
+                        updated_at,
+                        input.order_id,
+                        resolved_shift_id,
+                        resolved_staff_id
+                    ],
+                );
             }
             "card" => {
                 // W4c dual-write: mirror card_amount onto cents.
@@ -3686,6 +3812,13 @@ pub(crate) fn record_payment_in_connection(
         // A manual card sends the admission its row kept, nothing else.
         let queued_metadata =
             manual_card_admission_metadata(input).or_else(|| input.metadata.clone());
+        let collected_by = if carrying_driver.is_some() {
+            Some("driver_shift")
+        } else if delivery_drawer && resolved_shift_id.is_some() {
+            Some("cashier_drawer")
+        } else {
+            input.collected_by.as_deref()
+        };
         let sync_payload = serde_json::json!({
             "paymentId": payment_id,
             "orderId": input.order_id,
@@ -3718,7 +3851,7 @@ pub(crate) fn record_payment_in_connection(
             "table_session_id": input.table_session_id,
             "seatNumber": input.seat_number,
             "seat_number": input.seat_number,
-            "collectedBy": input.collected_by,
+            "collectedBy": collected_by,
             "staffId": resolved_staff_id,
             "staffShiftId": resolved_shift_id,
             "items": build_payment_items_json(&input.items),
@@ -3735,6 +3868,15 @@ pub(crate) fn record_payment_in_connection(
             &updated_at,
         )
         .map_err(crate::edit_settlement_recovery::storage_message)?;
+        if let Some((shift, driver)) = &carrying_driver {
+            // The first upload already names the driver. A later unsent move
+            // must start with that same collector, even after a week offline.
+            crate::sync_queue::queue_delivery_cash(
+                conn,
+                &payment_id,
+                order_ownership::cash_collector(driver, shift, true),
+            );
+        }
         // Wave 5 Session 7 PR 0: removed the defensive
         // `DELETE FROM parity_sync_queue WHERE table_name = 'payments'`
         // that used to sit here — with the producer cutover it would
@@ -3818,7 +3960,7 @@ pub(crate) fn platform_settlement_kind(
     // read the broadcast's `plugin` field while the server column is
     // `platform`, and databases predating migrate_v75 had no
     // external_plugin_order_id column at all — so the metadata alone must be
-    // sufficient (live diagnosis, Το Μικρό Παρίσι 31/08/2026: every efood
+    // sufficient (live diagnosis, a live shop 31/08/2026: every efood
     // order classified as non-platform and THE-437 never settled).
     let is_platform_order = crate::print::is_food_delivery_plugin(&plugin)
         || !external_order_id.trim().is_empty()
@@ -4184,6 +4326,7 @@ pub(crate) fn auto_settle_platform_order(
         requested_tip_recipient_staff_shift_id: None,
         collected_by: None,
         metadata: None,
+        register_card_pending: false,
         items: Vec::new(),
     };
 
@@ -4327,7 +4470,7 @@ pub(crate) fn unpaid_order_header_sql(column: &str) -> String {
     format!("LOWER(TRIM(COALESCE({column}, ''))) IN ('', 'pending', 'unpaid')")
 }
 
-/// Founder, 09/11/2026 (Le Petit Paris): «θα έπρεπε να καταγράφεται
+/// Founder, 09/11/2026 (a live shop): «θα έπρεπε να καταγράφεται
 /// μετρητά/κάρτα ανάλογα τι έχει επιλέξει ο πελάτης, και όταν το κατάστημα
 /// την στέλνει στις ολοκληρωμένες σημαίνει πως έχει πληρωθεί χωρίς να
 /// χρειάζεται έξτρα κουμπιά.» A kiosk order paid at the counter is completed
@@ -4353,8 +4496,8 @@ pub(crate) fn unpaid_order_header_sql(column: &str) -> String {
 /// - no fiscal cash register is admitted (its checkout prints the fiscal
 ///   document, which only the normal collection runs).
 ///
-/// The cashier now on this till collects it (`cashier_drawer`), as any new
-/// money at the till. The key `kiosk-requested-{order_id}` makes a retry the
+/// The drawer is the default. Assigned delivery cash follows the driver.
+/// The key `kiosk-requested-{order_id}` makes a retry the
 /// same payment. Returns Ok(true) when a payment row was written.
 pub(crate) fn auto_record_kiosk_requested_payment(
     conn: &Connection,
@@ -4462,6 +4605,7 @@ pub(crate) fn auto_record_kiosk_requested_payment(
         requested_tip_recipient_staff_shift_id: None,
         collected_by: Some("cashier_drawer".to_string()),
         metadata,
+        register_card_pending: false,
         items: Vec::new(),
     };
 
@@ -4693,6 +4837,17 @@ pub(crate) fn record_payment_with_expected_balance(
             conn.execute_batch("BEGIN IMMEDIATE")
                 .map_err(|e| format!("begin transaction: {e}"))?;
             let outcome = (|| -> Result<(RecordedPayment, OrderSettlementSnapshot), String> {
+                // A saved terminal retry bypasses the command's original admission.
+                if input.method == "card"
+                    && input.payment_origin == "terminal"
+                    && input.transaction_ref.is_some()
+                {
+                    crate::commands::ecr::direct_sale_admission(
+                        &conn,
+                        &input.order_id,
+                        Some(&input),
+                    )?;
+                }
                 if input.method == "twint" {
                     crate::unsaved_payments::validate_manual_payment_context_in_connection(
                         &conn,
@@ -4911,8 +5066,10 @@ pub fn resolve_unsettled_payment_blocker_payment(
 pub(crate) fn support_blocker_repair_shift(
     conn: &Connection,
     order_id: &str,
-) -> Result<String, String> {
-    resolve_historical_cashier_repair_context(conn, order_id).map(|context| context.shift_id)
+) -> Result<(String, bool), String> {
+    let context = resolve_historical_cashier_repair_context(conn, order_id)?;
+    let recount = context.recounts_collections(conn)?;
+    Ok((context.shift_id, recount))
 }
 
 /// The staff repair owner on the caller's support transaction.
@@ -5064,6 +5221,8 @@ fn resolve_blocker_payment_on_connection(
         let mut options = PaymentInsertOptions::local();
         options.sync_order_owner_with_payment = false;
         options.mark_order_sync_pending_on_owner_change = false;
+        // The same transaction recounts a closed ordinary drawer from receipts.
+        options.update_cash_drawer = !repair_context.recounts_collections(conn)?;
         options.created_at = Some(now.clone());
         options.updated_at = Some(now.clone());
 
@@ -5086,16 +5245,7 @@ fn resolve_blocker_payment_on_connection(
         )?;
 
         if repair_context.shift_status == "closed" {
-            shifts::recompute_closed_cashier_shift_financial_snapshot(
-                conn,
-                &repair_context.shift_id,
-                &now,
-            )?;
-            shifts::replace_unfinished_shift_sync_rows_with_current_snapshot(
-                conn,
-                &repair_context.shift_id,
-                &now,
-            )?;
+            shifts::refresh_drawer_after_receipt(conn, &repair_context.shift_id, &now)?;
         }
 
         let remaining_blockers =
@@ -5371,6 +5521,19 @@ pub(crate) fn build_payment_sync_payload_for_payment(
     });
     if let Some(admission) = manual_card_admission {
         payload["metadata"] = admission;
+    }
+    if method == "cash" {
+        // A rebuilt tender must not leave the former card's drawer hint on the server.
+        if let Ok(handler) = conn.query_row(
+            "SELECT CASE WHEN s.role_type='driver' THEN 'driver_shift' ELSE 'cashier_drawer' END
+             FROM orders o JOIN staff_shifts s ON s.branch_id=o.branch_id
+             WHERE o.id=?1 AND o.order_type='delivery' AND s.id=?2 AND s.staff_id=?3
+               AND s.role_type IN ('driver','cashier','manager')",
+            params![order_id, staff_shift_id, staff_id],
+            |row| row.get::<_, String>(0),
+        ) {
+            payload["collectedBy"] = Value::String(handler);
+        }
     }
     Ok(payload.to_string())
 }
@@ -5996,6 +6159,16 @@ pub(crate) fn update_payment_method_for_payment_with_actor<'a>(
         ],
     )
     .map_err(|e| format!("Write manual tender correction audit: {e}"))?;
+    if next_method == "cash" {
+        order_ownership::correct_delivery_cash_tender(conn, &order_id, &payment_id, &now)?;
+    } else {
+        // An old server can treat a stale cash replay as another method edit.
+        let _ = crate::db::delete_setting(
+            conn,
+            "local",
+            &format!("delivery_cash_custody:{payment_id}"),
+        );
+    }
     recompute_order_payment_state(conn, &order_id, &now, &payment_id)?;
     refresh_driver_earning_for_payment_method_edit(conn, &order_id, &now)?;
     refresh_payment_sync_queue_entry(conn, &payment_id)?;
@@ -6086,6 +6259,7 @@ type PaymentRow = (
     f64,
     Option<String>,
     Option<i64>,
+    Option<String>,
 );
 
 /// Additive projection on a canonical gift row: `split` and `full` only when
@@ -6187,7 +6361,9 @@ fn load_order_payment_rows(conn: &Connection, order_id: &str) -> Result<Vec<Valu
                     ), 0), op.table_session_id, op.seat_number,
                     COALESCE(op.tip_amount_cents, CAST(ROUND(op.tip_amount * 100) AS INTEGER), 0),
                     op.remote_payment_id,
-                    CASE WHEN typeof(op.amount_cents) = 'integer' THEN op.amount_cents END
+                    CASE WHEN typeof(op.amount_cents) = 'integer' THEN op.amount_cents END,
+                    CASE WHEN op.payment_origin='terminal' AND json_valid(op.metadata)
+                         THEN CAST(json_extract(op.metadata,'$.excess_reversal') AS TEXT) END
              FROM order_payments op
              WHERE op.order_id = ?1
              ORDER BY op.created_at DESC",
@@ -6226,6 +6402,7 @@ fn load_order_payment_rows(conn: &Connection, order_id: &str) -> Result<Vec<Valu
                 Cents::new(row.get::<_, i64>(23)?).to_f64_dp2(),
                 row.get(24)?,
                 row.get(25)?,
+                row.get(26)?,
             ))
         })
         .map_err(|error| error.to_string())?
@@ -6320,6 +6497,16 @@ fn load_order_payment_rows(conn: &Connection, order_id: &str) -> Result<Vec<Valu
                     && is_proven_manual_original(conn, order_id, &row.0)?,
                 "items": items,
             });
+            if row.2 == "card" && row.10 == "terminal" {
+                if let Some(link) = row
+                    .26
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .filter(Value::is_object)
+                {
+                    payment["excessReversal"] = link;
+                }
+            }
             if row.2 == "twint" {
                 // A manual receipt is identified by its retained operation,
                 // never by a fabricated provider transaction reference.
@@ -7363,6 +7550,40 @@ mod tests {
             |row| row.get::<_, String>(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn single_card_preserves_the_unallocated_tip_without_adding_it_to_gross() {
+        let db = test_db();
+        tip_inside_total_order(&db, "single-tip");
+        db.conn.lock().unwrap().execute("UPDATE orders SET total_amount=24.65,total_amount_cents=2465,tip_amount=1,tip_amount_cents=100 WHERE id='single-tip'", []).unwrap();
+        record_payment(&db, &serde_json::json!({"orderId":"single-tip","method":"card","amount":24.65,"includeOutstandingTip":true,"idempotencyKey":"single-tip-card"})).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let actual: (i64,i64,Option<String>) = conn.query_row("SELECT amount_cents,tip_amount_cents,tip_recipient_role FROM order_payments WHERE order_id='single-tip'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+        assert_eq!(actual, (2465, 100, Some("driver".into())));
+    }
+
+    #[test]
+    fn pending_register_card_instruction_is_durable_for_the_remaining_portion() {
+        let db = test_db();
+        tip_inside_total_order(&db, "register-tip");
+        db.conn.lock().unwrap().execute("UPDATE orders SET total_amount=24.65,total_amount_cents=2465,tip_amount=1,tip_amount_cents=100 WHERE id='register-tip'", []).unwrap();
+        record_payment(&db, &serde_json::json!({"orderId":"register-tip","method":"cash","amount":10,"idempotencyKey":"cash-first"})).unwrap();
+        let payload = serde_json::json!({"orderId":"register-tip","method":"card","amount":14.65,"tipAmount":1,"registerCardPending":true,"idempotencyKey":"remaining-card"});
+        record_payment(&db, &payload).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let amounts: i64 = conn.query_row("SELECT COALESCE(sum(amount_cents),0) FROM order_payments p JOIN local_settings s ON s.setting_key=p.id WHERE s.setting_category='register_card_pending'", [], |row| row.get(0)).unwrap();
+        assert_eq!(amounts, 1465);
+        db::set_setting(&conn, "terminal", "organization_id", "org").unwrap();
+        db::set_setting(&conn, "terminal", "terminal_id", "test-terminal").unwrap();
+        let list = crate::commands::payments::register_card_reminders;
+        let reminders = list(&conn, None).unwrap();
+        assert_eq!(reminders.len(), 1);
+        assert_eq!(reminders[0]["amountCents"], 1465);
+        let id = reminders[0]["paymentId"].as_str().unwrap();
+        assert!(list(&conn, Some(id)).unwrap().is_empty());
+        assert!(list(&conn, Some(id)).unwrap().is_empty());
+        assert_eq!(stored_payment_status(&conn, "register-tip"), "paid");
     }
 
     #[test]
@@ -9182,6 +9403,28 @@ mod tests {
     }
 
     #[test]
+    fn payment_method_edit_refuses_a_recorded_driver_checkout() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        for (from, to) in [("cash", "card"), ("card", "cash")] {
+            let db = test_db();
+            let id = seed_driver_delivery_with_completed_payments(
+                &db,
+                "checked-out",
+                &[(from, 2400)],
+                "active",
+                0,
+                0,
+            )[0]
+            .clone();
+            db.conn.lock().unwrap().execute("UPDATE staff_shifts SET check_out_time=datetime('now') WHERE role_type='driver'",[]).unwrap();
+            assert_eq!(
+                update_payment_method_for_payment(&db, "checked-out", Some(&id), to).unwrap_err(),
+                "DRIVER_SETTLEMENT_NOT_EDITABLE"
+            );
+        }
+    }
+
+    #[test]
     fn payment_method_edit_rejects_finalized_courier_settlements_without_partial_writes() {
         for (suffix, shift_status, settled, is_transferred) in [
             ("closed", "closed", 0, 0),
@@ -9437,6 +9680,45 @@ mod tests {
                 .get("tipRecipientStaffShiftId")
                 .and_then(Value::as_str),
             Some("shift-waiter-1")
+        );
+    }
+
+    #[test]
+    fn offline_queue_at_capacity_keeps_both_legs_of_a_sale() {
+        let db = test_db();
+        configure_current_money_fixture(&db, "b1", "EUR", true);
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute_batch("INSERT INTO orders(currency,branch_id,id,items,total_amount,total_amount_cents,status,sync_status,created_at,updated_at) VALUES ('EUR','b1','table-sale','[]',12,1200,'pending','pending',datetime('now'),datetime('now'))").unwrap();
+            c.execute("WITH RECURSIVE backlog(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM backlog WHERE i<?1)
+                INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,created_at,status)
+                SELECT 'old-'||i,'orders',i,'INSERT','{}','org',datetime('now'),'pending' FROM backlog",[crate::sync_queue::MAX_QUEUE_SIZE]).unwrap();
+        }
+        for (method, amount) in [("cash", 5), ("card", 7)] {
+            let result = record_payment(
+                &db,
+                &serde_json::json!({"orderId":"table-sale","method":method,"amount":amount}),
+            )
+            .unwrap();
+            assert_eq!(result["success"], true);
+        }
+        let c = db.conn.lock().unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT payment_status FROM orders WHERE id='table-sale'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "paid"
+        );
+        assert_eq!(c.query_row("SELECT SUM(p.amount_cents) FROM order_payments p JOIN parity_sync_queue q ON q.record_id=p.id AND q.table_name='payments' WHERE p.order_id='table-sale'",[],|r|r.get::<_,i64>(0)).unwrap(),1200);
+        assert!(
+            crate::sync_queue::capacity_warning(&c)
+                .unwrap()
+                .unwrap()
+                .replayable
+                >= crate::sync_queue::MAX_QUEUE_SIZE + 2
         );
     }
 
@@ -11876,7 +12158,7 @@ mod tests {
     }
 
     #[test]
-    fn test_record_unassigned_delivery_payment_stays_neutral_until_dispatch_choice() {
+    fn delivery_cash_unassigned_zero_becomes_drawer_1900_without_assigning_the_order() {
         let db = test_db();
         configure_current_money_fixture(&db, "branch-neutral", "EUR", false);
         let conn = db.conn.lock().unwrap();
@@ -11954,9 +12236,9 @@ mod tests {
 
         assert_eq!(order_shift_id, None);
         assert_eq!(order_staff_id, None);
-        assert_eq!(payment_shift_id, None);
-        assert_eq!(payment_staff_id, None);
-        assert_eq!(cashier_cash_sales, 0.0);
+        assert_eq!(payment_shift_id.as_deref(), Some("cash-shift-neutral"));
+        assert_eq!(payment_staff_id.as_deref(), Some("cashier-neutral"));
+        assert_eq!(cashier_cash_sales, 19.0);
     }
 
     // =======================================================================
@@ -12148,6 +12430,20 @@ mod tests {
         assert_eq!(generations[0], generations[1]);
     }
 
+    fn open_return_drawer(db: &DbState) {
+        configure_current_money_fixture(db, "b1", "EUR", true);
+        let conn = db.conn.lock().unwrap();
+        db::set_setting(&conn, "terminal", "terminal_id", "test-terminal").unwrap();
+        conn.execute(
+            "INSERT INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,
+                currency,opening_amount,opening_amount_cents,opened_at,created_at,updated_at)
+             VALUES('return-drawer','configured-payment-cashier','configured-cashier','b1',
+                'test-terminal','EUR',100,10000,datetime('now'),datetime('now'),datetime('now'))",
+            [],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn local_and_imported_refunds_match_master_balances_remainders_and_fingerprints() {
         for context in ["manual", "edit_settlement"] {
@@ -12167,6 +12463,7 @@ mod tests {
                         }
                     }
                     if !imported {
+                        open_return_drawer(&db);
                         crate::refunds::refund_payment(&db,&serde_json::json!({"paymentId":"refund-equivalence-payment","amount":amount,"reason":"return","refundMethod":"cash","adjustmentContext":context})).unwrap();
                     }
                     let remainder =
@@ -12241,6 +12538,7 @@ mod tests {
                     }
                 }
                 if !imported {
+                    open_return_drawer(&db);
                     crate::refunds::refund_payment(&db, &serde_json::json!({"paymentId":"return-label-payment","amount":6.0,"reason":"customer return","refundMethod":"cash"})).unwrap();
                 }
                 let conn = db.conn.lock().unwrap();
@@ -12858,6 +13156,7 @@ mod tests {
             requested_tip_recipient_staff_shift_id: None,
             collected_by: None,
             metadata: None,
+            register_card_pending: false,
             items: Vec::new(),
         }
     }
@@ -13003,7 +13302,7 @@ mod tests {
         // field (the server sends `platform`) and pre-v75 databases had no
         // external_plugin_order_id column — platform orders arrived with BOTH
         // identity columns empty. The aggregator metadata alone must classify
-        // them, or THE-437 never settles (Το Μικρό Παρίσι, 31/08/2026).
+        // them, or THE-437 never settles (a live shop, 31/08/2026).
         conn.execute(
             "INSERT INTO orders (id, items, total_amount, total_amount_cents, status, sync_status, ghost_metadata, created_at, updated_at)
              VALUES ('ord-anon-platform', '[]', 12.1, 1210, 'ready', 'pending',

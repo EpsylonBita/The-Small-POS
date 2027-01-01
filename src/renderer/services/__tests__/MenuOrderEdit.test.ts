@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { commitMenuOrderEdit, deriveMenuEditChanges, menuEditRequest, menuEditRefundAction, previewMenuOrderEdit, RendererEditRefusal, type MenuOrderEditData } from '../MenuOrderEdit';
+import { commitMenuOrderEdit, deriveMenuEditChanges, isReductionOnlyEdit, menuEditRequest, menuEditRefundAction, previewMenuOrderEdit, RendererEditRefusal, type MenuOrderEditData } from '../MenuOrderEdit';
 import type { PlatformBridge } from '../../../lib/ipc-adapter';
 
 const data: MenuOrderEditData = { orderId: 'original-six', client_event_id: 'stable-edit', expected_version: 3, expected_local_version: 1,
@@ -10,6 +10,20 @@ const preview = { quotedFinancials, success: true, canonicalExpectedVersion: 3, 
 const action = { type: 'collect' as const, payments: [{ orderId: data.orderId, method: 'cash' as const, amount: 4.5, paymentOrigin: 'manual' as const }] };
 function orders() { return { previewEditSettlement: vi.fn().mockResolvedValue(preview),
   applyEditSettlement: vi.fn().mockResolvedValue({ success: true }), updateItems: vi.fn() } as unknown as PlatformBridge['orders']; }
+
+it('checks a restored finishing edit against each original line', () => {
+  const original = { order_type: 'delivery', items: [{ id: 'meal', quantity: 2 }] };
+  const one = { order_item_id: 'meal', quantity: 1 };
+  expect(isReductionOnlyEdit(original, [one], 'delivery')).toBe(true);
+  expect(isReductionOnlyEdit(original, [one], 'pickup')).toBe(false);
+  expect(isReductionOnlyEdit(original, [one, one, one], 'delivery')).toBe(false);
+  expect(isReductionOnlyEdit(original, [one, { id: 'tea', quantity: 1 }], 'delivery')).toBe(false);
+});
+
+it('allows a reduction of an older line hydrated with its menu item id', () => {
+  const original = { order_type: 'dine-in', items: [{ menu_item_id: 'coffee', quantity: 2 }] };
+  expect(isReductionOnlyEdit(original, [{ order_item_id: 'coffee', quantity: 1 }], 'dine-in')).toBe(true);
+});
 
 describe('editing immediately after a local payment correction', () => {
   afterEach(() => vi.useRealTimers());

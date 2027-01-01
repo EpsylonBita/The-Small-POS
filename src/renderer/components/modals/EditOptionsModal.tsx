@@ -16,9 +16,12 @@ interface EditOptionsModalProps {
   currentOrderType?: "pickup" | "delivery" | "dine-in";
   onEditPayment: () => void;
   canEditPayment: boolean;
+  canConvertToDelivery?: boolean;
+  canConvertToTable?: boolean;
+  canConvertFromOrder?: boolean;
   paymentEditHint?: string;
   /**
-   * "Change driver" (founder request, Tomikro 26/10/2026): one delivery order
+   * "Change driver" (founder request, field incident): one delivery order
    * that is not cancelled, delivered ones included. The cashier picked the
    * wrong driver; the driver earning and the courier's cash follow the change.
    */
@@ -37,12 +40,16 @@ export const EditOptionsModal: React.FC<EditOptionsModalProps> = ({
   currentOrderType = "pickup",
   onEditPayment,
   canEditPayment,
+  canConvertToDelivery = true,
+  canConvertToTable = true,
+  canConvertFromOrder = true,
   paymentEditHint,
   canChangeDriver = false,
   currentDriverName,
   onChangeDriver,
   onClose
 }) => {
+  const canChangeType = canConvertFromOrder && (currentOrderType !== 'pickup' || canConvertToDelivery || canConvertToTable);
   const reduceMotion = useReducedMotion();
   const revealMotion = {
     initial: reduceMotion ? false as const : { opacity: 0, height: 0, y: 12, overflow: 'hidden' },
@@ -119,8 +126,8 @@ export const EditOptionsModal: React.FC<EditOptionsModalProps> = ({
             )}
           </AnimatePresence>
         </div>
-        <AnimatePresence initial={false}>
-          {orderCount === 1 && (
+        <AnimatePresence initial={false} key={String(canChangeType)}>
+          {canChangeType && orderCount === 1 && (
             <motion.section {...revealMotion} className="order-action-panel order-edit-type">
               <h3>
                 <ArrowRightLeft aria-hidden="true" />
@@ -139,6 +146,7 @@ export const EditOptionsModal: React.FC<EditOptionsModalProps> = ({
                   ["delivery", t('orders.type.delivery', 'Delivery')],
                   ["dine-in", t('orders.type.dineIn', 'Dine In')],
                 ] as const).map(([type, label]) => {
+                  if ((type === 'delivery' && !canConvertToDelivery) || (type === 'dine-in' && !canConvertToTable)) return null;
                   const isActive = currentOrderType === type;
                   return (
                     <button

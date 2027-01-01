@@ -67,6 +67,41 @@ pub(crate) fn status_only(operation: &str, data: &str) -> bool {
                 .is_none_or(|n| n.is_null() || n.as_i64().is_some())
         })
 }
+/// Exactly the payload `reset_order_to_active_in_transaction` queues, for the
+/// cashier's reset and for an order a driver returned: the status the order
+/// returns to, the order type it read and explicit driver nulls. It carries no
+/// item, money, settlement or customer value; the earning and drawer moves of
+/// a reset travel in their own financial rows.
+pub(crate) fn reset_only(operation: &str, data: &str) -> bool {
+    if operation != "UPDATE" {
+        return false;
+    }
+    let Ok(Value::Object(v)) = serde_json::from_str::<Value>(data) else {
+        return false;
+    };
+    v.get("resetToActive") == Some(&Value::Bool(true))
+        && v.get("orderId").is_some_and(Value::is_string)
+        && v.get("status")
+            .is_some_and(|s| s.as_str().is_some_and(|s| !s.is_empty()))
+        && v.get("orderType").is_some_and(Value::is_string)
+        && ["driverId", "driverName"]
+            .iter()
+            .all(|k| v.get(*k).is_some_and(Value::is_null))
+        && v.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "orderId"
+                    | "status"
+                    | "orderType"
+                    | "driverId"
+                    | "driverName"
+                    | "resetToActive"
+                    | "organization_id"
+            )
+        })
+        && v.get("organization_id")
+            .is_none_or(|n| n.as_str().is_some_and(|s| !s.is_empty()))
+}
 pub(crate) fn transition_refused(status: u16, body: &str) -> bool {
     if status != 400 {
         return false;
@@ -124,7 +159,11 @@ pub(crate) fn eligible(
     id: &str,
     confirmed: bool,
 ) -> Result<Vec<StatusRow>, String> {
-    let (local, remote, org, _) = resolve(c, id)?;
+    let (local, remote, org, local_status) = resolve(c, id)?;
+    // A refused reset is stale only once the order is finished here again;
+    // while it is still active the reset is the cashier's standing intent.
+    // The confirmed owner action keeps its status-only contract.
+    let reset_is_stale = !confirmed && matches!(local_status.as_str(), "completed" | "delivered");
     let scope = crate::support::identity::local(c)?;
     let branch: Option<String> = c
         .query_row("SELECT branch_id FROM orders WHERE id=?1", [&local], |r| {
@@ -168,7 +207,8 @@ pub(crate) fn eligible(
     for (id, status, operation, data, error, row_org, module) in rows {
         if row_org != org
             || module != "orders"
-            || !status_only(&operation, &data)
+            || !(status_only(&operation, &data)
+                || (reset_is_stale && reset_only(&operation, &data)))
             || status == "processing"
             || status == "conflict"
         {
@@ -840,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn tomikro_cancellation_adopts_old_server_time_and_retains_all_three_refusals() {
+    fn field_cancellation_adopts_old_server_time_and_retains_all_three_refusals() {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let c = fixture();
         let before: Vec<Value> = crate::support::guards::rows(
@@ -1035,6 +1075,220 @@ mod tests {
         assert!(!permanent_refusal("HTTP_408_CLIENT_ERROR"));
         assert!(!permanent_refusal("HTTP_429_CLIENT_ERROR"));
         assert!(permanent_refusal("HTTP_400_CLIENT_ERROR"));
+    }
+    /// Field incident, 30/12/2026 (Windows 1.4.172). Symptom: the Z refuses
+    /// with one failed `orders` row (`ORDER_STATUS_TRANSITION_REFUSED`) of an
+    /// order that is completed and paid on both sides. Cause: the queued reset
+    /// of a platform order was overtaken by the status sends that followed it,
+    /// the server refused it for good, and the heal knew status rows only.
+    #[test]
+    fn a_refused_reset_of_an_order_finished_again_is_retired_by_the_heal() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let c = fixture();
+        // The row as the till held it: no organization in the payload, and the
+        // order the platform created has no organization or terminal here.
+        let reset = r#"{"driverId":null,"driverName":null,"orderId":"local","orderType":"pickup","resetToActive":true,"status":"pending"}"#;
+        c.execute_batch(
+            "DELETE FROM parity_sync_queue;
+             UPDATE orders SET status='completed',version=5,remote_version=5;",
+        )
+        .unwrap();
+        c.execute("INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status,error_message,attempts) VALUES('refused-reset','orders','local','UPDATE',?1,'org','orders','failed','HTTP_400_CLIENT_ERROR:ORDER_STATUS_TRANSITION_REFUSED',1)",[reset]).unwrap();
+        let server = json!({"id":REMOTE,"status":"completed","version":12,
+            "updated_at":"2026-11-15T03:48:00Z","cancelled_at":null,
+            "cancellation_reason":null,"payment_status":"paid","total_amount":39});
+        assert!(reset_only("UPDATE", reset) && !status_only("UPDATE", reset));
+        assert_eq!(
+            crate::sync_queue::get_closeout_blocking_status(&c)
+                .unwrap()
+                .total,
+            1
+        );
+        // The confirmed owner action keeps its status-only contract.
+        assert_eq!(
+            eligible(&c, "local", true).unwrap_err(),
+            "ORDER_HAS_LOCAL_WORK"
+        );
+        // While the order is still active here the reset is standing intent.
+        c.execute("UPDATE orders SET status='pending'", []).unwrap();
+        assert_eq!(
+            eligible(&c, "local", false).unwrap_err(),
+            "ORDER_HAS_LOCAL_WORK"
+        );
+        c.execute("UPDATE orders SET status='completed'", [])
+            .unwrap();
+        // The sweep every sync pass runs now claims the order.
+        assert_eq!(
+            claim_heal_candidates(&c, chrono::Utc::now().timestamp_millis()).unwrap(),
+            vec!["local".to_string()]
+        );
+        let evidence = adopt(&c, "local", &server, false).unwrap();
+        assert_eq!(evidence["rows"][0]["queue_id"], "refused-reset");
+        assert_eq!(evidence["after_status"], "completed");
+        let row: (String, String) = c
+            .query_row(
+                "SELECT status,data FROM parity_sync_queue WHERE id='refused-reset'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("superseded".to_string(), reset.to_string()));
+        assert_eq!(
+            crate::sync_queue::get_closeout_blocking_status(&c)
+                .unwrap()
+                .total,
+            0
+        );
+    }
+    #[test]
+    fn only_the_reset_producers_payload_is_a_reset_row() {
+        for body in [
+            r#"{"orderId":"x","orderType":"pickup","status":"pending","driverId":"d1","driverName":null,"resetToActive":true}"#,
+            r#"{"orderId":"x","orderType":"pickup","status":"pending","driverId":null,"driverName":null,"resetToActive":false}"#,
+            r#"{"orderId":"x","orderType":"pickup","status":"pending","driverId":null,"driverName":null,"resetToActive":true,"items":[]}"#,
+            r#"{"orderId":"x","orderType":"pickup","status":"pending","driverId":null,"driverName":null,"resetToActive":true,"total_amount":39}"#,
+            r#"{"orderId":"x","orderType":"pickup","status":"pending","resetToActive":true}"#,
+        ] {
+            assert!(!reset_only("UPDATE", body), "{body}");
+        }
+        let reset = r#"{"orderId":"x","orderType":"delivery","status":"pending","driverId":null,"driverName":null,"resetToActive":true,"organization_id":"org"}"#;
+        assert!(reset_only("UPDATE", reset));
+        assert!(!reset_only("INSERT", reset));
+    }
+    /// The recognised shape is the one the shared producer writes, not a copy
+    /// kept by hand: the cashier's reset and a driver's return both use it.
+    #[test]
+    fn the_shared_producer_writes_a_reset_row_for_the_cashier_and_for_a_driver_return() {
+        for target in ["pending", "confirmed", "ready"] {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let c = fixture();
+            c.execute_batch(
+                "DELETE FROM parity_sync_queue;
+                 UPDATE orders SET status='completed',organization_id='org';",
+            )
+            .unwrap();
+            crate::commands::orders::reset_order_to_active_in_transaction(
+                &c,
+                "local",
+                "pickup",
+                target,
+                Some("terminal"),
+                "2026-11-15T04:00:00Z",
+            )
+            .unwrap();
+            let (operation, data): (String, String) = c
+                .query_row(
+                    "SELECT operation,data FROM parity_sync_queue WHERE table_name='orders'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!(reset_only(&operation, &data), "{operation} {data}");
+            let payload: Value = serde_json::from_str(&data).unwrap();
+            assert_eq!(payload["status"], target);
+        }
+    }
+    /// A server cancellation follows its own older rule: it is taken without
+    /// the paid, newer and total checks. A refused reset of an order finished
+    /// again is stale like a refused status row, so it follows the same rule
+    /// and the same money barrier.
+    #[test]
+    fn a_refused_reset_follows_the_rule_of_a_server_cancellation() {
+        let reset = r#"{"driverId":null,"driverName":null,"orderId":"local","orderType":"pickup","resetToActive":true,"status":"pending"}"#;
+        for finished in ["completed", "delivered"] {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let c = fixture();
+            c.execute_batch("DELETE FROM parity_sync_queue;").unwrap();
+            c.execute("INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status,error_message,attempts) VALUES('refused-reset','orders','local','UPDATE',?1,'org','orders','failed','HTTP_400_CLIENT_ERROR:ORDER_STATUS_TRANSITION_REFUSED',1)",[reset]).unwrap();
+            // Still active here: the reset is the cashier's standing intent.
+            c.execute("UPDATE orders SET status='pending'", []).unwrap();
+            assert_eq!(
+                adopt(&c, "local", &server("cancelled"), false).unwrap_err(),
+                "ORDER_HAS_LOCAL_WORK"
+            );
+            c.execute("UPDATE orders SET status=?1", [finished])
+                .unwrap();
+            // Money that has not reached the server holds everything back.
+            c.execute("UPDATE order_payments SET sync_state='pending'", [])
+                .unwrap();
+            assert_eq!(
+                adopt(&c, "local", &server("cancelled"), false).unwrap_err(),
+                "ORDER_HAS_LOCAL_WORK"
+            );
+            c.execute("UPDATE order_payments SET sync_state='applied'", [])
+                .unwrap();
+            let evidence = adopt(&c, "local", &server("cancelled"), false).unwrap();
+            assert_eq!(evidence["before_status"], finished);
+            assert_eq!(evidence["after_status"], "cancelled");
+            assert_eq!(evidence["rows"][0]["queue_id"], "refused-reset");
+            assert_eq!(
+                c.query_row(
+                    "SELECT method||' '||amount_cents||' '||status FROM order_payments WHERE order_id='local'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "other 3900 completed"
+            );
+        }
+    }
+    /// The whole automatic path on a file database: restore point first, then
+    /// the change, with the audit row that names both.
+    #[test]
+    fn the_heal_of_a_refused_reset_keeps_a_restore_point_and_an_audit_row() {
+        for finished in ["completed", "delivered"] {
+            let _keyring = crate::tests::fake_keyring::install_empty();
+            let _gate = crate::support::critical_op::install_test_gate();
+            let _clock = crate::support::clock::freeze_deadline_clock();
+            let directory = crate::tests::harness::TempDir::new();
+            let path = directory.path().join("pos.db");
+            let seed = fixture();
+            seed.execute_batch(
+                "DELETE FROM parity_sync_queue;
+                 UPDATE orders SET version=5,remote_version=5;",
+            )
+            .unwrap();
+            seed.execute("UPDATE orders SET status=?1", [finished])
+                .unwrap();
+            seed.execute("INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,module_type,status,error_message,attempts) VALUES('refused-reset','orders','local','UPDATE',?1,'org','orders','failed','HTTP_400_CLIENT_ERROR:ORDER_STATUS_TRANSITION_REFUSED',1)",[r#"{"driverId":null,"driverName":null,"orderId":"local","orderType":"pickup","resetToActive":true,"status":"pending"}"#]).unwrap();
+            seed.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+                .unwrap();
+            drop(seed);
+            let db = crate::db::DbState {
+                conn: std::sync::Mutex::new(Connection::open(&path).unwrap()),
+                db_path: path.clone(),
+            };
+            let evidence = heal_fetched(
+                path.to_str().unwrap(),
+                "local",
+                &final_paid_server(finished),
+            )
+            .unwrap();
+            assert_eq!(evidence["rows"][0]["queue_id"], "refused-reset");
+            let points = crate::recovery::list_recovery_points(&db).unwrap();
+            assert_eq!(points.len(), 1);
+            let snapshot = Connection::open(&points[0].snapshot_path).unwrap();
+            let row = |c: &Connection| {
+                c.query_row(
+                    "SELECT status FROM parity_sync_queue WHERE id='refused-reset'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(row(&snapshot), "failed");
+            let c = db.conn.lock().unwrap();
+            assert_eq!(row(&c), "superseded");
+            assert_eq!(
+                c.query_row(
+                    "SELECT snapshot_point_id FROM recovery_action_log WHERE action_id='auto_server_final' AND success=1",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                points[0].id
+            );
+        }
     }
     #[test]
     fn the_current_producers_organization_envelope_is_bookkeeping_and_must_match() {

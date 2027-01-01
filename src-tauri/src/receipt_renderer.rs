@@ -1140,6 +1140,10 @@ pub struct ZReportDoc {
     #[serde(default)]
     pub staff_tips: Vec<ZReportStaffTipEntry>,
     #[serde(default)]
+    pub repair_checked_count: u64,
+    #[serde(default)]
+    pub late_orders: serde_json::Value,
+    #[serde(default)]
     pub gift_liability_cash_cents: i64,
     #[serde(default)]
     pub gift_ordinary_adjustment_cents: i64,
@@ -1221,6 +1225,7 @@ pub struct LayoutConfig {
     pub qr_data: Option<String>,
     pub show_logo: bool,
     pub logo_url: Option<String>,
+    pub logo_version: Option<String>,
     pub copy_label: Option<String>,
     pub character_set: String,
     pub greek_render_mode: Option<String>,
@@ -1268,6 +1273,7 @@ impl Default for LayoutConfig {
             qr_data: None,
             show_logo: false,
             logo_url: None,
+            logo_version: None,
             copy_label: None,
             character_set: "PC437_USA".to_string(),
             greek_render_mode: None,
@@ -1313,6 +1319,26 @@ fn receipt_vat_number(cfg: &LayoutConfig, number: &str) -> String {
 /// Translate a receipt label to the given language.
 /// Returns the translated string for known keys, or the original key unchanged.
 pub fn receipt_label<'a>(lang: &str, key: &'a str) -> &'a str {
+    if key == "repairs.money.handCheck.reportLine" {
+        return match lang {
+            "el" => "Πληρωμές επισκευών που ελέγχθηκαν από υπάλληλο",
+            "de" => "Von Hand geprüfte Reparaturzahlungen",
+            "fr" => "Paiements de réparation vérifiés à la main",
+            "it" => "Pagamenti di riparazione controllati a mano",
+            "sq" => "Pagesa riparimesh të kontrolluara me dorë",
+            _ => "Repair payments checked by hand",
+        };
+    }
+    if key == "modals.zReport.lateOrders" {
+        return match lang {
+            "el" => "Παραγγελίες που έφτασαν μετά το κλείσιμο της ημέρας: {{number}}",
+            "de" => "Nach Tagesabschluss eingegangene Bestellungen: {{number}}",
+            "fr" => "Commandes reçues après la clôture de la journée : {{number}}",
+            "it" => "Ordini arrivati dopo la chiusura della giornata: {{number}}",
+            "sq" => "Porosi që erdhën pas mbylljes së ditës: {{number}}",
+            _ => "Orders that arrived after the day was closed: {{number}}",
+        };
+    }
     match (lang, key) {
         ("el", "Driver tip") => return "Φιλοδώρημα διανομέα",
         ("de", "Driver tip") => return "Trinkgeld Fahrer",
@@ -2682,6 +2708,32 @@ pub fn receipt_role_text(lang: &str, role_type: &str) -> String {
         .unwrap_or_else(|| title_case_words(role_type))
 }
 
+fn repair_checked_line(doc: &ZReportDoc, lang: &str) -> Option<String> {
+    (doc.repair_checked_count > 0).then(|| {
+        format!(
+            "{} · {}",
+            receipt_label(lang, "repairs.money.handCheck.reportLine"),
+            doc.repair_checked_count
+        )
+    })
+}
+
+fn z_report_late_line(doc: &ZReportDoc, lang: &str) -> Option<String> {
+    let count = doc.late_orders["count"].as_u64().filter(|n| *n > 0)?;
+    let mut line =
+        receipt_label(lang, "modals.zReport.lateOrders").replace("{{number}}", &count.to_string());
+    for (field, label) in [("cash", "Cash"), ("card", "Card")] {
+        if let Some(amount) = doc.late_orders[field].as_f64().filter(|v| *v != 0.0) {
+            line.push_str(&format!(
+                " · {} {}",
+                receipt_label(lang, label),
+                money(amount)
+            ));
+        }
+    }
+    Some(line)
+}
+
 fn z_report_shift_line(doc: &ZReportDoc, lang: &str) -> Option<(String, String)> {
     if let Some(shift_ref) = non_empty_receipt_value(&doc.shift_ref) {
         if !is_opaque_shift_reference(shift_ref) {
@@ -3874,7 +3926,7 @@ fn format_datetime_human(iso: &str, zone: Option<chrono_tz::Tz>) -> String {
 /// `format_datetime_human` does.
 ///
 /// The Z slip printed each staff member's shift times by slicing the stored
-/// UTC text, so a Greek store saw them three hours early (Tomikro, 07/10/2026).
+/// UTC text, so a Greek store saw them three hours early (field incident).
 fn format_time_hm(iso: &str, zone: Option<chrono_tz::Tz>) -> Option<String> {
     crate::store_time::format_stored(iso, zone, "%H:%M")
 }
@@ -6100,6 +6152,10 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                 }
             }
 
+            body.push_str(&format!(
+                "<div style=\"text-align:center;font-weight:400\">{}</div>",
+                esc(receipt_label(lang, "NOT A FISCAL RECEIPT"))
+            ));
             // Footer
             let footer = cfg.footer_text.as_deref().unwrap_or("Thank you");
             let translated_footer = receipt_label(lang, footer);
@@ -6573,6 +6629,10 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                 }
             }
             body.push_str("</div>");
+            body.push_str(&format!(
+                "<div style=\"text-align:center;font-weight:400\">{}</div>",
+                esc(receipt_label(lang, "NOT A FISCAL RECEIPT"))
+            ));
             // Footer
             body.push_str(&format!(
                 "<div class=\"section center\">{}</div>",
@@ -6790,6 +6850,12 @@ pub fn render_html(document: &ReceiptDocument, cfg: &LayoutConfig) -> String {
                 shift_line,
                 terminal_line,
             );
+            for line in z_report_late_line(doc, lang)
+                .into_iter()
+                .chain(repair_checked_line(doc, lang))
+            {
+                body.push_str(&format!("<div>{}</div>", esc(&line)));
+            }
 
             body.push_str(&format!(
                 "<div class=\"line\"><span>{}</span><span>{}</span></div>",
@@ -9821,10 +9887,21 @@ fn render_classic_customer_raster_exact_ttf(
             preset.footer_star_style,
         );
         canvas.add_gap(preset.small_gap);
+        canvas.draw_wrapped(
+            receipt_label(lang, "NOT A FISCAL RECEIPT"),
+            BitmapAlign::Center,
+            preset.footer_star_style,
+        );
         canvas.draw_wrapped(translated, BitmapAlign::Center, preset.footer_text_style);
         canvas.add_gap(preset.medium_gap);
         canvas.draw_text_line(
             &"*".repeat(canvas.stars_for_width(preset.footer_star_style)),
+            BitmapAlign::Center,
+            preset.footer_star_style,
+        );
+    } else {
+        canvas.draw_wrapped(
+            receipt_label(lang, "NOT A FISCAL RECEIPT"),
             BitmapAlign::Center,
             preset.footer_star_style,
         );
@@ -9965,7 +10042,6 @@ fn render_classic_customer_raster_exact_bitmap(
     );
     canvas.draw_body_text_line(&meta_line, BitmapAlign::Left, false, canvas.normal_scale, 0);
     canvas.draw_rule();
-    let box_platform_slip = is_box_platform_slip(doc);
     if let Some(comment) = platform_comment(doc, lang) {
         let scale = canvas.normal_scale;
         let start = canvas.y;
@@ -10207,6 +10283,12 @@ fn render_classic_customer_raster_exact_bitmap(
             0,
         );
         canvas.add_spacer(1);
+        for line in wrap(
+            receipt_label(lang, "NOT A FISCAL RECEIPT"),
+            canvas.chars_per_line(),
+        ) {
+            canvas.draw_text_line(&line, BitmapAlign::Center, false, canvas.normal_scale, 0);
+        }
         let footer_width = canvas.chars_per_line().saturating_sub(2).max(12);
         for line in wrap(translated, footer_width) {
             canvas.draw_body_text_line(&line, BitmapAlign::Center, false, canvas.large_scale, 0);
@@ -10218,6 +10300,13 @@ fn render_classic_customer_raster_exact_bitmap(
             canvas.normal_scale,
             0,
         );
+    } else {
+        for line in wrap(
+            receipt_label(lang, "NOT A FISCAL RECEIPT"),
+            canvas.chars_per_line(),
+        ) {
+            canvas.draw_text_line(&line, BitmapAlign::Center, false, canvas.normal_scale, 0);
+        }
     }
 
     Ok(canvas.into_cropped())
@@ -10910,6 +10999,12 @@ fn render_classic_non_customer_raster_exact_ttf(
             );
             if let Some((label, value)) = z_report_shift_line(doc, lang) {
                 canvas.draw_pair(&format!("{label}:"), &value, preset.meta_style);
+            }
+            for line in z_report_late_line(doc, lang)
+                .into_iter()
+                .chain(repair_checked_line(doc, lang))
+            {
+                canvas.draw_wrapped(&line, BitmapAlign::Left, preset.meta_style);
             }
             if let Some(terminal_name) = non_empty_receipt_value(&doc.terminal_name) {
                 canvas.draw_pair(
@@ -12180,6 +12275,11 @@ fn draw_platform_slip_ttf(
         );
     }
     canvas.y = footer_y + preset.small_gap;
+    canvas.draw_wrapped(
+        receipt_label(lang, "NOT A FISCAL RECEIPT"),
+        BitmapAlign::Center,
+        preset.footer_star_style,
+    );
     let thanks = receipt_label(lang, "Thank you for your order");
     canvas.draw_wrapped(thanks, BitmapAlign::Center, small);
     canvas.y += preset.medium_gap;
@@ -12440,6 +12540,7 @@ fn emit_platform_slip_escpos(
             .lf();
         builder.bold(false);
     }
+    emit_centered_wrapped(builder, receipt_label(lang, "NOT A FISCAL RECEIPT"), width);
     builder
         .text(receipt_label(lang, "Thank you for your order"))
         .lf();
@@ -13884,6 +13985,12 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
             if let Some((label, value)) = z_report_shift_line(doc, lang) {
                 emit_pair(&mut builder, &label, &value, width);
             }
+            for line in z_report_late_line(doc, lang)
+                .into_iter()
+                .chain(repair_checked_line(doc, lang))
+            {
+                emit_wrapped(&mut builder, &line, width);
+            }
             if let Some(terminal_name) = non_empty_receipt_value(&doc.terminal_name) {
                 emit_pair(
                     &mut builder,
@@ -14340,6 +14447,11 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
         }
     }
 
+    let customer = matches!(
+        document,
+        ReceiptDocument::OrderReceipt(_) | ReceiptDocument::DeliverySlip(_)
+    );
+    let notice = receipt_label(lang, "NOT A FISCAL RECEIPT");
     if !matches!(
         document,
         ReceiptDocument::RepairIntake(_)
@@ -14358,6 +14470,10 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
                 let star_line: String = "* ".repeat(width / 2).trim_end().to_string();
                 builder.text(&star_line).lf();
                 let translated = receipt_label(lang, footer);
+                if customer {
+                    builder.bold(false);
+                    emit_centered_wrapped(&mut builder, notice, width);
+                }
                 emit_wrapped(&mut builder, translated, width);
                 builder.text(&star_line).lf();
             } else {
@@ -14376,6 +14492,8 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
                     emit_rule(&mut builder, width, style.profile.block_rule);
                     builder.lf();
                     builder.center().text(&top_star_line).lf();
+                    builder.bold(false);
+                    emit_centered_wrapped(&mut builder, notice, width);
                     emit_centered_wrapped(&mut builder, translated, width);
                     builder.left().text(&bottom_star_line).lf();
                 } else {
@@ -14385,6 +14503,10 @@ pub fn render_escpos(document: &ReceiptDocument, cfg: &LayoutConfig) -> EscPosRe
                     emit_wrapped(&mut builder, translated, width);
                 }
             }
+            builder.left();
+        } else if customer {
+            builder.bold(false);
+            emit_centered_wrapped(&mut builder, notice, width);
             builder.left();
         }
     }
@@ -15730,6 +15852,42 @@ mod tests {
     }
 
     #[test]
+    fn customer_slip_notice_precedes_closing_even_with_store_qr() {
+        for paper_width in [PaperWidth::Mm58, PaperWidth::Mm80] {
+            for doc in [
+                euro_order_document(),
+                ReceiptDocument::DeliverySlip(OrderReceiptDoc::default()),
+            ] {
+                let cfg = LayoutConfig {
+                    paper_width,
+                    language: "en".into(),
+                    template: ReceiptTemplate::Classic,
+                    footer_text: Some("Bye".into()),
+                    show_qr_code: true,
+                    qr_data: Some("https://store.example".into()),
+                    ..LayoutConfig::default()
+                };
+                let printed = |cfg: &LayoutConfig| {
+                    escpos_text(&doc, cfg)
+                        .replace("\x1ba\x01", "")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                for text in [render_html(&doc, &cfg), printed(&cfg)] {
+                    assert_eq!(text.matches("NOT A FISCAL RECEIPT").count(), 1, "{text}");
+                    assert!(text.find("NOT A FISCAL RECEIPT").unwrap() < text.find("Bye").unwrap());
+                }
+                let bare = LayoutConfig {
+                    footer_text: None,
+                    ..cfg
+                };
+                assert!(printed(&bare).contains("NOT A FISCAL RECEIPT"));
+            }
+        }
+    }
+
+    #[test]
     fn euro_order_preview_and_supported_classic_text_use_euro() {
         let cfg = LayoutConfig {
             template: ReceiptTemplate::Classic,
@@ -16100,7 +16258,7 @@ mod tests {
                 template: ReceiptTemplate::Classic,
                 paper_width,
                 language: "el".to_string(),
-                organization_name: "ΤΟ ΜΙΚΡΟ ΠΑΡΙΣΙ".to_string(),
+                organization_name: "ΚΑΤΑΣΤΗΜΑ".to_string(),
                 classic_customer_render_mode: ClassicCustomerRenderMode::RasterExact,
                 show_logo: false,
                 ..LayoutConfig::default()
@@ -16580,7 +16738,7 @@ mod tests {
             template: ReceiptTemplate::Classic,
             language: "el".to_string(),
             classic_customer_render_mode: ClassicCustomerRenderMode::RasterExact,
-            organization_name: "ΤΟ ΜΙΚΡΟ ΠΑΡΙΣΙ".to_string(),
+            organization_name: "ΚΑΤΑΣΤΗΜΑ".to_string(),
             store_address: Some("ΚΩΝΣΤΑΝΤΙΝΟΥΠΟΛΕΩΣ 62, 54641 ΘΕΣΣΑΛΟΝΙΚΗ".to_string()),
             store_phone: Some("2310-008763".to_string()),
             decimal_comma: true,
@@ -16821,7 +16979,7 @@ mod tests {
             template: ReceiptTemplate::Classic,
             language: "el".to_string(),
             classic_customer_render_mode: ClassicCustomerRenderMode::RasterExact,
-            organization_name: "ΤΟ ΜΙΚΡΟ ΠΑΡΙΣΙ".to_string(),
+            organization_name: "ΚΑΤΑΣΤΗΜΑ".to_string(),
             decimal_comma: true,
             ..LayoutConfig::default()
         };
@@ -17715,7 +17873,7 @@ mod tests {
 
     #[test]
     fn shift_times_are_the_stores_local_time_never_the_stored_utc_text() {
-        // Tomikro, 07/10/2026: the Z slip showed 16:07 for a 19:07 Greek check-in.
+        // field incident: the Z slip showed 16:07 for a 19:07 Greek check-in.
         let athens = Some(chrono_tz::Europe::Athens);
         let stored = "2026-10-06T16:07:12.689Z";
         assert_eq!(format_time_hm(stored, athens).as_deref(), Some("19:07"));
@@ -18186,7 +18344,7 @@ mod tests {
         }
     }
 
-    /// Founder, 20/12/2026 (Το Μικρό Παρίσι): this driver's slip had cash
+    /// Founder, 20/12/2026 (a live shop): this driver's slip had cash
     /// twice and card twice, and the two calculations did not agree. Each
     /// amount prints once and every card is in one line («όλα τα κάρτα σε ένα,
     /// δε χρειάζεται να διαχωρίζει και πλατφόρμα»); their part of the Z prints
@@ -20615,12 +20773,12 @@ mod tests {
         }
     }
 
-    /// Tomikro-like cashier close: delivery with own drivers, expenses,
+    /// Cashier close: delivery with own drivers, expenses,
     /// refunds, cash drops, driver cash, an inherited driver and payouts.
-    fn tomikro_cashier_checkout() -> ShiftCheckoutDoc {
+    fn field_cashier_checkout() -> ShiftCheckoutDoc {
         ShiftCheckoutDoc {
             currency: Some("EUR".into()),
-            shift_id: "SHIFT-TOMIKRO".into(),
+            shift_id: "SHIFT-FIELD".into(),
             role_type: "cashier".into(),
             staff_name: "Γιώργος".into(),
             terminal_name: "Ταμείο 1".into(),
@@ -20657,10 +20815,10 @@ mod tests {
         }
     }
 
-    fn tomikro_z_report() -> ZReportDoc {
+    fn field_z_report() -> ZReportDoc {
         ZReportDoc {
             currency: Some("EUR".into()),
-            report_id: "ZR-TOMIKRO".into(),
+            report_id: "ZR-FIELD".into(),
             report_date: "2026-10-12".into(),
             generated_at: "2026-10-12T23:10:00Z".into(),
             shift_count: Some(3),
@@ -20732,7 +20890,7 @@ mod tests {
         }
     }
 
-    /// Le Petit Paris-like close (Switzerland, CHF, no VAT): cash only, no
+    /// Cashier close (Switzerland, CHF, no VAT): cash only, no
     /// tables, no delivery, an enabled but unused TWINT, nothing else moved.
     fn lpp_cashier_checkout() -> ShiftCheckoutDoc {
         ShiftCheckoutDoc {
@@ -20835,9 +20993,9 @@ mod tests {
     }
 
     #[test]
-    fn tomikro_like_checkout_keeps_every_line_that_moved_money() {
+    fn field_like_checkout_keeps_every_line_that_moved_money() {
         let cfg = slip_cfg("en", "€");
-        let doc = ReceiptDocument::ShiftCheckout(tomikro_cashier_checkout());
+        let doc = ReceiptDocument::ShiftCheckout(field_cashier_checkout());
         for output in html_and_text(&doc, &cfg) {
             for present in [
                 "Orders",
@@ -20867,13 +21025,13 @@ mod tests {
                 );
             }
         }
-        let rows = shift_checkout_summary_rows(&tomikro_cashier_checkout());
+        let rows = shift_checkout_summary_rows(&field_cashier_checkout());
         assert_eq!(rows.len(), 13, "{rows:?}");
     }
 
     #[test]
     fn rule10_checkout_prints_collections_in_each_language() {
-        let mut value = serde_json::to_value(tomikro_cashier_checkout()).unwrap();
+        let mut value = serde_json::to_value(field_cashier_checkout()).unwrap();
         value["netCollections"] = serde_json::json!({"version":1,"total":35.0,"totalCents":3500,
             "received":45.0,"receivedCents":4500,"refunded":10.0,"refundedCents":1000,
             "tips":5.0,"tipsCents":500,"paymentCount":1,"refundCount":1,
@@ -20910,7 +21068,7 @@ mod tests {
 
     #[test]
     fn rule10_tender_lines_show_takings_and_refunds_once() {
-        let mut value = serde_json::to_value(tomikro_cashier_checkout()).unwrap();
+        let mut value = serde_json::to_value(field_cashier_checkout()).unwrap();
         value["netCollections"] = serde_json::json!({"version":1,"total":50.0,"totalCents":5000,
             "received":60.0,"receivedCents":6000,"refunded":10.0,"refundedCents":1000,
             "tips":0.0,"tipsCents":0,"paymentCount":1,"refundCount":1,
@@ -20949,7 +21107,7 @@ mod tests {
             store_time_zone: Some(chrono_tz::Europe::Zurich),
             ..slip_cfg("en", "\u{20ac}")
         };
-        let doc = ReceiptDocument::ZReport(tomikro_z_report());
+        let doc = ReceiptDocument::ZReport(field_z_report());
         for (output, expected) in html_and_text(&doc, &cfg)
             .into_iter()
             .zip([663249445865836678u64, 4224645614056463664])
@@ -20964,9 +21122,9 @@ mod tests {
     }
 
     #[test]
-    fn tomikro_like_z_keeps_drivers_delivery_and_expenses() {
+    fn field_like_z_keeps_drivers_delivery_and_expenses() {
         let cfg = slip_cfg("en", "€");
-        let doc = ReceiptDocument::ZReport(tomikro_z_report());
+        let doc = ReceiptDocument::ZReport(field_z_report());
         for output in html_and_text(&doc, &cfg) {
             for present in [
                 "Dine-in (10)",
@@ -20995,7 +21153,7 @@ mod tests {
                 );
             }
         }
-        let z = tomikro_z_report();
+        let z = field_z_report();
         assert_eq!(
             z_report_payment_rows(&z),
             vec![("Cash", 905.40), ("Card", 730.76)]
@@ -21290,7 +21448,7 @@ mod tests {
     /// and no VAT line at zero (founder, 13/10/2026).
     #[test]
     fn z_prints_gross_less_deductions_as_net_then_the_slips_vat() {
-        let mut taxed = tomikro_z_report();
+        let mut taxed = field_z_report();
         taxed.tax_total = 7.34;
         let cfg = slip_cfg("en", "€");
         for output in html_and_text(&ReceiptDocument::ZReport(taxed.clone()), &cfg) {
@@ -21327,7 +21485,7 @@ mod tests {
 {output}"
             );
         }
-        for output in html_and_text(&ReceiptDocument::ZReport(tomikro_z_report()), &cfg) {
+        for output in html_and_text(&ReceiptDocument::ZReport(field_z_report()), &cfg) {
             assert!(
                 !output.contains("Of which VAT") && !output.contains("Tax"),
                 "unexpected VAT line in:
@@ -21357,17 +21515,17 @@ mod tests {
             .expect("raster render")
             .height()
         };
-        assert!(height(taxed) > height(tomikro_z_report()));
-        let mut noise = tomikro_z_report();
+        assert!(height(taxed) > height(field_z_report()));
+        let mut noise = field_z_report();
         noise.tax_total = 0.004;
-        assert_eq!(height(noise), height(tomikro_z_report()));
+        assert_eq!(height(noise), height(field_z_report()));
     }
 
     #[test]
     fn z_prints_discarded_corrections_as_information_in_all_six_languages() {
         for lang in ["en", "el", "de", "fr", "it", "sq"] {
             let cfg = slip_cfg(lang, "EUR");
-            let mut z = tomikro_z_report();
+            let mut z = field_z_report();
             let original_total = z.net_sales;
             z.discarded_corrections = vec![
                 serde_json::json!({"orderNumber":"00055","action":"collect",
@@ -21402,12 +21560,12 @@ mod tests {
                 .unwrap()
                 .height()
             };
-            assert!(height(z) > height(tomikro_z_report()));
+            assert!(height(z) > height(field_z_report()));
         }
     }
 
     fn z_with_phone_shifts() -> ZReportDoc {
-        let mut z = tomikro_z_report();
+        let mut z = field_z_report();
         z.phone_shifts = vec![
             ZReportPhoneShiftEntry {
                 name: "Maria".into(),
@@ -21460,7 +21618,7 @@ mod tests {
             assert!(output.contains("Tips kept"));
             assert!(output.contains("Drawer payout"));
         }
-        let mut z = tomikro_z_report();
+        let mut z = field_z_report();
         z.staff_reports = vec![ZReportStaffEntry {
             role: "server".into(),
             name: "Local waiter".into(),
@@ -21480,6 +21638,42 @@ mod tests {
     }
 
     #[test]
+    fn repair_money_recognition_is_printed_on_the_checked_day_only() {
+        let cfg = slip_cfg("en", "CHF");
+        let mut source = serde_json::to_value(field_z_report()).unwrap();
+        for count in [0, 1] {
+            source["repair_checked_count"] = serde_json::json!(count);
+            let doc = ReceiptDocument::ZReport(serde_json::from_value(source.clone()).unwrap());
+            for text in html_and_text(&doc, &cfg) {
+                assert_eq!(
+                    text.split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .matches("Repair payments checked by hand")
+                        .count(),
+                    count
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn late_orders_print_only_when_present() {
+        let mut source = serde_json::to_value(field_z_report()).unwrap();
+        source["late_orders"] = serde_json::json!({"count":2,"cash":7.5,"card":3.25});
+        source["currency"] = serde_json::json!("CHF");
+        let doc = ReceiptDocument::ZReport(serde_json::from_value(source).unwrap());
+        for text in html_and_text(&doc, &slip_cfg("en", "CHF")) {
+            assert!(text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("Orders that arrived after the day was closed"));
+            assert!(text.contains("7.50") && text.contains("3.25"));
+        }
+    }
+
+    #[test]
     fn z_staff_tips_print_in_each_app_language_and_only_with_money() {
         for (lang, label) in [
             ("en", "TIPS BY STAFF"),
@@ -21490,7 +21684,7 @@ mod tests {
             ("sq", "BAKSHISHE SIPAS STAFIT"),
         ] {
             let cfg = slip_cfg(lang, "CHF");
-            let mut z = tomikro_z_report();
+            let mut z = field_z_report();
             z.currency = Some("CHF".into());
             z.staff_tips = vec![
                 ZReportStaffTipEntry {
@@ -21585,7 +21779,7 @@ mod tests {
 
         // Cash was expected and none was counted: the counted 0.00 prints, so
         // the shortfall shows, with the signed variance.
-        let mut short = tomikro_z_report();
+        let mut short = field_z_report();
         short.phone_shifts = vec![ZReportPhoneShiftEntry {
             name: "Kostas".into(),
             role: "driver".into(),
@@ -21609,7 +21803,7 @@ mod tests {
                 "the time range prints: {kostas}"
             );
         }
-        for output in html_and_text(&ReceiptDocument::ZReport(tomikro_z_report()), &cfg) {
+        for output in html_and_text(&ReceiptDocument::ZReport(field_z_report()), &cfg) {
             assert!(!output.contains("PHONE SHIFTS"), "{output}");
         }
 
@@ -21643,7 +21837,7 @@ mod tests {
             .expect("raster render")
             .height()
         };
-        assert!(height(z_with_phone_shifts()) > height(tomikro_z_report()));
+        assert!(height(z_with_phone_shifts()) > height(field_z_report()));
     }
 
     #[test]
@@ -21876,8 +22070,8 @@ mod tests {
             "Card",
         ];
         let documents = [
-            ReceiptDocument::ShiftCheckout(tomikro_cashier_checkout()),
-            ReceiptDocument::ZReport(tomikro_z_report()),
+            ReceiptDocument::ShiftCheckout(field_cashier_checkout()),
+            ReceiptDocument::ZReport(field_z_report()),
         ];
         for (lang, title_checkout, title_z) in [
             ("fr", "CLÔTURE DE SERVICE", "RAPPORT Z"),
@@ -21907,7 +22101,7 @@ mod tests {
         // The text slip follows the language too (French survives the
         // Latin code page as ASCII).
         let fr_text = escpos_text(
-            &ReceiptDocument::ShiftCheckout(tomikro_cashier_checkout()),
+            &ReceiptDocument::ShiftCheckout(field_cashier_checkout()),
             &slip_cfg("fr", "€"),
         );
         assert!(fr_text.contains("CLOTURE DE SERVICE"));

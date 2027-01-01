@@ -32,7 +32,10 @@ import { validateDependencies } from '../../../../shared/utils/moduleDependencie
 import { getBridge, offEvent, onEvent } from '../../lib';
 import { getCachedTerminalCredentials } from '../services/terminal-credentials';
 import { subscribeConnectivityRestored } from '../services/server-reachability';
-import { forgetStore, learnStorePlugins, rememberStoreModules, revokeSessionAssignments } from '../services/store-acquisitions';
+import {
+  forgetStore, learnStorePlugins, observePluginRevision, pauseSessionAssignments, rememberStoreModules,
+  resumeSessionAssignments, revokeSessionAssignments,
+} from '../services/store-acquisitions';
 
 // =============================================
 // TYPES
@@ -54,6 +57,7 @@ interface ModuleContextType {
   businessType: BusinessType | null;
   /** Current organization ID */
   organizationId: string | null;
+  finishOnly: readonly string[];
   /** Modules user can access */
   enabledModules: EnabledModule[];
   /** Modules requiring upgrade */
@@ -87,6 +91,7 @@ interface ModuleProviderProps {
  * Full EnabledModule objects are reconstructed from fallback metadata on cache load.
  */
 interface ModuleCacheData {
+  finishOnly?: readonly string[];
   enabledModuleIds: ModuleId[];
   lockedModuleIds: ModuleId[];
   /** Required plans for locked modules, keyed by module ID */
@@ -113,7 +118,11 @@ const CACHE_SCOPE_VERSION = 3;
 /** Tried again until the server answers, as on Android; the last delay repeats. */
 const UNANSWERED_RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000];
 
+const EMPTY_FINISH: readonly string[] = [];
+const COMPLETION_VIEWS = ['tables', 'rooms', 'guest_billing', 'repairs', 'delivery'];
+
 interface ModuleSnapshot {
+  finishOnly?: readonly string[];
   enabledModules: EnabledModule[];
   lockedModules: EnabledModule[];
   apiModules: POSModuleInfo[];
@@ -128,7 +137,7 @@ interface ScopedModuleSnapshot {
 
 interface ModuleSyncResult {
   success: boolean;
-  modules?: POSModulesEnabledResponse | null;
+  modules?: (POSModulesEnabledResponse & { finish_only?: string[]; next_change_in_seconds?: number | null }) | null;
   error?: string;
   errorCode?: string;
   identityMatch?: boolean;
@@ -176,6 +185,7 @@ type ResolveModulesOptions = {
 
 type SyncModulesOptions = {
   reportSyncing?: boolean;
+  afterHeartbeat?: boolean;
 };
 
 function terminalSettingsUpdatedKeys(payload: unknown): string[] {
@@ -402,9 +412,11 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   const observedScopeRef = useRef<string | null | undefined>(undefined);
   const requestGenerationRef = useRef(0);
   const manualAssignmentRefresh = useRef<string | null>(null);
+  const changingCredentials = useRef(false);
   const resyncPendingRef = useRef(false);
   /** The store whose module list the server itself has answered in this run; none while a read is unanswered. */
   const checkedScopeRef = useRef<string | null>(null);
+  const nextChange = useRef<{ scope: string; at: number } | null>(null);
   const unansweredRef = useRef<{ count: number; timer?: ReturnType<typeof setTimeout> }>({ count: 0 });
   useEffect(() => () => clearTimeout(unansweredRef.current.timer), []);
   const renderScope = moduleScope();
@@ -424,6 +436,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       bType: BusinessType,
       orgId: string,
       apiMods?: POSModuleInfo[],
+      finishOnly: readonly string[] = EMPTY_FINISH,
       apiTs?: string
     ) => {
       try {
@@ -440,6 +453,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         }
 
         const cacheData: ModuleCacheData = {
+          finishOnly,
           enabledModuleIds,
           lockedModuleIds,
           lockedModulePlans,
@@ -536,6 +550,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
           enabledModules: ensureCoreModulesPresent(transformApiModules(data.apiModules)),
           lockedModules: NO_LOCKED_MODULES,
           apiModules: data.apiModules,
+          finishOnly: data.finishOnly,
           businessType,
           organizationId: data.organizationId,
         };
@@ -586,6 +601,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
   const snapshot = publishedModules && publishedModules.scope === renderScope
     ? publishedModules.snapshot
     : cachedSnapshot;
+  const finishOnly = snapshot?.finishOnly ?? EMPTY_FINISH;
   const modulesKnownForScope = snapshot !== null;
   const enabledModules = snapshot?.enabledModules ?? CORE_MODULES;
   const lockedModules = snapshot?.lockedModules ?? NO_LOCKED_MODULES;
@@ -614,11 +630,12 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
     const requestIsCurrent = () =>
       requestScope === moduleScope() && requestGeneration === requestGenerationRef.current;
 
-    checkedScopeRef.current = null;
+    if (!options.afterHeartbeat) checkedScopeRef.current = null;
     clearTimeout(unansweredRef.current.timer);
     let tryAgain = true;
     try {
       const result = await bridge.modules.fetchFromAdmin() as ModuleSyncResult;
+      const receivedAt = performance.now();
       // A till that must be connected again, or is another store's, has its own recovery.
       tryAgain = !result.errorCode && result.identityMatch !== false;
       if (!requestIsCurrent()) {
@@ -626,11 +643,13 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         return;
       }
       if (result.identityMatch === false) {
+        nextChange.current = null;
         localStorage.removeItem(`${CACHE_KEY}:${requestScope}`);
         forgetStore();
         publishModules({ scope: requestScope, snapshot: null });
         return;
       }
+      if (options.afterHeartbeat && result.fromCache) return;
       if (!result.success || !result.modules) {
         console.warn('[ModuleContext] Failed to sync from admin:', result.error);
         return;
@@ -645,21 +664,39 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
 
       const cacheBusinessType = isValidBusinessType(resolvedBusinessType) ? resolvedBusinessType : null;
       const response = result.modules;
+      const completion = [...(Array.isArray(response.finish_only)
+        ? response.finish_only.filter(id => typeof id === 'string')
+        : EMPTY_FINISH)];
+      // A purchased child can finish its parent's work, but cannot open new work.
+      for (const [parent, child] of [['rooms', 'guest_billing'], ['delivery', 'delivery_dispatch']]) {
+        if (completion.includes(parent) && !completion.includes(child) &&
+            response.modules.some(m => m.module_id === child && m.pos_enabled && m.is_purchased)) {
+          completion.push(child);
+        }
+      }
+      const active = response.modules.filter(m => !completion.includes(m.module_id));
       if (!result.fromCache) {
+        const seconds = response.next_change_in_seconds;
+        if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0) {
+          nextChange.current = { scope: requestScope, at: receivedAt + seconds * 1000 };
+        } else if (seconds === null || (nextChange.current && receivedAt >= nextChange.current.at)) {
+          // A legacy reply can satisfy a due refresh without cancelling a future one.
+          nextChange.current = null;
+        }
         checkedScopeRef.current = requestScope;
-        rememberStoreModules(response.modules);
+        rememberStoreModules(active, completion.length > 0);
       }
       const manual = manualAssignmentRefresh.current === requestScope;
       manualAssignmentRefresh.current = null;
-      if (response.modules.some((m) => m.module_id === 'plugin_integrations')) {
+      if (active.some((m) => m.module_id === 'plugin_integrations')) {
         if (!manual) void learnStorePlugins();
         else if (!result.fromCache) void learnStorePlugins(true);
       }
-      const transformed = ensureCoreModulesPresent(transformApiModules(response.modules));
+      const transformed = ensureCoreModulesPresent(transformApiModules(active));
       const previousApiModules = requestScope === renderScope ? apiModules : NO_API_MODULES;
       const removedModuleIds = getRemovedModuleIds(
         new Set(previousApiModules.map(m => m.module_id)),
-        new Set(response.modules.map(m => m.module_id)),
+        new Set(active.map(m => m.module_id)),
       );
       if (removedModuleIds.length > 0) {
         console.log('[ModuleContext] Modules removed/deactivated:', removedModuleIds);
@@ -668,7 +705,8 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       const nextSnapshot: ModuleSnapshot = {
         enabledModules: transformed,
         lockedModules: NO_LOCKED_MODULES,
-        apiModules: response.modules,
+        apiModules: active,
+        finishOnly: completion,
         businessType: cacheBusinessType,
         organizationId: response.organization_id || identity.organizationId,
       };
@@ -682,13 +720,14 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
           ...nextSnapshot,
           enabledModules: areEnabledModuleListsEquivalent(current.enabledModules, transformed)
             ? current.enabledModules : transformed,
-          apiModules: areApiModuleListsEquivalent(current.apiModules, response.modules)
-            ? current.apiModules : response.modules,
+          apiModules: areApiModuleListsEquivalent(current.apiModules, active)
+            ? current.apiModules : active,
         };
         if (previous?.scope === requestScope &&
             current.enabledModules === next.enabledModules &&
             current.lockedModules.length === 0 &&
             current.apiModules === next.apiModules &&
+            JSON.stringify(current.finishOnly) === JSON.stringify(completion) &&
             current.businessType === next.businessType &&
             current.organizationId === next.organizationId) return previous;
 
@@ -697,7 +736,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
 
       if (cacheBusinessType && response.organization_id) {
         saveToCache(requestScope, identity, transformed, [], cacheBusinessType,
-          response.organization_id, response.modules, response.timestamp);
+          response.organization_id, active, completion, response.timestamp);
       }
 
       setError(result.fromCache && result.stale ? 'Module data is stale' : null);
@@ -711,7 +750,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
         void syncModulesFromAdmin({ reportSyncing: false });
       } else if (checkedScopeRef.current === requestScope) {
         unansweredRef.current.count = 0;
-      } else if (tryAgain) {
+      } else if (tryAgain && !options.afterHeartbeat) {
         const delay = UNANSWERED_RETRY_DELAYS_MS[Math.min(unansweredRef.current.count++, UNANSWERED_RETRY_DELAYS_MS.length - 1)];
         unansweredRef.current.timer = setTimeout(() => { void syncModulesFromAdmin({ reportSyncing: false }); }, delay);
       }
@@ -765,6 +804,7 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
     if (observedScopeRef.current === renderScope) return;
     if (observedScopeRef.current !== undefined) revokeSessionAssignments();
     observedScopeRef.current = renderScope;
+    nextChange.current = null;
 
     if (modulesKnownForScope) {
       setIsLoading(false);
@@ -786,8 +826,23 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       manualAssignmentRefresh.current = null;
       revokeSessionAssignments();
     };
-    const credentialsChanged = () => {
-      revoke();
+    const pause = () => {
+      manualAssignmentRefresh.current = null;
+      pauseSessionAssignments();
+    };
+    const credentialsUpdating = (updating: boolean) => { changingCredentials.current = updating; };
+    const handleSyncStatus = (status: { remoteAuthPaused?: boolean }) => {
+      if (!changingCredentials.current && status?.remoteAuthPaused === false) resumeSessionAssignments();
+    };
+    const credentialsChanged = (next?: {
+      organization_id?: string; branch_id?: string; terminal_id?: string; admin_dashboard_url?: string;
+    }) => {
+      const current = getModuleCacheIdentity();
+      if ((next?.organization_id !== undefined && next.organization_id !== current.organizationId) ||
+          (next?.branch_id !== undefined && next.branch_id !== current.branchId) ||
+          (next?.terminal_id !== undefined && next.terminal_id !== current.terminalId) ||
+          (next?.admin_dashboard_url !== undefined && next.admin_dashboard_url !== current.adminDashboardUrl) ||
+          !resumeSessionAssignments()) revoke();
       rereadScope();
     };
     const handleSettingsUpdate = (payload: unknown) => {
@@ -827,18 +882,38 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       }
     };
 
+    const afterHeartbeat = () => {
+      const due = nextChange.current;
+      if (due && due.scope === moduleScope() && performance.now() >= due.at && !inFlightSyncRef.current) {
+        void syncModulesFromAdmin({ reportSyncing: false, afterHeartbeat: true });
+      }
+    };
+    const pluginObserved = (payload: unknown) => {
+      const event = payload as { scope?: unknown; revision?: unknown } | null;
+      if (typeof event?.scope === 'string' && (typeof event.revision === 'string' || event.revision === null)) {
+        void observePluginRevision(event.scope, event.revision);
+      }
+    };
+    onEvent('plugins:observed', pluginObserved);
+    onEvent('terminal:heartbeat-sent', afterHeartbeat);
     onEvent('terminal-disabled', revoke);
-    onEvent('terminal-auth-paused', revoke);
-    onEvent('app:reset', revoke);
+    onEvent('terminal-credentials-updating', credentialsUpdating);
+    onEvent('terminal-auth-paused', pause);
+    onEvent('terminal-auth-resumed', handleSyncStatus);
+    onEvent('sync:status', handleSyncStatus);
     onEvent('plugins:revoked', revoke);
     onEvent('terminal-settings-updated', handleSettingsUpdate);
     onEvent('modules:refresh-needed', handleModuleRefresh);
     onEvent('terminal-credentials-updated', credentialsChanged);
     onEvent('terminal-config-updated', rereadScope);
     return () => {
+      offEvent('plugins:observed', pluginObserved);
+      offEvent('terminal:heartbeat-sent', afterHeartbeat);
       offEvent('terminal-disabled', revoke);
-      offEvent('terminal-auth-paused', revoke);
-      offEvent('app:reset', revoke);
+      offEvent('terminal-credentials-updating', credentialsUpdating);
+      offEvent('terminal-auth-paused', pause);
+      offEvent('terminal-auth-resumed', handleSyncStatus);
+      offEvent('sync:status', handleSyncStatus);
       offEvent('plugins:revoked', revoke);
       offEvent('terminal-settings-updated', handleSettingsUpdate);
       offEvent('modules:refresh-needed', handleModuleRefresh);
@@ -904,6 +979,13 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       }
     }
 
+    // A sold gift card belongs at payment only. Never advertise issue or reload.
+    for (const id of COMPLETION_VIEWS) {
+      if (!finishOnly.includes(id)) continue;
+      const module = getFallbackModuleMetadata(id as ModuleId);
+      allNavModules.push({ module, isEnabled: true, isLocked: false });
+    }
+
     // Add locked modules (not already in enabled)
     for (const m of lockedModules) {
       if (!isModuleExcludedFromPos(m.module.id) && m.module.showInNavigation && isRenderable(m.module.id) && !enabledIds.has(m.module.id)) {
@@ -923,9 +1005,10 @@ export const ModuleProvider: React.FC<ModuleProviderProps> = ({ children }) => {
       const sortOrderB = b.module.sortOrder ?? Number.MAX_SAFE_INTEGER;
       return sortOrderA - sortOrderB;
     });
-  }, [enabledModules, lockedModules]);
+  }, [enabledModules, lockedModules, finishOnly]);
 
   const value: ModuleContextType = {
+    finishOnly,
     businessType,
     organizationId,
     enabledModules,

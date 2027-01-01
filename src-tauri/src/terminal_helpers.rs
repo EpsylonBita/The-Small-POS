@@ -1,5 +1,3 @@
-use tracing::warn;
-
 use crate::{api, db, storage};
 
 pub(crate) trait TerminalEventSink {
@@ -192,7 +190,9 @@ fn is_syncable_system_setting(setting_key: &str) -> bool {
 fn is_local_only_terminal_setting(setting_key: &str) -> bool {
     matches!(
         setting_key.trim().to_ascii_lowercase().as_str(),
-        "group_id"
+        "pin_set_at"
+            | "pin_reset_handled_at"
+            | "group_id"
             | "group_name"
             | "group_business_type"
             | "group_organization_id"
@@ -603,7 +603,51 @@ pub(crate) fn cache_terminal_settings_snapshot(
     crate::group_scope::cleanup_old_settings(&transaction)?;
     crate::group_scope::cleanup_old_loyalty_caches(&transaction)?;
     transaction.commit().map_err(|e| e.to_string())?;
+    drop(conn);
+    if let Some((url, Some(version))) = organization_logo(resp) {
+        crate::print::refresh_cached_logo(url, version);
+    }
     Ok(updated)
+}
+
+fn organization_logo(resp: &serde_json::Value) -> Option<(&str, Option<&str>)> {
+    ["organization_branding", "organization"]
+        .iter()
+        .find_map(|key| {
+            let org = resp.get(*key)?;
+            let url = org.get("logo_url")?.as_str()?.trim();
+            let version = org
+                .get("logo_version")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            (!url.is_empty()).then_some((url, version))
+        })
+}
+
+pub(crate) fn heartbeat_logo(
+    conn: &rusqlite::Connection,
+    resp: &serde_json::Value,
+) -> Result<(), String> {
+    let Some((url, version)) = organization_logo(resp) else {
+        return Ok(());
+    };
+    if db::get_setting(conn, "organization", "logo_url").as_deref() != Some(url)
+        || db::get_setting(conn, "organization", "logo_version").as_deref() != version
+    {
+        let tx = db::immediate_transaction(conn).map_err(|e| e.to_string())?;
+        db::set_setting(&tx, "organization", "logo_url", url)?;
+        if let Some(version) = version {
+            db::set_setting(&tx, "organization", "logo_version", version)?;
+        } else {
+            db::delete_setting(&tx, "organization", "logo_version")?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if let Some(version) = version {
+        crate::print::refresh_cached_logo(url, version);
+    }
+    Ok(())
 }
 
 fn plan_setting(
@@ -700,6 +744,17 @@ fn terminal_settings_snapshot_plan(
     }
 
     if let Some(settings_obj) = resp.get("settings").and_then(|value| value.as_object()) {
+        if let Some(terminal) = settings_obj.get("terminal") {
+            if terminal.get("pin_reset_required").is_some()
+                && terminal
+                    .get("pin_reset_requested_at")
+                    .and_then(|v| v.as_str())
+                    .is_none()
+                && plan_deletion(conn, &mut changes, "terminal", "pin_reset_requested_at")
+            {
+                updated.push("terminal.pin_reset_requested_at".to_string());
+            }
+        }
         for (category, category_values) in settings_obj {
             let normalized_category = category.trim().to_ascii_lowercase();
             if is_local_only_setting_category(category) && normalized_category != "system" {
@@ -709,6 +764,22 @@ fn terminal_settings_snapshot_plan(
                 continue;
             };
             for (key, raw_value) in values_obj {
+                if normalized_category == "local" && key == "pin_upload_pending" {
+                    continue;
+                }
+                // A settings read started before setup can arrive after the local commit.
+                if normalized_category == "terminal"
+                    && key == "pin_reset_required"
+                    && category_values["pin_reset_requested_at"]
+                        .as_str()
+                        .is_some_and(|request| {
+                            db::get_setting(conn, "terminal", "pin_reset_handled_at").as_deref()
+                                == Some(request)
+                        })
+                    && (raw_value == true || raw_value == "true")
+                {
+                    continue;
+                }
                 // Only the authenticated top-level country verdict may replace
                 // monetary aliases. A legacy cached envelope must not overwrite
                 // a previously validated offline snapshot with a manual choice.
@@ -752,6 +823,15 @@ fn terminal_settings_snapshot_plan(
                 let Some(serialized) = setting_value_to_string(raw_value) else {
                     continue;
                 };
+                if normalized_category == "terminal"
+                    && matches!(
+                        key.as_str(),
+                        "pin_reset_required" | "pin_reset_requested_at"
+                    )
+                    && db::get_setting(conn, category, key).as_deref() == Some(serialized.as_str())
+                {
+                    continue;
+                }
                 plan_setting(&mut changes, category, key, &serialized)?;
                 updated.push(format!("{category}.{key}"));
             }
@@ -845,14 +925,15 @@ fn terminal_settings_snapshot_plan(
             plan_setting(&mut changes, "organization", "name", name)?;
             updated.push("organization.name".to_string());
         }
-        if let Some(logo_url) = org
-            .get("logo_url")
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            plan_setting(&mut changes, "organization", "logo_url", logo_url)?;
-            updated.push("organization.logo_url".to_string());
+    }
+    if let Some((url, version)) = organization_logo(resp) {
+        plan_setting(&mut changes, "organization", "logo_url", url)?;
+        updated.push("organization.logo_url".to_string());
+        if let Some(version) = version {
+            plan_setting(&mut changes, "organization", "logo_version", version)?;
+            updated.push("organization.logo_version".to_string());
+        } else {
+            plan_deletion(conn, &mut changes, "organization", "logo_version");
         }
     }
 
@@ -1564,84 +1645,17 @@ pub(crate) fn terminal_access_reset_reason(error: &str) -> &'static str {
 }
 
 pub(crate) fn handle_invalid_terminal_credentials(
-    db: Option<&db::DbState>,
+    db: &db::DbState,
+    state: &crate::sync::SyncState,
     app: &impl TerminalEventSink,
     source: &str,
     error: &str,
+    revision: u64,
 ) {
-    let _ = handle_invalid_terminal_credentials_checked(db, app, source, error);
-}
-
-pub(crate) fn handle_invalid_terminal_credentials_checked(
-    db: Option<&db::DbState>,
-    app: &impl TerminalEventSink,
-    source: &str,
-    error: &str,
-) -> Result<(), String> {
-    let auth_code = terminal_auth_failure_code(error);
-    if matches!(
-        auth_code.as_deref(),
-        Some("terminal_not_found" | "terminal_identity_mismatch")
-    ) {
-        warn!(
-            source = %source,
-            error = %crate::api::redact(error),
-            auth_code = auth_code.as_deref().unwrap_or("unknown"),
-            "Soft terminal auth failure reached destructive reset helper; emitting terminal_auth_paused instead"
-        );
-        emit_terminal_auth_paused(
-            app,
-            source,
-            error,
-            terminal_auth_failure_requested_terminal_id(error).as_deref(),
-            None,
-        );
-        return Ok(());
-    }
-
-    let reason = terminal_access_reset_reason(error);
-    warn!(
-        source = %source,
-        error = %crate::api::redact(error),
-        reason = %reason,
-        auth_code = auth_code.as_deref().unwrap_or("unknown"),
-        "Terminal access revoked; clearing stored API key and forcing onboarding reset without deleting local data"
-    );
-    let Some(db) = db else {
-        return Err("TERMINAL_CLEAR_CONTEXT_REQUIRED".to_string());
-    };
-    match crate::commands::settings::clear_terminal_connection_lifecycle(db) {
-        Ok(()) => {
-            let bounded_code = auth_code
-                .as_deref()
-                .unwrap_or("invalid_terminal_credentials");
-            let bounded_source = match source {
-                "settings_update_terminal_credentials"
-                | "settings_refresh_terminal_config"
-                | "admin_sync_terminal_config"
-                | "startup"
-                | "sync" => source,
-                _ => "terminal_auth",
-            };
-            app.emit_json(
-                "app_reset",
-                serde_json::json!({
-                    "reason": reason,
-                    "source": bounded_source,
-                    "errorCode": bounded_code,
-                }),
-            );
-            app.emit_json(
-                "terminal_disabled",
-                serde_json::json!({
-                    "reason": reason,
-                    "source": bounded_source,
-                    "errorCode": bounded_code,
-                }),
-            );
-            Ok(())
-        }
-        Err(_) => Err("TERMINAL_CLEAR_DURABILITY_FAILED".to_string()),
+    if crate::sync::terminal_auth_failure_requires_reset(error) {
+        crate::sync::handle_terminal_auth_failure_from_sync(state, app, source, error, revision);
+    } else {
+        crate::sync::handle_soft_terminal_auth_failure(db, state, app, source, error, revision);
     }
 }
 
@@ -1790,13 +1804,56 @@ mod tests {
         assert_eq!(rate, None);
         assert_eq!(category.as_deref(), Some("gr_standard_24"));
         assert_eq!(region.as_deref(), Some("mainland"));
-        // Tomikro's 0 is a configured rate and is kept as such.
+        // the shop's 0 is a configured rate and is kept as such.
         cache_terminal_settings_snapshot(
             &db,
             &serde_json::json!({"settings": {"tax": {"default_tax_rate": 0}}}),
         )
         .unwrap();
         assert_eq!(read(&db).0.as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn till_screen_only_changed_reset_keys_notify_login() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let mut response = serde_json::json!({"settings":{"terminal":{
+            "pin_reset_required":true,"pin_reset_requested_at":"2026-12-25T12:00:00Z"
+        }}});
+        let changed = |payload: &serde_json::Value| {
+            cache_terminal_settings_snapshot(&db, payload)
+                .unwrap()
+                .into_iter()
+                .filter(|key| key.starts_with("terminal.pin_reset_"))
+                .count()
+        };
+        assert_eq!(changed(&response), 2);
+        assert_eq!(changed(&response), 0);
+        response["settings"]["terminal"]["pin_reset_requested_at"] =
+            serde_json::json!("2026-12-25T13:00:00Z");
+        assert_eq!(changed(&response), 1);
+    }
+
+    #[test]
+    fn till_screen_undated_reset_does_not_inherit_a_cached_request() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        set_terminal_setting(&db, "pin_set_at", "local");
+        set_terminal_setting(&db, "pin_reset_requested_at", "2026-12-25T12:00:00Z");
+        cache_terminal_settings_snapshot(
+            &db,
+            &serde_json::json!({"settings":{"terminal":{"pin_reset_required":true,"pin_set_at":"remote"}}}),
+        )
+        .unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            db::get_setting(&conn, "terminal", "pin_reset_requested_at"),
+            None
+        );
+        assert_eq!(
+            db::get_setting(&conn, "terminal", "pin_set_at").as_deref(),
+            Some("local")
+        );
     }
 
     #[test]
@@ -1892,6 +1949,39 @@ mod tests {
             db::get_setting(&conn, "organization", "currency").as_deref(),
             Some("")
         );
+    }
+
+    #[test]
+    fn receipt_logo_version_tracks_both_settings_and_heartbeat() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let settings =
+            serde_json::json!({"organization_branding":{"logo_url":"same.png","logo_version":"1"}});
+        cache_terminal_settings_snapshot(&db, &settings).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            db::get_setting(&conn, "organization", "logo_version").as_deref(),
+            Some("1")
+        );
+        heartbeat_logo(
+            &conn,
+            &serde_json::json!({"organization":{"logo_url":"same.png","logo_version":"2"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            db::get_setting(&conn, "organization", "logo_version").as_deref(),
+            Some("2")
+        );
+        heartbeat_logo(
+            &conn,
+            &serde_json::json!({"organization":{"logo_url":"same.png"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            db::get_setting(&conn, "organization", "logo_url").as_deref(),
+            Some("same.png")
+        );
+        assert_eq!(db::get_setting(&conn, "organization", "logo_version"), None);
     }
 
     #[test]
@@ -2487,8 +2577,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn checked_hard_auth_reset_propagates_bounded_durability_failure_without_event() {
-        let _keyring = crate::tests::fake_keyring::install_empty();
+    fn hard_auth_refusal_emits_only_pause_without_touching_credentials() {
         struct Sink(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
         impl TerminalEventSink for Sink {
             fn emit_json(&self, event: &str, payload: serde_json::Value) {
@@ -2505,20 +2594,24 @@ mod tests {
             ("organization_id", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
             ("branch_id", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
         ]);
-        let db = test_db();
+        let state = crate::sync::SyncState::new();
         crate::tests::fake_keyring::fail_deletes_for("terminal_id", "private delete fault");
         let sink = Sink(std::sync::Mutex::new(Vec::new()));
 
-        let error = handle_invalid_terminal_credentials_checked(
-            Some(&db),
+        crate::sync::handle_terminal_auth_failure_from_sync(
+            &state,
             &sink,
             "hostile-source-with-id",
-            "API key is invalid or expired: private provider body",
-        )
-        .expect_err("durability failure must propagate");
+            r#"{"code":"terminal_inactive","error":"private provider body"}"#,
+            state.remote_auth_revision(),
+        );
 
-        assert_eq!(error, "TERMINAL_CLEAR_DURABILITY_FAILED");
-        assert!(sink.0.lock().expect("inspect events").is_empty());
+        assert!(state.is_remote_auth_paused());
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "terminal_auth_paused");
+        assert_eq!(events[0].1["source"], "terminal_auth");
+        assert!(!events[0].1.to_string().contains("private provider body"));
         assert_eq!(
             storage::get_credential("pos_api_key").as_deref(),
             Some("old-key")

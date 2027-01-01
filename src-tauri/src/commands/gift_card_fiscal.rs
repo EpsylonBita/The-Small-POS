@@ -75,6 +75,7 @@ impl RegisterAccess for DeviceManager {
 pub(crate) enum CloudRoute {
     /// No active cloud route that refuses gift card tenders.
     Allowed,
+    NoFiscalPlugin,
     /// Direct Greek AADE (myDATA) API: no verified gift card route.
     DirectAade,
     /// The read failed: the route is unknown, never "not configured".
@@ -84,7 +85,7 @@ pub(crate) enum CloudRoute {
 impl CloudRoute {
     fn label(&self) -> &'static str {
         match self {
-            Self::Allowed => "allowed",
+            Self::Allowed | Self::NoFiscalPlugin => "allowed",
             Self::DirectAade => "direct_aade",
             Self::Unavailable(_) => "unavailable",
         }
@@ -110,12 +111,23 @@ pub(crate) fn classify_integrations(payload: &Value) -> CloudRoute {
             "The integrations response has no integrations list".to_string(),
         );
     };
+    if entries.is_empty() {
+        return CloudRoute::Unavailable("No branch integrations were listed".into());
+    }
+    let mut purchased = false;
     let direct_aade = entries.iter().any(|entry| {
         let plugin = entry
             .get("plugin_id")
             .or_else(|| entry.get("provider"))
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if entry["is_purchased"] == false {
+            return false;
+        }
+        purchased |= entry
+            .as_object()
+            .is_some_and(crate::sync::is_fiscal_order_reporting_integration)
+            || entry["category"] == "fiscalization";
         let in_use = flag(entry, "is_active")
             || (flag(entry, "is_enabled")
                 && entry
@@ -130,24 +142,59 @@ pub(crate) fn classify_integrations(payload: &Value) -> CloudRoute {
     });
     if direct_aade {
         CloudRoute::DirectAade
+    } else if !purchased {
+        CloudRoute::NoFiscalPlugin
     } else {
         CloudRoute::Allowed
     }
 }
 
-/// Read the branch route through the terminal-auth POS integrations list.
-pub(crate) async fn fetch_cloud_route(db: &db::DbState) -> CloudRoute {
-    match crate::admin_fetch_detailed(Some(db), "/api/pos/integrations", "GET", None).await {
-        Ok(payload) => classify_integrations(&payload),
-        // A refusal such as 403 MODULE_REQUIRED does not show which fiscal
-        // route the branch uses, so it stays unavailable like any failed read.
-        // Only the bounded status and code: the free-form message may carry
-        // endpoint details.
-        Err(error) => CloudRoute::Unavailable(match (error.status(), error.code()) {
-            (_, Some(code)) => format!("integrations read refused: {code}"),
-            (Some(status), None) => format!("integrations read failed with HTTP {status}"),
-            (None, None) => "integrations read failed".to_string(),
-        }),
+/// Use the module and integration snapshots learned at startup, even offline.
+pub(crate) fn store_acquisitions(db: &db::DbState) -> CloudRoute {
+    use crate::fiscal::active_cache::{self, CacheVerdict};
+    let unknown = || CloudRoute::Unavailable("No fiscal route learned for this branch".into());
+    let Some(scope) = lock(db)
+        .ok()
+        .and_then(|conn| super::gift_cards::resolve_trusted_scope(&conn))
+    else {
+        return unknown();
+    };
+    let active = active_cache::closeout_verdict(&scope.branch_id) == CacheVerdict::Active;
+    let cached = super::api_bridge::read_cached_admin_get_response(db, "/api/pos/integrations");
+    let listed_at = cached
+        .as_ref()
+        .and_then(|(_, at)| at.as_deref())
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map_or(0, |at| at.timestamp_millis());
+    if !active && active_cache::gift_status(&scope.branch_id, listed_at) == Some(false) {
+        return CloudRoute::NoFiscalPlugin;
+    }
+    let no_module = !active && crate::core_helpers::store_lacks_module(db, "plugin_integrations");
+    let Some((payload, _)) = cached else {
+        return if no_module {
+            CloudRoute::NoFiscalPlugin
+        } else {
+            unknown()
+        };
+    };
+    let entries = ["integrations", "data", "plugins"]
+        .iter()
+        .find_map(|key| payload.get(*key).and_then(Value::as_array))
+        .or_else(|| payload.as_array());
+    if entries.is_some_and(|entries| {
+        entries.iter().any(|row| {
+            row["branch_id"] != scope.branch_id
+                || row["plugin_id"]
+                    .as_str()
+                    .is_none_or(|id| id.trim().is_empty())
+        })
+    }) {
+        return unknown();
+    }
+    match classify_integrations(&payload) {
+        CloudRoute::NoFiscalPlugin if active => unknown(),
+        CloudRoute::Unavailable(_) if no_module => CloudRoute::NoFiscalPlugin,
+        route => route,
     }
 }
 
@@ -155,7 +202,7 @@ type Refused = (&'static str, &'static str, String);
 
 fn cloud_refusal(cloud: &CloudRoute) -> Option<Refused> {
     match cloud {
-        CloudRoute::Allowed => None,
+        CloudRoute::Allowed | CloudRoute::NoFiscalPlugin => None,
         CloudRoute::DirectAade => Some((
             "unsupported",
             "GIFT_CARD_FISCAL_DIRECT_AADE_UNSUPPORTED",
@@ -180,7 +227,7 @@ pub(crate) struct ReadyRegister {
     pub device_id: String,
     pub config_fingerprint: String,
     pub voucher_code: u8,
-    pub tax_rates: Vec<TaxRateConfig>,
+    pub tax_rates: Result<Vec<TaxRateConfig>, String>,
     pub operator_id: Option<String>,
 }
 
@@ -202,19 +249,6 @@ fn refused(status: &'static str, code: &'static str, message: impl Into<String>)
         code,
         message: message.into(),
     }
-}
-
-fn register_receipt_config(device: Option<&Value>) -> (Vec<TaxRateConfig>, Option<String>) {
-    let tax_rates = device
-        .and_then(|device| device.get("taxRates"))
-        .cloned()
-        .and_then(|rates| serde_json::from_value::<Vec<TaxRateConfig>>(rates).ok())
-        .unwrap_or_default();
-    let operator_id = device
-        .and_then(|device| device.get("operatorId"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    (tax_rates, operator_id)
 }
 
 /// Verify the enabled default cash register real checkout prints on (the same
@@ -332,7 +366,11 @@ pub(crate) fn evaluate_register_gate(
             "The gift card voucher payment number must differ from the register's cash and card payment numbers",
         );
     }
-    let (tax_rates, operator_id) = register_receipt_config(Some(&device));
+    let tax_rates = crate::ecr::fiscal::register_tax_rates(&device);
+    let operator_id = device
+        .get("operatorId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     RegisterGate::Ready(ReadyRegister {
         device_id,
         config_fingerprint: expected,
@@ -593,6 +631,9 @@ pub(crate) fn check_fresh_gift_debit(
         }
         Err(error) => return Err(("GIFT_CARD_LOCAL_STATE_UNAVAILABLE", error)),
     }
+    if matches!(cloud, CloudRoute::NoFiscalPlugin) {
+        return Ok(());
+    }
     let ready = match evaluate_register_gate(conn, access) {
         RegisterGate::NoRegister => return Ok(()),
         RegisterGate::Refused { code, message, .. } => return Err((code, message)),
@@ -624,25 +665,26 @@ pub(crate) fn check_fresh_gift_debit(
             )
         });
     }
-    let order = ecr_commands::load_authoritative_outstanding_fiscal_order(conn, local_order_id)
-        .map_err(|error| ("GIFT_CARD_LOCAL_STATE_UNAVAILABLE", error))?;
-    let total = order
-        .get("totalAmount")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    crate::ecr::fiscal::build_fiscal_data_for_settled_gift_checkout(
-        &order,
-        &[json!({ "method": "gift_card", "amount": total, "status": "completed" })],
-        &ready.tax_rates,
-        ready.operator_id.as_deref(),
-        &crate::ecr::fiscal::FiscalLineContext::load(conn),
-    )
-    .map_err(|error| {
-        (
-            "GIFT_CARD_FISCAL_TAX_UNSUPPORTED",
-            format!("The order cannot be printed on the fiscal register: {error}"),
-        )
-    })?;
+    // Leave VAT refusals for finalize. Keep the other order and tender checks.
+    if let Ok(rates) = &ready.tax_rates {
+        let order = ecr_commands::load_authoritative_outstanding_fiscal_order(conn, local_order_id)
+            .map_err(|error| ("GIFT_CARD_LOCAL_STATE_UNAVAILABLE", error))?;
+        let total = order
+            .get("totalAmount")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if let Err(error) = crate::ecr::fiscal::build_fiscal_data_for_settled_gift_checkout(
+            &order,
+            &[json!({ "method": "gift_card", "amount": total, "status": "completed" })],
+            rates,
+            ready.operator_id.as_deref(),
+            &crate::ecr::fiscal::FiscalLineContext::load(conn),
+        ) {
+            if ecr_commands::fiscal_refusal(&error).is_none() {
+                return Err(("GIFT_CARD_FISCAL_TAX_UNSUPPORTED", error));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -657,14 +699,13 @@ struct Operation {
     status: String,
     correlation: Value,
     order_fingerprint: String,
-    payload_fingerprint: String,
     ledger_fingerprint: String,
 }
 
 fn live_operation(conn: &Connection, local_order_id: &str) -> Result<Option<Operation>, String> {
     conn.query_row(
         "SELECT operation_id, device_id, status, correlation, order_fingerprint,
-                payload_fingerprint, ledger_fingerprint
+                ledger_fingerprint
          FROM gift_card_fiscal_operations
          WHERE local_order_id = ?1 AND status IN ('processing', 'unknown', 'approved')",
         params![local_order_id],
@@ -676,8 +717,7 @@ fn live_operation(conn: &Connection, local_order_id: &str) -> Result<Option<Oper
                 status: row.get(2)?,
                 correlation: serde_json::from_str(&correlation).unwrap_or(Value::Null),
                 order_fingerprint: row.get(4)?,
-                payload_fingerprint: row.get(5)?,
-                ledger_fingerprint: row.get(6)?,
+                ledger_fingerprint: row.get(5)?,
             })
         },
     )
@@ -952,6 +992,9 @@ pub(crate) fn readiness(
 ) -> Value {
     let mut value = match cloud_refusal(cloud) {
         Some((status, code, message)) => disposition(status, Some(code), Some(&message)),
+        None if matches!(cloud, CloudRoute::NoFiscalPlugin) => {
+            disposition("not_required", None, None)
+        }
         None => match evaluate_register_gate(conn, access) {
             RegisterGate::NoRegister => disposition("not_required", None, None),
             RegisterGate::Refused {
@@ -1034,19 +1077,16 @@ fn immediate<T>(
     }
 }
 
-/// An issued receipt is reported again only while its order, ledger and
-/// payload are unchanged; anything else is stale and never printed again.
+/// Historical issue depends on the original order and ledger, even after device removal.
 fn verify_issued(conn: &Connection, operation: &Operation, local_order_id: &str) -> Value {
-    let device = db::ecr_get_device(conn, &operation.device_id);
-    let (tax_rates, operator_id) = register_receipt_config(device.as_ref());
-    let unchanged = current_receipt(conn, local_order_id, &tax_rates, operator_id.as_deref())
-        .map(|receipt| {
-            receipt.fingerprints.order == operation.order_fingerprint
-                && receipt.fingerprints.ledger == operation.ledger_fingerprint
-                && (device.is_none()
-                    || receipt.fingerprints.payload == operation.payload_fingerprint)
-        })
-        .unwrap_or(false);
+    let unchanged = ecr_commands::load_authoritative_outstanding_fiscal_order(conn, local_order_id)
+        .and_then(|order| ecr_commands::outstanding_fiscal_payload_fingerprint(&order))
+        .is_ok_and(|digest| hex(&digest) == operation.order_fingerprint)
+        && payments::load_order_settlement_snapshot(conn, local_order_id)
+            .and_then(|snapshot| {
+                ecr_commands::completed_payment_fingerprint(&snapshot.completed_payments)
+            })
+            .is_ok_and(|digest| hex(&digest) == operation.ledger_fingerprint);
     let base = if unchanged {
         disposition("approved", None, None)
     } else {
@@ -1100,7 +1140,11 @@ fn plan_finalize(
             )))
         }
     }
-    let ready = match evaluate_register_gate(conn, access) {
+    let ready = match if matches!(route, Some(CloudRoute::NoFiscalPlugin)) {
+        RegisterGate::NoRegister
+    } else {
+        evaluate_register_gate(conn, access)
+    } {
         RegisterGate::NoRegister => {
             return Ok(Plan::Done(with_fields(
                 disposition("not_required", None, None),
@@ -1126,14 +1170,29 @@ fn plan_finalize(
     if let Some(refusal) = cloud_refusal(route.unwrap_or(&unread)) {
         return Ok(Plan::Done(refusal_disposition(refusal, local_order_id)));
     }
-    let receipt = match current_receipt(
-        conn,
-        local_order_id,
-        &ready.tax_rates,
-        ready.operator_id.as_deref(),
-    ) {
+    let receipt = match ready
+        .tax_rates
+        .as_ref()
+        .map_err(|error| {
+            (
+                "unsupported",
+                "GIFT_CARD_FISCAL_TAX_UNSUPPORTED",
+                error.clone(),
+            )
+        })
+        .and_then(|rates| {
+            current_receipt(conn, local_order_id, rates, ready.operator_id.as_deref())
+        }) {
         Ok(receipt) => receipt,
-        Err(refusal) => return Ok(Plan::Done(refusal_disposition(refusal, local_order_id))),
+        Err(refusal) => {
+            if let Some(mut value) = ecr_commands::fiscal_refusal(&refusal.2) {
+                value["status"] = json!("unsupported");
+                value["code"] = json!("GIFT_CARD_FISCAL_TAX_UNSUPPORTED");
+                value["orderId"] = json!(local_order_id);
+                return Ok(Plan::Done(value));
+            }
+            return Ok(Plan::Done(refusal_disposition(refusal, local_order_id)));
+        }
     };
     let Some(scope) = crate::commands::gift_cards::resolve_trusted_scope(conn) else {
         return Ok(Plan::Done(refusal_disposition(
@@ -1196,7 +1255,6 @@ fn plan_finalize(
         status: "processing".to_string(),
         correlation,
         order_fingerprint: receipt.fingerprints.order,
-        payload_fingerprint: receipt.fingerprints.payload,
         ledger_fingerprint: receipt.fingerprints.ledger,
     };
     let request = TransactionRequest {
@@ -1553,7 +1611,7 @@ pub async fn gift_card_fiscal_readiness(
             Err(refusal) => return Ok(refusal),
         },
     };
-    let cloud = fetch_cloud_route(&db).await;
+    let cloud = store_acquisitions(&db);
     let value = {
         let conn = lock(&db)?;
         readiness(&conn, &*mgr, &cloud, local_order_id.as_deref())
@@ -1589,7 +1647,7 @@ pub async fn gift_card_fiscal_finalize(
         Ok(Some(_)) => None,
         Ok(None) => {
             crate::hydrate_terminal_credentials_from_local_settings(&db);
-            Some(fetch_cloud_route(&db).await)
+            Some(store_acquisitions(&db))
         }
         Err(error) => {
             return Ok(command_result(refusal_disposition(
@@ -2685,6 +2743,20 @@ mod tests {
     }
 
     #[test]
+    fn gift_vat_refusal_does_not_prevent_redemption() {
+        let conn = migrated(Connection::open_in_memory().unwrap());
+        seed_order(&conn, 2000);
+        seed_register(&conn, &voucher());
+        conn.execute("UPDATE ecr_devices SET tax_rates='[]'", [])
+            .unwrap();
+        let ready = FakeRegister::connected(&voucher());
+        assert_eq!(
+            check_fresh_gift_debit(&conn, &ready, &CloudRoute::Allowed, ORDER, "EUR"),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn fresh_debit_gate_refuses_known_unsupported_routes_before_any_debit() {
         let conn = migrated(Connection::open_in_memory().unwrap());
         seed_order(&conn, 2000);
@@ -2712,6 +2784,14 @@ mod tests {
         assert_eq!(
             gate(&disconnected, &CloudRoute::Allowed, "EUR"),
             Err("GIFT_CARD_FISCAL_REGISTER_DISCONNECTED")
+        );
+        assert_eq!(
+            gate(&disconnected, &CloudRoute::NoFiscalPlugin, "EUR"),
+            Ok(())
+        );
+        assert_eq!(
+            readiness(&conn, &disconnected, &CloudRoute::NoFiscalPlugin, None)["status"],
+            "not_required"
         );
         let reconfigured = FakeRegister::connected(&json!({ "voucherPaymentCode": 8 }));
         assert_eq!(
@@ -2773,6 +2853,116 @@ mod tests {
     }
 
     #[test]
+    fn no_fiscal_purchase_needs_no_online_route() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = state(migrated(Connection::open_in_memory().unwrap()));
+        crate::fiscal::active_cache::pin_for_test(
+            "branch-1",
+            crate::fiscal::active_cache::CacheVerdict::Inactive,
+        );
+        let cache = |branch: &str, bought: bool| {
+            crate::commands::api_bridge::cache_admin_get_response(&db,"/api/pos/integrations",
+            &json!({"integrations":[{"branch_id":branch,"plugin_id":"fiscalization_gr","is_purchased":bought,"is_active":true,"settings":{"mode":"direct_api"}}]})).unwrap()
+        };
+        cache("branch-1", false);
+        assert_eq!(store_acquisitions(&db), CloudRoute::NoFiscalPlugin);
+        cache("branch-1", true);
+        assert_eq!(store_acquisitions(&db), CloudRoute::DirectAade);
+        cache("branch-2", false);
+        assert!(matches!(
+            store_acquisitions(&db),
+            CloudRoute::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn gift_status_overrides_older_purchases_in_both_directions() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = crate::tests::harness::TestDb::open();
+        let branch = "gift-status-branch";
+        {
+            let conn = db.state.conn.lock().unwrap();
+            for (key, value) in [
+                ("branch_id", branch),
+                ("terminal_id", "till"),
+                ("organization_id", "org"),
+            ] {
+                crate::db::set_setting(&conn, "terminal", key, value).unwrap();
+            }
+        }
+        let cache = |rows: Value| {
+            crate::commands::api_bridge::cache_admin_get_response(
+                &db.state,
+                "/api/pos/integrations",
+                &json!({"integrations":rows}),
+            )
+            .unwrap()
+        };
+        cache(json!([]));
+        crate::fiscal::active_cache::update_with_status(
+            branch,
+            true,
+            Some("fiscalization_gr".into()),
+            Some("active".into()),
+        );
+        assert!(cloud_refusal(&store_acquisitions(&db.state)).is_some());
+        cache(
+            json!([{"branch_id":branch,"plugin_id":"fiscalization_gr","is_purchased":true,
+            "is_active":true,"settings":{"mode":"direct_api"}}]),
+        );
+        crate::fiscal::active_cache::update_with_status(
+            branch,
+            false,
+            None,
+            Some("branch_config_missing".into()),
+        );
+        assert_eq!(store_acquisitions(&db.state), CloudRoute::NoFiscalPlugin);
+    }
+
+    #[test]
+    fn government_mydata_is_a_fiscal_purchase() {
+        let rows = json!({"integrations":[{"plugin_id":"mydata","category":"government","is_purchased":true}]});
+        assert_eq!(classify_integrations(&rows), CloudRoute::Allowed);
+    }
+
+    #[test]
+    fn empty_integrations_alone_do_not_prove_absence() {
+        assert!(matches!(
+            classify_integrations(&json!({"integrations":[]})),
+            CloudRoute::Unavailable(_)
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn issued_gift_survives_register_removal_without_resending() {
+        let state = settled(&[("gift", "gift_card", 2000)]);
+        let register = FakeRegister::connected(&voucher());
+        let dispatches = Dispatches::default();
+        let send = || {
+            finalize_with(
+                &state,
+                &register,
+                Some(&CloudRoute::Allowed),
+                ORDER,
+                dispatches.replying(TransactionStatus::Approved, approved_raw()),
+                probe_never,
+            )
+        };
+        assert_eq!(send().await["status"], "approved");
+        state
+            .conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM ecr_devices", [])
+            .unwrap();
+        let replay = send().await;
+        assert_eq!(replay["alreadyIssued"], true);
+        assert_eq!(replay["status"], "approved");
+        assert_eq!(dispatches.count(), 1);
+    }
+
+    #[test]
     fn integrations_route_classifies_direct_aade_and_unreadable_lists() {
         let entry = |mode: &str, active: bool| {
             json!({
@@ -2797,7 +2987,7 @@ mod tests {
             classify_integrations(&list(vec![entry("direct_api", false)])),
             CloudRoute::Allowed
         );
-        assert_eq!(classify_integrations(&list(vec![])), CloudRoute::Allowed);
+
         assert!(matches!(
             classify_integrations(&json!({ "success": false, "error": "TERMINAL_REQUIRED" })),
             CloudRoute::Unavailable(_)

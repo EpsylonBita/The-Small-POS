@@ -136,7 +136,7 @@ test('the Z modal shows the reconciliation and blocks the close on real findings
   assert.match(source, /const blockingPaymentIssues = useMemo\(/);
   assert.match(source, /blocker\.severity !== 'warning'/);
   assert.match(source, /hasActiveStaffShifts \|\|[\s\S]*?blockingPaymentIssues\.length > 0;/);
-  assert.match(source, /closeoutIssueCount =\s*blockingPaymentIssues\.length \+/);
+  assert.match(source, /closeoutIssueCount =\s*repairChecks\.length \+ Number\(repairPending\) \+\s*blockingPaymentIssues\.length \+/);
 
   // Turnover and coverage are shown side by side and never summed.
   assert.match(source, /modals\.zReport\.orderTurnover/);

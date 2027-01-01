@@ -15,10 +15,16 @@ if (!localAppData) {
   throw new Error('LOCALAPPDATA is required to resolve the pinned Tauri NSIS compiler');
 }
 
-const candidates = [
-  path.join(localAppData, 'tauri', 'NSIS', 'makensis.exe'),
-  path.join(localAppData, 'tauri', 'NSIS', 'Bin', 'makensis.exe'),
-];
+// Since 2.13 the Tauri CLI keeps each NSIS in a folder with its version (NSIS-3.13) and leaves an
+// older plain NSIS folder where it was. The newest is the one that bundled the installer.
+const toolsRoot = path.join(localAppData, 'tauri');
+const toolFolders = (fs.existsSync(toolsRoot) ? fs.readdirSync(toolsRoot) : [])
+  .filter((name) => /^NSIS-\d+(\.\d+)*$/.test(name))
+  .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+const candidates = [...toolFolders, 'NSIS'].flatMap((folder) => [
+  path.join(toolsRoot, folder, 'makensis.exe'),
+  path.join(toolsRoot, folder, 'Bin', 'makensis.exe'),
+]);
 const compiler = candidates.find((candidate) => fs.existsSync(candidate));
 if (!compiler) {
   // The release job's pre-bundle verification runs before `tauri build` has
@@ -56,9 +62,9 @@ try {
   });
   if (result.status !== 0 || !fs.existsSync(outputPath)) {
     const diagnostic = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
-    throw new Error(`Managed credential NSIS compile smoke failed (${result.status}): ${diagnostic}`);
+    throw new Error(`Managed credential NSIS compile smoke failed (${result.status}, ${path.relative(toolsRoot, compiler)}): ${diagnostic}`);
   }
-  process.stdout.write('Managed credential NSIS compile smoke passed.\n');
+  process.stdout.write(`Managed credential NSIS compile smoke passed (${path.relative(toolsRoot, compiler)}).\n`);
 } finally {
   fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 }

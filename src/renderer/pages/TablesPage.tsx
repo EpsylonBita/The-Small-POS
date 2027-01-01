@@ -603,7 +603,8 @@ const TablesPage: React.FC = () => {
   const { isFeatureEnabled, loading: featuresLoading } = useFeatures();
   const canCreateOrders = isFeatureEnabled('orderCreation');
   // Booking a table needs the Reservations module, as on the dashboard.
-  const { hasModule } = useAcquiredModules();
+  const { hasModule, isFinishOnly } = useAcquiredModules();
+  const finishing = isFinishOnly?.('tables');
   const hasReservationsModule = hasModule(MODULE_IDS.RESERVATIONS);
   const isDark = resolvedTheme === 'dark';
   const orderCreationDisabledMessage = t(
@@ -633,6 +634,7 @@ const TablesPage: React.FC = () => {
     branchId: branchId || '',
     organizationId: organizationId || '',
     enabled: !!(branchId && organizationId),
+    finishing,
   });
 
   // Local state
@@ -651,7 +653,7 @@ const TablesPage: React.FC = () => {
 
   // Derived data
   const filteredTables = useMemo(() => {
-    let result = tables;
+    let result = finishing ? tables.filter(t => t.currentOrderId || t.tableSessionId) : tables;
 
     // Filter by status
     if (filter.statusFilter && filter.statusFilter !== 'all') {
@@ -673,7 +675,7 @@ const TablesPage: React.FC = () => {
     }
 
     return result;
-  }, [tables, filter, searchTerm, floorFilter]);
+  }, [tables, filter, searchTerm, floorFilter, finishing]);
 
   const gridTables = useMemo(() => [...filteredTables].sort(compareTablesByNumber), [filteredTables]);
 
@@ -702,9 +704,14 @@ const TablesPage: React.FC = () => {
   }, [refetch, t]);
 
   const handleTablePress = useCallback((table: RestaurantTable) => {
+    if (finishing) {
+      setCheckManagerTable(table);
+      setShowCheckManager(true);
+      return;
+    }
     setSelectedTable(table);
     setShowStatusModal(true);
-  }, []);
+  }, [finishing]);
 
   // Item D1 (fix review 30/09/2026): a status that releases the table (the
   // server frees it and ends its session) asks first when the table's order
@@ -1121,7 +1128,7 @@ const TablesPage: React.FC = () => {
       {/* Status Change Modal */}
       <StatusChangeModal
         table={selectedTable}
-        isOpen={showStatusModal}
+        isOpen={showStatusModal && !finishing}
         onClose={() => {
           setShowStatusModal(false);
           setSelectedTable(null);
@@ -1145,6 +1152,7 @@ const TablesPage: React.FC = () => {
         isOpen={showCheckManager}
         table={checkManagerTable}
         tables={tables}
+        finishOnly={finishing}
         onAddItems={handleCheckAddItems}
         onRefreshTables={refetch}
         onRefreshOrders={refetch}

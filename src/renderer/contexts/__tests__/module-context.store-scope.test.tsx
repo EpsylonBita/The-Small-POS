@@ -209,6 +209,76 @@ const started = async () => {
   expect(fixture.fetch).toHaveBeenCalledTimes(1);
   return view;
 };
+it('rechecks a due list once after a sent heartbeat and only the answer removes access', async () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(5000);
+  const first = reply(['tables']);
+  fixture.fetch.mockResolvedValue({ ...first, modules: { ...first.modules, next_change_in_seconds: 10 } });
+  await started();
+  now.mockReturnValue(14999);
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledOnce();
+  now.mockReturnValue(15000);
+  let finish!: (value: ReturnType<typeof reply>) => void;
+  fixture.fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await emit('terminal:heartbeat-sent');
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('status').textContent).toContain('"tables":true');
+  await act(async () => finish(reply([])));
+  expect(screen.getByRole('status').textContent).toContain('"tables":false');
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a future deadline through a legacy reply and consumes it once when due', async () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const first = reply(['tables']);
+  fixture.fetch.mockResolvedValueOnce({ ...first, modules: { ...first.modules, next_change_in_seconds: 10 } });
+  await started();
+  now.mockReturnValue(6000);
+  fixture.fetch.mockResolvedValueOnce(first).mockResolvedValue(reply([]));
+  await emit('modules:refresh-needed');
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledTimes(2);
+  now.mockReturnValue(12000);
+  await emit('terminal:heartbeat-sent');
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('status').textContent).toContain('"tables":false');
+});
+
+it('replaces a pending deadline on a live answer and forgets it on a store change', async () => {
+  const first = reply(['tables']);
+  const due = { ...first, modules: { ...first.modules, next_change_in_seconds: 0 } };
+  fixture.fetch.mockResolvedValueOnce(due);
+  await started();
+  fixture.fetch.mockResolvedValueOnce({ ...first, modules: { ...first.modules, next_change_in_seconds: null } });
+  await emit('modules:refresh-needed');
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledTimes(2);
+  fixture.fetch.mockResolvedValueOnce(due);
+  await emit('modules:refresh-needed');
+  await move('B');
+  await emit('terminal:heartbeat-sent');
+  expect(fixture.fetch).toHaveBeenCalledTimes(4);
+});
+
+it('keeps a due list through cached and failed replies until a later heartbeat', async () => {
+  const first = reply(['tables']);
+  fixture.fetch.mockResolvedValueOnce({ ...first, modules: { ...first.modules, next_change_in_seconds: 0 } });
+  await started();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  fixture.fetch.mockResolvedValueOnce({ ...reply([]), fromCache: true })
+    .mockResolvedValueOnce({ success: false }).mockResolvedValue(reply([]));
+  await emit('terminal:heartbeat-sent');
+  await emit('terminal:heartbeat-sent');
+  await act(async () => { await vi.advanceTimersByTimeAsync(180_000); });
+  await settings(WORKING[0]);
+  expect(fixture.fetch).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('status').textContent).toContain('"tables":true');
+  await emit('terminal:heartbeat-sent');
+  expect(screen.getByRole('status').textContent).toContain('"tables":false');
+});
 // Founder, 08/12/2026: repairs are a module like the others. Their right is asked for when somebody works on them.
 it.each([[['tables']], [['tables', 'repairs']]])('does not ask for the modules again while the till works: %j', async (ids) => {
   fixture.fetch.mockResolvedValue(reply(ids));
@@ -268,3 +338,61 @@ it.each([{ errorCode: 'terminal_auth_paused' }, { identityMatch: false }])('leav
   await act(async () => { await vi.advanceTimersByTimeAsync(3600_000); });
   expect(fixture.fetch).toHaveBeenCalledTimes(1);
 });
+
+it.each([['delivery', 'delivery_dispatch'], ['rooms', 'guest_billing']])(
+  'keeps a purchased child in completion when %s ends', async (parent, child) => {
+    const answer = reply([child]);
+    fixture.fetch.mockResolvedValue({ ...answer, modules: { ...answer.modules, finish_only: [parent] } });
+    render(<ModuleProvider><Completion /></ModuleProvider>);
+    const current = () => JSON.parse(screen.getByRole('status').textContent!);
+    await waitFor(() => expect(current().finish).toContain(parent));
+    expect(current().finish).toContain(child);
+    expect(current().active).not.toContain(child);
+    expect(storeLacksModule(child)).toBe(true);
+  },
+);
+
+function Completion() {
+  const state = useModules();
+  return <output>{JSON.stringify({
+    finish: state.finishOnly,
+    navigation: state.navigationModules.map(m => m.module.id),
+    active: state.enabledModules.map(m => m.module.id),
+  })}</output>;
+}
+
+it('does not mix a newer native module snapshot with an older completion list', async () => {
+  const first = reply([]);
+  fixture.fetch.mockResolvedValue({ ...first, modules: { ...first.modules, finish_only: ['tables'] } });
+  const current = () => JSON.parse(screen.getByRole('status').textContent!);
+  const view = render(<ModuleProvider><Completion /></ModuleProvider>);
+  await waitFor(() => expect(current().finish).toEqual(['tables']));
+  view.unmount();
+  const fresh = reply(['tables']);
+  fixture.fetch.mockResolvedValue({ ...fresh, fromCache: true, modules: { ...fresh.modules, timestamp: 'later', finish_only: null } });
+  await act(async () => { render(<ModuleProvider><Completion /></ModuleProvider>); });
+  expect(current().finish).toEqual([]);
+  expect(current().active).toContain('tables');
+});
+
+it.each(['tables', 'rooms', 'guest_billing', 'repairs', 'delivery', 'gift_cards'])(
+  'keeps only completion for %s across restart until the server clears it', async id => {
+    const answer = reply([]);
+    fixture.fetch.mockResolvedValue({ ...answer, modules: { ...answer.modules, finish_only: [id] } });
+    const current = () => JSON.parse(screen.getByRole('status').textContent!);
+    const view = render(<ModuleProvider><Completion /></ModuleProvider>);
+    await waitFor(() => expect(current().finish).toEqual([id]));
+    expect(current().active).not.toContain(id);
+    expect(storeLacksModule(id)).toBe(true);
+    if (id === 'gift_cards') expect(current().navigation).not.toContain(id);
+    else expect(current().navigation).toContain(id);
+    view.unmount();
+    fixture.fetch.mockResolvedValue({ ...answer, modules: { ...answer.modules, finish_only: [id] }, fromCache: true });
+    await act(async () => { render(<ModuleProvider><Completion /></ModuleProvider>); });
+    expect(current().finish).toEqual([id]);
+    fixture.fetch.mockResolvedValue(reply([]));
+    await emit('modules:refresh-needed');
+    await waitFor(() => expect(current().finish).toEqual([]));
+    expect(current().navigation).not.toContain(id);
+  },
+);

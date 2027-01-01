@@ -689,14 +689,14 @@ describe('Caller ID card on the plugins page', () => {
     integrationsPayload = [{
       plugin_id: 'customer_messaging',
       provider: 'customer_messaging',
-      name: 'Customer Messaging (Private Beta)',
+      name: 'Customer Messaging',
       category: 'communications',
       is_purchased: true,
       status: 'inactive',
     }]
 
     render(<IntegrationsPage />)
-    await screen.findByText('Customer Messaging (Private Beta)')
+    await screen.findByText('Customer messages')
 
     expect(mocks.callerIdGetStatus).not.toHaveBeenCalled()
     expect(configCalls()).toBe(0)

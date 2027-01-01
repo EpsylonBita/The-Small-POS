@@ -391,6 +391,37 @@ pub fn resolve_driver_shift_id(
     Ok(active_shift_id)
 }
 
+/// Assignment can precede the earning. Once present it must still belong to
+/// the order's open driver, including when another driver is taking over.
+pub(crate) fn delivery_cash_shift(
+    conn: &Connection,
+    order_id: &str,
+    driver: &str,
+) -> Option<String> {
+    conn.query_row(
+        "SELECT s.id FROM orders o
+         JOIN staff_shifts s ON s.staff_id=?2 AND s.branch_id=o.branch_id
+         LEFT JOIN driver_earnings e ON e.order_id=o.id
+         WHERE o.id=?1 AND LOWER(o.order_type)='delivery' AND TRIM(o.branch_id)<>''
+           AND s.role_type='driver' AND s.status='active' AND s.check_out_time IS NULL
+           AND s.closing_cash_amount IS NULL AND s.closing_cash_amount_cents IS NULL
+           AND NOT EXISTS (SELECT 1 FROM staff_shifts other
+               WHERE other.staff_id=s.staff_id AND other.branch_id=s.branch_id
+                 AND other.role_type='driver' AND other.status='active'
+                 AND other.check_out_time IS NULL AND other.id<>s.id)
+           AND (e.id IS NULL OR (
+               COALESCE(e.settled,0)=0 AND e.settled_at IS NULL AND COALESCE(e.is_transferred,0)=0
+               AND e.branch_id=o.branch_id AND e.driver_id=o.driver_id
+               AND (e.driver_id<>s.staff_id OR e.staff_shift_id=s.id)
+               AND EXISTS (SELECT 1 FROM staff_shifts prior WHERE prior.id=e.staff_shift_id
+                   AND prior.staff_id=e.driver_id AND prior.branch_id=e.branch_id
+                   AND prior.role_type='driver' AND prior.status='active' AND prior.check_out_time IS NULL)))
+         LIMIT 1",
+        params![order_id, driver],
+        |row| row.get(0),
+    ).ok()
+}
+
 pub fn assign_order_to_driver_shift(
     conn: &Connection,
     order_id: &str,
@@ -438,7 +469,7 @@ pub fn assign_order_to_driver_shift(
         now,
     )?;
     crate::db::delete_setting(conn, crate::delivery_dispatch::ORDER_METADATA, order_id)?;
-    // Tomikro 21/10/2026: the courier's money is read after the receipts moved
+    // field incident: the courier's money is read after the receipts moved
     // to the driver's shift. Read before, a receipt the cashier recorded before
     // assigning still counted as cashier custody and the earning was saved
     // 0/0, while the live preview and checkout showed the cash. A custody read
@@ -712,19 +743,25 @@ pub(crate) fn courier_order_tender_cents(
     for row in rows {
         let (method, gross, courier_cash_refunds, non_cash_refunds, staff, shift, branch, metadata) =
             row.map_err(|e| format!("read courier tender row for {order_id}: {e}"))?;
-        if method == "cash"
-            && crate::staff_cash_returns::original_cash_collector(
+        if method == "cash" {
+            let collector = crate::staff_cash_returns::original_cash_collector(
                 conn,
                 staff.as_deref(),
                 shift.as_deref(),
                 branch.as_deref().unwrap_or_default(),
                 metadata.as_deref(),
-            )?
-            .is_some_and(|owner| matches!(owner.role.as_str(), "cashier" | "manager"))
-        {
-            // This original cash never entered courier custody. A later
-            // delivery assignment or zero-cash earning cannot transfer it.
-            continue;
+            );
+            // Keep unclear custody for review without losing the other legs.
+            let counter = match collector {
+                Ok(Some(owner)) => matches!(owner.role.as_str(), "cashier" | "manager"),
+                Ok(None) => false,
+                Err(error) if error == "STAFF_CASH_CUSTODY_AMBIGUOUS" => true,
+                Err(error) => return Err(error),
+            };
+            if counter {
+                cash_handed_back_for_non_cash += courier_cash_refunds.max(0);
+                continue;
+            }
         }
         match method.as_str() {
             "cash" => tender.cash_cents += (gross - courier_cash_refunds.max(0)).max(0),
@@ -841,7 +878,7 @@ pub(crate) fn editable_driver_earning(
                     de.branch_id,
                     COALESCE(de.settled, 0),
                     COALESCE(de.is_transferred, 0),
-                    ss.status,
+                    CASE WHEN ss.check_out_time IS NULL THEN ss.status END,
                     ss.role_type,
                     ss.staff_id,
                     ss.branch_id,
@@ -1361,6 +1398,277 @@ pub fn load_order_attribution_snapshot(
     })
 }
 
+pub(crate) fn cash_collector(staff: &str, shift: &str, driver: bool) -> Value {
+    serde_json::json!({
+        "staffId": staff, "shiftId": shift,
+        "handler": if driver { "driver_shift" } else { "cashier_drawer" }
+    })
+}
+
+/// A split can belong to several shifts, independently of the order header.
+pub(crate) fn move_delivery_receipts(
+    conn: &Connection,
+    order_id: &str,
+    source: (&str, Option<&str>),
+    target: (&str, &str),
+    to_driver: bool,
+    single_receipt: Option<&str>,
+    now: &str,
+) -> Result<(), String> {
+    let (branch, order_shift) = source;
+    let (shift, staff) = target;
+    let move_cash = (!to_driver
+        || single_receipt.is_some()
+        || delivery_cash_shift(conn, order_id, staff).as_deref() == Some(shift))
+        && crate::payments::order_money_is_store_collectable(conn, order_id);
+    let cutoff = business_day::issued_z_cutoff(conn, branch)
+        .or_else(|| business_day::last_z_anchor_utc(conn));
+    let mut stmt = conn.prepare(
+        "SELECT p.id,p.staff_id,p.staff_shift_id,p.metadata,
+                COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER)),
+                COALESCE(p.payment_origin,'')='sync_reconstructed', p.method='card',
+                EXISTS(SELECT 1 FROM staff_shifts drawer
+                    WHERE drawer.id=?3 AND drawer.role_type IN ('cashier','manager')
+                      AND drawer.status='active' AND drawer.check_out_time IS NULL
+                      AND julianday(p.created_at)<julianday(drawer.check_in_time))
+         FROM order_payments p
+         WHERE p.order_id=?1 AND (p.method='card' OR (?7 AND p.method='cash')) AND p.status='completed'
+           AND (?5 IS NULL OR p.id=?5)
+           AND (?2 IS NULL OR julianday(p.created_at)>julianday(?2))
+           AND (p.staff_shift_id IS NULL OR p.staff_shift_id<>?3)
+           AND NOT EXISTS (SELECT 1 FROM staff_shifts s
+               WHERE s.id=COALESCE(p.staff_shift_id,?4)
+                 AND (s.status<>'active' OR s.check_out_time IS NOT NULL OR s.branch_id<>?6))
+           AND NOT EXISTS (SELECT 1 FROM cash_drawer_sessions d
+               WHERE d.staff_shift_id=COALESCE(p.staff_shift_id,?4) AND d.closed_at IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM cash_drawer_sessions d
+               WHERE d.staff_shift_id IN (COALESCE(p.staff_shift_id,?4),?3)
+                 AND (d.reconciled=1 OR d.closing_amount IS NOT NULL OR d.closing_amount_cents IS NOT NULL))
+           AND NOT EXISTS (SELECT 1 FROM staff_shifts s
+               WHERE s.id IN (COALESCE(p.staff_shift_id,?4),?3)
+                 AND (s.closing_cash_amount IS NOT NULL OR s.closing_cash_amount_cents IS NOT NULL))
+           AND NOT EXISTS (SELECT 1 FROM staff_order_cash_returns r WHERE r.payment_id=p.id)
+           AND (COALESCE(p.payment_origin,'')<>'sync_reconstructed'
+               OR (TRIM(COALESCE(p.remote_payment_id,''))<>'' AND p.staff_shift_id IS NOT NULL
+                   AND CASE WHEN json_valid(p.metadata)
+                       THEN json_extract(p.metadata,'$.server_created_at') IS NULL ELSE 1 END))
+         ORDER BY p.created_at,p.id",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            params![
+                order_id,
+                cutoff,
+                shift,
+                order_shift,
+                single_receipt,
+                branch,
+                move_cash
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, bool>(6)?,
+                    r.get::<_, bool>(7)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    // The driver can have paid a cash refund against any leg, including a card.
+    let mut carried = if to_driver || !move_cash {
+        None
+    } else {
+        Some(courier_order_tender_cents(conn, order_id)?.cash_cents)
+    };
+    for (id, old_staff, old_shift, mut metadata, cents, mirror, card, replacement_drawer) in rows {
+        // Cards follow the order. Only move a counter that recorded this receipt.
+        if card {
+            if replacement_drawer {
+                continue;
+            }
+            if !mirror {
+                let amount = Cents::new(cents).to_f64_dp2();
+                adjust_drawer_totals(conn, old_shift.as_deref(), 0.0, -amount, now)?;
+                adjust_drawer_totals(conn, Some(shift), 0.0, amount, now)?;
+            }
+            conn.execute(
+                "UPDATE order_payments SET staff_id=?1,staff_shift_id=?2,updated_at=?3 WHERE id=?4",
+                params![staff, shift, now, id],
+            )
+            .map_err(|e| e.to_string())?;
+            continue;
+        }
+        let Ok(owner) = crate::staff_cash_returns::original_cash_collector(
+            conn,
+            old_staff.as_deref(),
+            old_shift.as_deref(),
+            branch,
+            metadata.as_deref(),
+        ) else {
+            continue;
+        };
+        if owner
+            .as_ref()
+            .is_some_and(|o| !o.active || o.role == "server" || (!to_driver && o.role != "driver"))
+        {
+            continue;
+        }
+        let mut data = match metadata
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()
+        {
+            Ok(value) => value.unwrap_or(Value::Null),
+            Err(_) => continue,
+        };
+        if !data["support_actor"].is_null()
+            || !data["canonical_return_status"].is_null()
+            || !data["platform_held_tender"].is_null()
+        {
+            continue;
+        }
+        let mut moved = cents;
+        let mut changed = false;
+        let previous = owner.as_ref().map(|source| {
+            cash_collector(&source.staff_id, &source.shift_id, source.role == "driver")
+        });
+        if let Some(from) = &previous {
+            if !mirror && data["delivery_cash_origin"].is_null() {
+                data["delivery_cash_origin"] = from.clone();
+                changed = true;
+            }
+            if replacement_drawer && owner.as_ref().is_some_and(|o| o.role == "driver") {
+                data["delivery_cash_returned_at"] = Value::from(now);
+                changed = true;
+            }
+        }
+        if let Some(fields) = data.as_object_mut() {
+            if to_driver && fields.remove("delivery_cash_returned_at").is_some() {
+                changed = true;
+            }
+            if let Some(prior) = fields.remove("delivery_driver_refund_cents") {
+                moved -= prior.as_i64().unwrap_or_default().clamp(0, cents.max(0));
+                changed = true;
+            }
+            // Keep canonical collector evidence separate from local custody.
+            let mut original = serde_json::Map::new();
+            for key in [
+                "staff_id",
+                "staffId",
+                "staff_shift_id",
+                "staffShiftId",
+                "collected_by",
+                "collectedBy",
+            ] {
+                if let Some(value) = fields.remove(key) {
+                    original.insert(key.to_owned(), value);
+                }
+            }
+            if !original.is_empty() {
+                if !mirror {
+                    continue;
+                }
+                fields
+                    .entry("delivery_cash_origin")
+                    .or_insert(Value::Object(original));
+                changed = true;
+            }
+        }
+        if let Some(remaining) = &mut carried {
+            moved = cents.min(*remaining);
+            *remaining -= moved;
+            if moved < cents {
+                // Keep the gross receipt and the payout. Only the balance enters the drawer.
+                data["delivery_driver_refund_cents"] = Value::from(cents - moved);
+                changed = true;
+            }
+        }
+        if changed {
+            metadata = data
+                .as_object()
+                .filter(|fields| !fields.is_empty())
+                .map(|_| data.to_string());
+        }
+        let source = old_shift.as_deref().or(order_shift);
+        // Mirrors never contribute to the local running sales counter.
+        if !mirror && source != Some(shift) {
+            let amount = Cents::new(moved).to_f64_dp2();
+            if single_receipt.is_some() {
+                // A tender correction removes the original card counter.
+                adjust_drawer_totals(conn, source, 0.0, -amount, now)?;
+            } else {
+                adjust_drawer_totals(conn, source, -amount, 0.0, now)?;
+            }
+            adjust_drawer_totals(conn, Some(shift), amount, 0.0, now)?;
+        }
+        conn.execute(
+            "UPDATE order_payments SET staff_id=?1,staff_shift_id=?2,metadata=?3,updated_at=?4 WHERE id=?5",
+            params![staff, shift, metadata, now, id],
+        ).map_err(|e| e.to_string())?;
+        if !mirror {
+            if let Some(previous) = previous {
+                crate::sync_queue::queue_delivery_cash(conn, &id, previous);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn correct_delivery_cash_tender(
+    conn: &Connection,
+    order: &str,
+    payment: &str,
+    now: &str,
+) -> Result<(), String> {
+    let Some((driver, branch, owner)) = conn
+        .query_row(
+            "SELECT o.driver_id,o.branch_id,p.staff_shift_id
+         FROM orders o JOIN order_payments p ON p.order_id=o.id
+         WHERE o.id=?1 AND p.id=?2 AND o.order_type='delivery' AND o.driver_id IS NOT NULL
+           AND o.branch_id IS NOT NULL AND p.method='cash' AND p.status='completed'",
+            params![order, payment],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    let Some(shift) = delivery_cash_shift(conn, order, &driver) else {
+        return Ok(());
+    };
+    if owner.as_deref() == Some(shift.as_str()) {
+        crate::sync_queue::queue_delivery_cash(
+            conn,
+            payment,
+            cash_collector(&driver, &shift, true),
+        );
+        return Ok(());
+    }
+    move_delivery_receipts(
+        conn,
+        order,
+        (&branch, owner.as_deref()),
+        (&shift, &driver),
+        true,
+        Some(payment),
+        now,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn apply_order_attribution(
     conn: &Connection,
@@ -1400,7 +1708,27 @@ pub fn apply_order_attribution(
         current.staff_id.clone()
     };
 
-    if reassign_financial_owner && current.shift_id != normalized_shift_id {
+    let delivery = current.order_type.eq_ignore_ascii_case("delivery");
+    if reassign_financial_owner
+        && delivery
+        && (current.recorded_cash_collected > 0.0 || current.recorded_card_amount > 0.0)
+    {
+        if let (Some(shift), Some(staff)) = (
+            normalized_shift_id.as_deref(),
+            normalized_staff_id.as_deref(),
+        ) {
+            move_delivery_receipts(
+                conn,
+                order_id,
+                (&current.branch_id, current.shift_id.as_deref()),
+                (shift, staff),
+                normalized_driver_id.is_some(),
+                None,
+                now,
+            )?;
+        }
+    }
+    if reassign_financial_owner && !delivery && current.shift_id != normalized_shift_id {
         adjust_drawer_totals(
             conn,
             current.shift_id.as_deref(),
@@ -1442,21 +1770,24 @@ pub fn apply_order_attribution(
     .map_err(|e| format!("apply order attribution: {e}"))?;
 
     if reassign_financial_owner {
-        // The owner is local drawer attribution: the payment's wire body
-        // never carries it (`sync_queue::prepare_payment_request`), so moving
-        // a receipt between shifts leaves its sync state as it was. Marking
-        // it `pending` here queued nothing, so a synced receipt never synced
-        // again, and the manual cancellation (`manual_order_cancellation`)
-        // and the staff cash custody plan refused it as an unsynced original
-        // forever (driver assignment and RESET from delivered, 07/10/2026).
+        // Custody has its own replay and never reopens the original payment.
         conn.execute(
             "UPDATE order_payments
              SET staff_id = ?1,
                  staff_shift_id = ?2,
                  updated_at = ?3
              WHERE order_id = ?4
-               AND status = 'completed'",
-            params![normalized_staff_id, normalized_shift_id, now, order_id],
+               AND status = 'completed'
+               AND NOT (?5 AND method IN ('cash','card'))
+               AND NOT (COALESCE(payment_origin,'')='sync_reconstructed' AND json_valid(metadata)
+                   AND json_extract(metadata,'$.server_created_at') IS NOT NULL)",
+            params![
+                normalized_staff_id,
+                normalized_shift_id,
+                now,
+                order_id,
+                delivery
+            ],
         )
         .map_err(|e| format!("reassign order payments: {e}"))?;
     }
@@ -1604,9 +1935,23 @@ pub fn assign_order_to_cashier_pickup(
         .transpose()?
         .unwrap_or(false);
 
+    // A driver handed to the next cashier returns cash to that open drawer.
+    // The receipt time may still belong to the previous, counted shift.
+    let live_return = !reassign_to_cashier && cashier_shift_id.is_some() && conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM driver_earnings e
+         JOIN staff_shifts s ON s.id=e.staff_shift_id AND s.staff_id=e.driver_id AND s.branch_id=e.branch_id
+         JOIN order_payments p ON p.order_id=e.order_id AND p.staff_shift_id=s.id
+         JOIN staff_shifts drawer ON drawer.id=?4 AND drawer.branch_id=e.branch_id
+         WHERE drawer.role_type IN ('cashier','manager') AND drawer.status='active'
+           AND drawer.check_out_time IS NULL AND s.role_type='driver'
+           AND e.order_id=?1 AND e.branch_id=?2 AND e.driver_id=?3 AND p.method='cash'
+           AND p.status='completed' AND s.status='active' AND s.check_out_time IS NULL
+           AND COALESCE(e.settled,0)=0 AND e.settled_at IS NULL AND COALESCE(e.is_transferred,0)=0)",
+        params![order_id, current.branch_id, current.driver_id, cashier_shift_id], |r| r.get::<_, bool>(0),
+    ).unwrap_or(false);
     let (target_shift_id, target_staff_id, reassign_financial_owner) = if cashier_shift_id.is_some()
     {
-        if reassign_to_cashier {
+        if reassign_to_cashier || live_return {
             (cashier_shift_id, cashier_staff_id, true)
         } else if let Some((historical_shift_id, historical_staff_id)) =
             resolve_historical_financial_owner(conn, &current, &financial_effective_at)?
@@ -1651,6 +1996,12 @@ pub fn repair_historical_pickup_financial_attribution(
            AND COALESCE(o.is_ghost, 0) = 0
            AND COALESCE(o.order_type, 'pickup') != 'delivery'
            AND o.staff_shift_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id=o.id
+               AND p.method='cash' AND p.staff_shift_id=o.staff_shift_id AND json_valid(p.metadata)
+               AND json_extract(p.metadata,'$.delivery_cash_returned_at') IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id=o.id
+                AND p.payment_origin='sync_reconstructed' AND json_valid(p.metadata)
+                AND json_extract(p.metadata,'$.server_created_at') IS NOT NULL)
            AND (
                 {financial_expr} < ss.check_in_time
                 OR (
@@ -1714,7 +2065,8 @@ pub(crate) fn get_recorded_order_payment_totals(
             COALESCE(SUM(CASE WHEN status = 'completed' AND method = 'card' THEN amount ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN status = 'completed' THEN amount ELSE 0 END), 0)
          FROM order_payments
-         WHERE order_id = ?1",
+         WHERE order_id = ?1 AND NOT (COALESCE(payment_origin,'')='sync_reconstructed'
+             AND json_valid(metadata) AND json_extract(metadata,'$.server_created_at') IS NOT NULL)",
         params![order_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )

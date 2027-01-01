@@ -24,7 +24,7 @@ pub async fn lan_transport_stop(
     lan_transport::disable(&state).await
 }
 // On the blocking pool, never the window thread or a runtime worker: it takes
-// the receiver's std mutex (Tomikro 20/10/2026, see database_lock.rs).
+// the receiver's std mutex (field incident, see database_lock.rs).
 #[tauri::command]
 pub async fn lan_transport_status() -> Result<Value, String> {
     run_blocking_command("lan_transport_status", move || {

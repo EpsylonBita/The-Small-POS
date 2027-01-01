@@ -19,6 +19,7 @@ export async function assignDeliveryOrders(
   reload: () => Promise<unknown>,
   t: (key: 'orderDashboard.driverAssigned' | 'orderDashboard.driverAssignFailed', options?: { count: number }) => string,
   onFinished?: () => void,
+  assignedMessage?: string,
 ) {
   if (!orderIds.length) return;
   try {
@@ -26,7 +27,11 @@ export async function assignDeliveryOrders(
     for (const id of orderIds) {
       if (await assign(id, driverId)) successCount++;
     }
-    if (successCount) toast.success(t('orderDashboard.driverAssigned', { count: successCount }));
+    if (successCount) toast.success(
+      successCount === orderIds.length && assignedMessage
+        ? assignedMessage
+        : t('orderDashboard.driverAssigned', { count: successCount }),
+    );
     if (successCount < orderIds.length) toast.error(t('orderDashboard.driverAssignFailed'));
     onFinished?.();
     await reload();

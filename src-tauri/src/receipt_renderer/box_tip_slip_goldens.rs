@@ -156,7 +156,7 @@ fn box_tip_slip_goldens_match_the_release() {
                     paper_width,
                     template: ReceiptTemplate::Classic,
                     printable_width_dots: default_printable_width_dots_for_paper(paper_width),
-                    organization_name: "ΤΟ ΜΙΚΡΟ ΠΑΡΙΣΙ".into(),
+                    organization_name: "ΚΑΤΑΣΤΗΜΑ".into(),
                     language: "el".into(),
                     character_set: "PC737_GREEK".into(),
                     currency_symbol: "€".into(),
@@ -165,6 +165,25 @@ fn box_tip_slip_goldens_match_the_release() {
                     classic_customer_render_mode: ClassicCustomerRenderMode::Text,
                     ..LayoutConfig::default()
                 };
+                if let Ok(dir) = std::env::var("SLIP_CAPTURE_DIR") {
+                    for (name_suffix, image) in [
+                        (
+                            "bitmap",
+                            render_classic_customer_raster_exact_bitmap(&document, &cfg).unwrap(),
+                        ),
+                        (
+                            "ttf",
+                            render_classic_customer_raster_exact_ttf(&document, &cfg).unwrap(),
+                        ),
+                    ] {
+                        let path =
+                            Path::new(&dir).join(format!("{name}-{kind}-{mm}mm.{name_suffix}.raw"));
+                        let mut bytes = image.width().to_le_bytes().to_vec();
+                        bytes.extend(image.height().to_le_bytes());
+                        bytes.extend(image.as_raw());
+                        fs::write(path, bytes).unwrap();
+                    }
+                }
                 let text = render_escpos(&document, &cfg);
                 assert_eq!(text.body_mode, EscPosBodyMode::Text);
                 let html = render_html(&document, &cfg);
@@ -190,7 +209,9 @@ fn box_tip_slip_goldens_match_the_release() {
                     ("html", html.into_bytes()),
                 ] {
                     let path = golden_dir.join(format!("{name}-{kind}-{mm}mm.{ext}"));
-                    if write || update_wolt {
+                    if let Ok(dir) = std::env::var("SLIP_CAPTURE_DIR") {
+                        fs::write(Path::new(&dir).join(path.file_name().unwrap()), actual).unwrap();
+                    } else if write || update_wolt {
                         fs::write(path, actual).unwrap();
                     } else {
                         let released = fs::read(&path)

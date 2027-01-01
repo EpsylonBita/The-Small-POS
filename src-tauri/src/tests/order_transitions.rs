@@ -150,6 +150,13 @@ async fn remote_order_import_skips_z_history_on_a_fresh_till() {
     use serde_json::json;
     let _keyring = crate::tests::fake_keyring::install_empty();
     let db = test_db();
+    db::set_setting(
+        &db.conn.lock().unwrap(),
+        "sync",
+        "orders_open_from",
+        "2000-01-01T00:00:00Z",
+    )
+    .unwrap();
     // A sync page carries the closure, then the Orders list offers the
     // same pickup without those fields. This till has no local Z yet.
     let closed = json!({"id":"old-pickup","is_closed":true,"z_report_id":"previous-z"});
@@ -158,7 +165,7 @@ async fn remote_order_import_skips_z_history_on_a_fresh_till() {
         None
     );
     for order in [
-        json!({"id":"old-pickup","order_type":"pickup","status":"pending"}),
+        json!({"id":"old-pickup","order_type":"pickup","status":"pending","created_at":"2026-01-01T10:00:00Z"}),
         json!({"id":"direct","is_closed":true}),
         json!({"id":"reported","z_report_id":"previous-z"}),
     ] {
@@ -184,11 +191,47 @@ async fn remote_order_import_skips_z_history_on_a_fresh_till() {
 }
 
 #[tokio::test]
+async fn direct_orders_page_defers_legacy_mirrors_without_closure_evidence() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    db::set_setting(
+        &db.conn.lock().unwrap(),
+        "sync",
+        "orders_open_from",
+        "2000-01-01T00:00:00Z",
+    )
+    .unwrap();
+    let result = save_remote_order(
+        Some(serde_json::json!({"orderData":{"id":"remote","terminal_id":"other","order_type":"pickup",
+             "created_at":"2026-02-16T19:59:00Z","status":"completed","items":[],"total_amount":12},
+             "suppressAutoPrint":true,"recoverySource":"orders_page_admin_recovery"})),
+        &db,&crate::print::NoopPrintQueueInvalidator, |_| {}
+    ).await.unwrap();
+    assert_eq!(result["ignored"], true);
+    assert_eq!(
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn remote_order_import_preserves_active_and_existing_identity() {
     use serde_json::json;
     let _keyring = crate::tests::fake_keyring::install_empty();
     let db = test_db();
+    db::set_setting(
+        &db.conn.lock().unwrap(),
+        "sync",
+        "orders_open_from",
+        "2000-01-01T00:00:00Z",
+    )
+    .unwrap();
     let mut order = json!({"id":"live-pickup","order_type":"pickup","status":"pending",
+            "created_at":"2026-01-01T10:00:00Z",
             "items":[],"total_amount":12.0,"tax_amount":0.0,"suppressAutoPrint":true});
     let saved = save_remote_order(
         Some(order.clone()),
@@ -1881,7 +1924,23 @@ fn determine_edit_settlement_required_action_unpaid_orders_never_settle() {
 }
 
 #[test]
-fn resolve_stale_unsynced_overpay_payments_for_order_voids_unsynced_payment_after_total_drop() {
+fn a_tip_is_not_an_overpayment_after_an_edit() {
+    let db = test_db();
+    insert_order_with_financials(&db, "tipped", "[]", 10.0, 10.0, "paid");
+    let conn = db.conn.lock().unwrap();
+    conn.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,tip_amount,tip_amount_cents,status,sync_status,sync_state,created_at,updated_at)
+        VALUES ('tip','tipped','cash',11,1100,1,100,'completed','pending','pending',datetime('now'),datetime('now'))",[]).unwrap();
+    assert!(resolve_stale_unsynced_overpay_payments_for_order(
+        &conn,
+        "tipped",
+        "2026-03-28T10:00:00Z"
+    )
+    .unwrap()
+    .is_empty());
+}
+
+#[test]
+fn resolve_stale_unsynced_overpay_payments_for_order_reviews_unsynced_payment_after_total_drop() {
     let db = test_db();
     insert_order_with_financials(
         &db,
@@ -1964,7 +2023,7 @@ fn resolve_stale_unsynced_overpay_payments_for_order_voids_unsynced_payment_afte
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(status, "voided");
+    assert_eq!(status, "duplicate_review");
     assert_eq!(sync_status, "synced");
     assert_eq!(sync_state, "applied");
 
@@ -1989,7 +2048,7 @@ fn resolve_stale_unsynced_overpay_payments_for_order_voids_unsynced_payment_afte
 }
 
 #[test]
-fn edit_settlement_refund_action_skips_stale_overpay_auto_void() {
+fn edit_settlement_refund_action_skips_overpayment_review() {
     let db = test_db();
     insert_order_with_financials(
         &db,
@@ -2237,7 +2296,7 @@ fn refresh_order_payment_snapshot_uses_net_paid_after_prior_refunds() {
 }
 
 #[test]
-fn order_update_financials_flow_voids_stale_unsynced_payment_after_total_drop() {
+fn order_update_financials_flow_reviews_stale_unsynced_payment_after_total_drop() {
     let db = test_db();
     insert_order_with_financials(
         &db,
@@ -2318,7 +2377,7 @@ fn order_update_financials_flow_voids_stale_unsynced_payment_after_total_drop() 
 
     let stale_payment_ids =
         resolve_stale_unsynced_overpay_payments_for_order(&conn, "order-financial-drop", now)
-            .expect("void stale payment during financial update");
+            .expect("review stale payment during financial update");
     let (payment_status, payment_method, paid_total) =
         refresh_order_payment_snapshot(&conn, "order-financial-drop", now)
             .expect("refresh payment snapshot");
@@ -2361,7 +2420,7 @@ fn order_update_financials_flow_voids_stale_unsynced_payment_after_total_drop() 
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(payment_row_status, "voided");
+    assert_eq!(payment_row_status, "duplicate_review");
     assert_eq!(payment_row_sync_status, "synced");
     assert_eq!(payment_row_sync_state, "applied");
 }
@@ -2586,4 +2645,26 @@ fn invalid_pickup_to_delivery_payload_does_not_mutate_order() {
     assert_eq!(order_type, "pickup");
     assert!((total_amount - 15.0).abs() < 0.001);
     assert_eq!(queue_count, 0);
+}
+
+#[test]
+fn immediate_cancellation_stays_queued_behind_a_return() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let db = precreate_status_db(None);
+    let conn = db.conn.lock().unwrap();
+    crate::sync_queue::enqueue_payload_item(
+        &conn,
+        "payment_adjustments",
+        "adjustment",
+        "INSERT",
+        &serde_json::json!({"orderId":"status-after-edit","adjustmentType":"refund"}),
+        Some(1),
+        Some("financial"),
+        Some("manual"),
+        Some(1),
+    )
+    .unwrap();
+    let body =
+        build_order_status_patch_body("remote-status-after-edit", "cancelled", None, None, None);
+    assert!(immediate_order_status_bodies(&conn, vec![body]).is_empty());
 }

@@ -29,7 +29,6 @@ export const GIFT_RETURN_LIFECYCLE_EVENTS = [
   'terminal-config-updated',
   'terminal-credentials-updated',
   'terminal-auth-paused',
-  'app:reset',
 ] as const;
 
 const isCents = (value: unknown): value is number =>

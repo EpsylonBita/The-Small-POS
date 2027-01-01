@@ -56,7 +56,7 @@ describe('CartSummary VAT preview (founder rule 21/10/2026: one VAT per order)',
     expect(rowValue(container,'menu.cart.total')).toMatch(/10[.,]26/);
   });
 
-  it("shows no VAT row while the slip prints none (Tomikro's switch off), and the same total", () => {
+  it("shows no VAT row while the slip prints none (the shop's switch off), and the same total", () => {
     const { container } = renderCart(false, 'delivery');
     expect(container.textContent).not.toContain('modals.orderDetails.tax');
     expect(rowValue(container, 'menu.cart.total')).toMatch(/14[.,]80/);

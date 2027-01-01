@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { localeBundles } from '../../../../locales/bundles';
 
-// Tomikro, 17/11/2026: the PIN window of a Health recovery action showed the raw keys
+// field incident: the PIN window of a Health recovery action showed the raw keys
 // `recovery.confirmations.cashDrawerControl.title` / `.subtitle` (no locale had them and the
 // runner asked for them with no default), and the unbreakable title pushed the window sideways.
 

@@ -13,7 +13,10 @@ test('DriverAssignmentModal keeps assignment behavior with on-palette loading st
   assert.match(source, /closeOnBackdrop=\{false\}/);
   assert.match(source, /bridge\.drivers\.getActive\(effectiveBranchId \|\| ''\)/);
   assert.match(source, /onDriverAssign\(driver\)/);
-  assert.match(source, /toast\.success\(t\('modals\.driverAssignment\.assignedTo'/);
+  assert.doesNotMatch(source, /toast\.success/);
+  const action = readFileSync(path.join(projectRoot, 'src/renderer/features/delivery-dispatch/driver-assignment-action.ts'), 'utf8');
+  assert.match(action, /if \(await assign\(id, driverId\)\) successCount\+\+[\s\S]*if \(successCount\) toast\.success/);
+  assert.match(action, /successCount === orderIds.length && assignedMessage/);
   assert.match(source, /toast\.error\(t\('modals\.driverAssignment\.notAvailable'/);
   assert.match(source, /border-b-2 border-yellow-400/);
   assert.match(source, /type="button"/);

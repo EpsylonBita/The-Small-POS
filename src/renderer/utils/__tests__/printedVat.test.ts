@@ -12,7 +12,7 @@ const reader = (values: Record<string, unknown>) =>
 
 describe('the VAT a screen shows (founder rule 21/10/2026: one VAT per order)', () => {
   it('shows the native printed VAT and never the stored canonical VAT', () => {
-    // Tomikro: the order stores 2.52 of VAT, the switch is off, the slip prints none.
+    // field incident: the order stores 2.52 of VAT, the switch is off, the slip prints none.
     expect(readPrintedVatAmount({ taxAmount: 2.52, tax_amount: 2.52, printedVatAmount: null })).toBe(0);
     // An order object from a reader that does not resolve the rule shows none.
     expect(readPrintedVatAmount({ taxAmount: 2.52 })).toBe(0);

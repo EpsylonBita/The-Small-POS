@@ -11,6 +11,7 @@ import { paymentRefusalMessage } from '../../utils/paymentRefusalMessage';
 import { getBridge } from '../../../lib';
 import type { PaymentSettlementSnapshot } from '../../../lib/ipc-adapter';
 import { usePaymentPrintPrompt } from '../../hooks/usePaymentPrintPrompt';
+import { registerRefusal } from '../../utils/registerRefusal';
 import { CentsMoneyInput } from '../ui/CentsMoneyInput';
 import { createInFlightGuard, settleDraftPortions, settleTerminalPortion, toTerminalCardPortion, type InFlightGuard, type SplitOrderFinancials, type TerminalSettlementResult } from '../../utils/splitPaymentSettlement';
 import { LiquidGlassModal } from '../ui/pos-glass-components';
@@ -568,19 +569,30 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     if (isGhostOrder) return;
     const fiscalEnabled = await bridge.settings.get('terminal', 'fiscal_print_enabled').catch(() => true);
     if (fiscalEnabled === false || fiscalEnabled === 'false' || fiscalEnabled === '0') return;
-    try { const fiscalResult: any = await bridge.ecr.fiscalPrint(finalOrderId); if (fiscalResult?.skipped) return; } catch (error) { console.warn('[SplitPaymentModal] Fiscal print failed:', error); toast.error(t('orderDashboard.fiscalPrintFailed', { defaultValue: 'Cash register print failed' })); }
+    try {
+      const fiscalResult = await bridge.ecr.fiscalPrint(finalOrderId);
+      if (fiscalResult?.success === false) toast.error(registerRefusal(t, fiscalResult));
+    } catch (error) {
+      console.warn('[SplitPaymentModal] Fiscal print failed:', error);
+      toast.error(t('orderDashboard.fiscalPrintFailed', { defaultValue: 'Cash register print failed' }));
+    }
   }, [askForPaymentPrint, bridge, isGhostOrder, orderFinancials.totalAmount, t]);
-  const recordPortionPayment = useCallback(async (portion: SplitPortion, paymentOrigin: PaymentOrigin, transactionRef?: string, terminalDeviceId?: string, onReply?: (raw: unknown, threw: boolean) => void, metadata?: ManualCardAdmissionMetadata) => {
-    const paymentItems = activeTab === 'by-items' ? portion.items.filter((item) => !item.isTip).map((item) => ({ itemIndex: Number(item.itemIndex ?? 0), itemName: item.name, itemQuantity: item.quantity, itemAmount: item.totalPrice })) : undefined;
-    // #80: the portion given the tip (by items), or the first portion that covers it, carries it with its recipient.
+  const portionTip = useCallback((portion: SplitPortion): NonNullable<DirectSale['tipAllocation']> => {
     const carriesTip = pendingTip > 0 && !tipTakenRef.current && tip != null
       && (activeTab === 'by-items' ? portion.items.some((item) => item.isTip) : portion.amount + 0.001 >= pendingTip);
-    const tipFields = carriesTip && tip ? {
+    return carriesTip && tip ? {
       tipAmount: pendingTip,
       tipRecipientRole: tip.recipientRole ?? undefined,
       tipRecipientStaffId: tip.recipientStaffId ?? undefined,
       tipRecipientStaffShiftId: tip.recipientStaffShiftId ?? undefined,
     } : {};
+  }, [activeTab, pendingTip, tip]);
+
+  const recordPortionPayment = useCallback(async (portion: SplitPortion, paymentOrigin: PaymentOrigin, transactionRef?: string, terminalDeviceId?: string, onReply?: (raw: unknown, threw: boolean) => void, metadata?: ManualCardAdmissionMetadata, originalTip?: DirectSale['tipAllocation']) => {
+    const paymentItems = activeTab === 'by-items' ? portion.items.filter((item) => !item.isTip).map((item) => ({ itemIndex: Number(item.itemIndex ?? 0), itemName: item.name, itemQuantity: item.quantity, itemAmount: item.totalPrice })) : undefined;
+    // A recovered approval keeps the allocation in force when the card was charged.
+    const tipFields = originalTip ?? portionTip(portion);
+    const carriesTip = Boolean(tipFields.tipAmount);
     if (carriesTip) tipTakenRef.current = true;
     let portionRecorded = false;
     try {
@@ -599,7 +611,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
       const paymentId: string | undefined = recorded?.id ?? recorded?.paymentId;
       if (!paymentId) throw new Error('Missing paymentId after creating the split order');
       onReply?.({ success: true, paymentId, paymentPersisted: true }, false);
-      appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId, carriesTip ? pendingTip : undefined);
+      appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId, tipFields.tipAmount);
       portionRecorded = true;
       return paymentId;
     }
@@ -611,14 +623,14 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
     // aside for a manager to give back: never a collected portion.
     throwIfPaymentSetAside(result, t, formatCurrency);
     const paymentId = extractPaymentId(result); if (result?.success === false || !paymentId) throw new Error(result?.error || 'Missing paymentId after recording split payment');
-    appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId, carriesTip ? pendingTip : undefined);
+    appendCompletedPayment(portion, paymentId, paymentOrigin, transactionRef, terminalDeviceId, tipFields.tipAmount);
     portionRecorded = true;
     return paymentId;
     } finally {
       // A tip whose payment was not recorded is free again for the next portion.
       if (carriesTip && !portionRecorded) tipTakenRef.current = false;
     }
-  }, [activeTab, appendCompletedPayment, bridge, defaultCollectedBy, draft, pendingTip, t, tip]);
+  }, [activeTab, appendCompletedPayment, bridge, defaultCollectedBy, draft, portionTip, t]);
 
   const completeAndClose = useCallback(async (recordedPortions: SplitPortion[], paymentIds: string[], updatedOrderTotal: number, recordedAmount: number) => {
     const remainingAmount = round2(Math.max(0, updatedOrderTotal - (alreadyPaidAmount + recordedAmount)));
@@ -631,9 +643,9 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
 
   // The card terminal's binding: the order's SALE, or the checkout's SALE before the first portion creates the
   // order (native binds it to the checkout and refuses a second one while it is not recorded or not known).
-  const chargeOptions = useCallback((deviceId: string, portionId: string) => (orderIdRef.current
-    ? { deviceId, orderId: orderIdRef.current, reference: `${orderIdRef.current}:${portionId}` }
-    : { deviceId, checkoutRequestId: draft?.reference ?? '', reference: `${draft?.reference ?? ''}:${portionId}` }), [draft]);
+  const chargeOptions = useCallback((deviceId: string, portion: SplitPortion) => (orderIdRef.current
+    ? { deviceId, tipAllocation: portionTip(portion), orderId: orderIdRef.current, reference: `${orderIdRef.current}:${portion.id}` }
+    : { deviceId, tipAllocation: portionTip(portion), checkoutRequestId: draft?.reference ?? '', reference: `${draft?.reference ?? ''}:${portion.id}` }), [draft, portionTip]);
   const ordinaryRefusalText = useCallback((code: string) => paymentRefusalMessage(code, t) ?? (code === 'GIFT_CARD_TERMINAL_SCOPE_REQUIRED'
     ? t('giftCardCheckout.refusal.scope', 'This terminal has no confirmed organization or terminal identity. Pair the POS again.')
     : t('giftCardCheckout.refusal.admission', 'Earlier gift card attempts must be checked first.')), [t]);
@@ -655,7 +667,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
               return { transactionId: directSale.id };
             }
             let rawPayment: unknown; let threw = false;
-            try { rawPayment = await bridge.ecr.processPayment(cardPortion.amount, chargeOptions(terminal.deviceId, cardPortion.id)); } catch { threw = true; }
+            try { rawPayment = await bridge.ecr.processPayment(cardPortion.amount, chargeOptions(terminal.deviceId, cardPortion)); } catch { threw = true; }
             const charge = classifyOrdinaryTerminalReply(rawPayment, threw);
             seen.charge = charge;
             if (charge.verdict !== 'approved') throw cardNotApproved(charge.message, isProvenDeclineReply(rawPayment, threw));
@@ -664,7 +676,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
           },
           recordPayment: async (transactionId: string) => {
             if (!isCurrent()) throw new Error('The split payment view changed before card recording');
-            try { return await recordPortionPayment(cardPortion, 'terminal', transactionId, terminal.deviceId, noteWrite); } catch (error) { noteWrite(undefined, true); throw error; }
+            try { return await recordPortionPayment(cardPortion, 'terminal', transactionId, terminal.deviceId, noteWrite, undefined, directSale?.tipAllocation); } catch (error) { noteWrite(undefined, true); throw error; }
           },
           persistFinancials,
         });
@@ -738,7 +750,7 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
               && (!original.terminalTransactionId || original.terminalTransactionId === sale.id)) {
               const cardPortion = toTerminalCardPortion(portion, sale.deviceId);
               noteOrdinaryTerminalTransaction(claim.retained, sale.id);
-              await recordPortionPayment(cardPortion, 'terminal', sale.id, sale.deviceId);
+              await recordPortionPayment(cardPortion, 'terminal', sale.id, sale.deviceId, undefined, undefined, sale.tipAllocation);
               recoveredLabel = cardPortion.label;
             }
             // The retained original is continued from the ledger, never
@@ -828,14 +840,14 @@ export const SplitPaymentModal: React.FC<SplitPaymentModalProps> = ({ isOpen, on
           processPayment: async () => {
             if (!isCurrent()) throw new Error('The split payment view changed before card collection');
             if (sale?.recoverable && sale.id) return { transactionId: sale.id };
-            const rawPayment: any = await bridge.ecr.processPayment(cardPortion.amount, chargeOptions(terminal!.deviceId, cardPortion.id));
+            const rawPayment: any = await bridge.ecr.processPayment(cardPortion.amount, chargeOptions(terminal!.deviceId, cardPortion));
             const tx = extractTransactionDetails(rawPayment);
             if (!tx.success || tx.status !== 'approved' || !tx.transactionId) throw cardNotApproved(tx.errorMessage, isProvenDeclineReply(rawPayment));
             return { transactionId: tx.transactionId };
           },
           recordPayment: (transactionId) => {
             if (!isCurrent()) throw new Error('The split payment view changed before card recording');
-            return recordPortionPayment(cardPortion, 'terminal', transactionId, terminal!.deviceId);
+            return recordPortionPayment(cardPortion, 'terminal', transactionId, terminal!.deviceId, undefined, undefined, sale?.tipAllocation);
           },
           persistFinancials,
         });

@@ -292,11 +292,18 @@ pub(crate) fn folio_fiscal_lines(
         let net=cents("netAmount")?;
         let vat=cents("vatAmount")?;
         if gross!=net+vat {return Err("FOLIO_SETTLEMENT_SNAPSHOT_INVALID".to_string())}
-        Ok(json!({"lineId":line["id"],"description":line["description"],"quantity":line["quantity"],
+        let mut frozen = json!({"lineId":line["id"],"description":line["description"],"quantity":line["quantity"],
             "unitPriceCents":cents("grossUnitPrice")?,"netCents":net,"vatCents":vat,"grossCents":gross,
             "rateBasisPoints":rate_basis_points(line.get("vatRate").and_then(Value::as_f64).unwrap_or(0.0)),
             "metadata":{"fiscalization_gr":greek_line_facts(rate_basis_points(line.get("vatRate").and_then(Value::as_f64).unwrap_or(0.0)),line.get("taxExemptionReason").and_then(Value::as_str),line.get("fiscalDocumentProfile").and_then(Value::as_str),None),
-              "taxExemptionReason":line["taxExemptionReason"]}}))
+              "taxExemptionReason":line["taxExemptionReason"]}});
+        if let (Ok(original), Ok(discount)) = (cents("originalGrossAmount"), cents("discountAmount")) {
+            if discount > 0 && original - discount == gross {
+                frozen["metadata"]["originalGrossCents"] = json!(original);
+                frozen["metadata"]["discountCents"] = json!(discount);
+            }
+        }
+        Ok(frozen)
     }).collect::<Result<Vec<_>,String>>().map(Some)
 }
 

@@ -15,10 +15,12 @@ import type {
 import { shouldRefetchForRepairCacheReason } from './event-policy'
 import {
   RepairIntakeDialog,
+  clearPausedIntakes,
   type RepairDeviceDraft,
   type RepairIntakeSubmission,
 } from './RepairIntakeDialog'
 import type { RepairIntent } from './navigation'
+import { draftOwner, draftScope } from './intake-drafts'
 import {
   evaluateRepairMutationPolicy,
   type RepairConnectivity,
@@ -27,6 +29,8 @@ import {
 } from './policy'
 import { RepairsShell } from './RepairsShell'
 import { openRepairs } from './right'
+import { repairCardHints } from '../../../../../shared/types/repair-board'
+import { dashboardRepairSession } from './useDashboardRepairs'
 import { RepairShiftActorRenewal } from './RepairShiftActorRenewal'
 import { getRepairShiftActorError, subscribeRepairShiftActorSession } from './shift-actor'
 import { createSecureRepairId } from './secure-id'
@@ -41,6 +45,11 @@ import {
 } from './RepairCatalogService'
 
 export interface RepairsViewProps {
+  finishOnly?: boolean
+  intakeOverlay?: boolean
+  onIntakeCreated?: (id: string) => void
+  initialRepairId?: string
+  onReturnToDashboard?: () => void
   initialIntent?: RepairIntent | null
   onIntentConsumed?: () => void
   connectivity: RepairConnectivity
@@ -79,6 +88,11 @@ function commandCapability(command: RepairCommand, capabilities: NonNullable<Ret
 }
 
 export default function RepairsView({
+  finishOnly = false,
+  intakeOverlay: requestedOverlay = false,
+  onIntakeCreated,
+  initialRepairId,
+  onReturnToDashboard,
   initialIntent = null,
   onIntentConsumed,
   connectivity,
@@ -106,6 +120,9 @@ export default function RepairsView({
   const repairs = useRepairStore((state) => state.repairs)
   const pagination = useRepairStore((state) => state.pagination)
   const workspace = useRepairStore((state) => state.workspace)
+  useEffect(() => {
+    if (workspace?.capabilities?.read) repairCardHints.remember(dashboardRepairSession(), workspace)
+  }, [workspace])
   const settingsSnapshot = useRepairStore((state) => state.settings)
   const conflicts = useRepairStore((state) => state.conflicts)
   const attachmentsByRepairId = useRepairStore((state) => state.attachmentsByRepairId)
@@ -114,6 +131,7 @@ export default function RepairsView({
   const [isMutating, setIsMutating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [intakeIntent, setIntakeIntent] = useState<RepairIntent | null>(null)
+  const [guidedId, setGuidedId] = useState<string | null>(initialRepairId ?? null)
   const eventRefreshInFlight = useRef(false)
   const eventRefreshPending = useRef(false)
   const eventRefreshRepairIds = useRef<Set<string>>(new Set())
@@ -125,6 +143,8 @@ export default function RepairsView({
     state: RepairCustomerNotificationState
   } | null>(null)
   const activeActorKey = hasActiveShift && actorKey ? actorKey : null
+  const intakeOverlay = requestedOverlay && !finishOnly
+  const needsIntakeCatalog = !finishOnly && !initialRepairId
   const activeActorRef = useRef<string | null>(activeActorKey)
   const connectivityRef = useRef<RepairConnectivity>(connectivity)
   activeActorRef.current = activeActorKey
@@ -183,9 +203,19 @@ export default function RepairsView({
       if (activeActorRef.current !== actorAtStart) return
     }
     const store = repairStore.getState()
+    if (intakeOverlay) {
+      try {
+        await store.loadSettings(needsIntakeCatalog)
+      } catch {
+        if (activeActorRef.current === actorAtStart) setError(t('repairs.messages.settingsUnavailable'))
+      } finally {
+        if (activeActorRef.current === actorAtStart) setIsLoading(false)
+      }
+      return
+    }
     const listQuery = store.lastListQuery ?? LIST_QUERY
     const results = await Promise.allSettled([
-      store.loadSettings(),
+      store.loadSettings(needsIntakeCatalog),
       store.loadRepairs(listQuery),
       store.loadConflicts(),
     ])
@@ -194,7 +224,7 @@ export default function RepairsView({
       setError(t('repairs.messages.loadFailed'))
     }
     const current = repairStore.getState()
-    const repairId = current.selectedRepairId ?? current.repairs[0]?.id ?? null
+    const repairId = current.selectedRepairId ?? initialRepairId ?? current.repairs[0]?.id ?? null
     if (repairId) {
       current.selectRepair(repairId)
       const detailResults = await Promise.allSettled([
@@ -207,13 +237,15 @@ export default function RepairsView({
       }
     }
     if (showLoading) setIsLoading(false)
-  }, [t])
+  }, [initialRepairId, intakeOverlay, needsIntakeCatalog, t])
 
   useEffect(() => {
     selectionGeneration.current += 1
     pendingSelection.current = null
     selectionInFlight.current = false
     repairStore.getState().clearSession()
+    setGuidedId(initialRepairId ?? null)
+    if (initialRepairId && activeActorKey) repairStore.getState().selectRepair(initialRepairId)
     setNotification(null)
     setIntakeIntent(null)
     setError(null)
@@ -228,13 +260,17 @@ export default function RepairsView({
       selectionInFlight.current = false
       repairStore.getState().clearSession()
     }
-  }, [activeActorKey, refresh])
+  }, [activeActorKey, initialRepairId, refresh])
 
   useEffect(() => {
+    if (finishOnly) {
+      setIntakeIntent(null)
+      return
+    }
     if (!initialIntent || !activeActorKey) return
     setIntakeIntent(initialIntent)
-    onIntentConsumed?.()
-  }, [activeActorKey, initialIntent, onIntentConsumed])
+    if (!intakeOverlay) onIntentConsumed?.()
+  }, [activeActorKey, finishOnly, initialIntent, intakeOverlay, onIntentConsumed])
 
   useEffect(() => {
     if (!activeActorKey) return
@@ -292,6 +328,7 @@ export default function RepairsView({
     const scopeReset = (event: RepairScopeResetEvent) => {
       if (!hasString(event, 'scopeToken') || (event.reason !== 'module_revoked' && event.reason !== 'identity_rebound')) return
       if (!repairStore.getState().applyScopeResetEvent(event)) return
+      clearPausedIntakes()
       eventRefreshPending.current = false
       eventRefreshRepairIds.current.clear()
       setNotification(null)
@@ -311,6 +348,7 @@ export default function RepairsView({
   const selectRepair = async (repairId: string) => {
     const actorAtStart = activeActorRef.current
     if (!actorAtStart) return
+    setGuidedId(repairId)
     pendingSelection.current = repairId
     if (selectionInFlight.current) return
     selectionInFlight.current = true
@@ -362,6 +400,7 @@ export default function RepairsView({
   const submitIntake = async ({ repairId, command }: RepairIntakeSubmission) => {
     const actorAtStart = activeActorRef.current
     if (!actorAtStart) throw new Error('REPAIR_STAFF_SESSION_REQUIRED')
+    if (finishOnly) throw new Error('REPAIR_MODULE_REQUIRED')
     const currentSettings = repairStore.getState().settings
     const policy = validateRepairIntakePolicy({
       intakeMode: command.payload.intake_mode,
@@ -391,8 +430,15 @@ export default function RepairsView({
       if (activeActorRef.current !== actorAtStart) throw new Error('REPAIR_STAFF_SESSION_CHANGED')
       if (result.kind === 'applied') {
         setNotification({ repairId: result.repairId, state: result.customerNotificationState })
-        repairStore.getState().selectRepair(result.repairId)
         setIntakeIntent(null)
+        if (intakeOverlay && onIntakeCreated) {
+          onIntakeCreated(result.repairId)
+          return
+        }
+        // The create command refreshes the list, but the new ticket was not yet selected.
+        await selectRepair(result.repairId)
+      } else {
+        throw new Error('REPAIR_INVALID_STATE')
       }
     } finally {
       setIsMutating(false)
@@ -405,7 +451,10 @@ export default function RepairsView({
     const current = state.workspace
     const operationId = createSecureRepairId()
     if (!actorAtStart
-      || !current
+      || actorAtStart !== activeActorKey
+      || !current?.capabilities.read
+      || current.repair.id !== workspace?.repair.id
+      || current.scopeToken !== workspace.scopeToken
       || state.selectedRepairId !== current.repair.id
       || !operationId) throw new Error('REPAIR_COMMAND_BLOCKED')
     const policy = evaluateRepairMutationPolicy({
@@ -427,7 +476,8 @@ export default function RepairsView({
       })
       if (!result) throw new Error('REPAIR_SCOPE_CHANGED')
       if (activeActorRef.current !== actorAtStart) throw new Error('REPAIR_STAFF_SESSION_CHANGED')
-      if (result.kind === 'applied') setNotification({ repairId: result.repairId, state: result.customerNotificationState })
+      if (result.kind !== 'applied') throw new Error('REPAIR_INVALID_STATE')
+      setNotification({ repairId: result.repairId, state: result.customerNotificationState })
     } finally {
       setIsMutating(false)
     }
@@ -658,7 +708,7 @@ export default function RepairsView({
   const selectedAttachments = selectedRepairId
     ? attachmentsByRepairId[selectedRepairId] ?? []
     : []
-  const visibleWorkspace = workspace?.repair.id === selectedRepairId ? workspace : null
+  const visibleWorkspace = workspace?.capabilities?.read && workspace.repair.id === selectedRepairId ? workspace : null
 
   // Roster presence selects whose PIN the existing renewal asks for. A published actor
   // lends authority only after native verification, so the prompt must work without one.
@@ -678,22 +728,29 @@ export default function RepairsView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className={intakeOverlay ? 'contents' : 'flex h-full min-h-0 flex-col'}>
       {renewal}
+      {!intakeOverlay && <>
       {error && !needsShiftActorPin && <div role="alert" className="mx-4 mt-3 shrink-0 rounded-xl border border-(--pos-s-bad) bg-(--pos-s-bad-bg) p-3 text-sm text-red-800 dark:text-red-200">{error}</div>}
       <div className="min-h-0 flex-1">
         <RepairsShell
+          guided={!finishOnly && guidedId !== null}
+          onLater={() => {
+            setGuidedId(null)
+            onReturnToDashboard?.()
+          }}
           key={`${scopedOrganizationId ?? 'no-org'}:${scopedBranchId ?? 'no-branch'}:${activeActorKey ?? 'no-actor'}`}
           repairs={repairs}
           pagination={pagination}
-          workspace={visibleWorkspace}
+          workspace={!guidedId || guidedId === visibleWorkspace?.repair.id ? visibleWorkspace : null}
           staffNames={staffDirectory?.branchId === scopedBranchId ? staffDirectory?.names : undefined}
           attachments={selectedAttachments}
           conflicts={conflicts}
           isLoading={isLoading}
           isOffline={connectivity === 'offline'}
           quickServiceEnabled={settings?.quickServiceEnabled === true}
-          canCreateRepair={settingsSnapshot?.capabilities.create === true}
+          finishOnly={finishOnly}
+          canCreateRepair={!finishOnly && settingsSnapshot?.capabilities.create === true}
           canResolveConflicts={connectivity === 'online'
             && hasActiveShift
             && settingsSnapshot?.capabilities.update === true
@@ -707,8 +764,8 @@ export default function RepairsView({
           onRefresh={() => void refresh()}
           onListQueryChange={(query) => void loadListPage(query)}
           onSelectRepair={(repairId) => void selectRepair(repairId)}
-          onNewRepair={() => setIntakeIntent('new_repair')}
-          onQuickService={() => settings?.quickServiceEnabled === true && setIntakeIntent('quick_service')}
+          onNewRepair={() => !finishOnly && settingsSnapshot?.capabilities.create && setIntakeIntent('new_repair')}
+          onQuickService={() => !finishOnly && settingsSnapshot?.capabilities.create && settings?.quickServiceEnabled === true && setIntakeIntent('quick_service')}
           onResolveConflict={(conflictId, resolution) => void resolveConflict(conflictId, resolution)}
           onExecuteCommand={executeCommand}
           onStagePhoto={stagePhoto}
@@ -721,13 +778,25 @@ export default function RepairsView({
           onPrintRepair={printRepair}
         />
       </div>
+      </>}
       <RepairIntakeDialog
-        isOpen={intakeIntent !== null}
+        isOpen={!finishOnly && intakeIntent !== null && (!isLoading || (!intakeOverlay && settings !== null))}
+        draftScope={settingsSnapshot?.capabilities.create && scopedOrganizationId && scopedBranchId
+          ? draftScope(draftOwner(scopedOrganizationId, scopedBranchId, activeActorKey), settingsSnapshot.scopeToken)
+          : undefined}
+        onLater={() => {
+          setIntakeIntent(null)
+          onReturnToDashboard?.()
+        }}
         intent={intakeIntent ?? 'new_repair'}
-        settings={settings}
+        settings={settingsSnapshot?.capabilities.create ? settings : null}
         connectivity={connectivity}
         isSubmitting={isMutating}
-        onClose={() => !isMutating && setIntakeIntent(null)}
+        onClose={() => {
+          if (isMutating) return
+          setIntakeIntent(null)
+          if (intakeOverlay) onReturnToDashboard?.()
+        }}
         onSearchCustomers={async (search) => {
           const actorAtStart = activeActorRef.current
           const before = repairStore.getState()

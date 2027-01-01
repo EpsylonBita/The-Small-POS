@@ -409,6 +409,7 @@ mod tests {
         ] {
             db::set_setting(&conn, "terminal", key, value).unwrap();
         }
+        db::set_setting(&conn, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
         active_cache::pin_for_test(BRANCH, active_cache::CacheVerdict::Active);
         let db = db::DbState {
             conn: std::sync::Mutex::new(conn),
@@ -491,9 +492,11 @@ mod tests {
         check("LAN materialization", lan_id);
 
         let recovery_id = "046ce9a9-6e97-416c-9c9a-e2e01e5ebf8a";
+        let mut recovery = fixture(recovery_id, "B451");
+        recovery["is_closed"] = json!(false);
         let result = orders::save_remote_order(
             Some(json!({
-                "orderData": fixture(recovery_id, "B451"),
+                "orderData": recovery,
                 "suppressAutoPrint": true,
                 "recoverySource": "orders_page_admin_recovery"
             })),

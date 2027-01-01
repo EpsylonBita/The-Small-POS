@@ -210,7 +210,7 @@ impl PlatformCash {
     /// A kiosk delivery leaves with the store's driver, who takes the money at
     /// the door with the tender the customer chose on the kiosk.
     ///
-    /// Symptom (Tomikro 16/12/2026, order K-…-0001): a kiosk order arrives
+    /// Symptom (field incident, order K-…-0001): a kiosk order arrives
     /// unpaid. Giving it to a driver marks it delivered without the payment
     /// check of an ordinary completion, and the kiosk tender was recorded only
     /// for orders collected at the counter. The 7.70 cash was recorded

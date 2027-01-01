@@ -279,7 +279,7 @@ test('MenuModal keeps the cart and reports failure when onOrderComplete resolves
     'const handlePaymentComplete = async',
     'const handleSplitPayment',
   );
-  // Tomikro 21/10/2026: an order never written may end its admission and
+  // field incident: an order never written may end its admission and
   // return the editable cart (releaseUnwrittenAdmission); either way the
   // handler answers false and keeps the keyed-in order.
   assert.match(
@@ -393,6 +393,18 @@ test('OrderDashboard routes no_persisted_payment to the by-amount repair UI, not
     handler,
     /orderNumber: formatCompactOrderNumberForDisplay\(getVisibleOrderNumber\(order\)\)/,
   );
+});
+
+test('a missing server receipt takes precedence over split collection', () => {
+  const handler = sliceBetween(
+    rendererSource('components', 'OrderDashboard.tsx'),
+    'const handlePaymentIntegrityBlocker = useCallback(',
+    'const retryBlockedStatusTransition = useCallback(',
+  );
+  const restore = handler.indexOf('blocker.reasonCode === "missing_local_payment_row"');
+  const collect = handler.indexOf('blocker.paymentMethod === "split"');
+  assert.ok(restore >= 0 && restore < collect);
+  assert.match(handler.slice(restore, collect), /paid_orders_without_payment[\s\S]*return true/);
 });
 
 test('OrderDashboard never emits a second toast when a payment-integrity blocker is handled', () => {

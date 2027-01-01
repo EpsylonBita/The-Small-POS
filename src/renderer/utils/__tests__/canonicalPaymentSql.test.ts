@@ -17,6 +17,7 @@ function ledger() {
     id TEXT PRIMARY KEY, payment_id TEXT, order_id TEXT, adjustment_type TEXT,
     amount REAL, amount_cents INTEGER, imported_remote INTEGER DEFAULT 0
   );
+  CREATE TABLE order_payments(id TEXT,remote_payment_id TEXT,status TEXT,payment_origin TEXT,metadata TEXT,created_at TEXT);
   INSERT INTO payment_adjustments VALUES('remote-refund','payment','order','refund',6,600,1);
   INSERT INTO payment_adjustments VALUES('local-refund','payment','order','refund',1,100,0);
   INSERT INTO payment_adjustments VALUES('remote-void','payment','order','void',3,300,1);`);
@@ -40,15 +41,36 @@ const labelScope = (sql: string) => sql
 // rule 8 (10/11/2026) dates each one by its own `pa.created_at` and returns
 // one row per order: context, items, total, refunds, voids, counted in sales.
 // `saleInPeriod` stands for the runtime `{sale_start_predicate}`.
-function zAdjustmentSql(rust: string, saleInPeriod = '1', adjustmentStart = '1') {
+function addPayoutFields(db: ReturnType<typeof ledger>) {
+  db.exec(`ALTER TABLE payment_adjustments ADD COLUMN staff_shift_id TEXT;
+    ALTER TABLE payment_adjustments ADD COLUMN cash_handler TEXT;`);
+}
+
+function eligibleReturn(rust: string) {
+  const sql = rust.slice(rust.indexOf('let eligible_return = format!('))
+    .match(/"(\(COALESCE\(pa\.imported_remote[\s\S]*?)"\s*\)/)?.[1];
+  if (!sql) throw new Error('Missing return scope');
+  return sql;
+}
+
+function zAdjustmentSql(rust: string, saleInPeriod = '1', adjustmentStart = '1', history = '0') {
   const sql = rust.slice(rust.indexOf('let adjustment_scope_sql = format!('))
     .match(/"(SELECT[\s\S]*?GROUP BY o\.id)"/)?.[1];
   const sales = rust.slice(rust.indexOf('let sales_adjustment_predicate = format!('))
     .match(/"(\(o\.status[\s\S]*?)"\s*\)/)?.[1];
   if (!sql || !sales) return undefined;
   return sql
+    .replaceAll('{effective_status}', 'op.status')
     .replaceAll('{sales_adjustment_predicate}', sales.replaceAll('{sale_start_predicate}', saleInPeriod))
-    .replaceAll('{adjustment_scope_predicate}', adjustmentStart)
+    .replaceAll('{eligible_return}', eligibleReturn(rust))
+    .replaceAll('{returned_history_payment}', history)
+    .replaceAll('{receipt_scope_predicate}', saleInPeriod)
+    .replaceAll('{receipt_scope_expr}', "'2026-02-16T12:00:00Z'")
+    .replaceAll('{uncounted_receipt_scope}', zUncountedMovementSql(rust, 'op', 'paymentIds'))
+    .replaceAll('{adjustment_scope_predicate}',
+      rust.match(/let adjustment_scope_predicate = format!\(\s*"([\s\S]*?)"\s*\)/)![1]
+        .replaceAll('{payout_start}', adjustmentStart).replaceAll('{receipt_start}', saleInPeriod)
+        .replaceAll('{uncounted_receipt_scope}', zUncountedMovementSql(rust, 'op', 'paymentIds')))
     .replaceAll('{uncounted_adjustment_scope}', zUncountedMovementSql(rust, 'pa', 'adjustmentIds'));
 }
 
@@ -62,7 +84,7 @@ function zUncountedMovementSql(rust: string, row: string, idsKey: string) {
 
 describe('canonical ordinary return SQL', () => {
   for (const returned of [600, 1000]) {
-    it(`returned reconstructed receipt (${returned} cents) contributes no Z tender, gross or refunds`, () => {
+    it(`returned foreign receipt closed by another till (${returned} cents) contributes no Z tender, gross or refunds`, () => {
       const rust = source('zreport.rs');
       const formatSql = (name: string) => rust.slice(rust.indexOf(`let ${name} = format!(`))
         .match(/"((?:SELECT|FROM)[\s\S]*?)"\s*\)/)?.[1] ?? '';
@@ -74,14 +96,17 @@ describe('canonical ordinary return SQL', () => {
         ?.replaceAll('{history}', history('history_payment'))
         .replaceAll('{original}', history('original_payment'))
         .replaceAll('{placeholder}', "(original_payment.payment_origin='sync_reconstructed' AND COALESCE(original_payment.remote_payment_id,'')='')") ?? '1';
+      const shiftReceipt = rust.match(/let shift_receipt = "([^"]+)";/)?.[1];
+      expect(shiftReceipt).toBeTruthy();
       const expand = (sql: string) => sql.replaceAll('{returned_history_payment}', history('op'))
+        .replaceAll('{shift_receipt}', shiftReceipt!)
         .replaceAll('{returned_history_order}', orderFilter)
         .replaceAll('{single_shift_open_tab}', '0').replaceAll('{reportable_order}', '1')
         .replaceAll('{financial_predicate}', '1').replaceAll('{payment_scope_predicate}', '1')
         .replaceAll('{financial_expr}', "'2026-02-16T12:00:00Z'")
         .replaceAll('{payment_scope_expr}', "'2026-02-16T12:00:00Z'")
         // Older-order movements (late refunds/voids after a frozen Z) are covered by the Rust tests.
-        .replaceAll('{payment_order_window}', '1').replaceAll('{older_payment_scope}', '0')
+        .replaceAll('{late_leg_in_window}', '1').replaceAll('{payment_order_window}', '1').replaceAll('{older_payment_scope}', '0')
         .replaceAll('{older_adjustment_scope}', '0');
       const singlePayments = rust.slice(rust.indexOf('// Payments: breakdown by method'))
         .match(/"(SELECT op.method,[\s\S]*?GROUP BY op.method, platform_ref)"/)?.[1];
@@ -94,13 +119,21 @@ describe('canonical ordinary return SQL', () => {
         remote_payment_id TEXT,status TEXT,method TEXT,amount REAL,amount_cents INTEGER,currency TEXT,transaction_ref TEXT,metadata TEXT);
         CREATE TABLE payment_adjustments(id TEXT,payment_id TEXT,order_id TEXT,adjustment_type TEXT,
         imported_remote INTEGER,amount REAL,amount_cents INTEGER,created_at TEXT);
-        CREATE TABLE z_reports(branch_id TEXT,window_cutoff TEXT,report_json TEXT);
+        CREATE TABLE z_reports(branch_id TEXT,window_cutoff TEXT,report_json TEXT,id TEXT,terminal_id TEXT);
+        CREATE TABLE local_settings(setting_category TEXT,setting_key TEXT,setting_value TEXT);
+        INSERT INTO local_settings VALUES('sync','payments_closed_parent:o','{"z_report_id":"z","z_report_terminal_id":"other"}');
         CREATE TABLE staff_shifts(id TEXT,terminal_id TEXT);
         INSERT INTO orders VALUES('o','shift',10,1000,0,0,0,0,0,0,'','completed','branch','[]');
         INSERT INTO order_payments VALUES('p','o','shift','sync_reconstructed','canonical',
-        '${returned === 1000 ? 'refunded' : 'completed'}','cash',10,1000,'CHF','',NULL);
+        '${returned === 1000 ? 'refunded' : 'completed'}','cash',10,1000,'CHF','','{"server_terminal_id":"other"}');
+        ALTER TABLE orders ADD COLUMN supabase_id TEXT;
+        ALTER TABLE orders ADD COLUMN terminal_id TEXT DEFAULT 'other';
+        ALTER TABLE orders ADD COLUMN source_terminal_id TEXT;
+        ALTER TABLE order_payments ADD COLUMN created_at TEXT;
         INSERT INTO payment_adjustments VALUES('a','p','o','refund',1,${returned / 100},${returned},'2026-02-16T12:00:00Z');`);
       try {
+        addPayoutFields(db);
+        db.exec('ALTER TABLE payment_adjustments ADD COLUMN refund_method TEXT');
         for (const period of [false, true]) {
           const from = expand(formatSql(period ? 'reportable_orders_from' : 'single_shift_orders_from'));
           const aggregate = expand(formatSql(period ? 'order_agg_sql' : 'single_shift_order_agg_sql')
@@ -108,23 +141,29 @@ describe('canonical ordinary return SQL', () => {
           const gross = Object.values(db.prepare(aggregate).get(...(period ? [null, null, 'branch'] : ['shift'])))[1];
           const tenders = db.prepare(expand(period ? formatSql('payment_scope_sql') : singlePayments!))
             .all(...(period ? [null, null, 'branch'] : ['shift', 'branch']));
-          const adjustment = zAdjustmentSql(rust);
+          const adjustment = zAdjustmentSql(rust, '1', '1', history('op'));
           expect(adjustment).toBeTruthy();
           expect({ gross, tender: tenders.reduce((sum: number, row: Record<string, number>) => sum + row.total, 0),
-            refunds: db.prepare(expand(adjustment!)).all(null, null, 'branch') }).toEqual({gross: 0, tender: 0, refunds: []});
+            refunds: db.prepare(expand(adjustment!)).all(null, null, 'branch', '[]') }).toEqual({gross: 0, tender: 0, refunds: []});
         }
+        db.exec("UPDATE payment_adjustments SET imported_remote=0");
+        expect(db.prepare(`SELECT ${orderFilter} AS counted FROM orders o`).get().counted).toBe(0);
+        const payout = db.prepare(expand(zAdjustmentSql(rust, '1', '1', history('op'))!)).get(null, null, 'branch', '[]');
+        expect(Object.values(payout)[3]).toBe(returned);
         // Proven original custody keeps the master's sales population.
         db.exec("INSERT INTO staff_shifts VALUES('shift','this-till')");
         expect(db.prepare(`SELECT ${orderFilter} AS counted FROM orders o`).get().counted).toBe(1);
         expect(db.prepare(`SELECT ${history('op')} AS history FROM order_payments op`).get().history).toBe(0);
-        db.exec("DELETE FROM staff_shifts; DELETE FROM payment_adjustments; UPDATE order_payments SET status='completed'");
+        db.exec("DELETE FROM staff_shifts; DELETE FROM payment_adjustments; DELETE FROM local_settings; UPDATE order_payments SET status='completed'");
         expect(db.prepare(`SELECT ${history('op')} AS history FROM order_payments op`).get().history).toBe(0);
         expect(db.prepare(`SELECT ${orderFilter} AS counted FROM orders o`).get().counted).toBe(1);
         // A local return is not reclassified as imported history.
         db.exec("UPDATE order_payments SET status='refunded'");
         expect(db.prepare(`SELECT ${history('op')} AS history FROM order_payments op`).get().history).toBe(0);
-        // Canonical final status is sufficient when detail rows are incomplete.
-        db.exec(`UPDATE order_payments SET metadata='{"canonical_return_status":"refunded"}'`);
+        // A final status alone cannot prove that a different till closed the sale.
+        db.exec(`UPDATE order_payments SET metadata='{"canonical_return_status":"refunded","server_terminal_id":"other"}'`);
+        expect(db.prepare(`SELECT ${history('op')} AS history FROM order_payments op`).get().history).toBe(0);
+        db.exec(`INSERT INTO local_settings VALUES('sync','payments_closed_parent:o','{"z_report_id":"z","z_report_terminal_id":"other"}')`);
         expect(db.prepare(`SELECT ${history('op')} AS history FROM order_payments op`).get().history).toBe(1);
       } finally { db.close(); }
     });
@@ -135,11 +174,14 @@ describe('canonical ordinary return SQL', () => {
     const sql = rust.match(/"(UPDATE payment_adjustments SET adjustment_context=\?1[\s\S]*?imported_remote=1)"/)?.[1];
     expect(Boolean(sql)).toBe(true);
     const db = new DatabaseSync(':memory:');
-    db.exec(`CREATE TABLE payment_adjustments(id TEXT,payment_id TEXT,adjustment_context TEXT,imported_remote INTEGER);
-      INSERT INTO payment_adjustments VALUES('import','p','manual',1),('original','p','manual',0);`);
+    db.exec(`CREATE TABLE payment_adjustments(id TEXT,payment_id TEXT,adjustment_context TEXT,imported_remote INTEGER,refund_method TEXT);
+      INSERT INTO payment_adjustments VALUES('import','p','manual',1,NULL),('original','p','manual',0,'card');`);
     try {
-      db.prepare(sql!).run('edit_settlement', 'import');
-      db.prepare(sql!).run('edit_settlement', 'original');
+      db.prepare(sql!).run('edit_settlement', 'import', 'cash');
+      db.prepare(sql!).run('edit_settlement', 'original', 'cash');
+      db.prepare(sql!).run('edit_settlement', 'import', null);
+      expect(db.prepare('SELECT refund_method FROM payment_adjustments ORDER BY id').all()
+        .map((row: { refund_method: string }) => row.refund_method)).toEqual(['cash', 'card']);
       expect(db.prepare('SELECT adjustment_context FROM payment_adjustments ORDER BY id').all()
         .map((row: { adjustment_context: string }) => row.adjustment_context)).toEqual(['edit_settlement', 'manual']);
     } finally { db.close(); }
@@ -310,10 +352,12 @@ describe('canonical ordinary return SQL', () => {
         items TEXT, total_amount REAL, total_amount_cents INTEGER);
       INSERT INTO orders VALUES('order','branch',0,0,'','completed','[]',10,1000);`);
     try {
-      const rows = db.prepare(sql!).all(null, null, 'branch');
+      addPayoutFields(db);
+      db.exec('ALTER TABLE payment_adjustments ADD COLUMN refund_method TEXT');
+      const rows = db.prepare(sql!).all(null, null, 'branch', '[]');
       expect(rows).toHaveLength(1);
       // The local €1 refund only: the imported refund and void were handled elsewhere.
-      expect(rows.map((row: Record<string, unknown>) => Object.values(row))).toEqual([['', '[]', 1000, 100, 0, 1, '["local-refund"]']]);
+      expect(rows.map((row: Record<string, unknown>) => Object.values(row))).toEqual([['', '[]', 1000, 100, 0, 1, '["local-refund"]', 0]]);
     } finally { db.close(); }
   });
 
@@ -345,13 +389,15 @@ describe('canonical ordinary return SQL', () => {
       saved.run('branch', '2026-10-22T02:30:00Z', JSON.stringify({countedMovements: {adjustmentIds: ['end']}}));
       saved.run('branch', '2026-10-20T02:30:00Z', '{invalid legacy JSON');
       try {
-        const rows = db.prepare(sql!).all('2026-10-20T02:30:00Z', '2026-10-21T02:30:00Z', 'branch');
+        addPayoutFields(db);
+        db.exec('ALTER TABLE payment_adjustments ADD COLUMN refund_method TEXT');
+        const rows = db.prepare(sql!).all('2026-10-20T02:30:00Z', '2026-10-21T02:30:00Z', 'branch', '[]');
         expect(rows).toHaveLength(1);
         const values = Object.values(rows[0]);
         expect(values.slice(0, 6)).toEqual(['', '[]', 1000, kind === 'refund' ? 500 : 0, kind === 'void' ? 500 : 0, 1]);
         expect(JSON.parse(values[6] as string).sort()).toEqual(['end', 'local']);
         saved.run('branch', '2026-10-21T02:30:00Z', JSON.stringify({countedMovements: {adjustmentIds: ['local', 'end']}}));
-        expect(db.prepare(sql!).all('2026-10-21T02:30:00Z', '2026-10-22T02:30:00Z', 'branch')
+        expect(db.prepare(sql!).all('2026-10-21T02:30:00Z', '2026-10-22T02:30:00Z', 'branch', '[]')
           .map((row: Record<string, unknown>) => Object.values(row).slice(3, 5)))
           .toEqual([[kind === 'refund' ? 400 : 0, kind === 'void' ? 400 : 0]]);
       } finally { db.close(); }
@@ -368,7 +414,12 @@ describe('canonical ordinary return SQL', () => {
     expect(older).toBeTruthy();
     const uncountedReceipt = zUncountedMovementSql(rust, 'op', 'paymentIds');
     const uncountedAdjustment = zUncountedMovementSql(rust, 'pa', 'adjustmentIds');
+    const lateLeg = rust.slice(rust.indexOf('let late_leg_in_window = format!('))
+      .match(/"([\s\S]*?)",\s*lower_bound_mode/)?.[1];
+    expect(lateLeg).toBeTruthy();
     const expandScope = (sql: string) => sql
+      .replaceAll('{eligible_return}', eligibleReturn(rust))
+      .replaceAll('{late_leg_in_window}', lateLeg!.replace('{}', 'julianday(op.created_at)>julianday(?1)'))
       .replaceAll('{older_payment_scope}', older!
         .replaceAll('{financial}', 'o.sale_at')
         .replaceAll('{movement_start}', 'julianday(op.created_at)>julianday(?1)')
@@ -412,6 +463,7 @@ describe('canonical ordinary return SQL', () => {
     saved.run('branch', '2026-10-20T02:30:00Z', JSON.stringify({countedMovements: {
       paymentIds: ['original', 'skew'], adjustmentIds: ['counted-return'],
     }}));
+    addPayoutFields(db);
     const bounds = ['2026-10-20T02:30:00Z', '2026-10-21T02:30:00Z', 'branch'];
     try {
       expect(db.prepare(receivedSql!.replace('{set_aside}', setAside!).replace('{received_scope}', expandScope(scopes[0]))).all(...bounds)

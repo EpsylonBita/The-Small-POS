@@ -24,6 +24,7 @@ interface UseTablesOptions {
   branchId: string;
   organizationId: string;
   enabled?: boolean;
+  finishing?: boolean;
 }
 
 interface UseTablesReturn {
@@ -52,8 +53,9 @@ export function useTables({
   branchId,
   organizationId,
   enabled: wanted = true,
+  finishing = false,
 }: UseTablesOptions): UseTablesReturn {
-  const enabled = !useStoreLacks(storeLacksTables) && wanted;
+  const enabled = (!useStoreLacks(storeLacksTables) || finishing) && wanted;
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -62,7 +64,7 @@ export function useTables({
   const arrivalDecorationRef = useRef({ scope: '', tableIds: new Set<string>() });
   const bridge = getBridge();
   const { hasModule } = useAcquiredModules();
-  const reservationsEnabled = hasModule('reservations');
+  const reservationsEnabled = !finishing && hasModule('reservations');
 
   const mergeOptimisticTableOverrides = useCallback((nextTables: RestaurantTable[]) => {
     const overrides = optimisticTableOverridesRef.current;
@@ -350,7 +352,7 @@ export function useTables({
   }, [fetchTables]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || (finishing && isBrowser())) return;
 
     let disposed = false;
     let pendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -480,7 +482,7 @@ export function useTables({
 
     const arrivalTimer = reservationsEnabled ? setInterval(() => scheduleRefresh(0), TABLE_REFRESH_MIN_MS) : null;
 
-    onEvent('sync:status', handleSyncStatus);
+    if (!finishing) onEvent('sync:status', handleSyncStatus);
     onEvent('sync:complete', handleOrderMutation);
     onEvent('order-realtime-update', handleLanCanonicalApplied);
     onEvent('order-created', handleOrderMutation);
@@ -493,7 +495,7 @@ export function useTables({
       disposed = true;
       if (arrivalTimer) clearInterval(arrivalTimer);
       if (pendingTimer) clearTimeout(pendingTimer);
-      offEvent('sync:status', handleSyncStatus);
+      if (!finishing) offEvent('sync:status', handleSyncStatus);
       offEvent('sync:complete', handleOrderMutation);
       offEvent('order-realtime-update', handleLanCanonicalApplied);
       offEvent('order-created', handleOrderMutation);
@@ -502,7 +504,7 @@ export function useTables({
       offEvent('table-session-settled', handleTableSessionSettled);
       offEvent('table-session-balance-updated', handleTableSessionBalanceUpdated);
     };
-  }, [fetchTables, enabled, reservationsEnabled]);
+  }, [fetchTables, enabled, reservationsEnabled, finishing]);
 
   return {
     tables,

@@ -2,13 +2,13 @@
  * useRooms Hook
  * 
  * React hook for managing rooms in the POS system (Hotel Vertical).
- * Provides data fetching, mutations, and real-time updates.
+ * Provides data fetching, mutations, and reconnect refreshes.
  * 
  * Task 17.1: Create POS rooms interface
  */
 
 import { roomWorkflowError } from '../utils/room-workflow';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import {
@@ -24,7 +24,7 @@ interface UseRoomsProps {
   branchId: string;
   organizationId: string;
   filters?: RoomFilters;
-  enableRealtime?: boolean;
+  refreshOnReturn?: boolean;
 }
 
 interface UseRoomsReturn {
@@ -47,13 +47,29 @@ interface UseRoomsReturn {
   setFilters: (filters: RoomFilters) => void;
 }
 
+export function useHotelRefresh(refresh: () => Promise<void>, enabled = true) {
+  useEffect(() => {
+    if (!enabled) return;
+    const resume = () => {
+      if (!document.hidden) void refresh();
+    };
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [refresh, enabled]);
+}
+
 export function useRooms({
   branchId,
   organizationId,
   filters: externalFilters,
-  enableRealtime = true,
+  refreshOnReturn = true,
 }: UseRoomsProps): UseRoomsReturn {
   const { t } = useTranslation();
+  const generation = useRef(0);
   const [allRooms, setAllRooms] = useState<Room[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +87,7 @@ export function useRooms({
 
   // Fetch all rooms (without filters - we'll filter client-side for responsiveness)
   const fetchRooms = useCallback(async () => {
+    const read = ++generation.current;
     if (!branchId) return;
 
     setIsLoading(true);
@@ -79,15 +96,17 @@ export function useRooms({
     try {
       // Fetch all rooms without filters for client-side filtering
       const data = await roomsService.fetchRooms({});
+      if (read !== generation.current) return;
       setAllRooms(data);
     } catch (err) {
+      if (read !== generation.current) return;
       const message = err instanceof Error ? err.message : 'Failed to fetch rooms';
       setError(message);
       console.error('Error fetching rooms:', err);
     } finally {
-      setIsLoading(false);
+      if (read === generation.current) setIsLoading(false);
     }
-  }, [branchId]);
+  }, [branchId, organizationId]);
 
   // Apply filters client-side for instant responsiveness
   const rooms = useMemo(() => {
@@ -117,31 +136,11 @@ export function useRooms({
     return filtered;
   }, [allRooms, filters.statusFilter, filters.floorFilter, filters.roomTypeFilter, filters.searchTerm]);
 
-  // Initial fetch and refetch on filter changes
   useEffect(() => {
-    fetchRooms();
+    void fetchRooms();
+    return () => { generation.current++; };
   }, [fetchRooms]);
-
-  // Real-time subscription
-  useEffect(() => {
-    if (!enableRealtime || !branchId) return;
-
-    roomsService.subscribeToUpdates((updatedRoom) => {
-      setAllRooms((prev) => {
-        const index = prev.findIndex((r) => r.id === updatedRoom.id);
-        if (index >= 0) {
-          const updated = [...prev];
-          updated[index] = updatedRoom;
-          return updated;
-        }
-        return prev;
-      });
-    });
-
-    return () => {
-      roomsService.unsubscribeFromUpdates();
-    };
-  }, [branchId, enableRealtime]);
+  useHotelRefresh(fetchRooms, refreshOnReturn);
 
   // Calculate stats from ALL rooms (not filtered)
   const stats = useMemo(() => {
@@ -160,7 +159,12 @@ export function useRooms({
       if (room && status !== 'occupied' && (getRoomEffectiveStatus(room) === 'occupied' || room.activeFolio)) {
         throw new Error('ROOM_CHECKOUT_REQUIRED');
       }
-      const updated = await roomsService.updateStatus(roomId, status);
+      const result = await roomsService.updateStatus(roomId, status);
+      // A read begun before this write may still describe the previous status.
+      generation.current++;
+      setIsLoading(false);
+      setError(null);
+      const updated = { ...room, ...result };
 
       // An explicit manual status change is authoritative for display. Align the
       // server-computed effectiveStatus to the chosen status so the stats (which read

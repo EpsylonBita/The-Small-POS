@@ -1,3 +1,4 @@
+import { storeScope } from './store-acquisitions';
 import { getBridge } from '../../lib';
 import { posApiGet, posApiPost, type PosApiResult } from '../utils/api-helpers';
 import { recordedFolioCurrency } from '../utils/folio-currency';
@@ -17,7 +18,7 @@ export const settlementEndpoint = (id: string) => `/pos/guest-billing/${encodeUR
 interface OpenSettlement { order_id: string; client_order_id: string; total_cents: number; paid_cents: number; remaining_cents: number }
 interface Summary { success?: boolean; folio: { id: string; currency: string; balance_cents: number }; collectible_cents: number; open_settlement: OpenSettlement | null }
 interface Prepared { success?: boolean; order: Record<string, any>; items: Record<string, any>[]; total_cents: number; revenue_cents: number; transfer_cents: number }
-export interface HotelSettlement { folioId: string; orderId: string; serverId: string; currency: string; total: number; outstanding: number; items: any[]; payments: any[]; order: Record<string, any> }
+export interface HotelSettlement { couponUnused?: boolean; folioId: string; orderId: string; serverId: string; currency: string; total: number; outstanding: number; items: any[]; payments: any[]; order: Record<string, any> }
 function requireResult<T extends { success?: boolean }>(result: PosApiResult<T>): T {
   if (!result.success || result.stale || !result.data || result.data.success === false) {
     throw new Error(result.code ?? (result.status === 404 ? 'FOLIO_NOT_FOUND' : result.stale ? 'CONNECTION_REQUIRED' : result.error ?? 'ACTION_FAILED'));
@@ -26,20 +27,23 @@ function requireResult<T extends { success?: boolean }>(result: PosApiResult<T>)
 }
 // An unanswered request keeps its exact body across retries and restarts.
 const requestKey = (id: string) => `hotel-settlement:${id}`;
-export async function prepareHotelSettlement(folioId: string, amountCents?: number, attribution?: { staffId: string; staffShiftId: string }): Promise<HotelSettlement> {
+export async function prepareHotelSettlement(folioId: string, amountCents?: number, attribution?: { staffId: string; staffShiftId: string }, couponId?: string): Promise<HotelSettlement> {
+  if (savedHotelCharges(folioId).length) throw new Error('CHARGE_REQUEST_CONFLICT');
   let summary = requireResult(await posApiGet<Summary>(settlementEndpoint(folioId)));
   const currency = recordedFolioCurrency(summary.folio.currency);
   if (!currency) throw new Error('FOLIO_CURRENCY_UNAVAILABLE');
   const open = summary.open_settlement;
   const key = requestKey(folioId);
-  let body: { clientRequestId: string; currency: string; amountCents?: number; staffId?: string; staffShiftId?: string };
+  const saved = localStorage.getItem(key);
+  const prior = saved ? JSON.parse(saved) : null;
+  let body: { clientRequestId: string; currency: string; amountCents?: number; staffId?: string; staffShiftId?: string; couponId?: string };
   if (open) {
+    // The open order fixes the net amount, even if an older server ignored the coupon.
     body = { clientRequestId: open.client_order_id, currency, amountCents: open.total_cents };
   } else {
-    const saved = localStorage.getItem(key);
-    body = saved ? JSON.parse(saved) : { clientRequestId: crypto.randomUUID(), currency, ...attribution, ...(amountCents ? { amountCents } : {}) };
+    body = prior ?? { clientRequestId: crypto.randomUUID(), currency, ...attribution, ...(couponId ? { couponId } : {}), ...(amountCents ? { amountCents } : {}) };
     // Do not silently turn an unknown prepare outcome into another collection.
-    if (saved && (body.currency !== currency || body.amountCents !== amountCents)) throw new Error('SETTLEMENT_REQUEST_CONFLICT');
+    if (saved && (body.currency !== currency || body.amountCents !== amountCents || (couponId && body.couponId !== couponId))) throw new Error('SETTLEMENT_REQUEST_CONFLICT');
     localStorage.setItem(key, JSON.stringify(body));
   }
   let result = await posApiPost<Prepared>(settlementEndpoint(folioId), body);
@@ -48,6 +52,10 @@ export async function prepareHotelSettlement(folioId: string, amountCents?: numb
     const resumed = summary.open_settlement;
     if (!resumed) throw new Error('FOLIO_SETTLEMENT_OPEN');
     result = await posApiPost<Prepared>(settlementEndpoint(folioId), { clientRequestId: resumed.client_order_id, currency, amountCents: resumed.total_cents });
+  }
+  if (!result.success && body.couponId && result.code?.startsWith('COUPON_')) {
+    // A definite refusal leaves no settlement to cancel or replay.
+    finishHotelSettlement(folioId);
   }
   const prepared = requireResult(result);
   if (prepared.order.order_context !== 'folio_settlement' || prepared.order.folio_id !== folioId || prepared.order.currency !== currency) throw new Error('SETTLEMENT_REQUEST_CONFLICT');
@@ -68,9 +76,18 @@ export async function prepareHotelSettlement(folioId: string, amountCents?: numb
   const snapshot = await bridge.payments.getSettlementSnapshot(orderId);
   if (snapshot.success !== true || !Number.isFinite(snapshot.netPaid) || !Number.isFinite(snapshot.outstandingAmount)
       || Math.round(snapshot.orderTotal * 100) !== prepared.total_cents) throw new Error('PAYMENT_MIRROR_PENDING');
-  const remotePaid = summary.open_settlement?.client_order_id === orderId ? summary.open_settlement.paid_cents : 0;
+  // Paid orders disappear from the open summary before a lost reply is replayed.
+  const status = prepared.order.payment_status;
+  const remotePaid = status === 'paid' || status === 'completed' ? prepared.total_cents : Math.max(
+    summary.open_settlement?.client_order_id === orderId ? summary.open_settlement.paid_cents : 0,
+    status === 'partially_paid' ? 1 : 0,
+  );
   if (Math.round(snapshot.netPaid * 100) < remotePaid) throw new Error('PAYMENT_MIRROR_PENDING');
-  return { folioId, orderId, serverId: String(prepared.order.id), currency, total: snapshot.orderTotal,
+  const intended = couponId ?? (prior?.clientRequestId === orderId ? prior.couponId : undefined);
+  const couponUnused = Boolean(intended) && (
+    !(prepared.order.discount_amount_cents > 0) || (prepared.order.coupon_id != null && prepared.order.coupon_id !== intended)
+  );
+  return { folioId, orderId, couponUnused, serverId: String(prepared.order.id), currency, total: snapshot.orderTotal,
     outstanding: snapshot.outstandingAmount, items: prepared.items, payments: snapshot.completedPayments, order: { ...prepared.order, items: prepared.items } };
 }
 export async function cancelHotelSettlement(settlement: HotelSettlement): Promise<void> {
@@ -88,21 +105,77 @@ export async function cancelHotelSettlement(settlement: HotelSettlement): Promis
 }
 export function finishHotelSettlement(folioId: string): void { localStorage.removeItem(requestKey(folioId)); }
 
-export async function postHotelCharge<T>(folioId: string, body: Record<string, unknown>): Promise<PosApiResult<T>> {
-  const key = `hotel-charge:${folioId}`;
-  const saved = localStorage.getItem(key);
-  const next = { ...body };
-  if (saved) {
-    const prior = JSON.parse(saved) as Record<string, unknown>;
-    const { clientRequestId: ignoredPrior, ...priorFacts } = prior;
-    const { clientRequestId: ignoredNext, ...nextFacts } = next;
-    if (JSON.stringify(priorFacts) !== JSON.stringify(nextFacts)) throw new Error('CHARGE_REQUEST_CONFLICT');
-    next.clientRequestId = prior.clientRequestId;
+const chargePrefix = () => `hotel-charge-v2:${storeScope()}:`;
+type SavedCharge = { key: string; folioId: string; body: Record<string, unknown>; review?: boolean };
+const sending = new Set<string>();
+
+export function savedHotelCharges(folioId?: string): SavedCharge[] {
+  const prefix = chargePrefix();
+  const saved: SavedCharge[] = [];
+  for (const key of Object.keys(localStorage)) {
+    if (folioId && key === `hotel-charge:${folioId}`) {
+      // Earlier versions did not bind the request to a terminal. Only replay it from its folio.
+      saved.push({ key, folioId, body: JSON.parse(localStorage.getItem(key)!) });
+    } else if (key.startsWith(prefix) || (folioId && key.startsWith('hotel-charge-v2::' + folioId + ':'))) {
+      const charge = JSON.parse(localStorage.getItem(key)!);
+      if (!folioId || charge.folioId === folioId) saved.push({ ...charge, key });
+    }
   }
-  localStorage.setItem(key, JSON.stringify(next));
-  const result = await posApiPost<T>(folioChargesEndpoint(folioId), next);
-  if (result.success || (result.status && result.status < 500 && result.status >= 400 && result.code !== 'CHARGE_REQUEST_CONFLICT')) localStorage.removeItem(key);
-  return result;
+  return saved;
+}
+
+export async function postHotelCharge<T>(folioId: string, body: Record<string, unknown>): Promise<PosApiResult<T>> {
+  const key = `${chargePrefix()}${folioId}:${body.clientRequestId}`;
+  const saved = savedHotelCharges(folioId).find(row => row.body.clientRequestId === body.clientRequestId);
+  if (saved) {
+    const { createdAt, ...facts } = saved.body;
+    if (JSON.stringify(facts) !== JSON.stringify(body)) throw new Error('CHARGE_REQUEST_CONFLICT');
+    return sendHotelCharge<T>(saved, false);
+  }
+  const charge = { folioId, body: { ...body, createdAt: new Date().toISOString() } };
+  localStorage.setItem(key, JSON.stringify(charge));
+  return sendHotelCharge<T>({ ...charge, key }, true);
+}
+
+export async function retryHotelCharge(folioId: string, requestId?: string) {
+  const charge = savedHotelCharges(folioId).find(row => !requestId || row.body.clientRequestId === requestId);
+  if (!charge?.body.clientRequestId) throw new Error('CHARGE_REQUEST_CONFLICT');
+  return sendHotelCharge<{ success?: boolean; error?: string }>(charge, false);
+}
+
+export async function replayHotelCharges() {
+  const scope = storeScope();
+  if (!scope) return;
+  for (const charge of savedHotelCharges()) {
+    if (scope !== storeScope()) return;
+    if (charge.review || sending.has(charge.key)) continue;
+    const result = await sendHotelCharge(charge, false);
+    if (!result.success && (!result.status || result.status === 429 || result.status >= 500)) return;
+  }
+}
+
+async function sendHotelCharge<T>(charge: SavedCharge, first: boolean): Promise<PosApiResult<T>> {
+  const { key, folioId, body } = charge;
+  const saved = localStorage.getItem(key);
+  if (!saved || sending.has(key)) throw new Error('CHARGE_REQUEST_CONFLICT');
+  sending.add(key);
+  try {
+    const result = await posApiPost<T>(folioChargesEndpoint(folioId), body);
+    if (localStorage.getItem(key) !== saved) return result;
+    const data = result.data as { success?: boolean; error?: string } | undefined;
+    const refused = result.status === 403 && [result.code, result.error, data?.error].some(value => value?.includes('MODULE_REQUIRED'));
+    if ((result.success && data?.success !== false) || (first && refused)) {
+      localStorage.removeItem(key);
+    } else if (key.startsWith('hotel-charge-v2:') && result.status && result.status >= 400 &&
+        result.status < 500 && result.status !== 408 && result.status !== 429) {
+      // An earlier attempt may already have posted. Leave the original for staff.
+      localStorage.setItem(key, JSON.stringify({ folioId, body, review: true }));
+    }
+    return result;
+  } finally {
+    sending.delete(key);
+    window.dispatchEvent(new CustomEvent('hotel-charge-changed', { detail: folioId }));
+  }
 }
 export interface StatementFolio { id: string; currency?: string | null; guestName: string; roomNumber: string; checkIn: string; checkOut: string | null }
 export interface StatementCharge { id: string; charge_type: string; description: string; quantity: number; total: number; currency: string }

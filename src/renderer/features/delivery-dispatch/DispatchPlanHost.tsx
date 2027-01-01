@@ -185,6 +185,9 @@ function OverdueOfferNotices({ branchId }: { branchId: string }) {
     onDriverAssign={driver => {
       const { orders: current, assignDriver, loadOrders } = useOrderStore.getState();
       const order = current.find(row => row.id === targetId);
-      if (order && canMarkDispatchReady(order)) void assignDeliveryOrders([targetId], driver.id, assignDriver, loadOrders, t);
+      if (order && canMarkDispatchReady(order)) void assignDeliveryOrders(
+        [targetId], driver.id, assignDriver, loadOrders, t, undefined,
+        t('modals.driverAssignment.assignedTo', { name: driver.name }),
+      );
     }} />;
 }

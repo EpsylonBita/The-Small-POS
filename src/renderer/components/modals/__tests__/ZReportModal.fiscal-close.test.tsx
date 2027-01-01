@@ -4,7 +4,7 @@ import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Field incident 29/09/2026 (Le Petit Paris, Android POS 1.0.12): the Z was
+// Field incident 29/09/2026 (a live shop, Android POS 1.0.12): the Z was
 // refused over two queued fiscal submissions with an English sentence built
 // in native code, and only after the cashier confirmed. On the desktop the
 // guard now refuses with a code + parameters (FISCAL_CLOSE_BLOCKED) and the

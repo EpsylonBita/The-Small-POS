@@ -41,7 +41,7 @@ mod parity_g8;
 // W4c — temporary dual-write smoke test. Removed in 4e.
 mod w4c_dual_write_smoke;
 
-// 07/10/2026: every order stores its canonical VAT; Tomikro-like and
+// 07/10/2026: every order stores its canonical VAT; standard-rate and
 // unset-rate stores see nothing visible or financial change.
 mod vat_upgrade_safety;
 
@@ -58,7 +58,7 @@ mod direct_sale_payment_records;
 // Item C (fix review 30/09/2026): a courier's cash comes only from payment rows.
 mod driver_cash_from_payment_rows;
 
-// Founder request (Tomikro 26/10/2026): a delivery's driver is changed, with
+// Founder request (field incident): a delivery's driver is changed, with
 // its earning and courier cash, while both shifts are open.
 mod driver_change;
 mod platform_cash_assignment;
@@ -111,11 +111,11 @@ mod placeholder_payments;
 // writes nothing and never settles a cancelled order.
 mod platform_ready;
 
-// Le Petit Paris, 09/11/2026: a kiosk order completes as paid with the
+// a live shop, 09/11/2026: a kiosk order completes as paid with the
 // tender the customer chose (Android: shared kiosk-requested-tender).
 mod kiosk_requested_tender;
 
-// Tomikro 16/12/2026: a kiosk delivery is paid when its driver takes it, and
+// field incident: a kiosk delivery is paid when its driver takes it, and
 // Health counts a driver as the checkout does.
 mod kiosk_delivery_driver_payment;
 

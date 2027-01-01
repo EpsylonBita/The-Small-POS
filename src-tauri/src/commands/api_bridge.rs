@@ -1107,6 +1107,7 @@ pub(crate) fn cache_admin_get_response(
                 "Cleared stale non-fiscal order receipt numbers after integrations cache refresh"
             );
         }
+        crate::core_helpers::STORE_LEARNED.notify_one();
     }
 
     Ok(())
@@ -1630,6 +1631,7 @@ pub async fn api_fetch_from_admin(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomerMessagingRequestInput {
     staff_session_id: String,
+    shift_staff_id: Option<String>,
     path: String,
     method: String,
     #[serde(default)]
@@ -1648,6 +1650,9 @@ fn validate_customer_messaging_request(
     let route = normalized_admin_route(&input.path).ok_or("CUSTOMER_MESSAGING_ROUTE_INVALID")?;
     let allowed = (matches!(method.as_str(), "GET" | "POST")
         && route == "/api/pos/customer-messaging")
+        || (matches!(method.as_str(), "GET" | "POST" | "DELETE")
+            && route == "/api/pos/customer-messaging/interests")
+        || (method == "GET" && route == "/api/pos/customer-messaging/interests/catalog")
         || (method == "POST"
             && matches!(
                 route.as_str(),
@@ -1667,32 +1672,76 @@ fn validate_customer_messaging_request(
     Ok(())
 }
 
+fn customer_messaging_failure(error: &api::AdminFetchError) -> &'static str {
+    match (error.status(), error.code()) {
+        (Some(401), _) | (Some(409), Some("CUSTOMER_MESSAGING_SESSION_EXPIRED")) => {
+            "CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED"
+        }
+        // A missing catalog still permits the customer's messaging history.
+        (Some(403), _)
+            if error
+                .app_error_field("error")
+                .and_then(serde_json::Value::as_str)
+                == Some("MODULE_REQUIRED") =>
+        {
+            "CUSTOMER_MESSAGING_CATALOG_UNAVAILABLE"
+        }
+        (Some(403), _) => "CUSTOMER_MESSAGING_ACCESS_DENIED",
+        _ => "CUSTOMER_MESSAGING_UNAVAILABLE",
+    }
+}
+
 #[tauri::command]
 pub async fn customer_messaging_request(
     input: CustomerMessagingRequestInput,
     db: tauri::State<'_, db::DbState>,
 ) -> Result<serde_json::Value, String> {
     validate_customer_messaging_request(&input).map_err(str::to_string)?;
+    // A device PIN is a local login. Read the active shift's hosted check-in
+    // without publishing a Repairs session or asking for a Repairs right.
+    let mut session_id = input.staff_session_id;
+    if let Some(staff_id) = input.shift_staff_id {
+        let hosted = run_blocking_command("customer_messaging_shift_session", move || {
+            let state = crate::main_thread::state::<db::DbState>();
+            let conn = state
+                .conn
+                .lock()
+                .map_err(|_| "CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED".to_owned())?;
+            crate::commands::repairs::prepare_repair_shift_actor_in(
+                &conn,
+                &staff_id,
+                chrono::Utc::now(),
+            )
+            .map_err(|_| "CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED".to_owned())
+        })
+        .await?;
+        if let Some(actor) = hosted {
+            session_id = actor["sessionId"]
+                .as_str()
+                .ok_or("CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED")?
+                .to_owned();
+        }
+    }
     crate::validate_admin_api_path(&input.path)?;
     crate::hydrate_terminal_credentials_from_local_settings(&db);
     let (admin_url, api_key) = crate::resolve_admin_endpoint(Some(&db))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "CUSTOMER_MESSAGING_UNAVAILABLE")?;
     crate::api::fetch_from_admin_detailed_with_staff_session(
         &admin_url,
         &api_key,
         &input.path,
         &input.method,
         input.body,
-        Some(input.staff_session_id.trim()),
+        Some(session_id.trim()),
         crate::api::DEFAULT_TIMEOUT,
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| customer_messaging_failure(&error).to_owned())
 }
 
 // On the blocking pool, never the window thread or a runtime worker: it reads
-// the main connection (Tomikro 20/10/2026, see database_lock.rs).
+// the main connection (field incident, see database_lock.rs).
 #[tauri::command]
 pub async fn api_list_cached_paths(
     arg0: Option<serde_json::Value>,
@@ -2116,9 +2165,45 @@ mod dto_tests {
     }
 
     #[test]
+    fn customer_messaging_denials_are_bounded_and_catalog_specific() {
+        for (status, body, expected) in [
+            (401, "{}", "CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED"),
+            (
+                403,
+                r#"{"code":"CUSTOMER_MESSAGING_PERMISSION_DENIED"}"#,
+                "CUSTOMER_MESSAGING_ACCESS_DENIED",
+            ),
+            (
+                403,
+                r#"{"error":"MODULE_REQUIRED"}"#,
+                "CUSTOMER_MESSAGING_CATALOG_UNAVAILABLE",
+            ),
+            (
+                409,
+                r#"{"code":"CUSTOMER_MESSAGING_SESSION_EXPIRED"}"#,
+                "CUSTOMER_MESSAGING_STAFF_SESSION_REQUIRED",
+            ),
+            (
+                409,
+                r#"{"code":"CUSTOMER_MESSAGING_INTEREST_REJECTED"}"#,
+                "CUSTOMER_MESSAGING_UNAVAILABLE",
+            ),
+            (
+                503,
+                r#"{"error":"service details"}"#,
+                "CUSTOMER_MESSAGING_UNAVAILABLE",
+            ),
+        ] {
+            let error = crate::api::AdminFetchError::from_http_response_for_test(status, body);
+            assert_eq!(super::customer_messaging_failure(&error), expected);
+        }
+    }
+
+    #[test]
     fn customer_messaging_bridge_accepts_only_fixed_routes_and_uuid_session() {
         let valid = CustomerMessagingRequestInput {
             staff_session_id: OLD_ORG.to_string(),
+            shift_staff_id: None,
             path: format!("/api/pos/customer-messaging?customer_id={NEW_ORG}&limit=25"),
             method: "GET".to_string(),
             body: None,
@@ -2127,6 +2212,7 @@ mod dto_tests {
 
         let preference = CustomerMessagingRequestInput {
             staff_session_id: OLD_ORG.to_string(),
+            shift_staff_id: None,
             path: "/api/pos/customer-messaging".to_string(),
             method: "POST".to_string(),
             body: Some(serde_json::json!({
@@ -2139,6 +2225,30 @@ mod dto_tests {
         };
         assert_eq!(validate_customer_messaging_request(&preference), Ok(()));
 
+        for (method, path, allowed) in [
+            ("GET", "interests?customer_id=123", true),
+            ("POST", "interests", true),
+            ("DELETE", "interests?customer_id=123&interest_id=456", true),
+            (
+                "GET",
+                "interests/catalog?event_type=product.available",
+                true,
+            ),
+            ("POST", "interests/catalog", false),
+            ("DELETE", "interests/catalog", false),
+            ("GET", "interests/customers", false),
+            ("PUT", "interests", false),
+        ] {
+            let input = CustomerMessagingRequestInput {
+                staff_session_id: OLD_ORG.to_string(),
+                shift_staff_id: None,
+                path: format!("/api/pos/customer-messaging/{path}"),
+                method: method.to_string(),
+                body: None,
+            };
+            assert_eq!(validate_customer_messaging_request(&input).is_ok(), allowed);
+        }
+
         let hostile = CustomerMessagingRequestInput {
             path: "/api/pos/plugin-credentials".to_string(),
             ..valid
@@ -2149,6 +2259,7 @@ mod dto_tests {
         );
         let invalid_session = CustomerMessagingRequestInput {
             staff_session_id: "attacker-session".to_string(),
+            shift_staff_id: None,
             path: "/api/pos/customer-messaging/messages/send".to_string(),
             method: "POST".to_string(),
             body: Some(serde_json::json!({})),

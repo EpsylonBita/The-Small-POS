@@ -267,7 +267,7 @@ describe('SinglePaymentCollectionModal existing-order ordinary guard', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(FAILED_TEXT));
     expect(bridge.ecr.processPayment).toHaveBeenCalledTimes(1);
     expect(bridge.payments.recordPayment).toHaveBeenCalledWith(
-      expect.objectContaining({ orderId, method: 'card', transactionRef: 'TX-single-1', paymentOrigin: 'terminal' }),
+      expect.objectContaining({ orderId, method: 'card', includeOutstandingTip: true, transactionRef: 'TX-single-1', paymentOrigin: 'terminal' }),
     );
     expect(onPaymentCollected).not.toHaveBeenCalled();
     expect(retainedOrdinaryOwner(SCOPE, orderId)).not.toBeNull();

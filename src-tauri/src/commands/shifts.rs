@@ -2047,7 +2047,7 @@ mod tests {
 }
 
 /// Explicit, audited adoption of the active pre-v96 cashier's operating unit.
-/// On the blocking pool, never the window thread or a runtime worker (Tomikro
+/// On the blocking pool, never the window thread or a runtime worker (field incident
 /// 20/10/2026, see database_lock.rs).
 #[tauri::command]
 pub async fn shift_confirm_legacy_currency(

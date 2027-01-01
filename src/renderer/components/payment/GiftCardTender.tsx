@@ -20,6 +20,7 @@
  * gift payment to recordPayment or EFT.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { registerRefusal } from '../../utils/registerRefusal';
 import { useTranslation } from 'react-i18next';
 import type { GiftCardCheckoutSplit } from '../../../lib/ipc-contracts';
 import { MODULE_IDS, useAcquiredModules } from '../../hooks/useAcquiredModules';
@@ -134,8 +135,8 @@ function failureRefusal(kind: GiftCardsFailureKind, lookup: boolean): GiftCardTe
   return 'unavailable';
 }
 
-function statusRefusal(status: GiftCardsStatus): GiftCardTenderRefusal | null {
-  if (!status.moduleEnabled) return 'module';
+function statusRefusal(status: GiftCardsStatus, finishing: boolean): GiftCardTenderRefusal | null {
+  if (!status.moduleEnabled && !(finishing && status.terminalEnabled && status.supportsRedeem)) return 'module';
   if (!status.enabled || status.unavailable || !status.supportsLookup) return 'unavailable';
   return null;
 }
@@ -163,8 +164,9 @@ export function GiftCardTender({
   api = giftCardsApiService,
 }: GiftCardTenderProps) {
   const { t } = useTranslation();
-  const { hasModule } = useAcquiredModules();
-  const moduleVisible = hasModule(MODULE_IDS.GIFT_CARDS);
+  const { hasModule, isFinishOnly } = useAcquiredModules();
+  const finishing = isFinishOnly?.(MODULE_IDS.GIFT_CARDS) === true;
+  const moduleVisible = hasModule(MODULE_IDS.GIFT_CARDS) || finishing;
   const id = orderId?.trim() ?? '';
   const activeKey = giftCardOrderKey(scope, id);
 
@@ -364,7 +366,7 @@ export function GiftCardTender({
             ? 'item_split'
             : !currencyValid
               ? 'currency'
-              : serviceRefusal ?? (status ? statusRefusal(status) : null);
+              : serviceRefusal ?? (status ? statusRefusal(status, finishing) : null);
   const admissionState = admission?.state ?? null;
   const checking =
     admissionState === 'checking' || (admissionState === 'submitting' && !activeKinds.includes('redeem'));
@@ -395,6 +397,7 @@ export function GiftCardTender({
   };
 
   const fiscalText = (outcome: GiftCardFiscalOutcome) => {
+    if (outcome.errorKey) return registerRefusal(t, { success: false, errorKey: outcome.errorKey, rate: outcome.rate });
     const [suffix, fallback] = FISCAL_COPY[outcome.status];
     const label = t(`giftCardCheckout.fiscal.${suffix}`, fallback);
     return outcome.status === 'approved' && !outcome.certified

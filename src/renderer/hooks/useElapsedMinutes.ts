@@ -13,7 +13,8 @@ const notifyWhenVisible = () => {
   if (document.visibilityState === 'visible') notify();
 };
 
-const subscribe = (listener: () => void) => {
+/** The one local tick of the till's screens. It only compares times in memory: no server and no database. */
+export const subscribeToClockTick = (listener: () => void) => {
   listeners.add(listener);
   if (!timer) {
     timer = setInterval(notify, TICK_MS);
@@ -41,5 +42,5 @@ const elapsedMinutesSince = (createdAt: string | null | undefined): number => {
  */
 export const useElapsedMinutes = (createdAt: string | null | undefined): number => {
   const getSnapshot = useCallback(() => elapsedMinutesSince(createdAt), [createdAt]);
-  return useSyncExternalStore(subscribe, getSnapshot);
+  return useSyncExternalStore(subscribeToClockTick, getSnapshot);
 };

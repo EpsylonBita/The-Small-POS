@@ -11,7 +11,10 @@ function publish(): Promise<void> {
   const current = lease && lease.scope === currentTwintScope() ? lease : null;
   if (lease && !current) lease = null;
   const snapshot = current ? { ...(base || { displayOrders: [], isLoading: false, isDark: false, locale: 'en' }), twintQr: current.qr } : base;
-  queue = queue.catch(() => {}).then(() => getBridge().invoke('customer-display-publish', snapshot)).then(() => {});
+  queue = queue.catch(() => {}).then(() => {
+    if (current && current.token !== lease?.token) return;
+    return getBridge().invoke('customer-display-publish', snapshot);
+  }).then(() => {});
   return queue;
 }
 /** Regular public order refreshes retain an active payment overlay. */
@@ -19,7 +22,7 @@ export function publishCustomerDisplaySnapshot(snapshot: Snapshot): Promise<void
   base = snapshot;
   return publish();
 }
-export async function acquireCustomerTwintQr(scope: string, qr: CustomerTwintQr, externalEnabled: boolean) {
+export async function acquireCustomerTwintQr(scope: string, qr: CustomerTwintQr, externalEnabled: boolean, signal?: AbortSignal) {
   const token = crypto.randomUUID();
   lease = { token, scope, qr };
   const release = () => {
@@ -27,6 +30,7 @@ export async function acquireCustomerTwintQr(scope: string, qr: CustomerTwintQr,
     lease = null;
     void publish().catch(() => {});
   };
+  signal?.addEventListener('abort', release, { once: true });
   try {
     await publish();
     if (!externalEnabled || currentTwintScope() !== scope || lease?.token !== token) return { token, external: false, release };

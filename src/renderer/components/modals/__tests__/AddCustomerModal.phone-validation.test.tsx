@@ -4,7 +4,7 @@ import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Incident 2026-09-28 (Tomikro, desktop 1.4.118): symptom — the Z report
+// Incident 2026-09-28 (field incident, desktop 1.4.118): symptom — the Z report
 // refused with «Cannot close day: pre-Z-report sync failed:
 // PARITY_SYNC_PARTIAL». Root cause — this form only checked that the phone
 // was not empty, so an 11-digit mobile reached the office, which refused it

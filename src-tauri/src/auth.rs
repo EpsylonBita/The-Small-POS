@@ -1170,6 +1170,135 @@ fn verify_directory_scope(
     Ok(())
 }
 
+// Only the last successful refresh in this process can establish absence.
+// A cached list remains useful for offline sign-in, never for inferring removal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GiftCloseAccess {
+    Active,
+    Closer,
+    Removed,
+    Unknown,
+}
+
+type GiftCloseDirectory = (
+    crate::group_scope::SharedScope,
+    HashMap<String, GiftCloseAccess>,
+);
+static GIFT_CLOSE_DIRECTORY: Mutex<(u64, Option<GiftCloseDirectory>)> = Mutex::new((0, None));
+
+pub(crate) fn begin_gift_close_refresh() -> u64 {
+    let mut state = GIFT_CLOSE_DIRECTORY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    state.0 += 1;
+    state.1 = None;
+    state.0
+}
+
+pub(crate) fn publish_gift_close_directory(
+    generation: u64,
+    scope: &crate::group_scope::SharedScope,
+    staff: &Value,
+) {
+    let Some(entries) = staff.as_array() else {
+        return;
+    };
+    let mut access = HashMap::new();
+    for entry in entries {
+        let Some(person) = parse_staff_auth_entry(entry) else {
+            return;
+        };
+        let Ok(id) = Uuid::parse_str(&person.id) else {
+            return;
+        };
+        let status = if !staff_assigned_to_branch(&person, &scope.branch)
+            || person.can_login_pos == Some(false)
+            || person.is_active == Some(false)
+        {
+            GiftCloseAccess::Removed
+        } else if person.can_login_pos != Some(true) || person.is_active != Some(true) {
+            GiftCloseAccess::Unknown
+        } else if person
+            .permissions
+            .iter()
+            .any(|right| right == "pos.orders.cancel")
+        {
+            GiftCloseAccess::Closer
+        } else {
+            GiftCloseAccess::Active
+        };
+        if access.insert(id.to_string(), status).is_some() {
+            return;
+        }
+    }
+    let mut state = GIFT_CLOSE_DIRECTORY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if state.0 == generation {
+        state.1 = Some((scope.clone(), access));
+    }
+}
+
+pub(crate) fn gift_close_access(conn: &rusqlite::Connection, staff_id: &str) -> GiftCloseAccess {
+    if crate::order_notice_recovery::known_offline() {
+        begin_gift_close_refresh();
+        return GiftCloseAccess::Unknown;
+    }
+    let scope = crate::group_scope::SharedScope::read(conn);
+    let state = GIFT_CLOSE_DIRECTORY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match &state.1 {
+        Some((current, entries))
+            if *current == scope
+                && !scope.organization.is_empty()
+                && !scope.branch.is_empty()
+                && !scope.terminal.is_empty() =>
+        {
+            entries
+                .get(&staff_id.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(GiftCloseAccess::Removed)
+        }
+        _ => GiftCloseAccess::Unknown,
+    }
+}
+
+pub(crate) fn gift_close_approvers(conn: &rusqlite::Connection) -> Vec<String> {
+    if crate::order_notice_recovery::known_offline() {
+        begin_gift_close_refresh();
+        return Vec::new();
+    }
+    let scope = crate::group_scope::SharedScope::read(conn);
+    let state = GIFT_CLOSE_DIRECTORY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((current, staff)) = &state.1 else {
+        return Vec::new();
+    };
+    if *current != scope {
+        return Vec::new();
+    }
+    let mut ids: Vec<_> = staff
+        .iter()
+        .filter(|(_, access)| **access == GiftCloseAccess::Closer)
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+// This identifies whose PIN to send for the close. No manager grant is issued.
+pub(crate) fn identify_gift_closer(
+    db: &db::DbState,
+    auth: &AuthState,
+    pin: &str,
+) -> Option<String> {
+    verify_manager_pin_with_lockout(pin, MoneyApproval::VoidOrders, db, auth)
+        .ok()
+        .flatten()
+}
+
 /// Fetch the staff directory (including `currentShift` data for cross-
 /// terminal busy state) from the admin dashboard and persist it to the
 /// local staff auth cache. Safe to call on any poll interval or event
@@ -1185,6 +1314,7 @@ pub async fn refresh_staff_auth_directory(
     db: &db::DbState,
     branch_id_override: Option<&str>,
 ) -> Result<Value, String> {
+    let generation = begin_gift_close_refresh();
     let admin_url = storage::get_credential("admin_dashboard_url")
         .or_else(|| storage::get_credential("admin_url"))
         .ok_or_else(|| "admin_url credential not configured".to_string())?;
@@ -1232,6 +1362,7 @@ pub async fn refresh_staff_auth_directory(
     let staff_count = staff_entries.as_array().map(|arr| arr.len()).unwrap_or(0);
 
     persist_staff_auth_cache_with_scope(db, branch_id, &staff_entries, &shared_scope)?;
+    publish_gift_close_directory(generation, &shared_scope, &staff_entries);
     let public_staff_entries = redact_staff_auth_hashes(&staff_entries);
 
     // Surface the set of staff IDs that are busy on some OTHER terminal.
@@ -2439,8 +2570,31 @@ fn server_check_in_refusal(error: &api::AdminFetchError) -> Value {
         .filter(|text| !text.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| error.to_string());
+    // The display detail can omit the server's code. Prefer the structured refusal.
+    let terminal_refused = match error.code() {
+        Some(code) => matches!(
+            code,
+            "invalid_terminal_api_key"
+                | "terminal_inactive"
+                | "terminal_not_found"
+                | "terminal_identity_mismatch"
+                | "per_terminal_auth_required"
+                | "missing_terminal_id"
+        ),
+        None => crate::is_terminal_auth_failure(&server_error),
+    };
     let failure = match status {
-        401 => check_in_verify_failure("invalid_pin", "Invalid PIN"),
+        401 | 403 if terminal_refused => check_in_verify_failure(
+            "terminal_auth_invalid",
+            "Terminal authentication is invalid",
+        ),
+        401 if server_error.eq_ignore_ascii_case("Invalid PIN")
+            || error
+                .code()
+                .is_some_and(|code| code.eq_ignore_ascii_case("invalid_pin")) =>
+        {
+            check_in_verify_failure("invalid_pin", "Invalid PIN")
+        }
         403 if server_error.contains("PIN is not set") => check_in_verify_failure(
             "pin_not_configured",
             "No POS PIN is configured for this staff member.",
@@ -2799,27 +2953,143 @@ pub fn setup_pin(arg0: Option<Value>, db: &db::DbState) -> Result<Value, String>
         Ok(())
     }
 
+    let hash = |pin: &str, role: &str| {
+        validate_pin(pin, role)?;
+        bcrypt::hash(pin, bcrypt::DEFAULT_COST).map_err(|e| format!("Failed to hash PIN: {e}"))
+    };
+    let admin = admin_pin.map(|pin| hash(pin, "Admin PIN")).transpose()?;
+    let staff = staff_pin.map(|pin| hash(pin, "Staff PIN")).transpose()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-
-    if let Some(pin) = admin_pin {
-        validate_pin(pin, "Admin PIN")?;
-        let hash = bcrypt::hash(pin, bcrypt::DEFAULT_COST)
-            .map_err(|e| format!("Failed to hash admin PIN: {e}"))?;
-        db::set_setting(&conn, "staff", "admin_pin_hash", &hash)?;
-        info!("admin PIN set");
+    let tx = db::immediate_transaction(&conn).map_err(|e| e.to_string())?;
+    let reset_completed = admin.is_some()
+        && db::read_setting_strict(&tx, "terminal", "pin_reset_required")?.as_deref()
+            == Some("true");
+    if let Some(hash) = admin {
+        db::set_setting(&tx, "staff", "admin_pin_hash", &hash)?;
+        db::set_setting(&tx, "terminal", "pin_set_at", &Utc::now().to_rfc3339())?;
+        let request = db::read_setting_strict(&tx, "terminal", "pin_reset_requested_at")?;
+        db::set_setting(
+            &tx,
+            "terminal",
+            "pin_reset_handled_at",
+            request.as_deref().unwrap_or(""),
+        )?;
+        // The verifier and its request change together, so no second hash is stored.
+        let scope = crate::group_scope::SharedScope::read(&tx);
+        let pending = serde_json::json!({
+            "terminal": scope.terminal, "branch": scope.branch, "organization": scope.organization,
+            "request": request,
+        });
+        db::set_setting(&tx, "local", "pin_upload_pending", &pending.to_string())?;
+        if reset_completed {
+            db::set_setting(&tx, "terminal", "pin_reset_required", "false")?;
+        }
     }
-
-    if let Some(pin) = staff_pin {
-        validate_pin(pin, "Staff PIN")?;
-        let hash = bcrypt::hash(pin, bcrypt::DEFAULT_COST)
-            .map_err(|e| format!("Failed to hash staff PIN: {e}"))?;
-        db::set_setting(&conn, "staff", "staff_pin_hash", &hash)?;
-        info!("staff PIN set");
+    if let Some(hash) = staff {
+        db::set_setting(&tx, "staff", "staff_pin_hash", &hash)?;
     }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "success": true, "resetCompleted": reset_completed }))
+}
 
-    db::set_setting(&conn, "terminal", "pin_reset_required", "false")?;
+fn pending_pin(conn: &rusqlite::Connection) -> Option<(String, Value)> {
+    let raw = db::get_setting(conn, "local", "pin_upload_pending")?;
+    let pending: Value = serde_json::from_str(&raw).ok()?;
+    let scope = crate::group_scope::SharedScope::read(conn);
+    if scope.terminal.is_empty()
+        || scope.branch.is_empty()
+        || scope.organization.is_empty()
+        || pending["terminal"] != scope.terminal
+        || pending["branch"] != scope.branch
+        || pending["organization"] != scope.organization
+    {
+        return None;
+    }
+    let hash = db::get_setting(conn, "staff", "admin_pin_hash")?;
+    Some((
+        scope.terminal,
+        serde_json::json!({
+            "admin_pin_hash": hash, "handled_pin_reset_requested_at": pending["request"],
+        }),
+    ))
+}
 
-    Ok(serde_json::json!({ "success": true }))
+fn finish_pin_upload(
+    conn: &rusqlite::Connection,
+    terminal: &str,
+    body: &Value,
+    data: &Value,
+) -> Result<bool, String> {
+    let tx = db::immediate_transaction(conn).map_err(|e| e.to_string())?;
+    if !pending_pin(&tx).is_some_and(|(id, current)| id == terminal && current == *body) {
+        return Ok(false);
+    }
+    let local = db::read_setting_strict(&tx, "terminal", "pin_reset_requested_at")?;
+    let open =
+        db::read_setting_strict(&tx, "terminal", "pin_reset_required")?.as_deref() == Some("true");
+    let handled = body["handled_pin_reset_requested_at"].as_str();
+    let incoming = data["pin_reset_requested_at"].as_str();
+    let newer_local = open && local.is_some() && local.as_deref() != handled;
+    let later = |a: &str, b: &str| {
+        DateTime::parse_from_rfc3339(a)
+            .ok()
+            .zip(DateTime::parse_from_rfc3339(b).ok())
+            .is_some_and(|(a, b)| a > b)
+    };
+    let requested = data["pin_reset_required"] == true;
+    if !newer_local
+        || (requested
+            && incoming
+                .zip(local.as_deref())
+                .is_some_and(|(a, b)| later(a, b)))
+    {
+        if let Some(at) = incoming.filter(|_| requested) {
+            db::set_setting(&tx, "terminal", "pin_reset_requested_at", at)?;
+        } else {
+            db::delete_setting(&tx, "terminal", "pin_reset_requested_at")?;
+        }
+        db::set_setting(
+            &tx,
+            "terminal",
+            "pin_reset_required",
+            if requested { "true" } else { "false" },
+        )?;
+    }
+    db::delete_setting(&tx, "local", "pin_upload_pending")?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(requested || newer_local)
+}
+
+pub(crate) async fn upload_pending_pin(db: &db::DbState) {
+    static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = UPLOAD.lock().await;
+    let Some((terminal_id, body)) = db.conn.lock().ok().and_then(|conn| pending_pin(&conn)) else {
+        return;
+    };
+    if storage::get_credential("terminal_id").as_deref() != Some(terminal_id.as_str())
+        || !terminal_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return;
+    }
+    let path = format!("/api/pos/terminals/{terminal_id}/pin");
+    let Ok(reply) = crate::admin_fetch_detailed(Some(db), &path, "PUT", Some(body.clone())).await
+    else {
+        return;
+    };
+    if reply["success"] != true {
+        return;
+    }
+    if db
+        .conn
+        .lock()
+        .ok()
+        .and_then(|conn| finish_pin_upload(&conn, &terminal_id, &body, &reply["data"]).ok())
+        == Some(true)
+    {
+        let _ = crate::main_thread::emit("settings_update", serde_json::json!({"type":"terminal"}));
+    }
 }
 
 /// Handle staff-auth:track-activity — refresh the inactivity timer.
@@ -3926,6 +4196,21 @@ pub(crate) mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn removed_gift_cashier_pin_identifies_a_closer_without_granting_an_order_action() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = win3_till();
+        let auth = AuthState::new();
+        let (approver_pin, other_pin) = win5_approval_directory(&db);
+        assert!(identify_gift_closer(&db, &auth, &other_pin).is_none());
+        assert_eq!(
+            identify_gift_closer(&db, &auth, &approver_pin).as_deref(),
+            Some("test-approver")
+        );
+        assert!(auth.manager_grants.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn win5_recording_a_missing_payment_names_what_was_approved() {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let db = win3_till();
@@ -5024,6 +5309,110 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn till_screen_pin_upload_is_atomic_and_preserves_a_later_reset() {
+        let db = test_db_state();
+        let old = "2026-12-26T10:00:00.000001Z";
+        let new = "2026-12-26T10:00:00.000002Z";
+        {
+            let conn = db.conn.lock().unwrap();
+            for (key, value) in [
+                ("organization_id", "org"),
+                ("branch_id", "branch"),
+                ("terminal_id", "till"),
+                ("pin_reset_required", "true"),
+                ("pin_reset_requested_at", old),
+            ] {
+                db::set_setting(&conn, "terminal", key, value).unwrap();
+            }
+            conn.execute_batch(
+                "CREATE TRIGGER fail_marker BEFORE INSERT ON local_settings
+                WHEN NEW.setting_key='pin_upload_pending' BEGIN SELECT RAISE(ABORT,'busy'); END;",
+            )
+            .unwrap();
+        }
+        let save = || setup_pin(Some(serde_json::json!({"adminPin":"123456"})), &db);
+        assert!(save().is_err());
+        {
+            let conn = db.conn.lock().unwrap();
+            assert!(db::get_setting(&conn, "staff", "admin_pin_hash").is_none());
+            conn.execute_batch("DROP TRIGGER fail_marker").unwrap();
+        }
+        for legacy in [false, true] {
+            save().unwrap();
+            let conn = db.conn.lock().unwrap();
+            let (terminal, body) = pending_pin(&conn).unwrap();
+            assert_eq!(terminal, "till");
+            assert_eq!(body["handled_pin_reset_requested_at"], old);
+            assert!(bcrypt::verify("123456", body["admin_pin_hash"].as_str().unwrap()).unwrap());
+            let reply = if legacy {
+                db::set_setting(&conn, "terminal", "pin_reset_required", "true").unwrap();
+                db::set_setting(&conn, "terminal", "pin_reset_requested_at", new).unwrap();
+                serde_json::json!({})
+            } else {
+                serde_json::json!({"pin_reset_required":true, "pin_reset_requested_at":new})
+            };
+            finish_pin_upload(&conn, &terminal, &body, &reply).unwrap();
+            assert!(pending_pin(&conn).is_none());
+            assert_eq!(
+                db::get_setting(&conn, "terminal", "pin_reset_required").as_deref(),
+                Some("true")
+            );
+            assert_eq!(
+                db::get_setting(&conn, "terminal", "pin_reset_requested_at").as_deref(),
+                Some(new)
+            );
+            db::set_setting(&conn, "terminal", "pin_reset_requested_at", old).unwrap();
+        }
+    }
+
+    #[test]
+    fn till_screen_staff_change_keeps_admin_reset_pending() {
+        let db = test_db_state();
+        {
+            let conn = db.conn.lock().unwrap();
+            db::set_setting(&conn, "terminal", "pin_reset_required", "true").unwrap();
+        }
+        let result = setup_pin(Some(serde_json::json!({"staffPin":"123456"})), &db).unwrap();
+        assert_eq!(result["resetCompleted"], false);
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            db::get_setting(&conn, "terminal", "pin_reset_required").as_deref(),
+            Some("true")
+        );
+        assert!(db::get_setting(&conn, "terminal", "pin_set_at").is_none());
+    }
+
+    #[test]
+    fn till_screen_pin_setup_remembers_the_request_even_with_clock_skew() {
+        let db = test_db_state();
+        let requested = Utc::now() + chrono::Duration::minutes(2);
+        {
+            let conn = db.conn.lock().unwrap();
+            db::set_setting(&conn, "terminal", "pin_reset_required", "true").unwrap();
+            db::set_setting(
+                &conn,
+                "terminal",
+                "pin_reset_requested_at",
+                &requested.to_rfc3339(),
+            )
+            .unwrap();
+        }
+        let result = setup_pin(Some(serde_json::json!({"adminPin": "123456"})), &db).unwrap();
+        assert_eq!(result["resetCompleted"], true);
+        let conn = db.conn.lock().unwrap();
+        let set_at = db::get_setting(&conn, "terminal", "pin_set_at").unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(&set_at).unwrap() < requested);
+        assert_eq!(
+            db::get_setting(&conn, "terminal", "pin_reset_handled_at"),
+            Some(requested.to_rfc3339())
+        );
+        assert_eq!(
+            db::get_setting(&conn, "terminal", "pin_reset_required").as_deref(),
+            Some("false")
+        );
+    }
+
     fn lockout_attempts(db_state: &db::DbState) -> u32 {
         let conn = db_state.conn.lock().expect("db lock");
         db::get_setting(&conn, "staff", LOCKOUT_ATTEMPTS_KEY)
@@ -6018,6 +6407,17 @@ pub(crate) mod tests {
             serde_json::json!([staff_entry("staff-answer", "4321", &["cashier"])]),
         );
         let cases = [
+            (401, r#"{"error":"Unauthorized"}"#, "server_refused"),
+            (
+                401,
+                r#"{"code":"invalid_terminal_api_key","error":"Private server detail","details":{}}"#,
+                "terminal_auth_invalid",
+            ),
+            (
+                403,
+                r#"{"code":"terminal_inactive"}"#,
+                "terminal_auth_invalid",
+            ),
             (
                 401,
                 r#"{"success":false,"error":"Invalid PIN"}"#,

@@ -5,7 +5,7 @@
 //!
 //! The ones with a synchronous body run it on Tokio's blocking pool
 //! (`run_blocking_command`): Tauri 2 would run a plain `fn` on the window
-//! thread, where a wait for the connection froze the till (Tomikro 20/10/2026,
+//! thread, where a wait for the connection froze the till (field incident,
 //! see `database_lock.rs`), and a `fn` marked `(async)` on a runtime worker,
 //! where such waits stall the runtime. Ordering does not rely on any thread:
 //! each call is atomic under the connection mutex, and the renderer awaits
@@ -202,7 +202,10 @@ pub async fn sync_queue_clear(
         let conn = db
             .lock_traced("sync_queue_clear")
             .map_err(|e| format!("db lock: {e}"))?;
-        sync_queue::renderer_clear(&conn).map_err(Into::into)
+        let tx = crate::core_helpers::checked_clear_transaction(&conn)?;
+        sync_queue::renderer_clear(&tx)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     })
     .await
 }

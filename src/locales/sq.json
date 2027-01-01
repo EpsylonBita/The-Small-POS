@@ -232,6 +232,51 @@
     }
   },
   "repairs": {
+    "guide": {
+      "restricted": "Për hapin tjetër nevojitet një punonjës me lejen përkatëse.",
+      "byName": "Kërko sipas emrit",
+      "open": "Hap fletën",
+      "repair": "Riparim",
+      "handover": "Dorëzimi i pajisjes",
+      "issue": "Defekti",
+      "draft": "Vazhdo draftin e pranimit",
+      "startOver": "Fillo nga e para",
+      "later": "Vazhdo më vonë",
+      "noDevice": "Pa pajisje",
+      "backToGuide": "Kthehu te udhëzuesi",
+      "all": "Të gjitha veprimet",
+      "manual": "Shto manualisht",
+      "approve": "Miratim në dyqan",
+      "progress": "Ecuria e riparimit",
+      "intake": "Pranimi",
+      "cost": "Kostoja",
+      "decision": "Miratimi",
+      "take": "Merr përsipër dhe nis diagnozën",
+      "diagnose": "Nis diagnozën",
+      "lineSum": "Totali i rreshtave para zbritjes",
+      "quote": "Oferta nr. {{version}}",
+      "revise": "Rishiko ofertën",
+      "start": "Nis riparimin",
+      "resume": "Vazhdo riparimin",
+      "check": "Nis kontrollin",
+      "result": "Rezultati i kontrollit ose arsyeja e rikthimit",
+      "ready": "Gati për tërheqje",
+      "rework": "Kthe për riparim",
+      "steps": {
+        "received": "Merr përsipër riparimin",
+        "diagnosis": "Diagnoza",
+        "lines": "Pjesët dhe puna",
+        "estimate": "Kostoja dhe oferta",
+        "approval": "Përgjigjja e klientit",
+        "approved": "Nis riparimin",
+        "waiting_parts": "Në pritje të pjesëve",
+        "repairing": "Përfundo riparimin",
+        "consume": "Vendosja e pjesëve",
+        "quality_check": "Kontrolli i cilësisë",
+        "payments": "Pagesa dhe dorëzimi",
+        "closed": "Historiku i fletës"
+      }
+    },
     "title": "Riparime",
     "subtitle": "Ndiq pranimin, diagnozën, preventivat dhe dorëzimin nga një vend i vetëm.",
     "newRepair": "Riparim i ri",
@@ -277,8 +322,26 @@
       "urgent": "Urgjent"
     },
     "intake": {
+      "category": "Çfarë po pranojmë?",
+      "chooseModel": "Zgjidh një model",
+      "findModel": "Kërko ose shkruaj modelin",
+      "history": "Historiku i klientit",
+      "ticketOnly": "Vetëm për këtë fletë",
+      "details": "Detajet dhe defekti",
+      "fault": "Defekti ose puna e kërkuar",
+      "lastFour": "4 karakteret e fundit",
+      "noCategories": "Përcaktoni kategoritë e pranimit për këtë dyqan te Riparimet në panelin e administrimit.",
+      "findCustomer": "Telefoni ose emri i klientit",
+      "notesTooLong": "Detajet dhe shënimet i kalojnë 5 000 karakteret.",
+      "correct": "Korrigjo",
+      "correction": "Korrigjimi i pranimit",
+      "correctionInfo": "Korrigjimi ruhet si shënim i brendshëm në historik. Të dhënat fillestare mbeten në fletë.",
+      "cancelTicket": "Anulo fletën",
+      "cancelReason": "Arsyeja e anulimit",
+      "confirmCancel": "Konfirmoj anulimin e kësaj flete",
+      "resumeIntake": "Vazhdo pranimin",
       "newCustomer": "Klient i ri",
-      "noCustomerFound": "Nuk u gjet asnjë klient me këtë emër.",
+      "noCustomerFound": "Nuk u gjet asnjë klient.",
       "customerSavedOffline": "Klienti u ruajt në këtë arkë dhe do të dërgohet kur të kthehet lidhja. Kërkojeni atëherë për të regjistruar riparimin.",
       "defaultDeviceType": "Telefon",
       "dueDefault": "Pa datë, afati i riparimit është pas {{hours}} orësh.",
@@ -337,7 +400,7 @@
       "approval_recorded": "U regjistrua miratimi",
       "attachment_added": "U shtua bashkëngjitje",
       "attachment_retention_changed": "Ndryshoi afati i ruajtjes së bashkëngjitjes",
-      "settlement_linked": "U lidh shlyerja",
+      "settlement_linked": "U përditësuan të dhënat e pagesës",
       "branch_transferred": "U kalua në degë tjetër",
       "reopened": "Riparimi u rihap",
       "unknown": "Aktivitet riparimi"
@@ -444,7 +507,7 @@
       "invalidState": "Ky veprim nuk bëhet në gjendjen aktuale të riparimit."
     },
     "locked": {
-      "communication": "Mesazhet për klientët s'janë aktive në këtë version privat beta.",
+      "communication": "Për të dërguar njoftime për riparimet, caktoji kësaj arke Mesazhet për klientët në panelin e administrimit.",
       "money": "Pagesat e riparimeve, rimbursimet, fiskalizimi dhe dorëzimi rrinë të kyçura derisa të jetë gati kanali i sigurt i pagesave në aplikacion.",
       "approvalTransition": "Statusi «Miratuar» arrihet vetëm me veprimin e miratimit (që regjistrohet) te Preventivi dhe miratimi.",
       "assignment": "Ndryshimet e caktimit rrinë të kyçura derisa të jetë gati lista e sigurt e stafit për riparime.",
@@ -468,11 +531,15 @@
       "title": "Pagesat e riparimit",
       "onlineRequired": "Pagesat kërkojnë lidhje online.",
       "activeShiftRequired": "Hap një turn për veprimet me para të riparimeve.",
-      "loading": "Duke ngarkuar shlyerjen…",
+      "loading": "Po ngarkohen pagesat…",
       "total": "Totali",
       "paid": "Paguar",
       "balance": "Balanca",
-      "createSettlement": "Krijo shlyerjen",
+      "payment": "Pagesa",
+      "fullPayment": "Pagesë e plotë",
+      "partialPayment": "Pagesë e pjesshme",
+      "remainingAfter": "Mbetja pas pagesës",
+      "applyQuote": "Përditëso nga oferta",
       "fiscalize": "Lësho dokument fiskal",
       "collect": "Arkëto pagesën",
       "refund": "Rimburso pagesën",
@@ -490,7 +557,15 @@
       "terminalNotProvisioned": "Kjo arkë nuk është konfiguruar për pagesat e riparimeve. Pyet përgjegjësin: admin → POS → Terminale → Cilësimet e terminalit → „Pagesat e riparimeve në këtë arkë“.",
       "balanceDue": "Riparimi ka ende detyrim për t’u paguar. Arkëtoje para dorëzimit.",
       "loadFailed": "Pagesat e riparimit nuk u ngarkuan. Provo sërish.",
-      "actionFailed": "Pagesa nuk u krye. Kontrollo detyrimin para se të provosh sërish."
+      "actionFailed": "Pagesa nuk u krye. Kontrollo detyrimin para se të provosh sërish.",
+      "handCheck": {
+        "title": "Një pagesë riparimi duhet kontrolluar",
+        "body": "Kasa nuk e lexon dot më këtë pagesë. Hape riparimin dhe shiko nëse është regjistruar atje.",
+        "action": "E kontrollova pagesën te riparimi",
+        "reportLine": "Pagesa riparimesh të kontrolluara me dorë"
+      },
+      "replayPending": "Një pagesë riparimi po pret konfirmim. Kontrollo lidhjen dhe provo përsëri.",
+      "contactSupport": "Pagesa e riparimit ende nuk është konfirmuar. Nëse mbetet pezull, kontakto mbështetjen para se të marrësh ose të kthesh para përsëri."
     },
     "a11y": {
       "resultsUpdated": "U gjetën {{count}} riparime.",
@@ -1319,7 +1394,8 @@
       "ghostModeBanner": "Porosia ghost është gati. Kjo shportë vetëm do të printohet, s'do të duket në POS dhe do të ruhet si porosi ghost për referencë.",
       "ghostModeHint": "Shkruaj emrin X dhe çmimin 1 për ta aktivizuar ghost mode vetëm për këtë shportë.",
       "manualDeliveryFeePlaceholder": "0.00",
-      "unitPrice": "Çmimi për njësi"
+      "unitPrice": "Çmimi për njësi",
+      "couponUnused": "Kuponi nuk dha ulje. Ruaje për një blerje tjetër."
     },
     "emptyState": {
       "title": "S'ka artikuj në menu",
@@ -2693,7 +2769,11 @@
       "syncDeletedOrdersHelp": "Heq porositë që janë fshirë te paneli i adminit",
       "syncButton": "Sinkronizimi",
       "deletedOrdersSynced": "U sinkronizua: u hoqën {{deleted}} porosi të fshira (u kontrolluan {{checked}})",
-      "syncDeletedOrdersFailed": "Porositë e fshira nuk u sinkronizuan"
+      "syncDeletedOrdersFailed": "Porositë e fshira nuk u sinkronizuan",
+      "unsentMoney": "Disa pagesa nuk kanë mbërritur ende në server. Sinkronizoni arkën përpara se të fshini të dhënat.",
+      "factoryResetBlocked": "Nuk mund ta rivendosni ende këtë arkë në gjendjen fillestare. Lidhuni me internetin dhe prisni derisa të dërgohen regjistrimet në pritje ({{count}}). Nëse mbeten ende regjistrime, hapni «Gjendja» ose telefononi mbështetjen.",
+      "factoryResetUnknown": "Nuk mund ta rivendosni ende këtë arkë në gjendjen fillestare. Nuk mund të verifikonim nëse u dërguan të gjitha regjistrimet. Hapni «Gjendja» ose telefononi mbështetjen.",
+      "factoryResetRecovery": "Kontrolloni dorëzimet e parave të gatshme nga telefonat. Shihni pagesat dhe faturat në raportin Z. Nëse nuk jeni të sigurt për një pagesë në terminal ose me kartë dhuratë, telefononi mbështetjen. Mos e kryeni pagesën për herë të dytë."
     },
     "actions": {
       "save": "Ruaj cilësimet",
@@ -3619,7 +3699,11 @@
       "restoreFailed": "Rikthimi nuk u përgatit dot",
       "exportSelected": "Eksporto të zgjedhurën",
       "restoreSelected": "Rikthe të zgjedhurën",
-      "selectPoint": "Zgjidh një pikë rikuperimi për ta parë ose për ta rikthyer."
+      "selectPoint": "Zgjidh një pikë rikuperimi për ta parë ose për ta rikthyer.",
+      "paymentCounts": "Pagesa të regjistruara · {{payments}}",
+      "unsentWork": "Përmban ndryshime të padërguara",
+      "keepNewerSales": "Kjo arkë ka shitje ose pagesa të padërguara. Sinkronizojini para se të riktheni një kopje.",
+      "originalTill": "Rilidheni arkën me dyqanin fillestar para se të riktheni këtë kopje."
     },
     "peripherals": {
       "actionFailed": "Veprimi dështoi",
@@ -3940,6 +4024,14 @@
           "stopped": "Ndalur"
         }
       }
+    },
+    "privacyPolicy": "Politika e privatësisë",
+    "termsOfUse": "Kushtet e përdorimit",
+    "businessAccountClosed": "Llogaria e biznesit është mbyllur. Të dhënat mbeten në këtë arkë. Për pyetje, shkruaj te support@the-small.ai.",
+    "businessAccountInactive": "Llogaria e biznesit është çaktivizuar. Të dhënat mbeten në këtë arkë. Për pyetje, shkruaj te support@the-small.ai.",
+    "uninstall": {
+      "unsentSales": "Shitje të padërguara · {{count}}\nPaguar · {{paid}}\nPa paguar · {{open}}\n\nRuajini të dhënat e aplikacionit që të mos humbisni shitjet e padërguara.",
+      "unreadable": "Të dhënat e arkës nuk u lexuan dot. Ruajini të dhënat e aplikacionit që të mos humbisni shitjet e padërguara."
     }
   },
   "callerid": {
@@ -5531,7 +5623,8 @@
         "released": "U lirua. Keshi i arkës dytësore nuk iu shtua këtij sirtari. Tani mund ta mbyllësh turnin."
       },
       "netCollections": "Arkëtime neto",
-      "ofWhichTips": "nga të cilat bakshishe"
+      "ofWhichTips": "nga të cilat bakshishe",
+      "terminalAuthInvalid": "Identifikimi i terminalit s'është i vlefshëm. Lidhe sërish këtë terminal me kodin më të fundit të lidhjes."
     },
     "zReport": {
       "activity": {
@@ -5959,7 +6052,8 @@
         "received": "Arkëtuar",
         "refunded": "Rimbursuar",
         "kept": "Mbetur"
-      }
+      },
+      "lateOrders": "Porosi që erdhën pas mbylljes së ditës: {{number}}"
     },
     "expense": {
       "title": "Dalje nga arka",
@@ -6345,7 +6439,9 @@
       "phoneRequired": "Duhet numri i telefonit",
       "floorRequired": "Duhet numri i katit",
       "nameOnRingerRequired": "Duhet emri në zile",
-      "saveFailed": "Të dhënat e klientit nuk u ruajtën"
+      "saveFailed": "Të dhënat e klientit nuk u ruajtën",
+      "mixed": "Vlera të ndryshme",
+      "checkSeparately": "Një adresë nuk u verifikua. Ndryshoje atë porosi veçmas."
     },
     "editAddress": {
       "title": "Ndrysho adresën",
@@ -7057,7 +7153,14 @@
         "moneyChanged": "Paratë e korrierit do të ndryshonin, prandaj nuk u zhvendos asgjë. Provoni përsëri.",
         "failed": "Korrieri nuk mund të ndryshohej."
       }
-    }
+    },
+    "registerCardAlreadyTaken": "Pagesa me kartë është regjistruar. Lësho kuponin te kasa fiskale.",
+    "registerVatMissing": "Mungon norma e TVSH-së {{rate}}%. Shtoje te tabela e TVSH-së në cilësimet e kasës fiskale.",
+    "registerVatUnreadable": "Tabela e TVSH-së nuk u lexua. Kontrollo cilësimet e kasës fiskale.",
+    "registerManualIssue": "Kuponi nuk u dërgua. Lëshoje në kasën fiskale.",
+    "registerCardPending": "Arka nuk i ka marrë {{amount}} nga karta. Kontrollo terminalin, merr shumën vetëm nëse nuk është paguar dhe nxirr kuponin pa bakshish.",
+    "registerCardChecked": "E kontrollova pagesën",
+    "registerCardTip": "Kasa nuk e tarifoi kartën. Merr një herë në terminal shumën me bakshish dhe lësho kuponin pa bakshish."
   },
   "bulkActions": {
     "driver": "Korrieri",
@@ -8809,7 +8912,8 @@
     "toast": {
       "readyToDownload": "Versioni {{version}} është gati për shkarkim",
       "clickToView": "Kliko për të parë detajet"
-    }
+    },
+    "downloadFailed": "Përditësimi nuk u shkarkua. Provo përsëri."
   },
   "giftCardCheckout": {
     "title": "Kartë dhuratë",
@@ -9788,7 +9892,17 @@
       "adminManagedSetup": "Wolt lidhet te paneli i adminit me llogarinë tënde Wolt; në POS s'shkruhet asnjë çelës API. Ky ekran tregon vetëm statusin."
     },
     "invalidCommission": "Vendosni një komision nga 0 deri në 100.",
-    "missingFields": "Plotësoni fushat e detyrueshme: {{fields}}"
+    "missingFields": "Plotësoni fushat e detyrueshme: {{fields}}",
+    "problem": {
+      "credentials": "Hyrja në llogari dështoi. Kontrollo llogarinë te paneli i menaxhimit.",
+      "network": "Shërbimi nuk u përgjigj. Kontrollo lidhjen dhe provo përsëri.",
+      "setup": "Konfigurimi nuk ka përfunduar. Përfundoje te paneli i menaxhimit.",
+      "activation": "Aktivizimi është në pritje. Kontakto ofruesin.",
+      "other": "Pati një problem me lidhjen. Kontrollo cilësimet te paneli i menaxhimit.",
+      "efoodOpening": "Hapja nuk u konfirmua. Kontrollo dyqanin në efood para se të provosh përsëri.",
+      "woltReconnect": "Lidhja e re me Wolt nuk u ruajt. Lidhe përsëri dyqanin para se të mbarojë sesioni.",
+      "signature": "Nënshkrimi i webhook-ut nuk përputhet. Kontrollo çelësin e nënshkrimit në panel."
+    }
   },
   "errorBoundary": {
     "whatCanYouDo": "Çfarë mund të bësh?",
@@ -10976,6 +11090,8 @@
     "guestCount": "{{count}} persona"
   },
   "customerMessaging": {
+    "assignedHere": "Caktuar kësaj arke",
+    "notAssignedHere": "Nuk i është caktuar kësaj arke",
     "title": "Mesazhet e klientit",
     "customerRequired": "Lidh një klient që të përdorësh mesazhet.",
     "onlineOnly": "Për veprimet me mesazhe duhet të jesh online.",
@@ -11013,7 +11129,53 @@
       "failed": "Dështoi",
       "skipped": "Anashkaluar",
       "dead_lettered": "U arrit kufiri i provave",
-      "unknown": "Rezultat i panjohur"
+      "unknown": "Rezultat i panjohur",
+      "rate_limited": "U arrit kufiri i dërgimit"
+    },
+    "action": "Mesazhe",
+    "refresh": "Rifresko",
+    "empty": "Ende nuk ka mesazhe.",
+    "loadMore": "Ngarko më shumë",
+    "currentChannel": "Njoftime përmes {{channel}}",
+    "replay": "Mesazhi ekziston ({{status}}). Nuk u dërgua përsëri.",
+    "preferenceSaved": "Preferenca e kontaktit u ruajt.",
+    "events": {
+      "repair_ready": "Riparimi gati për tërheqje",
+      "reservation_reminder": "Kujtesë për rezervimin",
+      "order_ready": "Porosia gati për tërheqje",
+      "order_out_for_delivery": "Doli për dërgesë",
+      "appointment_confirmed": "Takimi u konfirmua",
+      "appointment_cancelled": "Takimi u anulua",
+      "appointment_completed": "Shërbimi përfundoi",
+      "room_booking_confirmed": "Rezervimi i dhomës u konfirmua",
+      "room_booking_cancelled": "Rezervimi i dhomës u anulua",
+      "room_booking_checked_in": "Mysafiri mbërriti",
+      "room_booking_checked_out": "Mysafiri u largua",
+      "product_available": "Sërish në stok",
+      "service_available": "Shërbimi u riaktivizua"
+    },
+    "interests": {
+      "title": "Kërkesa për disponueshmëri",
+      "empty": "S'ka kërkesa për disponueshmëri të regjistruara për këtë klient.",
+      "product": "Produkte",
+      "service": "Shërbime",
+      "search": "Kërko sipas emrit ose kodit",
+      "noResults": "Nuk u gjet asnjë rezultat.",
+      "disclaimer": "Kërkesa nuk e ndryshon pëlqimin e klientit për të marrë mesazhe.",
+      "confirm": "A kërkoi klienti njoftim kur «{{name}}» të jetë në dispozicion?",
+      "confirmRevoke": "Të tërhiqet kërkesa për «{{name}}»?",
+      "recorded": "Kërkesa për disponueshmëri u regjistrua.",
+      "alreadyAvailable": "Ky artikull është tashmë i disponueshëm, prandaj s'u regjistrua kërkesë e re.",
+      "revoke": "Tërhiq",
+      "revoked": "Kërkesa u tërhoq.",
+      "failed": "Kërkesa për disponueshmëri nuk u përpunua. Provo përsëri.",
+      "status": {
+        "active": "Aktiv",
+        "queued": "Në radhë",
+        "fulfilled": "Plotësuar",
+        "skipped": "Anashkaluar",
+        "revoked": "Tërhequr"
+      }
     }
   },
   "driveThru": {
@@ -11148,7 +11310,8 @@
     "refusal": "Pa lidhje dita nuk mbyllet dot. Vazhdo të shesësh: dita mbetet e hapur dhe e mbyll sapo të kthehet lidhja. Për ta numëruar arkën tani, bëj mbylljen e turnit të arkëtarit, që printohet edhe pa internet, dhe shiko paraparjen në këtë ekran.",
     "status": "Pa lidhje: Z-ja e mbyll ditën në këtë arkë dhe dërgohet më vonë",
     "checklist": "Nuk ka lidhje me serverin. Z-ja e mbyll ditën në këtë arkë dhe e dërgon sapo të kthehet lidhja. Një dyqan me shërbim fiskal aktiv e mbyll ditën sapo të kthehet lidhja.",
-    "localCloseDone": "Dita e {{date}} u mbyll në këtë arkë pa lidhje. Z-ja e saj dërgohet në server sapo të kthehet lidhja; asgjë nuk fshihet para se ta marrë serveri. Mund ta nisësh ditën tjetër."
+    "localCloseDone": "Dita e {{date}} u mbyll në këtë arkë pa lidhje. Z-ja e saj dërgohet në server sapo të kthehet lidhja; asgjë nuk fshihet para se ta marrë serveri. Mund ta nisësh ditën tjetër.",
+    "noReport": "Raporti i ditës nuk u ruajt. Kontrollo turnet dhe provo përsëri."
   },
   "salonStaff": {
     "pickerTitle": "Kush e bën këtë shërbim?",
@@ -11467,6 +11630,36 @@
           "recorded": "Pagesa e paruajtur u shënua si e kthyer te klienti."
         }
       }
+    }
+  },
+  "support": {
+    "refundDrawerRequired": "Rimbursimi me para në dorë nuk u regjistrua. Mbaj hapur vetëm një sirtar në monedhën e pagesës."
+  },
+  "paymentReview": {
+    "difference": {
+      "quote": "Diferenca pritet të jetë {{amount}}. Prit miratimin para se të kthesh paratë.",
+      "refresh": "Kthimi nuk u konfirmua. Kontrollo shumat e fundit para se të kthesh paratë.",
+      "changed": "Shuma që mbetet për t’u paguar ndryshoi. Rifresko raportin dhe kontrolloje para se të kthesh paratë.",
+      "action": "Kthe diferencën",
+      "received": "U morën",
+      "forOrder": "Për porosinë",
+      "giveBack": "Për t'u kthyer",
+      "cashHint": "Kthe {{amount}} me para në dorë nga sirtari.",
+      "cardHint": "Kthe {{amount}} në kartë nga terminali i kartave.",
+      "done": "U regjistruan {{kept}} për porosinë dhe u kthyen {{amount}}."
+    }
+  },
+  "tillClock": {
+    "title": "Kontrolloni orën e arkës",
+    "body": "Raporti Z i fundit ka orën {{time}}, që është pas orës së tanishme të arkës. Korrigjoni datën dhe orën e kësaj pajisjeje. Ajo që shisni deri atëherë mund të mungojë nga Z-ja tjetër. Nëse ora është e saktë, telefononi mbështetjen."
+  },
+  "shifts": {
+    "giftClose": {
+      "closerPin": "Shkruaj PIN-in tënd për të konfirmuar mbylljen e turnit.",
+      "localAmounts": "Shuma që pritet në arkë llogaritet nga veprimet e regjistruara në këtë arkë.",
+      "pending": "Turni u mbyll dhe shuma e numëruar u ruajt në këtë arkë. Kur të kthehet interneti, hap listën e stafit që arka të konfirmojë mbylljen.",
+      "closerDenied": "Mbyllja e turnit nuk u konfirmua. Kërkoji dikujt nga ky dyqan që ka të drejtë të mbyllë turnin e një kolegu të hyjë në këtë arkë.",
+      "countMismatch": "Shuma e numëruar nuk përputhet me mbylljen e regjistruar. Kërkoji përgjegjësit të kontrollojë shumën e ruajtur."
     }
   }
 }

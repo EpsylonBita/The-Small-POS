@@ -3612,7 +3612,7 @@ fn setting_text(conn: &rusqlite::Connection, category: &str, key: &str) -> Optio
 /// Category `local` keeps it out of the renderer settings snapshot.
 const PRINTER_BRAND_SETTING_PREFIX: &str = "printer_last_known_brand:";
 
-/// A network printer named only by its address (Tomikro's Star mC-Print3 is
+/// A network printer named only by its address (the shop's Star mC-Print3 is
 /// "LAN Printer (192.168.1.19)") is identified by asking its web page. The
 /// last brand a host named is stored, so a probe that gets no answer keeps it
 /// after a restart too; see `printers::keep_last_known_network_brand`.
@@ -4607,6 +4607,10 @@ fn resolve_layout_with_brand(
         setting_text(&conn, "receipt", "logo_source")
             .or_else(|| setting_text(&conn, "organization", "logo_url"))
     };
+    let logo_version = logo_url
+        .as_ref()
+        .filter(|url| setting_text(&conn, "organization", "logo_url").as_ref() == Some(*url))
+        .and_then(|_| setting_text(&conn, "organization", "logo_version"));
     let copy_label = setting_text(&conn, "receipt", "copy_label").or_else(|| {
         if entity_type == "kitchen_ticket" {
             None
@@ -4923,6 +4927,7 @@ fn resolve_layout_with_brand(
         qr_data,
         show_logo,
         logo_url,
+        logo_version,
         copy_label,
         character_set,
         greek_render_mode,
@@ -4994,7 +4999,86 @@ fn parse_data_url_image(source: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn read_logo_source_bytes(source: &str) -> Result<Vec<u8>, String> {
+fn logo_key(url: &str, version: Option<&str>) -> String {
+    version.map_or_else(|| url.to_string(), |v| format!("{url}\n{v}"))
+}
+
+fn saved_logo(url: &str) -> Option<(String, PathBuf)> {
+    let key = fs::read_to_string(std::env::temp_dir().join("thesmall_logo_cache_url.txt")).ok()?;
+    if key.lines().next() != Some(url) {
+        return None;
+    }
+    let path = raster_cache_path(&key).with_extension("logo");
+    if path.exists() {
+        return Some((key, path));
+    }
+    let legacy = std::env::temp_dir().join("thesmall_logo_cache.bin");
+    legacy.exists().then_some((key, legacy))
+}
+
+fn saved_logo_key(url: &str) -> Option<String> {
+    saved_logo(url).map(|(key, _)| key)
+}
+
+// Publish the key last so a failed replacement leaves the previous image readable.
+fn save_logo(key: &str, bytes: &[u8]) -> std::io::Result<()> {
+    static WRITE: Mutex<()> = Mutex::new(());
+    let Ok(_guard) = WRITE.try_lock() else {
+        return Ok(());
+    };
+    let index = std::env::temp_dir().join("thesmall_logo_cache_url.txt");
+    let previous = fs::read_to_string(&index).ok();
+    let path = raster_cache_path(key).with_extension("logo");
+    let staged = path.with_extension("logo.tmp");
+    let next = index.with_extension("tmp");
+    fs::write(&staged, bytes)?;
+    fs::write(&next, key)?;
+    fs::rename(staged, &path)?;
+    fs::rename(next, index)?;
+    if let Some(old) = previous.filter(|old| old != key) {
+        let _ = fs::remove_file(raster_cache_path(&old).with_extension("logo"));
+    }
+    let _ = fs::remove_file(std::env::temp_dir().join("thesmall_logo_cache.bin"));
+    Ok(())
+}
+
+// While a replacement is in flight, keep printing under the old version's key.
+fn printable_logo_key(url: &str, version: Option<&str>) -> String {
+    select_logo_key(url, version, saved_logo_key(url))
+}
+
+fn select_logo_key(url: &str, version: Option<&str>, saved: Option<String>) -> String {
+    saved.unwrap_or_else(|| logo_key(url, version))
+}
+
+pub(crate) fn refresh_cached_logo(url: &str, version: &str) {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return;
+    }
+    let Some(saved) = saved_logo_key(url) else {
+        return;
+    };
+    let key = logo_key(url, Some(version));
+    if saved == key {
+        return;
+    }
+    static REFRESH: Mutex<()> = Mutex::new(());
+    let url = url.to_string();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let Ok(_guard) = REFRESH.try_lock() else {
+            return;
+        };
+        if saved_logo_key(&url).as_ref() == Some(&saved) {
+            let _ = read_logo_source_bytes(&url, &key);
+        }
+    });
+}
+
+fn cacheable_logo(bytes: &[u8]) -> bool {
+    image::load_from_memory(bytes).is_ok()
+}
+
+fn read_logo_source_bytes(source: &str, key: &str) -> Result<Vec<u8>, String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err("Logo source is empty".to_string());
@@ -5006,22 +5090,15 @@ fn read_logo_source_bytes(source: &str) -> Result<Vec<u8>, String> {
 
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         // Check for cached logo (avoids repeated HTTP fetches)
-        let cache_path = std::env::temp_dir().join("thesmall_logo_cache.bin");
-        let cache_url_path = std::env::temp_dir().join("thesmall_logo_cache_url.txt");
-        if cache_path.exists() {
-            if let Ok(cached_url) = fs::read_to_string(&cache_url_path) {
-                if cached_url.trim() == trimmed {
-                    if let Ok(metadata) = fs::metadata(&cache_path) {
-                        if let Ok(modified) = metadata.modified() {
-                            if modified.elapsed().unwrap_or(Duration::from_secs(86401))
-                                < Duration::from_secs(86400)
-                            {
-                                return fs::read(&cache_path)
-                                    .map_err(|e| format!("logo cache read: {e}"));
-                            }
-                        }
-                    }
-                }
+        if let Some((saved, path)) = saved_logo(trimmed) {
+            if saved == key
+                && fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|time| time.elapsed().ok())
+                    .is_some_and(|age| age < Duration::from_secs(86400))
+            {
+                return fs::read(&path).map_err(|e| format!("logo cache read: {e}"));
             }
         }
 
@@ -5059,11 +5136,21 @@ fn read_logo_source_bytes(source: &str) -> Result<Vec<u8>, String> {
         });
         let bytes = handle
             .join()
-            .map_err(|_| "logo fetch thread panicked".to_string())??;
+            .map_err(|_| "logo fetch thread panicked".to_string())?;
+        let bytes = match bytes {
+            Ok(bytes) if cacheable_logo(&bytes) => bytes,
+            result => {
+                if let Some((_, path)) = saved_logo(trimmed) {
+                    if let Ok(saved) = fs::read(path) {
+                        return Ok(saved);
+                    }
+                }
+                return result.and_then(|_| Err("Invalid receipt logo".to_string()));
+            }
+        };
 
         // Cache the fetched logo for subsequent prints
-        let _ = fs::write(&cache_path, &bytes);
-        let _ = fs::write(&cache_url_path, trimmed);
+        let _ = save_logo(key, &bytes);
 
         return Ok(bytes);
     }
@@ -5144,10 +5231,11 @@ pub(crate) fn load_receipt_like_logo_image(
         return Ok(None);
     };
 
+    let logo = printable_logo_key(source, cfg.logo_version.as_deref());
     // Check in-memory GrayImage cache to skip expensive decode + resize.
     let cache_key = format!(
         "img|{}|{:?}|{}|{:.2}",
-        source, cfg.paper_width, cfg.printable_width_dots, cfg.logo_scale
+        logo, cfg.paper_width, cfg.printable_width_dots, cfg.logo_scale
     );
     if let Ok(cache) = logo_image_cache().lock() {
         if let Some(cached) = cache.get(&cache_key) {
@@ -5161,7 +5249,7 @@ pub(crate) fn load_receipt_like_logo_image(
         }
     }
 
-    let image_bytes = read_logo_source_bytes(source)?;
+    let image_bytes = read_logo_source_bytes(source, &logo)?;
     let gray = decode_logo_to_grayscale(&image_bytes)?;
     let (src_w, src_h) = gray.dimensions();
 
@@ -5562,10 +5650,11 @@ pub(crate) fn build_logo_prefix_for_layout(
         "Building logo prefix"
     );
 
+    let logo = printable_logo_key(source, layout.logo_version.as_deref());
     // Check cache first — avoids re-decoding + rasterizing the same logo.
     let cache_key = format!(
         "v9|{}|{:?}|{:?}|{:.2}",
-        source, layout.paper_width, layout.detected_brand, layout.logo_scale
+        logo, layout.paper_width, layout.detected_brand, layout.logo_scale
     );
     if let Ok(cache) = logo_cache().lock() {
         if let Some(cached) = cache.get(&cache_key) {
@@ -5604,7 +5693,7 @@ pub(crate) fn build_logo_prefix_for_layout(
         }
     }
 
-    let bytes = read_logo_source_bytes(source)?;
+    let bytes = read_logo_source_bytes(source, &logo)?;
 
     // Star printers can't handle ESC * 33 column bit-image.  Use the
     // Star-specific ESC * r raster protocol instead (Star Line Mode).
@@ -8219,6 +8308,8 @@ fn build_z_report_doc_from_payload(db: &DbState, payload: &Value, entity_id: &st
         staff_payment_lines,
         phone_shifts: z_report_phone_shift_entries(payload),
         staff_tips: z_report_staff_tip_entries(payload),
+        repair_checked_count: payload["repairCheckedCount"].as_u64().unwrap_or_default(),
+        late_orders: payload["lateOrders"].clone(),
         discarded_corrections: payload
             .get("discardedCorrections")
             .and_then(Value::as_array)
@@ -8487,6 +8578,8 @@ fn build_z_report_doc_with_conn(
         staff_payment_lines,
         phone_shifts: z_report_phone_shift_entries(&rj),
         staff_tips: z_report_staff_tip_entries(&rj),
+        repair_checked_count: rj["repairCheckedCount"].as_u64().unwrap_or_default(),
+        late_orders: rj["lateOrders"].clone(),
         discarded_corrections: rj
             .get("discardedCorrections")
             .and_then(Value::as_array)
@@ -17410,7 +17503,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
-    /// Tomikro Parisi, 30/09/2026 (desktop 1.4.119): from the closing Z at
+    /// a live shop, 30/09/2026 (desktop 1.4.119): from the closing Z at
     /// 03:25 every print stayed "pending" with transport "not started" while
     /// Health said the printer was ready, and restarts did not help. The Z's
     /// day close had deleted a job whose raw_tcp attempt to 192.168.1.19:9100
@@ -17433,7 +17526,7 @@ mod tests {
         let job_id = Uuid::new_v4().to_string();
         let orphan_attempt = {
             let conn = db.conn.lock().unwrap();
-            insert_managed_network_profile(&conn, "profile-tomikro", host, 9100, true);
+            insert_managed_network_profile(&conn, "profile-field", host, 9100, true);
             insert_receipt_order(&conn, "order-at-close", "Z-1", 9.0);
             conn.execute(
                 "INSERT INTO print_jobs (id, entity_type, entity_id, status, created_at, updated_at)
@@ -17554,7 +17647,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
-    /// The Tomikro attempt state without the day close (review 21/10/2026):
+    /// The shop attempt state without the day close (review 21/10/2026):
     /// the app stops mid-send (crash, power cut) while a raw_tcp attempt is
     /// still `submitting`, so its job stays `printing` and never reaches
     /// `unknown`. Unlike the orphan, the job row exists, so the lane sweep
@@ -17778,7 +17871,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Tomikro 30/09/2026 follow-up: one blocked printer must not starve every
+    /// field incident follow-up: one blocked printer must not starve every
     /// other printer. The tick used to take the 10 oldest pending jobs of all
     /// printers; 30 older jobs behind a held lane filled that window on every
     /// tick, so the healthy printer's receipt was never even looked at.
@@ -19577,6 +19670,28 @@ mod tests {
     }
 
     #[test]
+    fn finish_work_truncated_logo_cannot_replace_last_good_version() {
+        assert!(!cacheable_logo(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn finish_work_legacy_reply_keeps_same_address_logo_key() {
+        let url = "https://example.test/logo";
+        let saved = logo_key(url, Some("2"));
+        assert_eq!(select_logo_key(url, None, Some(saved.clone())), saved);
+    }
+
+    #[test]
+    fn receipt_logo_version_separates_same_address_and_preserves_legacy_keys() {
+        let url = "https://example.test/logo";
+        assert_eq!(logo_key(url, None), url);
+        assert_ne!(
+            raster_cache_path(&logo_key(url, Some("1"))),
+            raster_cache_path(&logo_key(url, Some("2")))
+        );
+    }
+
+    #[test]
     fn test_build_logo_prefix_for_layout_from_data_url() {
         let mut encoded = Vec::new();
         let logo =
@@ -19711,7 +19826,7 @@ mod tests {
                     'ord-kiosk-slip', 'K-d28cef2e-20260907-060000-0004', ?1, 5.20, 520, 5.20, 520,
                     'pending', 'pickup', 'Endrit Bashi', '+306948128474',
                     'Χωρίς ζάχαρη παρακαλώ',
-                    'Kiosk source: Pickup - Endrit Bashi -> Το Μικρο Παρισι',
+                    'Kiosk source: Pickup - Endrit Bashi -> Κατάστημα',
                     ?2, 'pending', 'pending', datetime('now'), datetime('now')
                  )",
                 params![items, ghost],
@@ -20903,6 +21018,8 @@ mod tests {
             let db = test_db();
             let local_id = {
                 let conn = db.conn.lock().unwrap();
+                crate::db::set_setting(&conn, "sync", "orders_open_from", "2000-01-01T00:00:00Z")
+                    .unwrap();
                 let mut row = crate::sync::b449_list_row_for_test();
                 row["platform"] = platform.into();
                 row["ghost_metadata"]["food_delivery"] = serde_json::json!({
@@ -21028,6 +21145,7 @@ mod tests {
             // 'delivered' (order_ownership::assign_order_to_driver_shift).
             db::set_setting(&conn, "terminal", "organization_id", "org-1").unwrap();
             db::set_setting(&conn, "terminal", "terminal_id", "term-1").unwrap();
+            db::set_setting(&conn, "sync", "orders_open_from", "2026-01-01T00:00:00Z").unwrap();
             insert_active_cashier_fixture(&conn, "b449-cashier", "b449-drawer");
             let opened_at = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
             conn.execute(
@@ -21374,6 +21492,8 @@ mod tests {
         let entered_at = chrono::Utc::now().to_rfc3339();
         {
             let conn = db.conn.lock().unwrap();
+            crate::db::set_setting(&conn, "sync", "orders_open_from", "2000-01-01T00:00:00Z")
+                .unwrap();
             let mut row = crate::sync::b449_list_row_for_test();
             row["branch_id"] = "branch-1".into();
             row["terminal_id"] = "term-1".into();
@@ -21972,9 +22092,9 @@ mod tests {
     #[serial_test::serial]
     fn slips_without_a_plugin_or_the_switch_are_unchanged_by_the_stored_vat() {
         crate::fiscal::active_cache::reset_for_tests();
-        // Tomikro (switch off; an owner rate no longer matters), a till that
+        // field incident (switch off; an owner rate no longer matters), a till that
         // has not received the switch with owner rate 0, and a store without
-        // a rate (Le Petit Paris).
+        // a rate (a live shop).
         for (switch, rate) in [(Some("false"), Some("24")), (None, Some("0")), (None, None)] {
             let db = test_db();
             {
@@ -22586,7 +22706,7 @@ mod tests {
 
     #[test]
     fn test_resolve_layout_config_keeps_the_stored_star_when_the_brand_probe_gets_no_answer() {
-        // Tomikro 31/10/2026: a Star mC-Print3 named only by its address missed
+        // field incident: a Star mC-Print3 named only by its address missed
         // the brand probe, the layout fell back to ESC/POS and the Star printed
         // GS v 0 raster as gibberish until the app and printer were restarted.
         let db = test_db();

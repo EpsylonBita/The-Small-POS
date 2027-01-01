@@ -167,7 +167,8 @@ fn failed_payment_total_conflict_for_payment(
            AND table_name NOT IN ('repairs', 'repair_attachments')
            AND status = 'failed'
            AND error_message IS NOT NULL
-           AND lower(error_message) LIKE '%payment exceeds order total%'
+           AND (lower(error_message) LIKE '%payment exceeds order total%'
+                OR error_message GLOB 'PAYMENT_EXCEEDS_AMOUNT_DUE*')
          ORDER BY COALESCE(last_attempt, created_at) DESC, created_at DESC
          LIMIT 1",
         rusqlite::params![payment_id],
@@ -2563,7 +2564,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Symptom (Το Μικρό Παρίσι, 23/11/2026): every automatic fetch of a
+    /// Symptom (a live shop, 23/11/2026): every automatic fetch of a
     /// platform order's items read «Η αποκατάσταση δεν έχει επιβεβαιωθεί» in
     /// the Health history, because the row stores no outcome. The rule: done
     /// only when the items came AND no print of that order is left waiting
@@ -2885,12 +2886,12 @@ pub(crate) mod tests {
         fn emit_json(&self, _event: &str, _payload: serde_json::Value) {}
     }
 
-    pub(crate) const TOMIKRO_ORDER: &str = "66666666-6666-4666-8666-666666666666";
-    pub(crate) const TOMIKRO_QUEUE: &str = "77777777-7777-4777-8777-777777777777";
+    pub(crate) const FIELD_ORDER: &str = "66666666-6666-4666-8666-666666666666";
+    pub(crate) const FIELD_QUEUE: &str = "77777777-7777-4777-8777-777777777777";
     const REMOTE_ORDER: &str = "5f0e3c1a-7a8d-4c3e-9a51-2d7c1f5e6b01";
-    const TERMINAL: &str = "terminal-tomikro-fixture";
+    const TERMINAL: &str = "terminal-field-fixture";
 
-    pub(crate) fn order_notice_tomikro_fixture() -> (crate::tests::harness::TestDb, Value) {
+    pub(crate) fn order_notice_field_fixture() -> (crate::tests::harness::TestDb, Value) {
         let db = crate::tests::harness::TestDb::open();
         let conn = db.state.conn.lock().unwrap();
         for (key, value) in [
@@ -2912,7 +2913,7 @@ pub(crate) mod tests {
         let payload = json!({"client_event_id":"original-correction-event","customer_id":"33333333-3333-4333-8333-333333333333",
             "customer_name":"Corrected customer","customer_phone":"Corrected phone","delivery_address":"Corrected address",
             "delivery_floor":"2","delivery_notes":null,"expected_version":1,"name_on_ringer":"Corrected bell",
-            "orderId":TOMIKRO_ORDER,"organization_id":"fixture-org","status":"pending"});
+            "orderId":FIELD_ORDER,"organization_id":"fixture-org","status":"pending"});
         conn.execute(
             "INSERT INTO orders(id,supabase_id,organization_id,branch_id,terminal_id,order_type,status,payment_status,
                 sync_status,version,remote_version,total_amount,total_amount_cents,items,customer_id,customer_name,
@@ -2920,22 +2921,22 @@ pub(crate) mod tests {
              VALUES(?1,?2,'fixture-org','fixture-branch',?3,'delivery','delivered','paid','synced',1,NULL,
                 14.5,1450,?4,'33333333-3333-4333-8333-333333333333','Corrected customer','Corrected phone','Corrected address','2',NULL,
                 'Corrected bell','2026-11-18T03:58:00Z','2026-11-18T04:13:12Z')",
-            rusqlite::params![TOMIKRO_ORDER, REMOTE_ORDER, TERMINAL, local_items.to_string()]
+            rusqlite::params![FIELD_ORDER, REMOTE_ORDER, TERMINAL, local_items.to_string()]
         ).unwrap();
         conn.execute(
             "INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,sync_state,sync_status,remote_payment_id,created_at,updated_at)
              VALUES('fixture-payment',?1,'cash',14.50,1450,'EUR','completed','applied','synced','remote-fixture-payment',
-                '2026-11-18T04:13:12Z','2026-11-18T04:13:12Z')", [TOMIKRO_ORDER]
+                '2026-11-18T04:13:12Z','2026-11-18T04:13:12Z')", [FIELD_ORDER]
         ).unwrap();
         conn.execute(
             "INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status,
                 error_message,attempts,created_at,conflict_strategy,version,module_type)
              VALUES(?1,'orders',?2,'UPDATE',?3,'fixture-org','conflict','UNKNOWN_CONFLICT_REVIEW',0,
                 '2026-11-18T04:13:13Z','server-wins',1,'orders')",
-            rusqlite::params![TOMIKRO_QUEUE, TOMIKRO_ORDER, payload.to_string()]
+            rusqlite::params![FIELD_QUEUE, FIELD_ORDER, payload.to_string()]
         ).unwrap();
         let mut order =
-            crate::edit_settlement_recovery::capture_order_headers(&conn, TOMIKRO_ORDER).unwrap();
+            crate::edit_settlement_recovery::capture_order_headers(&conn, FIELD_ORDER).unwrap();
         // GET exact-order lookup returns the embedded rows and a normalized
         // items projection. The projection carries metadata but omits the
         // raw line's original_unit_price and is_price_overridden fields.
@@ -2950,7 +2951,7 @@ pub(crate) mod tests {
             "price":14.5,"total_price":14.5,"totalPrice":14.5,"notes":null,"special_instructions":null,
             "customizations":customizations,"category_name":null,"categoryName":null,"category_path":null,"categoryPath":null});
         order.as_object_mut().unwrap().extend(json!({
-            "id":REMOTE_ORDER,"client_order_id":TOMIKRO_ORDER,"organization_id":"fixture-org","branch_id":"fixture-branch",
+            "id":REMOTE_ORDER,"client_order_id":FIELD_ORDER,"organization_id":"fixture-org","branch_id":"fixture-branch",
             "status":"delivered","payment_status":"paid","version":4,"total_amount":14.5,"total_amount_cents":1450,
             "customer_name":"Earlier customer","customer_phone":"Earlier phone","delivery_address":"Earlier address",
             "name_on_ringer":"Earlier bell","notes":null,"special_instructions":null,"order_items":[raw_line],"items":[hydrated]
@@ -2962,7 +2963,7 @@ pub(crate) mod tests {
         )
     }
 
-    pub(crate) fn order_notice_tomikro_endpoint(url: &str) {
+    pub(crate) fn order_notice_field_endpoint(url: &str) {
         use crate::tests::fake_keyring::set;
         set("terminal_id", TERMINAL);
         set("admin_dashboard_url", url);
@@ -2979,7 +2980,7 @@ pub(crate) mod tests {
             (
                 "04:13:15",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_ORDER,
+                FIELD_ORDER,
                 None,
             ),
             (
@@ -2991,37 +2992,37 @@ pub(crate) mod tests {
             (
                 "07:00:00",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active cashier or manager shift required on this terminal"),
             ),
             (
                 "07:00:07",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active cashier or manager shift required on this terminal"),
             ),
             (
                 "07:00:11",
                 "retrySync",
-                TOMIKRO_ORDER,
+                FIELD_ORDER,
                 Some("Sync rows were requeued."),
             ),
             (
                 "07:00:14",
                 "keepServerOrderCustomerDetails",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active cashier or manager shift required on this terminal"),
             ),
             (
                 "07:00:18",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active cashier or manager shift required on this terminal"),
             ),
             (
                 "07:00:23",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active cashier or manager shift required on this terminal"),
             ),
             (
@@ -3033,25 +3034,25 @@ pub(crate) mod tests {
             (
                 "08:02:15",
                 "retrySync",
-                TOMIKRO_ORDER,
+                FIELD_ORDER,
                 Some("Sync rows were requeued."),
             ),
             (
                 "08:02:23",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active session required"),
             ),
             (
                 "08:02:39",
                 "retrySync",
-                TOMIKRO_ORDER,
+                FIELD_ORDER,
                 Some("Sync rows were requeued."),
             ),
             (
                 "08:02:47",
                 "keepServerOrderCustomerDetails",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active session required"),
             ),
             (
@@ -3063,19 +3064,19 @@ pub(crate) mod tests {
             (
                 "08:20:26",
                 "resendOrderCustomerCorrection",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active session required"),
             ),
             (
                 "08:20:42",
                 "keepServerOrderCustomerDetails",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("Active session required"),
             ),
             (
                 "08:31:00",
                 "employeeOrderAttempt",
-                TOMIKRO_QUEUE,
+                FIELD_QUEUE,
                 Some("REMEDY_NOT_APPLICABLE"),
             ),
         ]
@@ -3089,7 +3090,7 @@ pub(crate) mod tests {
                 _ => None,
             };
             let id = if automatic {
-                format!("automatic-order-header:{TOMIKRO_QUEUE}")
+                format!("automatic-order-header:{FIELD_QUEUE}")
             } else {
                 format!("legacy-audit-{index}")
             };
@@ -3098,18 +3099,18 @@ pub(crate) mod tests {
                   entity_type,entity_id,order_id,success,created_at,error_message,payload_json)
                  VALUES(?1,?2,?3,?4,?5,1,'order',?6,?7,0,?8,?9,?10)",
                 rusqlite::params![id, action, if recipe.is_some() {"customer_correction_refused"} else {"UNKNOWN_CONFLICT_REVIEW"},
-                    TOMIKRO_QUEUE,recipe,target,TOMIKRO_ORDER,format!("2026-11-18T{time}Z"),reason,
+                    FIELD_QUEUE,recipe,target,FIELD_ORDER,format!("2026-11-18T{time}Z"),reason,
                     json!({"automatic":automatic,"automaticIntent":automatic,"outcome":"failed",
                         "machineReason": if automatic { Some("AUTOMATIC_ATTEMPT_INTERRUPTED") } else { None },
-                        "noticeQueueId":TOMIKRO_QUEUE,"organizationId":"fixture-org","errorMessage":reason}).to_string()]
+                        "noticeQueueId":FIELD_QUEUE,"organizationId":"fixture-org","errorMessage":reason}).to_string()]
             ).unwrap();
         }
     }
 
-    pub(crate) fn assert_order_notice_tomikro_outcome(conn: &Connection, resend: bool) {
+    pub(crate) fn assert_order_notice_field_outcome(conn: &Connection, resend: bool) {
         let result: (i64, String, String, String, Option<i64>) = conn.query_row(
             "SELECT total_amount_cents,status,payment_status,customer_name,remote_version FROM orders WHERE id=?1",
-            [TOMIKRO_ORDER], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
+            [FIELD_ORDER], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
         ).unwrap();
         assert_eq!(
             (result.0, result.1.as_str(), result.2.as_str()),
@@ -3127,7 +3128,7 @@ pub(crate) mod tests {
         let payment: (i64, i64) = conn
             .query_row(
                 "SELECT COUNT(*),SUM(amount_cents) FROM order_payments WHERE order_id=?1",
-                [TOMIKRO_ORDER],
+                [FIELD_ORDER],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
@@ -3135,7 +3136,7 @@ pub(crate) mod tests {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM parity_sync_queue WHERE id=?1",
-                [TOMIKRO_QUEUE],
+                [FIELD_QUEUE],
                 |r| r.get(0),
             )
             .unwrap();
@@ -3143,7 +3144,7 @@ pub(crate) mod tests {
         let audit: (String, Option<String>) = conn.query_row(
             "SELECT json_extract(payload_json,'$.retiredRequest'),json_extract(payload_json,'$.replacementQueueId')
              FROM recovery_action_log WHERE issue_id=?1 AND json_extract(payload_json,'$.nativeOrderCorrection')=1",
-            [TOMIKRO_QUEUE], |r| Ok((r.get(0)?,r.get(1)?))
+            [FIELD_QUEUE], |r| Ok((r.get(0)?,r.get(1)?))
         ).unwrap();
         let retired: Value = serde_json::from_str(&audit.0).unwrap();
         assert_eq!(retired["expected_version"], 1);
@@ -3155,7 +3156,7 @@ pub(crate) mod tests {
             ).unwrap();
             let replacement: Value = serde_json::from_str(&pending).unwrap();
             assert_eq!(replacement["expected_version"], 4);
-            assert_eq!(replacement["status"], "delivered");
+            assert!(replacement.get("status").is_none());
             assert_ne!(replacement["client_event_id"], retired["client_event_id"]);
             assert_eq!(replacement["delivery_notes"], Value::Null);
         } else {
@@ -3163,7 +3164,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn acknowledge_order_notice_tomikro_resend(
+    async fn acknowledge_order_notice_field_resend(
         db: &db::DbState,
         state: &sync::SyncState,
         cancel: &tokio_util::sync::CancellationToken,
@@ -3178,13 +3179,13 @@ pub(crate) mod tests {
         let ack = crate::tests::fake_http::MockServer::new(
             json!({"success":true,"data":canonical,"processing_time_ms":1}).to_string(),
         );
-        order_notice_tomikro_endpoint(&ack.url);
+        order_notice_field_endpoint(&ack.url);
         let result = sync::process_renderer_parity_queue_guarded(
             db,
             state,
             &NoopTerminalEventSink,
             cancel,
-            "recovery:test_tomikro",
+            "recovery:test_field",
         )
         .await
         .unwrap();
@@ -3201,7 +3202,7 @@ pub(crate) mod tests {
         let body = requests[0].json_body().unwrap();
         assert_eq!(body["id"], REMOTE_ORDER);
         assert_eq!(body["expected_version"], 4);
-        assert_eq!(body["status"], "delivered");
+        assert!(body.get("status").is_none());
         assert_eq!(body["delivery_notes"], Value::Null);
         for key in [
             "payment_status",
@@ -3220,7 +3221,7 @@ pub(crate) mod tests {
         let order: (String, i64) = conn
             .query_row(
                 "SELECT payment_status, remote_version FROM orders WHERE id=?1",
-                [TOMIKRO_ORDER],
+                [FIELD_ORDER],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
@@ -3228,7 +3229,7 @@ pub(crate) mod tests {
         let observed: (i64, i64) = conn
             .query_row(
                 "SELECT COUNT(*),SUM(amount_cents) FROM order_payments WHERE order_id=?1",
-                [TOMIKRO_ORDER],
+                [FIELD_ORDER],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
@@ -3236,7 +3237,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn order_notice_tomikro_manual_actions_admit_real_history_and_exact_snapshot() {
+    fn order_notice_field_manual_actions_admit_real_history_and_exact_snapshot() {
         use crate::order_notice_recovery as owner;
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = crate::support::critical_op::install_test_gate();
@@ -3245,15 +3246,15 @@ pub(crate) mod tests {
             (owner::KEEP, "order-customer-correction.keep-server"),
             (owner::RESEND, "order-customer-correction.resend"),
         ] {
-            let (db, answer) = order_notice_tomikro_fixture();
+            let (db, answer) = order_notice_field_fixture();
             let server = crate::tests::fake_http::MockServer::new(answer.to_string());
-            order_notice_tomikro_endpoint(&server.url);
+            order_notice_field_endpoint(&server.url);
             {
                 let conn = db.state.conn.lock().unwrap();
                 order_notice_legacy_audit(&conn);
                 assert!(!crate::order_notice_auto::eligible(
                     &conn,
-                    &owner::refused(&conn, TOMIKRO_QUEUE).unwrap().unwrap()
+                    &owner::refused(&conn, FIELD_QUEUE).unwrap().unwrap()
                 )
                 .unwrap());
             }
@@ -3270,8 +3271,8 @@ pub(crate) mod tests {
             let state = std::sync::Arc::new(sync::SyncState::new());
             let cancel = tokio_util::sync::CancellationToken::new();
             let request = json!({"actionId":action,"issueCode":"customer_correction_refused",
-                "recipeId":recipe,"recipeVersion":1,"entityType":"order","entityId":TOMIKRO_QUEUE,
-                "params":{"queueId":TOMIKRO_QUEUE},"snapshotPointId":snapshot.id});
+                "recipeId":recipe,"recipeVersion":1,"entityType":"order","entityId":FIELD_QUEUE,
+                "params":{"queueId":FIELD_QUEUE},"snapshotPointId":snapshot.id});
             let _action = crate::support::remedies::action_gate().try_begin().unwrap();
             let result = recovery_execute_action_on_blocking_worker(
                 Some(request),
@@ -3299,12 +3300,12 @@ pub(crate) mod tests {
                 requests[0].path,
                 format!("/api/pos/orders/sync?order_id={REMOTE_ORDER}")
             );
-            assert_order_notice_tomikro_outcome(
+            assert_order_notice_field_outcome(
                 &db.state.conn.lock().unwrap(),
                 action == owner::RESEND,
             );
             if action == owner::RESEND {
-                tauri::async_runtime::block_on(acknowledge_order_notice_tomikro_resend(
+                tauri::async_runtime::block_on(acknowledge_order_notice_field_resend(
                     &db.state, &state, &cancel, answer,
                 ));
             }
@@ -3312,13 +3313,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn order_notice_tomikro_automatic_retries_busy_writer_and_keeps_real_reason() {
+    async fn order_notice_field_automatic_retries_busy_writer_and_keeps_real_reason() {
         use crate::order_notice_auto as automatic;
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = crate::support::critical_op::install_test_gate();
         let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
         crate::order_notice_recovery::set_test_reachable(true);
-        let (db, answer) = order_notice_tomikro_fixture();
+        let (db, answer) = order_notice_field_fixture();
         let state = sync::SyncState::new();
         let cancel = tokio_util::sync::CancellationToken::new();
         let writer = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -3332,17 +3333,17 @@ pub(crate) mod tests {
                     *writer.lock().unwrap() = Some(conn);
                 }
             });
-        order_notice_tomikro_endpoint(&server.url);
-        let failure = automatic::attempt(&db.state, &state, &cancel, TOMIKRO_QUEUE)
+        order_notice_field_endpoint(&server.url);
+        let failure = automatic::attempt(&db.state, &state, &cancel, FIELD_QUEUE)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
-            automatic::persist_failure(&db.state.db_path, TOMIKRO_QUEUE, &failure),
+            automatic::persist_failure(&db.state.db_path, FIELD_QUEUE, &failure),
             Err("NOTICE_DATABASE_BUSY".into())
         );
         drop(writer.lock().unwrap().take());
-        automatic::persist_failure(&db.state.db_path, TOMIKRO_QUEUE, &failure).unwrap();
+        automatic::persist_failure(&db.state.db_path, FIELD_QUEUE, &failure).unwrap();
         let db = db.restart();
         {
             let conn = db.state.conn.lock().unwrap();
@@ -3351,45 +3352,41 @@ pub(crate) mod tests {
                 evidence[0]["automatic_attempt"],
                 json!({"ran":true,"outcome":"failed","reason":"NOTICE_DATABASE_BUSY"})
             );
-            let row = crate::order_notice_recovery::refused(&conn, TOMIKRO_QUEUE)
+            let row = crate::order_notice_recovery::refused(&conn, FIELD_QUEUE)
                 .unwrap()
                 .unwrap();
             assert!(!automatic::eligible(&conn, &row).unwrap());
             conn.execute("UPDATE recovery_action_log SET payload_json=json_set(payload_json,'$.retryAtMs',0) WHERE id=?1",
-                [format!("automatic-order-header:{TOMIKRO_QUEUE}")]).unwrap();
+                [format!("automatic-order-header:{FIELD_QUEUE}")]).unwrap();
             assert!(automatic::eligible(&conn, &row).unwrap());
         }
         let server = crate::tests::fake_http::MockServer::new(answer.to_string());
-        order_notice_tomikro_endpoint(&server.url);
-        assert!(
-            automatic::attempt(&db.state, &state, &cancel, TOMIKRO_QUEUE)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            automatic::attempt(&db.state, &state, &cancel, TOMIKRO_QUEUE)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        order_notice_field_endpoint(&server.url);
+        assert!(automatic::attempt(&db.state, &state, &cancel, FIELD_QUEUE)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(automatic::attempt(&db.state, &state, &cancel, FIELD_QUEUE)
+            .await
+            .unwrap()
+            .is_none());
         assert_eq!(server.count(), 1);
         let conn = db.state.conn.lock().unwrap();
-        assert_order_notice_tomikro_outcome(&conn, true);
+        assert_order_notice_field_outcome(&conn, true);
         let count: i64 = conn.query_row("SELECT json_extract(payload_json,'$.attemptCount') FROM recovery_action_log WHERE id=?1",
-            [format!("automatic-order-header:{TOMIKRO_QUEUE}")], |r| r.get(0)).unwrap();
+            [format!("automatic-order-header:{FIELD_QUEUE}")], |r| r.get(0)).unwrap();
         assert_eq!(count, 2);
         drop(conn);
-        acknowledge_order_notice_tomikro_resend(&db.state, &state, &cancel, answer).await;
+        acknowledge_order_notice_field_resend(&db.state, &state, &cancel, answer).await;
     }
 
     #[test]
-    fn order_notice_tomikro_manual_metadata_preserves_real_line_drift() {
+    fn order_notice_field_manual_metadata_preserves_real_line_drift() {
         let _keys = crate::tests::fake_keyring::install_empty();
-        let (db, answer) = order_notice_tomikro_fixture();
+        let (db, answer) = order_notice_field_fixture();
         let conn = db.state.conn.lock().unwrap();
         use crate::order_notice_recovery as owner;
-        let row = owner::refused(&conn, TOMIKRO_QUEUE).unwrap().unwrap();
+        let row = owner::refused(&conn, FIELD_QUEUE).unwrap().unwrap();
         let before = owner::capture(&conn, &row).unwrap();
         owner::verify(&before, &answer).unwrap();
         for (field, value) in [
@@ -3413,17 +3410,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn order_notice_tomikro_parked_rows_refuse_both_generic_retries() {
+    async fn order_notice_field_parked_rows_refuse_both_generic_retries() {
         let _keys = crate::tests::fake_keyring::install_empty();
         let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
-        let (db, _) = order_notice_tomikro_fixture();
+        let (db, _) = order_notice_field_fixture();
         let server = crate::tests::fake_http::MockServer::new("{}");
-        order_notice_tomikro_endpoint(&server.url);
+        order_notice_field_endpoint(&server.url);
         let auth = auth::AuthState::new();
         let state = std::sync::Arc::new(sync::SyncState::new());
         let cancel = tokio_util::sync::CancellationToken::new();
         for action in ["retrySync", "runParitySyncNow"] {
-            let request = json!({"actionId":action,"issueCode":"UNKNOWN_CONFLICT_REVIEW","entityType":"orders","entityId":TOMIKRO_ORDER});
+            let request = json!({"actionId":action,"issueCode":"UNKNOWN_CONFLICT_REVIEW","entityType":"orders","entityId":FIELD_ORDER});
             let error = recovery_execute_action_core(
                 Some(request),
                 false,
@@ -3442,7 +3439,7 @@ pub(crate) mod tests {
         let row: (String, i64) = conn
             .query_row(
                 "SELECT status,attempts FROM parity_sync_queue WHERE id=?1",
-                [TOMIKRO_QUEUE],
+                [FIELD_QUEUE],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
@@ -3481,8 +3478,8 @@ pub(crate) mod tests {
     ) {
         let _keys = crate::tests::fake_keyring::install_empty();
         let _gate = crate::support::critical_op::install_test_gate();
-        let (db, _) = order_notice_tomikro_fixture();
-        order_notice_tomikro_endpoint("http://127.0.0.1:15401");
+        let (db, _) = order_notice_field_fixture();
+        order_notice_field_endpoint("http://127.0.0.1:15401");
         let auth = auth::AuthState::new();
         auth::tests::login_as_admin(&db.state, &auth);
         auth::tests::insert_active_shift_on_till(&db.state, TERMINAL, "cashier");
@@ -3495,7 +3492,7 @@ pub(crate) mod tests {
                    currency='EUR', ghost_metadata=?1,
                    staff_shift_id=(SELECT id FROM staff_shifts WHERE terminal_id=?2 AND status='active' LIMIT 1)
                  WHERE id=?3",
-                rusqlite::params![json!({"food_delivery":{"payment_method":"cash","prepaid":false,"delivery_provider":"platform_delivery"}}).to_string(), TERMINAL, TOMIKRO_ORDER],
+                rusqlite::params![json!({"food_delivery":{"payment_method":"cash","prepaid":false,"delivery_provider":"platform_delivery"}}).to_string(), TERMINAL, FIELD_ORDER],
             ).unwrap();
             conn.execute(
                 "INSERT INTO cash_drawer_sessions
@@ -3518,8 +3515,8 @@ pub(crate) mod tests {
         let request = |snapshot: &str| {
             json!({
                 "actionId":"repairPlatformSettlementMismatch", "issueCode":"platform_settlement_mismatch",
-                "entityType":"order", "entityId":TOMIKRO_ORDER, "orderId":TOMIKRO_ORDER,
-                "snapshotPointId":snapshot, "routeTarget":{"screen":"orderPayment","orderId":TOMIKRO_ORDER}
+                "entityType":"order", "entityId":FIELD_ORDER, "orderId":FIELD_ORDER,
+                "snapshotPointId":snapshot, "routeTarget":{"screen":"orderPayment","orderId":FIELD_ORDER}
             })
         };
         let snapshot = recovery::create_pre_recovery_action_snapshot(&db.state).unwrap();

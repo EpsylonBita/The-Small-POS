@@ -2,7 +2,7 @@ use serde_json::Value;
 use tauri::{Emitter, Manager};
 
 use crate::database_lock::run_blocking_command;
-use crate::{api, auth, core_helpers, db, storage};
+use crate::{auth, db, storage};
 
 fn parse_permission_payload(arg0: Option<Value>) -> Option<String> {
     let payload = arg0?;
@@ -79,7 +79,7 @@ pub async fn auth_login(arg0: Option<Value>, app: tauri::AppHandle) -> Result<Va
         if result.is_ok() {
             // Refresh the fiscal-active verdict on the next sync pass after a
             // login, like Android's post-login fiscal status check.
-            crate::fiscal::status::mark_due();
+            crate::fiscal::status::mark_signed_in();
         }
         result
     })
@@ -295,43 +295,15 @@ pub async fn auth_setup_pin(arg0: Option<Value>, app: tauri::AppHandle) -> Resul
                 return Err("Unauthorized: active admin session required to change PIN".into());
             }
         }
+        let upload = arg0
+            .as_ref()
+            .is_some_and(|payload| payload["adminPin"].is_string());
         let result = auth::setup_pin(arg0, &db)?;
-
-        // Fire-and-forget: acknowledge PIN reset to admin server so the remote
-        // pos_configurations flag doesn't re-sync as true on next settings fetch.
-        tokio::spawn(async move {
-            let Some(api_key) = storage::get_credential("pos_api_key") else {
-                return;
-            };
-            let Some(admin_url) = storage::get_credential("admin_dashboard_url") else {
-                return;
-            };
-            let Some(terminal_id) = storage::get_credential("terminal_id") else {
-                return;
-            };
-
-            // Wave 1 C3: validate terminal_id shape before path interpolation.
-            // Same rationale as commands/api_bridge.rs (C2). Because this runs
-            // in a detached fire-and-forget tokio::spawn, a validation failure
-            // is logged at warn! and the ack is skipped — the server will
-            // re-send the pin_reset_required flag on the next settings fetch,
-            // giving us another chance if the keyring is later repaired.
-            let Ok(terminal_id) = core_helpers::validate_terminal_id_path_safe(&terminal_id) else {
-                tracing::warn!(
-                    "Skipping PIN-reset ack: terminal_id in keyring failed UUID validation"
-                );
-                return;
-            };
-            let path = format!("/api/pos/settings/{terminal_id}");
-            let body = serde_json::json!({
-                "settings": { "terminal": { "pin_reset_required": false } }
+        if upload {
+            tauri::async_runtime::spawn(async move {
+                auth::upload_pending_pin(&app.state::<db::DbState>()).await;
             });
-            match api::fetch_from_admin(&admin_url, &api_key, &path, "POST", Some(body)).await {
-                Ok(_) => tracing::info!("PIN reset acknowledged to admin server"),
-                Err(e) => tracing::warn!("Failed to ack PIN reset to admin (non-fatal): {e}"),
-            }
-        });
-
+        }
         Ok(result)
     })
     .await

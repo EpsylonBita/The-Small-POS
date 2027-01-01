@@ -379,11 +379,12 @@ fn compare_phone(tip: i64) {
     let mut auto_queue = queued_payment(&auto_conn, auto_payment);
     assert!(phone_queue.get("collected_by").is_none());
     assert!(auto_queue.get("collected_by").is_none());
-    assert_eq!(phone_queue["collectedBy"], Value::Null);
+    // The till tells the server who carries the cash.
+    assert_eq!(phone_queue["collectedBy"], "driver_shift");
+    assert_eq!(auto_queue["collectedBy"], "driver_shift");
     if tip > 0 {
         // The release's delivery tip tail rebuilds from the row with the
         // recovery payload shape. Its additional keys carry no provenance.
-        assert!(auto_queue.get("collectedBy").is_none());
         assert!(auto_queue.get("metadata").is_none());
         assert_eq!(auto_queue["payment_id"], auto_payment);
         assert_eq!(auto_queue["local_payment_id"], auto_payment);
@@ -415,7 +416,7 @@ fn compare_phone(tip: i64) {
                 "settlement_adjustments",
             ],
         );
-        remove_keys(&mut phone_queue, &["collectedBy", "metadata"]);
+        remove_keys(&mut phone_queue, &["metadata"]);
     }
     for queue in [&mut phone_queue, &mut auto_queue] {
         remove_keys(queue, &["paymentId", "orderId"]);
@@ -423,7 +424,7 @@ fn compare_phone(tip: i64) {
     assert_eq!(auto_queue, phone_queue);
 
     // The cash recorded after the assignment counts on the driver's record too.
-    // It stayed 0 there until the driver's checkout (Tomikro, 16/12/2026).
+    // It stayed 0 there until the driver's checkout (field incident).
     let phone_earning = earning(&phone_conn, "phone");
     for key in ["cash", "return"] {
         assert_eq!(phone_earning[key], 1200);
@@ -468,7 +469,7 @@ fn compare_phone(tip: i64) {
             json!({
                 "terminal_id": TERMINAL, "local_order_id": order_id, "local_payment_id": payment,
                 "canonical_idempotency_key": key, "payment_origin": "manual",
-                "staff_id": DRIVER, "staff_shift_id": SHIFT
+                "staff_id": DRIVER, "staff_shift_id": SHIFT, "collected_by": "driver_shift"
             })
         );
         remove_keys(

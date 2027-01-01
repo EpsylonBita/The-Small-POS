@@ -994,11 +994,11 @@ fn fix2_win_item1_pending_card_tip_follows_change_driver_and_unassign() {
     );
 }
 
-/// Το Μικρό Παρίσι, 23/11/2026, a driver's shift from 18:21 to 23:50: five
+/// a live shop, 23/11/2026, a driver's shift from 18:21 to 23:50: five
 /// phone orders and one BOX order paid in cash (54,50 €), and six BOX orders
 /// the customers had paid online (66,70 €). The checkout printed all twelve
 /// with the cash mark and said nothing of the money paid online.
-fn tomikro_evening_orders() -> Vec<Order> {
+fn field_evening_orders() -> Vec<Order> {
     let cash = |code: &str, cents: i64| {
         json!({
             "code": code, "source": "phone", "totalCents": cents, "headerTipCents": 0,
@@ -1057,7 +1057,7 @@ fn a_delivery_the_customer_paid_online_is_never_shown_as_cash() {
     let db = test_db();
     let cashier = open_cashier(&db);
     let shift_id = open_driver(&db, 20.0);
-    for order in tomikro_evening_orders() {
+    for order in field_evening_orders() {
         seed_scenario_order(&db, &order);
         if order.flow == "auto_cash_writer" {
             record_auto_cash_at_assignment(&db, &order);
@@ -1224,7 +1224,7 @@ fn a_delivery_the_customer_paid_online_is_never_shown_as_cash() {
     assert_eq!(reprint["driverDeliveries"], summary["driverDeliveries"]);
 }
 
-/// Το Μικρό Παρίσι, 20/12/2026: an order paid in cash at 00:13, and a driver
+/// a live shop, 20/12/2026: an order paid in cash at 00:13, and a driver
 /// who checked in at 00:27 and took it out. The slip's first calculation left
 /// out what was received before the check-in: cash 10.00 and a total of 16.60,
 /// above a correct return of 36.10. Every reader of the shift has the cash the

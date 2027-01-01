@@ -151,7 +151,7 @@ type TranslateFn = ReturnType<typeof useTranslation>['t'];
  * The phone field's verdict, from the shared rule both POS apps use
  * (shared/services/phone-input-validation.ts).
  *
- * Incident 2026-09-28 (Tomikro): an 11-digit mobile passed this form (it only
+ * Incident 2026-09-28 (field incident): an 11-digit mobile passed this form (it only
  * checked "not empty"), the office refused it and the queued customer blocked
  * the Z. Now the field turns red with «must have 10 digits (you entered 11)».
  *

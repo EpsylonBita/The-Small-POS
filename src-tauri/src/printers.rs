@@ -182,7 +182,7 @@ pub(crate) fn remember_network_printer_brand(host: &str, brand: PrinterBrand) {
 /// that is asleep, busy or already printing misses the 1.2 s window. Falling
 /// back to ESC/POS then sends GS v 0 raster, which a Star prints as pages of
 /// gibberish, and that keeps it too busy to answer the next probe either
-/// (Tomikro, 31/10/2026). So an unanswered probe keeps the last known brand.
+/// (field incident). So an unanswered probe keeps the last known brand.
 fn keep_last_known_network_brand(host: &str, probed: PrinterBrand) -> PrinterBrand {
     if probed != PrinterBrand::Unknown {
         return probed;
@@ -3573,7 +3573,7 @@ mod tests {
 
     #[test]
     fn test_detect_network_printer_brand_keeps_star_when_its_page_stops_answering() {
-        // Tomikro 31/10/2026: after 38 idle minutes the Star's web page missed
+        // field incident: after 38 idle minutes the Star's web page missed
         // the probe window, the brand became Unknown and receipts went out as
         // ESC/POS raster, which the Star printed as pages of gibberish.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback http listener");

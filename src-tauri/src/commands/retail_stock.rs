@@ -101,7 +101,7 @@ pub(crate) fn unsynced_retail_quantities(
 }
 
 // On the blocking pool, never the window thread or a runtime worker: it reads
-// the main connection (Tomikro 20/10/2026, see database_lock.rs).
+// the main connection (field incident, see database_lock.rs).
 #[tauri::command]
 pub async fn orders_get_unsynced_retail_quantities(app: tauri::AppHandle) -> Result<Value, String> {
     run_blocking_command("orders_get_unsynced_retail_quantities", move || {

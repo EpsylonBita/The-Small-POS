@@ -154,6 +154,134 @@ function renderShell(overrides: Partial<React.ComponentProps<typeof RepairsShell
 }
 
 describe('RepairsShell', () => {
+  const guide = {
+    guided: true,
+    onLater: vi.fn(),
+    onExecuteCommand: vi.fn().mockResolvedValue(undefined),
+    onStagePhoto: vi.fn(),
+    isOffline: false,
+    hasActiveShift: true,
+    connectivity: 'online' as const,
+    conflicts: [],
+  }
+
+  it('searches parts and labour together and adds one catalog line without consuming stock', async () => {
+    const execute = vi.fn().mockResolvedValue(undefined)
+    const onCatalogSearch = vi.fn().mockImplementation(async (kind: string) => [{
+      key: kind, kind, nameSnapshot: kind === 'part' ? 'A54 Screen' : 'Labour A54',
+      unitPriceSnapshot: kind === 'part' ? 80 : 20, skuSnapshot: 'A54', description: null,
+      unitCostSnapshot: null, retailProductId: kind === 'part' ? repairs[0].id : null,
+      retailVariantId: null, serviceId: null, vatRateSnapshot: 0,
+    }])
+    renderShell({ ...guide, onExecuteCommand: execute, onCatalogSearch,
+      workspace: { ...workspace, repair: { ...workspace.repair, status: 'diagnosing' }, allowedTransitions: ['waiting_customer_approval'] } })
+    const input = screen.getByRole('searchbox')
+    fireEvent.change(input, { target: { value: 'A54' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    const add = await screen.findByRole('button', { name: `${en.repairs.actions.planLine} · A54 Screen` })
+    expect(screen.getByText('Labour A54')).toBeVisible()
+    expect(onCatalogSearch).toHaveBeenCalledWith('part', 'A54')
+    expect(onCatalogSearch).toHaveBeenCalledWith('labour', 'A54')
+    fireEvent.click(add)
+    await waitFor(() => expect(screen.queryByText('Labour A54')).not.toBeInTheDocument())
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith({
+      command: 'plan_line',
+      payload: expect.objectContaining({ line_type: 'part', quantity: '1', unit_price_snapshot: '80',
+        retail_product_id: repairs[0].id, vat_rate_snapshot: '0' }),
+    })
+  })
+
+  it('keeps diagnosis prominent, print actions separated and Later in the header', () => {
+    renderShell({ ...guide, onPrintRepair: vi.fn(), workspace: {
+      ...workspace, repair: { ...workspace.repair, status: 'received' }, allowedTransitions: ['diagnosing'],
+    } })
+    const panel = screen.getByTestId('repair-guide')
+    const diagnose = within(panel).getByRole('button', { name: en.repairs.guide.diagnose })
+    const intake = within(panel).getByRole('button', { name: en.repairs.actions.printIntake })
+    const label = within(panel).getByRole('button', { name: en.repairs.actions.printLabel })
+    const later = screen.getByRole('button', { name: en.repairs.guide.later })
+    expect(diagnose).toHaveClass('min-h-12')
+    expect(intake.parentElement).toHaveClass('flex-wrap', 'gap-3')
+    expect(intake.parentElement).toBe(label.parentElement)
+    expect(later.closest('header')).not.toBeNull()
+    for (const action of [intake, label, later]) {
+      expect(action).toBeVisible()
+      expect(action).toHaveClass('min-h-11', 'text-sm')
+    }
+  })
+
+  it('guides a received repair through assignment and diagnosis and preserves the full workspace', async () => {
+    const staffId = '77777777-7777-4777-8777-777777777777'
+    const execute = vi.fn().mockResolvedValue(undefined)
+    renderShell({ ...guide, currentStaffId: staffId, onExecuteCommand: execute,
+      workspace: { ...workspace, repair: { ...workspace.repair, status: 'received' }, allowedTransitions: ['diagnosing'] },
+    })
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'All actions' }))
+    expect(screen.getAllByRole('tab')).toHaveLength(8)
+    fireEvent.click(screen.getByRole('button', { name: 'Back to guide' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Assign to me and start diagnosis' }))
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(2))
+    expect(execute).toHaveBeenNthCalledWith(1, { command: 'assign_repair', payload: { assigned_staff_id: staffId } })
+    expect(execute).toHaveBeenNthCalledWith(2, expect.objectContaining({ payload: expect.objectContaining({ target_status: 'diagnosing' }) }))
+  })
+
+  it('opens the exact pending estimate even when the status is diagnosing, without another quote', async () => {
+    const execute = vi.fn().mockResolvedValue(undefined)
+    const estimateId = '66666666-6666-4666-8666-666666666666'
+    renderShell({ ...guide, onExecuteCommand: execute, workspace: {
+      ...workspace,
+      repair: { ...workspace.repair, status: 'diagnosing' },
+      estimates: [{ id: estimateId, version: 2, supersedesEstimateId: null, currency: 'EUR', subtotalAmount: 100,
+        discountAmount: 0, taxAmount: 0, totalAmount: 100, validUntil: null, note: 'Samsung Galaxy A54',
+        aggregateVersion: 6, issuedAt: workspace.repair.updatedAt, createdAt: workspace.repair.updatedAt }],
+    } })
+    expect(screen.getByTestId('repair-guide')).toHaveAttribute('data-step', 'approval')
+    expect(screen.getByText('€100.00')).toBeVisible()
+    expect(screen.queryByRole('button', { name: en.repairs.actions.createEstimate })).not.toBeInTheDocument()
+    const approve = screen.getByRole('button', { name: en.repairs.guide.approve })
+    expect(approve).toHaveClass('min-h-12')
+    expect(approve.parentElement).toHaveClass('gap-3', 'items-center')
+    expect(screen.getByRole('button', { name: en.repairs.actions.recordRejection })).toHaveClass('min-h-11')
+    fireEvent.click(approve)
+    await waitFor(() => expect(execute).toHaveBeenCalledWith({
+      command: 'record_approval',
+      payload: expect.objectContaining({ estimate_id: estimateId, decision: 'accepted', decision_source: 'in_person' }),
+    }))
+  })
+
+  it('stops on a failed quality note, then saves a successful note just once on a status retry', async () => {
+    const execute = vi.fn().mockRejectedValueOnce(new Error('REPAIR_INVALID_STATE'))
+      .mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('REPAIR_INVALID_STATE')).mockResolvedValue(undefined)
+    renderShell({ ...guide, onExecuteCommand: execute, workspace: {
+      ...workspace, repair: { ...workspace.repair, status: 'quality_check' }, allowedTransitions: ['ready', 'repairing'],
+    } })
+    expect(screen.getByRole('button', { name: en.repairs.guide.rework })).toBeDisabled()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Touch OK' } })
+    const ready = screen.getByRole('button', { name: en.repairs.guide.ready })
+    fireEvent.click(ready)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(execute).toHaveBeenCalledTimes(1)
+    fireEvent.click(ready)
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(3))
+    fireEvent.click(ready)
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(4))
+    expect(execute.mock.calls.map(([command]) => command.command)).toEqual(['add_note', 'add_note', 'transition_status', 'transition_status'])
+  })
+
+  it('uses the existing payment panel directly for a ready ticket and never records a payment on open', async () => {
+    const moneyService = {
+      getSettlement: vi.fn().mockResolvedValue(null), createOrRefreshSettlement: vi.fn(),
+      recordPayment: vi.fn(), recordRefund: vi.fn(), fiscalize: vi.fn(), deliver: vi.fn(),
+    }
+    renderShell({ ...guide, moneyService })
+    expect(screen.getByTestId('repair-guide')).toHaveAttribute('data-step', 'payments')
+    expect(await screen.findByRole('region', { name: 'Repair payments' })).toBeVisible()
+    expect(moneyService.recordPayment).not.toHaveBeenCalled()
+    expect(moneyService.deliver).not.toHaveBeenCalled()
+  })
+
   it('shows a short reference in the queue and workspace and finds the repair by either reference', () => {
     const displayNumber = 'R-BR1796262383-26-000002'
     const aliases = ['R-OFF-A1B2-000002']

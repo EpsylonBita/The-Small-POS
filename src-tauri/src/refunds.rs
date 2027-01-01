@@ -110,40 +110,55 @@ fn default_refund_method_for_tender(payment_method: &str) -> RefundMethod {
     }
 }
 
-/// Does a courier still hold this order's cash (an unsettled, untransferred
-/// driver earning)? The rule a new cash refund's `cash_handler` follows when
-/// the caller names none (shared rule R2): `driver_shift` then, else
-/// `cashier_drawer`. The same earning the `driver_shift` write lowers.
+/// Only an open earning can spend cash the courier still carries for this order.
+pub(crate) fn driver_cash_available_cents(
+    conn: &Connection,
+    order_id: &str,
+) -> Result<i64, String> {
+    let active: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+             SELECT 1 FROM driver_earnings de
+             JOIN staff_shifts ss ON ss.id = de.staff_shift_id
+              WHERE de.order_id = ?1
+                AND ss.role_type = 'driver' AND ss.status = 'active' AND ss.check_out_time IS NULL
+                AND COALESCE(de.settled, 0) = 0
+                AND COALESCE(de.is_transferred, 0) = 0
+         )",
+            params![order_id],
+            |row| row.get(0),
+        )
+        .map_err(crate::edit_settlement_recovery::storage_error)?;
+    if !active {
+        return Ok(0);
+    }
+    Ok(
+        crate::order_ownership::courier_order_tender_cents(conn, order_id)?
+            .cash_cents
+            .max(0),
+    )
+}
+
 pub(crate) fn courier_still_holds_order_cash(
     conn: &Connection,
     order_id: &str,
+    amount_cents: i64,
 ) -> Result<bool, String> {
-    conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM driver_earnings
-              WHERE order_id = ?1
-                AND COALESCE(settled, 0) = 0
-                AND COALESCE(is_transferred, 0) = 0
-         )",
-        params![order_id],
-        |row| row.get(0),
-    )
-    .map_err(crate::edit_settlement_recovery::storage_error)
+    Ok(amount_cents > 0 && driver_cash_available_cents(conn, order_id)? >= amount_cents)
 }
 
-/// Who hands a new cash refund back (shared rule R2, round 3, 01/10/2026;
-/// Android `resolveRefundCashHandlingAsync`): the courier (`driver_shift`)
-/// while their earning on the order is still unsettled (they still hold the
-/// cash), else the drawer (`cashier_drawer`). Every new cash refund records
-/// it, so each reader counts it once. The rule decides, never the caller
-/// (round 3 review: the refund screen's picker let a cashier book a refund
-/// on the drawer while the courier still held the cash; Android has none).
-fn cash_handler_by_rule(conn: &Connection, order_id: &str) -> Result<CashHandler, String> {
-    Ok(if courier_still_holds_order_cash(conn, order_id)? {
-        CashHandler::DriverShift
-    } else {
-        CashHandler::CashierDrawer
-    })
+fn cash_handler_by_rule(
+    conn: &Connection,
+    order_id: &str,
+    amount_cents: i64,
+) -> Result<CashHandler, String> {
+    Ok(
+        if courier_still_holds_order_cash(conn, order_id, amount_cents)? {
+            CashHandler::DriverShift
+        } else {
+            CashHandler::CashierDrawer
+        },
+    )
 }
 
 /// SQL predicate over a refund adjustment aliased `pa` of a payment aliased
@@ -154,7 +169,8 @@ fn cash_handler_by_rule(conn: &Connection, order_id: &str) -> Result<CashHandler
 /// legacy cash reading.
 pub(crate) fn refund_counts_as_cash_sql(pa: &str, op: &str) -> String {
     format!(
-        "(COALESCE({pa}.imported_remote, 0) = 0 AND LOWER(COALESCE(NULLIF(TRIM({pa}.refund_method), ''), NULLIF(TRIM({op}.method), ''), 'cash')) = 'cash')"
+        "((COALESCE({pa}.imported_remote, 0) = 0 OR
+           ({pa}.staff_shift_id IS NOT NULL AND {pa}.cash_handler='cashier_drawer')) AND LOWER(COALESCE(NULLIF(TRIM({pa}.refund_method), ''), NULLIF(TRIM({op}.method), ''), 'cash')) = 'cash')"
     )
 }
 
@@ -467,7 +483,7 @@ pub(crate) fn record_drawer_refund(
             params![amount, cents, at, shift, drawer],
         )
         .map_err(crate::edit_settlement_recovery::storage_error)?;
-    if drawer.is_some() && changed != 1 {
+    if changed != 1 {
         return Err("REFUND_CASH_DRAWER_REQUIRED".into());
     }
     Ok(())
@@ -569,7 +585,16 @@ fn refund_payment_with_cash_handler(
             if approval.args()["amount_minor"].as_i64() != Some(cents)
                 || requested_refund_method.map(RefundMethod::as_str)
                     != approval.args()["tender"].as_str()
-                || requested_cash_handler != Some(CashHandler::CashierDrawer)
+                || requested_cash_handler
+                    != Some(
+                        if requested_refund_method == Some(RefundMethod::Cash)
+                            && approval.drawer().is_none()
+                        {
+                            CashHandler::DriverShift
+                        } else {
+                            CashHandler::CashierDrawer
+                        },
+                    )
                 || client_idempotency_key.as_deref() != Some(approval.refund_key()?.as_str())
             {
                 return Err("REFUND_APPROVAL_MISMATCH".into());
@@ -675,7 +700,7 @@ fn refund_payment_with_cash_handler(
     );
     let applied_edit = matches!(caller, RefundCaller::AppliedSupportEdit { .. });
     let cash_handler = match refund_method {
-        RefundMethod::Cash if manual_cancellation || support.is_some() || applied_edit => {
+        RefundMethod::Cash if manual_cancellation || applied_edit => {
             Some(CashHandler::CashierDrawer)
         }
         // A Bank return of a payment whose staff cash the cashier received in
@@ -688,7 +713,13 @@ fn refund_payment_with_cash_handler(
             Some(CashHandler::CashierDrawer)
         }
         RefundMethod::Cash => {
-            let by_rule = cash_handler_by_rule(conn, &order_id)?;
+            let by_rule =
+                cash_handler_by_rule(conn, &order_id, Cents::round_half_even(amount).as_i64())?;
+            if let Some(approval) = support {
+                if approval.drawer().is_some() != (by_rule == CashHandler::CashierDrawer) {
+                    return Err("REFUND_APPROVAL_MISMATCH".into());
+                }
+            }
             if let Some(requested) = requested_cash_handler.filter(|handler| *handler != by_rule) {
                 info!(
                     payment_id = %payment_id,
@@ -780,6 +811,35 @@ fn refund_payment_with_cash_handler(
         .ok()
         .flatten();
 
+    // A local drawer can have a non-UUID key. Keep that link even if sync omits it.
+    let drawer_shift = if cash_handler == Some(CashHandler::CashierDrawer)
+        && refund_method == RefundMethod::Cash
+    {
+        if let Some(approval) = support {
+            approval.drawer().map(|(_, shift)| shift.to_owned())
+        } else if applied_edit {
+            requested_staff_shift_id.clone()
+        } else {
+            let terminal = crate::db::get_setting(conn, "terminal", "terminal_id")
+                .or_else(|| crate::storage::get_credential("terminal_id"));
+            let branch = crate::db::get_setting(conn, "terminal", "branch_id");
+            let owner = conn.query_row(
+                "SELECT ss.id FROM cash_drawer_sessions d
+                 JOIN staff_shifts ss ON ss.id=d.staff_shift_id JOIN orders o ON o.id=?1
+                 WHERE ss.status='active' AND ss.check_out_time IS NULL
+                   AND ss.role_type IN ('cashier','manager') AND d.closed_at IS NULL
+                   AND d.cashier_id=ss.staff_id AND d.branch_id=ss.branch_id
+                   AND (o.branch_id IS NULL OR o.branch_id=ss.branch_id)
+                   AND (?2 IS NULL OR d.branch_id=?2) AND (?3 IS NULL OR d.terminal_id=?3)
+                   AND (ss.terminal_id IS NULL OR ss.terminal_id=d.terminal_id)
+                 ORDER BY (ss.id=?4) DESC, (ss.role_type='cashier') DESC, julianday(ss.check_in_time) DESC, ss.id LIMIT 1",
+                params![order_id,branch,terminal,requested_staff_shift_id], |r|r.get::<_,String>(0)
+            ).optional().map_err(crate::edit_settlement_recovery::storage_error)?;
+            Some(owner.ok_or("REFUND_CASH_DRAWER_REQUIRED")?)
+        }
+    } else {
+        None
+    };
     let (resolved_staff_id, resolved_staff_shift_id) = if let Some(approval) = support {
         // A shift identifies the payout drawer only. It does not identify the actor.
         (None, approval.drawer().map(|(_, shift)| shift.to_owned()))
@@ -808,6 +868,10 @@ fn refund_payment_with_cash_handler(
                 .or(order_shift_id.as_deref()),
         )
     };
+    let sync_shift_id = match drawer_shift.as_ref() {
+        Some(shift) => normalize_uuid_text(Some(shift)),
+        None => resolved_staff_shift_id.clone(),
+    };
     let remote_order_id = load_adjustment_remote_order_id(conn, &order_id);
 
     // W4c dual-write: populate `amount_cents` alongside REAL `amount`.
@@ -826,7 +890,7 @@ fn refund_payment_with_cash_handler(
             amount_cents,
             reason,
             resolved_staff_id,
-            resolved_staff_shift_id,
+            drawer_shift.as_ref().or(resolved_staff_shift_id.as_ref()),
             initial_sync_state,
             stored_refund_method,
             cash_handler.map(CashHandler::as_str),
@@ -853,9 +917,6 @@ fn refund_payment_with_cash_handler(
     // moves no drawer cash.
     match (refund_method, cash_handler) {
         (RefundMethod::Cash, Some(CashHandler::CashierDrawer)) => {
-            let target_shift_id = normalize_non_empty_text(requested_staff_shift_id.as_deref())
-                .or(payment_shift_id.clone())
-                .or(order_shift_id.clone());
             if let Some(approval) = support {
                 let (drawer, shift) = approval.drawer().ok_or("REFUND_CASH_DRAWER_REQUIRED")?;
                 let scope = approval.scope();
@@ -881,7 +942,7 @@ fn refund_payment_with_cash_handler(
                 if updated != 1 {
                     return Err("REFUND_CASH_DRAWER_REQUIRED".into());
                 }
-            } else if let Some(ref sid) = target_shift_id {
+            } else if let Some(ref sid) = drawer_shift {
                 let drawer = match caller {
                     RefundCaller::AppliedSupportEdit { drawer, .. } => drawer,
                     _ => None,
@@ -922,7 +983,9 @@ fn refund_payment_with_cash_handler(
                          updated_at = ?3
                      WHERE order_id = ?4
                        AND COALESCE(settled, 0) = 0
-                       AND COALESCE(is_transferred, 0) = 0",
+                       AND COALESCE(is_transferred, 0) = 0
+                       AND staff_shift_id IN (SELECT id FROM staff_shifts
+                           WHERE role_type='driver' AND status='active' AND check_out_time IS NULL)",
                     params![amount, amount_cents, now, order_id],
                 )
                 .map_err(crate::edit_settlement_recovery::storage_error)?;
@@ -959,7 +1022,9 @@ fn refund_payment_with_cash_handler(
                      updated_at = ?3
                  WHERE order_id = ?4
                    AND COALESCE(settled, 0) = 0
-                   AND COALESCE(is_transferred, 0) = 0",
+                   AND COALESCE(is_transferred, 0) = 0
+                   AND staff_shift_id IN (SELECT id FROM staff_shifts
+                       WHERE role_type='driver' AND status='active' AND check_out_time IS NULL)",
                 params![amount, amount_cents, now, order_id],
             );
         }
@@ -994,7 +1059,7 @@ fn refund_payment_with_cash_handler(
         amount,
         &reason,
         resolved_staff_id.as_deref(),
-        resolved_staff_shift_id.as_deref(),
+        sync_shift_id.as_deref(),
         &terminal_id,
         &branch_id,
         refund_method.wire_value(),
@@ -1491,7 +1556,6 @@ pub fn get_payment_balance(db: &DbState, payment_id: &str) -> Result<Value, Stri
     // names when the cashier picks none, and who hands cash back by the rule
     // (shown, never chosen).
     let default_refund_method = default_refund_method_for_tender(&payment_method).as_str();
-    let cash_handler_by_rule = cash_handler_by_rule(&conn, &order_id)?.as_str();
     let platform_settlement = crate::payments::payment_is_platform_settlement(&conn, payment_id)?;
 
     let total_refunds: f64 = conn
@@ -1534,6 +1598,13 @@ pub fn get_payment_balance(db: &DbState, payment_id: &str) -> Result<Value, Stri
     // cashier. The source-of-truth stays in the underlying rows; we
     // only prevent surfacing a meaningless negative to the operator.
     let balance = (original_amount - total_refunds).max(0.0);
+    let available = driver_cash_available_cents(&conn, &order_id)?;
+    let refund = Cents::round_half_even(balance).as_i64();
+    let cash_handler_by_rule = if refund > 0 && available >= refund {
+        CashHandler::DriverShift
+    } else {
+        CashHandler::CashierDrawer
+    };
 
     Ok(serde_json::json!({
         "success": true,
@@ -1544,7 +1615,8 @@ pub fn get_payment_balance(db: &DbState, payment_id: &str) -> Result<Value, Stri
         "remaining": balance,
         "status": status,
         "defaultRefundMethod": default_refund_method,
-        "cashHandlerByRule": cash_handler_by_rule,
+        "cashHandlerByRule": cash_handler_by_rule.as_str(),
+        "driverCashAvailableCents": available,
         "platformSettlement": platform_settlement,
     }))
 }
@@ -1594,9 +1666,19 @@ mod tests {
         }
     }
 
+    fn open_refund_drawer(conn: &Connection) {
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,check_in_time,created_at,updated_at)
+             VALUES('refund-shift','cashier','branch','till','cashier','active',datetime('now'),datetime('now'),datetime('now'));
+             INSERT OR IGNORE INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,opening_amount,opened_at,created_at,updated_at)
+             VALUES('refund-drawer','refund-shift','cashier','branch','till',100,datetime('now'),datetime('now'),datetime('now'));"
+        ).unwrap();
+    }
+
     /// Insert a test order + payment and return (order_id, payment_id).
     fn seed_order_and_payment(db: &DbState, order_id: &str, amount: f64) -> String {
         let conn = db.conn.lock().unwrap();
+        open_refund_drawer(&conn);
         // W4e Step 0: dual-populate REAL + cents columns. amount_cents is
         // computed via Cents::round_half_even at the bind site so the
         // fixture tracks the same rounding rule production code uses.
@@ -1689,6 +1771,7 @@ mod tests {
 
     #[test]
     fn cross_till_refund_import_limits_balance_without_drawer_or_queue_movement() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let payment = seed_order_and_payment(&db, "cross-till", 10.0);
         let remote = serde_json::json!({
@@ -1750,6 +1833,7 @@ mod tests {
     fn ecommerce_unavailable_parent_refuses_fresh_refund_and_void() {
         for read_denied in [false, true] {
             for refund in [false, true] {
+                let _keyring = crate::tests::fake_keyring::install_empty();
                 let db = test_db();
                 let payment = seed_order_and_payment(&db, "ecommerce-fresh-return", 12.0);
                 let before = ecommerce_return_snapshot(&db, &payment);
@@ -1768,6 +1852,7 @@ mod tests {
     #[test]
     fn ecommerce_saved_refund_replays_with_unavailable_parent_without_new_money() {
         for read_denied in [false, true] {
+            let _keyring = crate::tests::fake_keyring::install_empty();
             let db = test_db();
             let payment = seed_order_and_payment(&db, "ecommerce-saved-return", 12.0);
             let input = serde_json::json!({"paymentId":payment,"amount":1,"reason":"QA", "idempotencyKey":"ecommerce-original-return"});
@@ -1785,6 +1870,7 @@ mod tests {
     #[test]
     fn ecommerce_saved_void_retains_original_status_with_unavailable_parent() {
         for read_denied in [false, true] {
+            let _keyring = crate::tests::fake_keyring::install_empty();
             let db = test_db();
             let payment = seed_order_and_payment(&db, "ecommerce-saved-void", 12.0);
             void_payment_with_adjustment(&db, &payment, "QA", None, None).unwrap();
@@ -1802,6 +1888,7 @@ mod tests {
             "woocommerce:11111111-1111-4111-8111-111111111111:42:payment",
             "shopify:11111111-1111-4111-8111-111111111111:transaction:42",
         ] {
+            let _keyring = crate::tests::fake_keyring::install_empty();
             let db = test_db();
             let payment = seed_order_and_payment(&db, "ecommerce-provider-return", 12.0);
             {
@@ -1832,6 +1919,7 @@ mod tests {
     /// uncounted money out of the drawer's expected cash (30/09/2026).
     #[test]
     fn a_set_aside_payment_is_never_refunded_or_voided() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-sa", 13.0);
         {
@@ -1873,7 +1961,38 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_drawer_cannot_receive_a_new_refund() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let pay = seed_order_and_payment(&db, "closed-drawer", 20.0);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE staff_shifts SET status='closed',check_out_time=datetime('now');
+            UPDATE cash_drawer_sessions SET closed_at=datetime('now');",
+            )
+            .unwrap();
+        let result = refund_payment(
+            &db,
+            &serde_json::json!({"paymentId":pay,"staffShiftId":"refund-shift",
+            "amount":5,"reason":"Customer return","refundMethod":"cash"}),
+        );
+        assert_eq!(result.unwrap_err(), "REFUND_CASH_DRAWER_REQUIRED");
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM payment_adjustments", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn test_refund_partial() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-r1", 50.0);
 
@@ -1915,6 +2034,7 @@ mod tests {
     /// named the server payment. Refunds and voids now carry it when known.
     #[test]
     fn refund_and_void_records_name_the_server_payment_they_reverse() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let refunded = seed_order_and_payment(&db, "ord-canon-r", 20.0);
         let voided = seed_order_and_payment(&db, "ord-canon-v", 9.0);
@@ -1970,6 +2090,7 @@ mod tests {
 
     #[test]
     fn edit_settlement_refund_refreshes_parent_payment_payload_with_proof() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-edit-proof", 25.3);
 
@@ -2031,6 +2152,7 @@ mod tests {
 
     #[test]
     fn test_refund_idempotency_client_request_id_returns_duplicate() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-idem", 50.0);
 
@@ -2061,6 +2183,7 @@ mod tests {
 
     #[test]
     fn test_refund_adjustment_queue_payload_prefers_remote_order_id_and_keeps_client_order_id() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-r1-queue", 50.0);
 
@@ -2096,6 +2219,7 @@ mod tests {
 
     #[test]
     fn test_refund_full_marks_refunded() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-r2", 30.0);
 
@@ -2122,6 +2246,7 @@ mod tests {
 
     #[test]
     fn test_refund_exceeds_balance_rejected() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-r3", 20.0);
 
@@ -2137,6 +2262,7 @@ mod tests {
 
     #[test]
     fn test_refund_voided_payment_rejected() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-r4", 25.0);
 
@@ -2151,6 +2277,7 @@ mod tests {
 
     #[test]
     fn test_void_creates_adjustment() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-v1", 40.0);
 
@@ -2213,6 +2340,7 @@ mod tests {
 
     #[test]
     fn test_list_order_adjustments() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-la", 100.0);
 
@@ -2232,6 +2360,7 @@ mod tests {
 
     #[test]
     fn test_get_payment_balance() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-gb", 60.0);
 
@@ -2253,6 +2382,7 @@ mod tests {
 
     #[test]
     fn test_get_payment_balance_voided() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-gbv", 45.0);
 
@@ -2279,6 +2409,7 @@ mod tests {
     /// purpose of the test).
     #[test]
     fn test_get_payment_balance_voided_after_partial_refund() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-gbvr", 50.0);
 
@@ -2319,10 +2450,12 @@ mod tests {
 
     #[test]
     fn test_refund_waiting_parent_sync_state() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
 
         // Create order + payment where payment hasn't synced yet
         let conn = db.conn.lock().unwrap();
+        open_refund_drawer(&conn);
         // W4e Step 0: dual-populate (20.0 → 2000 cents).
         conn.execute(
             "INSERT INTO orders (id, items, total_amount, total_amount_cents, status, sync_status, created_at, updated_at)
@@ -2371,6 +2504,7 @@ mod tests {
 
     #[test]
     fn test_void_reverses_drawer_totals() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let conn = db.conn.lock().unwrap();
 
@@ -2432,13 +2566,14 @@ mod tests {
 
     #[test]
     fn test_refund_updates_drawer_refunds() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let conn = db.conn.lock().unwrap();
 
         // Create shift + drawer + order
         conn.execute(
-            "INSERT INTO staff_shifts (id, staff_id, role_type, check_in_time, status, sync_status, created_at, updated_at)
-             VALUES ('shift-rdr', 'staff-rdr', 'cashier', datetime('now'), 'active', 'pending', datetime('now'), datetime('now'))",
+            "INSERT INTO staff_shifts (id, staff_id, branch_id, terminal_id, role_type, check_in_time, status, sync_status, created_at, updated_at)
+             VALUES ('shift-rdr', 'staff-rdr', 'b1', 't1', 'cashier', datetime('now'), 'active', 'pending', datetime('now'), datetime('now'))",
             [],
         ).unwrap();
         // W4e Step 0: dual-populate (100.0 → 10000, 50.0 → 5000).
@@ -2495,6 +2630,7 @@ mod tests {
 
     #[test]
     fn test_multiple_refunds_then_void_rejected() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-mrv", 50.0);
 
@@ -2538,6 +2674,7 @@ mod tests {
 
     #[test]
     fn test_refund_resolves_staff_uuid_from_valid_shift_id() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let conn = db.conn.lock().unwrap();
         let staff_shift_id = "8576c26a-c6bc-4d8c-bf6a-1f58f903081f";
@@ -2545,9 +2682,9 @@ mod tests {
 
         conn.execute(
             "INSERT INTO staff_shifts (
-                 id, staff_id, role_type, check_in_time, status, sync_status, created_at, updated_at
+                 id, staff_id, branch_id, terminal_id, role_type, check_in_time, status, sync_status, created_at, updated_at
              ) VALUES (
-                 ?1, ?2, 'cashier', datetime('now'), 'active', 'pending', datetime('now'), datetime('now')
+                 ?1, ?2, 'b1', 't1', 'cashier', datetime('now'), 'active', 'pending', datetime('now'), datetime('now')
              )",
             params![staff_shift_id, database_staff_id],
         )
@@ -2626,6 +2763,7 @@ mod tests {
 
     #[test]
     fn test_void_persists_resolved_staff_shift_id() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let conn = db.conn.lock().unwrap();
         let staff_shift_id = "343000e2-3d0d-4140-b8db-dd7b9e437f34";
@@ -2702,6 +2840,7 @@ mod tests {
 
     #[test]
     fn test_refund_omits_invalid_staff_identifiers_from_sync_payload() {
+        let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
         let pay_id = seed_order_and_payment(&db, "ord-invalid-adjustment-staff", 30.0);
 

@@ -442,42 +442,7 @@ export class RepairMoneyApiService {
         status: 0,
       };
     }
-    const projection = response.data?.reporting_projection;
-    const mutatesTender = action === 'payments' || action === 'refunds';
-    if (response.success && mutatesTender) {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        if (!projection) {
-          throw new Error('repair reporting projection is unavailable');
-        }
-        // #180: the repair VAT rides along; native keeps it only at the same version and never
-        // fails the call because of it.
-        await invoke('repair_reporting_projection_apply', {
-          projection,
-          vatProjection: response.data?.reporting_vat_projection ?? null,
-        });
-      } catch (error) {
-        // The canonical money mutation already committed remotely. Leave the
-        // local Z fail-closed until a later authoritative projection sync.
-        console.error('[RepairMoneyApiService] reporting projection cache failed', error);
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const invalidated = await invoke<boolean>('repair_reporting_projection_invalidate', {
-            staffShiftId:
-              projection?.staff_shift_id ?? response.data?.reporting_shift_id ?? null,
-          });
-          if (!invalidated) {
-            throw new Error('repair reporting shift could not be invalidated');
-          }
-        } catch (invalidationError) {
-          console.error(
-            '[RepairMoneyApiService] reporting projection invalidation failed',
-            invalidationError,
-          );
-          throw new Error('REPAIR_REPORTING_EVIDENCE_REQUIRED');
-        }
-      }
-    }
+    // Native commits the projection and its replay journal together.
     return response;
   }
 

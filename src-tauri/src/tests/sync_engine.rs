@@ -209,8 +209,10 @@ fn folio_backflow_requires_settlement_status_instead_of_room_charge_intent() {
 fn folio_backflow_sqlite_preserves_partial_payload_and_stamps_only_settled_charge() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(
-        "CREATE TABLE orders (id TEXT PRIMARY KEY, folio_charged INTEGER DEFAULT 0);
-                            INSERT INTO orders (id) VALUES ('room'), ('another');",
+        "CREATE TABLE orders (id TEXT PRIMARY KEY, folio_charged INTEGER DEFAULT 0, payment_status TEXT);
+         CREATE TABLE local_settings (setting_category TEXT, setting_key TEXT);
+         INSERT INTO local_settings VALUES ('remote_payment_claim','room'),('remote_payment_claim','another');
+         INSERT INTO orders (id) VALUES ('room'), ('another');",
     )
     .unwrap();
     let marker = || {
@@ -235,6 +237,24 @@ fn folio_backflow_sqlite_preserves_partial_payload_and_stamps_only_settled_charg
     )
     .unwrap();
     assert_eq!(marker(), 1);
+    assert_eq!(
+        conn.query_row(
+            "SELECT payment_status FROM orders WHERE id='room'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "paid"
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT group_concat(setting_key) FROM local_settings",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "another"
+    );
     stamp_remote_folio_charge(
         &conn,
         "room",
@@ -264,7 +284,7 @@ fn realtime_platform_identity_accepts_the_server_platform_field() {
     // The server broadcasts the orders row verbatim: the channel column
     // is `platform`, not `plugin` — reading only `plugin` left platform
     // orders anonymous locally and THE-437 settlement never classified
-    // them (Το Μικρό Παρίσι, 31/08/2026).
+    // them (a live shop, 31/08/2026).
     let payload = serde_json::json!({
         "platform": "efood",
         "external_plugin_order_id": "692650434"
@@ -305,6 +325,7 @@ impl CountingPrintQueueInvalidator {
 
 #[test]
 fn canonical_edit_refund_context_matches_local_and_upgrades_legacy_import() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
     let db = test_db();
     let conn = db.conn.lock().unwrap();
     for (order, payment) in [
@@ -314,6 +335,12 @@ fn canonical_edit_refund_context_matches_local_and_upgrades_legacy_import() {
         conn.execute("INSERT INTO orders(id,items,total_amount,total_amount_cents,currency,status,payment_status,created_at,updated_at) VALUES(?1,'[]',10,1000,'CHF','completed','paid','now','now')", [order]).unwrap();
         conn.execute("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,created_at,updated_at) VALUES(?1,?2,'cash',10,1000,'CHF','completed','now','now')", params![payment,order]).unwrap();
     }
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO staff_shifts(id,staff_id,branch_id,terminal_id,role_type,status,check_in_time,created_at,updated_at)
+         VALUES('refund-shift','cashier','branch','till','cashier','active',datetime('now'),datetime('now'),datetime('now'));
+         INSERT OR IGNORE INTO cash_drawer_sessions(id,staff_shift_id,cashier_id,branch_id,terminal_id,opening_amount,opened_at,created_at,updated_at)
+         VALUES('refund-drawer','refund-shift','cashier','branch','till',100,datetime('now'),datetime('now'),datetime('now'));"
+    ).unwrap();
     let local = crate::refunds::refund_payment_in_connection(&conn, &serde_json::json!({"paymentId":"context-local-payment","amount":6,"reason":"edit return","adjustmentContext":"edit_settlement","refundMethod":"cash"})).unwrap();
     let mut remote = serde_json::json!({"id":"context-canonical","order_id":"context-import","metadata":{"local_payment_id":"context-import-payment"},"payment_method":"cash","amount":10,"currency":"CHF","status":"completed","adjustments":[{"id":"context-return","adjustment_type":"refund","amount_cents":600,"currency":"CHF","created_at":"2026-10-20T10:00:00Z"}]});
     // An old API reply defaulted this imported copy to manual.
@@ -1198,6 +1225,19 @@ fn partially_paid_order_without_mirror_is_a_repair_candidate() {
 }
 
 fn test_db() -> DbState {
+    let db = fresh_test_db();
+    // Registration predates the synthetic open-day orders.
+    db::set_setting(
+        &db.conn.lock().unwrap(),
+        "sync",
+        "orders_open_from",
+        "2000-01-01T00:00:00Z",
+    )
+    .unwrap();
+    db
+}
+
+fn fresh_test_db() -> DbState {
     let conn = Connection::open_in_memory().expect("open in-memory db");
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
@@ -1848,6 +1888,302 @@ fn renderer_entry_points_require_managed_lifecycle_inputs_and_central_credential
 }
 
 #[test]
+fn stale_menu_module_and_startup_refusals_leave_the_replacement_running() {
+    struct UnexpectedPause;
+    impl TerminalEventSink for UnexpectedPause {
+        fn emit_json(&self, _: &str, _: Value) {
+            panic!("a previous connection cannot notify the replacement");
+        }
+    }
+
+    let db = test_db();
+    let state = SyncState::new();
+    let revision = state.remote_auth_revision();
+    state.clear_remote_auth_pause();
+    for source in [
+        "menu_version_monitor",
+        "menu_sync_command",
+        "modules_fetch_from_admin",
+        "startup_terminal_config_fetch",
+    ] {
+        for error in [
+            r#"{"code":"invalid_terminal_api_key"}"#,
+            r#"{"code":"terminal_identity_mismatch"}"#,
+        ] {
+            crate::handle_invalid_terminal_credentials(
+                &db,
+                &state,
+                &UnexpectedPause,
+                source,
+                error,
+                revision,
+            );
+            assert!(!state.is_remote_auth_paused());
+        }
+    }
+    crate::handle_invalid_terminal_credentials(
+        &db,
+        &state,
+        &NoopTerminalEventSink,
+        "menu_sync_command",
+        r#"{"code":"invalid_terminal_api_key"}"#,
+        state.remote_auth_revision(),
+    );
+    state.clear_remote_auth_pause_at_revision(revision);
+    assert!(state.is_remote_auth_paused());
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(
+        state
+            .resume_paused_terminal(&conn, "org-test", revision)
+            .unwrap(),
+        None
+    );
+    assert!(state.is_remote_auth_paused());
+    let current = state.remote_auth_revision();
+    assert_eq!(
+        state
+            .resume_paused_terminal(&conn, "org-test", current)
+            .unwrap(),
+        Some(current + 1)
+    );
+    assert!(!state.is_remote_auth_paused());
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn scheduled_heartbeat_alone_recovers_a_reactivated_terminal() {
+    static REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let (url, seen) = spawn_routed_json_server(|line| {
+        if !line.starts_with("POST /api/pos/terminal-heartbeat ") {
+            return (404, r#"{"success":false}"#);
+        }
+        if REQUESTS.fetch_add(1, Ordering::SeqCst) == 0 {
+            (401, r#"{"success":false,"code":"terminal_inactive"}"#)
+        } else {
+            (
+                200,
+                r#"{"success":true,"terminal":{"terminal_id":"terminal-cycle-test",
+                    "organization_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "branch_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}}"#,
+            )
+        }
+    });
+    let _keyring = cycle_test_keyring(&url);
+    let db = test_db();
+    set_terminal_setting(
+        &db,
+        "organization_id",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    );
+    set_terminal_setting(&db, "branch_id", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+    set_terminal_setting(&db, "terminal_id", "terminal-cycle-test");
+    let state = SyncState::new();
+    handle_terminal_auth_failure_from_sync(
+        &state,
+        &NoopTerminalEventSink,
+        "sync_loop",
+        r#"{"code":"terminal_inactive"}"#,
+        state.remote_auth_revision(),
+    );
+    let tick = || {
+        send_terminal_heartbeat_with_auth_guard(
+            &db,
+            &state,
+            &NoopTerminalEventSink,
+            "terminal_heartbeat_loop",
+        )
+    };
+    assert!(matches!(
+        tick().await,
+        RemoteAuthExecutionOutcome::Paused(_)
+    ));
+    assert!(state.is_remote_auth_paused());
+    assert!(matches!(
+        tick().await,
+        RemoteAuthExecutionOutcome::Success(true, _)
+    ));
+    assert!(!state.is_remote_auth_paused());
+    assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn paused_heartbeat_resumes_only_the_same_till_and_releases_waiting_sales() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    set_terminal_setting(&db, "organization_id", "org-test");
+    set_terminal_setting(&db, "branch_id", "heartbeat-branch");
+    set_terminal_setting(&db, "terminal_id", "heartbeat-till");
+    insert_parity_sync_queue_row(&db, "orders", "waiting-sale", "pending");
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE parity_sync_queue SET error_message = 'organization_inactive',
+                next_retry_at = '2099-01-01T00:00:00Z' WHERE record_id = 'waiting-sale'",
+            [],
+        )
+        .unwrap();
+    let due = || {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT next_retry_at IS NULL FROM parity_sync_queue
+                 WHERE record_id = 'waiting-sale' AND status = 'pending' AND attempts = 0",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    let state = SyncState::new();
+    let pause = || {
+        handle_terminal_auth_failure_from_sync(
+            &state,
+            &NoopTerminalEventSink,
+            "sync_loop",
+            r#"{"code":"terminal_inactive"}"#,
+            state.remote_auth_revision(),
+        );
+    };
+    pause();
+    let accepted = json!({
+        "success": true,
+        "organization": {"id": "org-test", "logo_url": "reconnected.png"},
+        "plugin_config_revision": "reconnected",
+        "terminal": {
+            "organization_id": "org-test",
+            "branch_id": "heartbeat-branch",
+            "terminal_id": "heartbeat-till"
+        }
+    });
+    let mut denied = accepted.clone();
+    denied["success"] = json!(false);
+    let mut wrong_answers = vec![json!({"success": true}), denied];
+    for field in ["organization_id", "branch_id", "terminal_id"] {
+        let mut wrong = accepted.clone();
+        wrong["terminal"][field] = json!("other");
+        wrong_answers.push(wrong);
+    }
+    let revision = state.remote_auth_revision();
+    for response in wrong_answers {
+        let mut sent = false;
+        let result = send_terminal_heartbeat_with_sender(&db, &state, true, |_| {
+            sent = true;
+            async move { Ok(response) }
+        })
+        .await;
+        assert!(sent);
+        assert!(!result.unwrap());
+        assert_eq!(state.remote_auth_revision(), revision);
+        assert!(state.is_remote_auth_paused());
+        assert!(!due());
+    }
+    let refused = send_terminal_heartbeat_with_sender(&db, &state, true, |_| async {
+        Err("HTTP 401".into())
+    })
+    .await;
+    assert!(refused.is_err());
+    assert!(state.is_remote_auth_paused());
+    assert!(!due());
+    for change_identity in [true, false] {
+        let result = send_terminal_heartbeat_with_sender(&db, &state, true, |_| {
+            if change_identity {
+                set_terminal_setting(&db, "branch_id", "another-branch");
+            } else {
+                state.clear_remote_auth_pause();
+                pause();
+            }
+            async { Ok(accepted.clone()) }
+        })
+        .await;
+        assert!(!result.unwrap());
+        assert!(state.is_remote_auth_paused());
+        assert!(!due());
+        set_terminal_setting(&db, "branch_id", "heartbeat-branch");
+    }
+    let latest = state.remote_auth_revision();
+    let logo = || db::get_setting(&db.conn.lock().unwrap(), "organization", "logo_url");
+    assert_eq!(logo(), None);
+    assert!(state.plugin_revision.lock().unwrap().is_none());
+    let result = send_terminal_heartbeat_with_sender(&db, &state, true, |payload| async move {
+        assert_eq!(payload["include_branding"], true);
+        Ok(accepted)
+    })
+    .await;
+    assert!(result.unwrap());
+    assert!(!state.is_remote_auth_paused());
+    assert!(state.remote_auth_revision() > latest);
+    assert!(state.begin_remote_auth_attempt().is_some());
+    assert!(due());
+    assert_eq!(logo().as_deref(), Some("reconnected.png"));
+    assert_eq!(
+        *state.plugin_revision.lock().unwrap(),
+        Some((
+            "org-test|heartbeat-branch|heartbeat-till".into(),
+            json!("reconnected")
+        ))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn accepted_heartbeat_wakes_a_historical_z_401_without_a_global_pause() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    set_terminal_setting(&db, "organization_id", "org-test");
+    let state = SyncState::new();
+    let scope = {
+        let conn = db.conn.lock().unwrap();
+        crate::sync_queue::tests::seed_queued_z_report(&conn, "z-auth");
+        conn.execute(
+            "UPDATE parity_sync_queue SET status='failed', attempts=1,
+                error_message='HTTP_401_CLIENT_ERROR' WHERE record_id='z-auth'",
+            [],
+        )
+        .unwrap();
+        crate::support::identity::local(&conn).unwrap()
+    };
+    let status = || {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT status FROM parity_sync_queue WHERE record_id='z-auth' AND attempts=1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    let accepted = json!({"success":true,"terminal":{
+        "organization_id":scope.organization_id,
+        "branch_id":scope.branch_id,
+        "terminal_id":scope.terminal_id
+    }});
+    let mut wrong_branch = accepted.clone();
+    wrong_branch["terminal"]["branch_id"] = json!("different");
+    for answer in [json!({"success":true}), wrong_branch] {
+        send_terminal_heartbeat_with_sender(&db, &state, true, |_| async { Ok(answer) })
+            .await
+            .unwrap();
+        assert_eq!(status(), "failed");
+    }
+    let stale = accepted.clone();
+    send_terminal_heartbeat_with_sender(&db, &state, true, |_| {
+        state.clear_remote_auth_pause();
+        async move { Ok(stale) }
+    })
+    .await
+    .unwrap();
+    assert_eq!(status(), "failed");
+    send_terminal_heartbeat_with_sender(&db, &state, true, |_| async { Ok(accepted) })
+        .await
+        .unwrap();
+    assert_eq!(status(), "pending");
+}
+
+#[test]
 fn older_sync_success_cannot_clear_a_newer_heartbeat_pause_revision() {
     let sync_state = SyncState::new();
     let older_sync = sync_state
@@ -1856,6 +2192,7 @@ fn older_sync_success_cannot_clear_a_newer_heartbeat_pause_revision() {
     let revision_before_pause = sync_state.remote_auth_revision();
 
     sync_state.pause_remote_auth(
+        sync_state.remote_auth_revision(),
         "terminal_identity_out_of_sync",
         r#"{"code":"terminal_not_found"}"#,
         None,
@@ -1881,6 +2218,7 @@ fn older_heartbeat_success_cannot_clear_a_newer_sync_pause_revision() {
         .expect("unpaused heartbeat may capture an auth revision");
 
     sync_state.pause_remote_auth(
+        sync_state.remote_auth_revision(),
         "invalid_terminal_credentials",
         r#"{"code":"invalid_terminal_api_key","terminalActive":true}"#,
         None,
@@ -1922,6 +2260,7 @@ fn pause_then_clear_in_success_to_parity_gap_rejects_the_legacy_auth_token() {
     drop(binding);
 
     sync_state.pause_remote_auth(
+        sync_state.remote_auth_revision(),
         "terminal_identity_out_of_sync",
         r#"{"code":"terminal_not_found"}"#,
         None,
@@ -2228,6 +2567,47 @@ fn seed_active_cashier_in_currency(
         ],
     )
     .unwrap();
+}
+
+#[test]
+fn finish_work_frozen_legacy_insert_uses_original_opening() {
+    let db = test_db();
+    let payload = serde_json::json!({"orderData":{"branchId":"branch-unit","currency":"CHF","totalAmount":12,
+        "items":[{"name":"Meal","price":12,"quantity":1}],"ghost_metadata":{"room_charge":{"currency":"CHF"}}}});
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO orders(id,order_number,branch_id,items,total_amount,total_amount_cents,status,order_type,created_at,updated_at)
+            VALUES ('local','1','branch-unit','[]',12,1200,'pending','dine-in','2026-12-01T19:54:00Z','2026-12-01T20:40:00Z');").unwrap();
+        for id in ["local", "queued", "supplied"] {
+            let mut body = payload.clone();
+            if id == "supplied" {
+                body["orderData"]["created_at"] = serde_json::json!("2026-12-01T19:53:00Z");
+            }
+            conn.execute("INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status,created_at,updated_at)
+                VALUES ('order',?1,'insert',?2,?1,'pending','2026-12-01 19:55:00','2026-12-01 20:10:00')",
+                params![id,body.to_string()]).unwrap();
+        }
+    }
+    let claimed = claim_pending_sync_items(&db.conn.lock().unwrap(), 10).unwrap();
+    assert_eq!(claimed.len(), 3);
+    for item in claimed {
+        let body = serde_json::from_str(&item.4).unwrap();
+        let op =
+            build_normalized_order_operation(&db, &item.2, "insert", &body, "branch-unit").unwrap();
+        let minute = match item.2.as_str() {
+            "local" => 54,
+            "queued" => 55,
+            _ => 53,
+        };
+        assert_eq!(
+            crate::sync_queue::parse_queue_timestamp(
+                op["data"]["created_at"].as_str().unwrap_or("")
+            ),
+            crate::sync_queue::parse_queue_timestamp(&format!("2026-12-01T19:{minute}:00Z")),
+            "{}",
+            item.2
+        );
+    }
 }
 
 #[test]
@@ -3477,7 +3857,7 @@ fn non_repair_unsynced_clear_preserves_repair_shaped_rows() {
 }
 
 #[test]
-fn tax_inflated_payment_conflict_repairs_total_and_voids_bad_delta() {
+fn tax_inflated_payment_conflict_repairs_total_and_reviews_bad_delta() {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
     db::set_setting(&conn, "terminal", "organization_id", "org-test").expect("set org setting");
@@ -3539,7 +3919,7 @@ fn tax_inflated_payment_conflict_repairs_total_and_voids_bad_delta() {
 
     assert_eq!(repair.previous_total_cents, 756);
     assert_eq!(repair.repaired_total_cents, 640);
-    assert_eq!(repair.voided_payment_cents, 156);
+    assert_eq!(repair.review_payment_cents, 156);
 
     let (total_cents, tax_cents, payment_status, sync_status): (i64, i64, String, String) = conn
         .query_row(
@@ -3564,7 +3944,7 @@ fn tax_inflated_payment_conflict_repairs_total_and_voids_bad_delta() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(payment_status, "voided");
+    assert_eq!(payment_status, "duplicate_review");
     assert_eq!(payment_sync_status, "synced");
 
     let payment_queue_status: String = conn
@@ -3932,6 +4312,44 @@ fn create_order_keeps_paid_when_the_initial_payment_covers_it() {
     let (status, completed_rows) = order_payment_state(&db, order_id);
     assert_eq!(completed_rows, 1);
     assert_eq!(status, "paid", "a real collection still lands as paid");
+}
+
+#[test]
+fn new_sale_and_receipt_survive_an_exhausted_offline_backlog() {
+    let db = test_db();
+    seed_active_cashier(&db, "branch-real-paid", "terminal-real-paid");
+    db.conn.lock().unwrap().execute("WITH RECURSIVE backlog(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM backlog WHERE i<?1)
+                INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,created_at,status)
+                SELECT 'old-'||i,'orders',i,'INSERT','{}','org',datetime('now'),'pending' FROM backlog",
+                [crate::sync_queue::MAX_QUEUE_SIZE+crate::sync_queue::FISCAL_RECEIPT_RESERVE]).unwrap();
+    let payload = serde_json::json!({
+        "organizationId": "org-real-paid",
+        "branchId": "branch-real-paid",
+        "terminalId": "terminal-real-paid",
+        "items": [{ "name": "Coffee", "quantity": 1, "price": 10.0 }],
+        "totalAmount": 10.0,
+        "subtotal": 10.0,
+        "status": "completed",
+        "orderType": "takeaway",
+        "paymentStatus": "paid",
+        "initialPayment": {
+            "method": "cash",
+            "amount": 10.0,
+            "currency": "EUR",
+            "idempotencyKey": "real-paid-1"
+        }
+    });
+
+    let created = create_order(&db, &payload, &crate::print::NoopPrintQueueInvalidator)
+        .expect("create order");
+    let order_id = created["orderId"].as_str().expect("order id");
+
+    let (status, completed_rows) = order_payment_state(&db, order_id);
+    assert_eq!(completed_rows, 1);
+    assert_eq!(status, "paid", "a real collection still lands as paid");
+    let c = db.conn.lock().unwrap();
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM parity_sync_queue WHERE (table_name='orders' AND operation='INSERT' AND record_id=?1)
+        OR (table_name='payments' AND record_id IN (SELECT id FROM order_payments WHERE order_id=?1))",[order_id],|r|r.get::<_,i64>(0)).unwrap(),2);
 }
 
 #[test]
@@ -4507,7 +4925,7 @@ fn test_materialize_remote_order_inserts_missing_local_row() {
     let conn = db.conn.lock().unwrap();
 
     let remote_order = serde_json::json!({
-        "id": "remote-order-1",
+        "id": "remote-order-1", "created_at": "2026-02-23T12:00:00Z",
         "order_number": "ORD-REMOTE-1",
         "items": [{ "name": "Toast", "quantity": 2, "price": 3.0 }],
         "total_amount": 6.0,
@@ -4528,6 +4946,35 @@ fn test_materialize_remote_order_inserts_missing_local_row() {
         )
         .unwrap();
     assert_eq!(supabase_id, "remote-order-1");
+}
+
+#[test]
+fn ordinary_pull_updates_explicit_tip_and_preserves_it_on_partial_replay() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let c = db.conn.lock().unwrap();
+    let mut row = serde_json::json!({"id":"tip","branch_id":"branch-1","order_type":"pickup","status":"completed",
+        "created_at":"2026-02-16T10:00:00Z","updated_at":"2026-02-16T10:01:00Z","version":1,"total_amount":12,"items":[]});
+    assert!(apply_remote_orders_page(&c, vec![row.clone()])
+        .error
+        .is_none());
+    row["version"] = 2.into();
+    row["tip_amount_cents"] = 200.into();
+    assert!(apply_remote_orders_page(&c, vec![row.clone()])
+        .error
+        .is_none());
+    row["version"] = 3.into();
+    row.as_object_mut().unwrap().remove("tip_amount_cents");
+    assert!(apply_remote_orders_page(&c, vec![row]).error.is_none());
+    assert_eq!(
+        c.query_row(
+            "SELECT tip_amount,tip_amount_cents FROM orders WHERE supabase_id='tip'",
+            [],
+            |r| Ok((r.get::<_, f64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (2.0, 200)
+    );
 }
 
 #[test]
@@ -4732,11 +5179,10 @@ fn test_materialize_refuses_orders_from_a_z_closed_day() {
     )
     .unwrap();
 
-    // Finished + from before the Z cutoff: the Z swept it locally, and the
-    // server-side updated_at bump from the Z submission itself must not
-    // resurrect it as paid-with-no-local-payment (live 26/08: 57 zombies).
+    // The server marks orders already counted by a Z.
     let closed_day_order = serde_json::json!({
         "id": "remote-closed-1",
+        "is_closed": true,
         "order_number": "ORD-20260824-zombie",
         "items": [],
         "total_amount": 5.1,
@@ -4749,8 +5195,14 @@ fn test_materialize_refuses_orders_from_a_z_closed_day() {
         .expect("materialize call")
         .is_none());
 
-    // An UNFINISHED order from before the cutoff still materializes — an
-    // open story is never hidden by someone else's Z.
+    let mut unmarked = closed_day_order.clone();
+    unmarked["id"] = serde_json::json!("unmarked");
+    unmarked["is_closed"] = serde_json::json!(false);
+    assert!(materialize_remote_order(&conn, &unmarked)
+        .unwrap()
+        .is_none());
+
+    // A remote status alone cannot move an older order past this close.
     let open_before_cutoff = serde_json::json!({
         "id": "remote-open-1",
         "order_number": "ORD-20260824-open",
@@ -4763,7 +5215,7 @@ fn test_materialize_refuses_orders_from_a_z_closed_day() {
     });
     assert!(materialize_remote_order(&conn, &open_before_cutoff)
         .expect("materialize call")
-        .is_some());
+        .is_none());
 
     // A finished order from AFTER the cutoff belongs to the open day.
     let closed_today = serde_json::json!({
@@ -4790,7 +5242,7 @@ fn test_materialize_and_snapshot_preserve_sandbox_test_marker() {
     // its marker: it is what excludes it from the local Z and blocks
     // production printing.
     let remote_order = serde_json::json!({
-        "id": "remote-efood-1",
+        "id": "remote-efood-1", "created_at": "2026-08-20T07:01:39Z",
         "order_number": "EFOOD-1787210662238-64656041",
         "platform": "efood",
         "external_plugin_order_id": "64656041",
@@ -4891,7 +5343,7 @@ fn test_apply_remote_orders_page_preserves_earlier_materialization_when_later_ro
     .expect("install failing insert trigger");
 
     let remote_order_a = serde_json::json!({
-        "id": "remote-ok-a",
+        "id": "remote-ok-a", "created_at": "2026-09-01T10:00:00Z",
         "order_number": "ORD-A",
         "items": [{ "name": "Coffee", "quantity": 1, "price": 2.5 }],
         "total_amount": 2.5,
@@ -4900,7 +5352,7 @@ fn test_apply_remote_orders_page_preserves_earlier_materialization_when_later_ro
         "updated_at": "2026-09-01T10:00:00Z"
     });
     let remote_order_b = serde_json::json!({
-        "id": "remote-fail-b",
+        "id": "remote-fail-b", "created_at": "2026-09-01T10:00:00Z",
         "order_number": "ORD-B",
         "items": [{ "name": "Tea", "quantity": 1, "price": 2.0 }],
         "total_amount": 2.0,
@@ -5008,7 +5460,7 @@ fn food_item_readiness_empty_sync_preserves_hydrated_list_and_other_updates() {
     let applied = apply_remote_orders_page(
         &conn,
         vec![serde_json::json!({
-            "id":"food-remote", "plugin":"efood", "items":[], "status":"confirmed",
+            "id":"food-remote", "created_at": "2026-10-02T09:00:00Z", "plugin":"efood", "items":[], "status":"confirmed",
             "payment_status":"pending", "total_amount":11, "updated_at":"2026-10-02T10:00:00Z"
         })],
     );
@@ -5127,7 +5579,7 @@ fn food_item_readiness_hydration_claims_are_durable_capped_and_identity_scoped()
 fn test_apply_remote_orders_page_box_new_arrival_waits_for_own_confirmation_before_print() {
     for (plugin, is_test) in [("box", false), ("box", true), ("efood", false)] {
         let db = test_db();
-        let mut remote = serde_json::json!({ "id": "box-new-remote", "order_number": "BOX-FIXTURE", "items": [{ "name": "Fixture", "quantity": 1, "price": 7.95 }], "total_amount": 7.95, "status": "pending", "payment_status": "pending", "payment_method": "card", "order_type": "delivery", "plugin": plugin, "platform": plugin, "is_test": is_test, "integration_environment": "production", "updated_at": "2026-10-01T10:00:00Z", "ghost_metadata": { "food_delivery": { "platform": plugin }, "_the_small_box_decision": { "version": 1, "state": "pending", "action": "accepted" } } });
+        let mut remote = serde_json::json!({ "id": "box-new-remote", "created_at": "2026-10-01T10:00:00Z", "order_number": "BOX-FIXTURE", "items": [{ "name": "Fixture", "quantity": 1, "price": 7.95 }], "total_amount": 7.95, "status": "pending", "payment_status": "pending", "payment_method": "card", "order_type": "delivery", "plugin": plugin, "platform": plugin, "is_test": is_test, "integration_environment": "production", "updated_at": "2026-10-01T10:00:00Z", "ghost_metadata": { "food_delivery": { "platform": plugin }, "_the_small_box_decision": { "version": 1, "state": "pending", "action": "accepted" } } });
         let initial = apply_remote_orders_page(&db.conn.lock().unwrap(), vec![remote.clone()]);
         assert!(initial.error.is_none());
         assert_eq!(initial.newly_materialized_order_ids.len(), 1);
@@ -5183,7 +5635,7 @@ fn test_apply_remote_orders_page_box_confirmed_acceptance_prints_once_after_pend
         let conn = db.conn.lock().unwrap();
         conn.execute("INSERT INTO orders (id, supabase_id, items, total_amount, total_amount_cents, status, payment_status, sync_status, created_at, updated_at, plugin, order_type) VALUES ('box-late', 'box-remote', '[]', 7.95, 795, 'pending', 'pending', 'synced', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'box', 'delivery')", []).unwrap();
     }
-    let mut remote = serde_json::json!({ "id": "box-remote", "status": "pending", "payment_status": "pending", "updated_at": "2026-01-02T00:00:00Z", "ghost_metadata": { "_the_small_box_decision": { "version": 1, "state": "pending", "action": "accepted" } } });
+    let mut remote = serde_json::json!({ "id": "box-remote", "created_at": "2026-01-01T00:00:00Z", "status": "pending", "payment_status": "pending", "updated_at": "2026-01-02T00:00:00Z", "ghost_metadata": { "_the_small_box_decision": { "version": 1, "state": "pending", "action": "accepted" } } });
     let unknown = apply_remote_orders_page(&db.conn.lock().unwrap(), vec![remote.clone()]);
     assert!(unknown.error.is_none());
     assert!(unknown.confirmed_box_approval_order_ids.is_empty());
@@ -5277,7 +5729,7 @@ fn k2a_apply_remote_orders_page_empty_items_preserves_nonzero_orders() {
                 [items],
             ).unwrap();
         let mut remote = serde_json::json!({
-            "id": "remote-empty-items", "items": [], "total_amount": total,
+            "id": "remote-empty-items", "created_at": "2026-01-01T00:00:00Z", "items": [], "total_amount": total,
             "status": status, "payment_status": "pending", "updated_at": "2026-01-02T00:00:00Z"
         });
         if omit_total {
@@ -5328,13 +5780,13 @@ fn test_apply_remote_orders_page_preserves_earlier_status_update_when_later_row_
     .expect("install failing update trigger");
 
     let remote_order_a = serde_json::json!({
-        "id": "remote-a",
+        "id": "remote-a", "created_at": "2026-01-01T00:00:00Z",
         "status": "confirmed",
         "payment_status": "pending",
         "updated_at": "2026-01-02T00:00:00Z"
     });
     let remote_order_b = serde_json::json!({
-        "id": "remote-b",
+        "id": "remote-b", "created_at": "2026-01-01T00:00:00Z",
         "status": "confirmed",
         "payment_status": "pending",
         "updated_at": "2026-01-02T00:00:00Z"
@@ -6364,7 +6816,8 @@ fn orders_made_after_local_midnight_survive_the_refetch() {
 fn remote_order_import_requires_matching_explicit_cached_closure() {
     let conn = Connection::open_in_memory().unwrap();
     db::run_migrations_for_test(&conn);
-    let sparse = serde_json::json!({"id":"target"});
+    db::set_setting(&conn, "sync", "orders_open_from", "2000-01-01T00:00:00Z").unwrap();
+    let mut sparse = serde_json::json!({"id":"target","created_at":"2026-11-02T00:00:00Z"});
     for proof in [
         "not json",
         r#"{"id":"different","is_closed":true}"#,
@@ -6383,11 +6836,10 @@ fn remote_order_import_requires_matching_explicit_cached_closure() {
     )
     .unwrap();
     assert!(remote_order_import_z_closed(&conn, "target", &sparse));
-    assert!(!remote_order_import_z_closed(
-        &conn,
-        "target",
-        &serde_json::json!({"id":"target","is_closed":false})
-    ));
+    sparse["is_closed"] = false.into();
+    assert!(!remote_order_import_z_closed(&conn, "target", &sparse));
+    sparse["created_at"] = serde_json::Value::Null;
+    assert!(remote_order_import_z_closed(&conn, "target", &sparse));
 }
 
 #[test]
@@ -6430,7 +6882,7 @@ fn materialize_remote_order_rejects_other_main_terminal_when_isolated() {
 
     let conn = db.conn.lock().unwrap();
     let prod_remote_order = serde_json::json!({
-        "id": "remote-prod-order",
+        "id": "remote-prod-order", "created_at": "2026-01-01T00:00:00Z",
         "order_number": "ORD-PROD",
         "items": [],
         "total_amount": 18.4,
@@ -6445,7 +6897,7 @@ fn materialize_remote_order_rejects_other_main_terminal_when_isolated() {
     assert!(skipped.is_none());
 
     let test_remote_order = serde_json::json!({
-        "id": "remote-test-order",
+        "id": "remote-test-order", "created_at": "2026-01-01T00:00:00Z",
         "order_number": "ORD-TEST",
         "items": [],
         "total_amount": 4.2,
@@ -6572,6 +7024,85 @@ fn prepare_terminal_auth_repair_context_repairs_stale_requested_terminal_id() {
         Some("terminal-efe99d27")
     );
     assert!(context.repaired_identity);
+}
+
+fn replace_cycle_credential(db: &DbState, url: &str) {
+    let (_, changed) = crate::commands::settings::publish_terminal_binding_checked(
+        db,
+        &serde_json::json!({
+            "terminalId": "terminal-cycle-test", "adminDashboardUrl": url,
+            "organizationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "branchId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "apiKey": "replaced-test-key",
+        }),
+    )
+    .unwrap();
+    assert!(!changed);
+    assert!(storage::get_credential("pos_api_key").as_deref() == Some("replaced-test-key"));
+}
+
+#[test]
+#[serial_test::serial]
+fn guarded_refusal_keeps_paid_sales_and_binding_across_rekey() {
+    let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+    let _keys = cycle_test_keyring("https://example.invalid");
+    let db = test_db();
+    let state = SyncState::new();
+    let terminal = "terminal-cycle-test";
+    let branch = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    seed_active_cashier(&db, branch, terminal);
+    let sale = |id: &str, amount: i64| {
+        let payload = serde_json::json!({
+            "clientRequestId": id, "organizationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "branchId": branch, "terminalId": terminal, "status": "completed",
+            "orderType": "takeaway", "paymentStatus": "paid",
+            "items": [{"name": "Coffee", "quantity": 1, "price": amount}],
+            "totalAmount": amount, "subtotal": amount,
+            "initialPayment": {"method": "cash", "amount": amount, "currency": "EUR",
+                               "idempotencyKey": format!("payment-{id}")}
+        });
+        let created =
+            create_order(&db, &payload, &crate::print::NoopPrintQueueInvalidator).unwrap();
+        created["orderId"].as_str().unwrap().to_string()
+    };
+    let first = sale("before-refusal", 12);
+    let before = renderer_boundary_fingerprint(&db);
+    handle_terminal_auth_failure_from_sync(
+        &state,
+        &NoopTerminalEventSink,
+        "sync_loop",
+        r#"{"code":"invalid_terminal_api_key","error":"private response"}"#,
+        state.remote_auth_revision(),
+    );
+    assert!(state.is_remote_auth_paused());
+    assert!(before == renderer_boundary_fingerprint(&db));
+    assert_eq!(
+        storage::get_credential("terminal_id").as_deref(),
+        Some(terminal)
+    );
+    assert!(!crate::commands::settings::terminal_connection_rebind_pending(&db).unwrap());
+    let second = sale("during-refusal", 10);
+    replace_cycle_credential(&db, "https://example.invalid");
+    state.clear_remote_auth_pause();
+    assert_ne!(first, second);
+    for id in [first, second] {
+        assert_eq!(order_payment_state(&db, &id), ("paid".to_string(), 1));
+    }
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(
+        conn.query_row("SELECT SUM(amount_cents) FROM order_payments", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2200
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM staff_shifts WHERE status='active'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -6935,6 +7466,46 @@ fn test_normalize_remote_order_repair_since_cursor_falls_back_for_invalid_values
 
 #[test]
 #[serial_test::serial]
+fn terminal_heartbeat_sender_tracks_only_accepted_present_plugin_revisions() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    set_terminal_setting(&db, "organization_id", "org");
+    set_terminal_setting(&db, "terminal_id", "till");
+    set_terminal_setting(&db, "branch_id", "branch");
+    let state = SyncState::new();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (reply, expected) in [
+        (
+            serde_json::json!({"success":true,"plugin_config_revision":"A"}),
+            serde_json::json!("A"),
+        ),
+        (serde_json::json!({"success":true}), serde_json::json!("A")),
+        (
+            serde_json::json!({"success":false,"plugin_config_revision":"B"}),
+            serde_json::json!("A"),
+        ),
+        (
+            serde_json::json!({"success":true,"plugin_config_revision":null}),
+            serde_json::Value::Null,
+        ),
+    ] {
+        runtime
+            .block_on(send_terminal_heartbeat_with_sender(
+                &db,
+                &state,
+                true,
+                |_| async move { Ok(reply) },
+            ))
+            .unwrap();
+        assert_eq!(
+            *state.plugin_revision.lock().unwrap(),
+            Some(("org|branch|till".into(), expected))
+        );
+    }
+}
+
+#[test]
+#[serial_test::serial]
 fn terminal_heartbeat_sender_skips_offline_and_does_not_mutate_sync_queue_on_failure() {
     let db = test_db();
     set_terminal_setting(&db, "terminal_id", "terminal-heartbeat-2");
@@ -6999,7 +7570,7 @@ fn a_paid_remote_order_never_gets_a_payment_row_guessed_from_its_own_fields() {
     let conn = db.conn.lock().unwrap();
 
     let remote_order = serde_json::json!({
-        "id": "remote-paid-order-1",
+        "id": "remote-paid-order-1", "created_at": "2026-09-30T09:15:00Z",
         "order_number": "ORD-REMOTE-PAID-1",
         "items": [{ "name": "Espresso", "quantity": 1, "price": 4.5 }],
         "total_amount": 4.5,
@@ -7032,7 +7603,10 @@ fn a_paid_remote_order_never_gets_a_payment_row_guessed_from_its_own_fields() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(label, "paid", "one vocabulary on this till");
+    assert_eq!(
+        label, "pending",
+        "a server label cannot stand in for the ledger"
+    );
 
     let payment_rows: i64 = conn
         .query_row(
@@ -7056,7 +7630,7 @@ fn a_paid_remote_order_never_gets_a_payment_row_guessed_from_its_own_fields() {
 /// The legacy `sync_queue` order-update sender forwarded the queued
 /// `paymentStatus` as it stood. It now settles the claim like the parity
 /// queue: `paid` goes only when the server already holds the rows that
-/// cover the total (Tomikro 7c2f75dd, 30/09/2026: 10.20 held + 5.00 not
+/// cover the total (field incident 7c2f75dd, 30/09/2026: 10.20 held + 5.00 not
 /// sent yet of 15.20), and the legacy `completed` goes as `paid`.
 #[test]
 fn legacy_order_update_patch_withholds_a_claim_the_server_does_not_hold() {
@@ -7202,7 +7776,7 @@ fn remote_payment_missing_currency_preserves_original_and_never_invents_eur() {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
     let remote_order = serde_json::json!({
-        "id":"currency-remote-order", "order_number":"CURRENCY-1",
+        "id":"currency-remote-order", "created_at": "2026-10-04T10:00:00Z", "order_number":"CURRENCY-1",
         "items":[{"name":"Coffee","quantity":1,"price":5}],
         "total_amount":5, "status":"completed", "payment_status":"paid",
         "payment_method":"cash", "updated_at":"2026-10-04T10:00:00Z"
@@ -7247,7 +7821,7 @@ fn test_remote_payment_sync_hydrates_reconstructed_placeholder_without_duplicate
     let conn = db.conn.lock().unwrap();
 
     let remote_order = serde_json::json!({
-        "id": "remote-paid-order-2",
+        "id": "remote-paid-order-2", "created_at": "2026-03-20T10:00:00Z",
         "order_number": "ORD-REMOTE-PAID-2",
         "items": [{ "name": "Cappuccino", "quantity": 1, "price": 5.5 }],
         "total_amount": 5.5,
@@ -7359,6 +7933,69 @@ fn test_remote_payment_sync_hydrates_reconstructed_placeholder_without_duplicate
 }
 
 #[test]
+fn targeted_lookup_observes_closed_parent_before_copying_money() {
+    check_targeted_foreign_lookup(true);
+}
+
+#[test]
+fn targeted_foreign_lookup_defers_an_unknown_close() {
+    check_targeted_foreign_lookup(false);
+}
+
+fn check_targeted_foreign_lookup(closed: bool) {
+    let _keys = crate::tests::fake_keyring::install_seeded([("terminal_id", "here")]);
+    let db = test_db();
+    db.conn.lock().unwrap().execute_batch("INSERT INTO orders
+        (id,supabase_id,terminal_id,items,total_amount,total_amount_cents,status,order_type,payment_status,sync_status,created_at,updated_at)
+        VALUES('local','remote','there','[]',12,1200,'completed','pickup','pending','synced','2026-02-16T19:59:00Z','2026-02-16T19:59:00Z')").unwrap();
+    let mut order = serde_json::json!({"id":"remote","terminal_id":"there",
+        "created_at":"2026-02-16T19:59:00Z"});
+    if closed {
+        order["is_closed"] = serde_json::json!(true);
+        order["z_report_id"] = serde_json::json!("other-z");
+    }
+    let (url,server) = spawn_json_sequence_server(vec![
+        ("/api/pos/payments?".into(),serde_json::json!({"payments":[{"id":"p","order_id":"remote",
+            "amount":12,"payment_method":"cash","currency":"EUR","terminal_id":"there","created_at":"2026-02-16T19:59:00Z"}]}).to_string()),
+        ("/api/pos/orders?".into(),serde_json::json!({"orders":[order]}).to_string())
+    ]);
+    let outcome = tauri::async_runtime::block_on(
+        reconcile_remote_payments_for_local_order_with_context(&db, &url, "test-api-key", "local"),
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(outcome.changed, 0);
+    assert_eq!(
+        remote_order_import_z_closed(&db.conn.lock().unwrap(), "remote", &Value::Null),
+        closed
+    );
+}
+
+#[test]
+fn w6x_only_background_sync_retries_repair_money() {
+    let commands = include_str!("../commands/shifts.rs");
+    assert!(include_str!("../support/app_command_shift_close.rs").contains("::finish_shift_close("));
+    assert!(!commands.contains("repair_transport::recover_money"));
+    assert!(!include_str!("../commands/analytics.rs").contains("repair_transport::recover_money"));
+    assert_eq!(
+        include_str!("../sync.rs")
+            .matches("repair_transport::recover_money")
+            .count(),
+        1
+    );
+}
+#[test]
+fn one_unapplied_repair_does_not_abort_the_replay_batch() {
+    let retry = top_level_fn_body(
+        include_str!("../repair_transport.rs"),
+        "pub(crate) async fn recover_money(",
+    );
+    let batch = retry.split_once("for (id, body) in pending").unwrap().1;
+    assert!(batch.contains("settle_money_reply"));
+    assert!(!batch.contains("settle_money_reply(db, &id, &result)?"));
+}
+
+#[test]
 fn test_remote_payment_recovery_uses_local_supabase_id_when_order_search_misses() {
     let _keyring =
         crate::tests::fake_keyring::install_seeded([("terminal_id", "terminal-sync-test")]);
@@ -7441,12 +8078,88 @@ fn test_remote_payment_recovery_uses_local_supabase_id_when_order_search_misses(
 }
 
 #[test]
+fn payment_pull_after_429_keeps_pending_cash_until_replayed() {
+    for rate_limited in [false, true] {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        db::set_setting(&conn, "terminal", "organization_id", "org-test").unwrap();
+        conn.execute_batch(
+            "INSERT INTO orders (id,supabase_id,items,total_amount,total_amount_cents,status,
+                                 payment_status,sync_status,created_at,updated_at)
+             VALUES ('sale','server-sale','[]',5,500,'completed','paid','synced',datetime('now'),datetime('now'));
+             INSERT INTO order_payments (id,order_id,remote_payment_id,method,amount,amount_cents,currency,
+                 cash_received,cash_received_cents,change_given,change_given_cents,status,payment_origin,
+                 sync_status,sync_state,idempotency_key,created_at,updated_at)
+             VALUES ('receipt','sale','server-receipt','cash',5,500,'EUR',5,500,0,0,'completed','manual',
+                 'pending','pending','original-receipt',datetime('now'),datetime('now'));",
+        ).unwrap();
+        payments::refresh_payment_sync_queue_entry(&conn, "receipt").unwrap();
+        if rate_limited {
+            conn.execute(
+                "UPDATE parity_sync_queue SET error_message='HTTP_429_CLIENT_ERROR',
+                          next_retry_at='2099-01-01T00:00:00Z' WHERE record_id='receipt'",
+                [],
+            )
+            .unwrap();
+        }
+        let queued = || {
+            conn.query_row(
+                "SELECT id,data,next_retry_at FROM parity_sync_queue
+             WHERE table_name='payments' AND record_id='receipt' AND status='pending'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .unwrap()
+        };
+        let original = queued().unwrap();
+        let mut page = serde_json::json!({"next_cursor":"after-card","payments":[{
+            "id":"server-receipt", "order_id":"server-sale", "payment_method":"card",
+            "amount":5.0, "currency":"EUR", "status":"completed",
+            "metadata":{"local_payment_id":"receipt"}
+        }]});
+        apply_remote_payment_page(&conn, &page).unwrap();
+        assert_eq!(queued(), Some(original));
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM order_payments WHERE id='receipt' AND method='cash'
+             AND cash_received_cents=500 AND change_given_cents=0 AND sync_state='pending'
+             AND remote_payment_id='server-receipt' AND idempotency_key='original-receipt'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1
+        );
+        page["payments"][0]["payment_method"] = serde_json::json!("cash");
+        page["next_cursor"] = serde_json::json!("after-cash");
+        apply_remote_payment_page(&conn, &page).unwrap();
+        assert!(queued().is_none());
+        assert_eq!(
+            conn.query_row(
+                "SELECT sync_state FROM order_payments WHERE id='receipt'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "applied"
+        );
+    }
+}
+
+#[test]
 fn test_remote_payment_sync_matches_metadata_local_payment_and_clears_queue_failure() {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
 
     let remote_order = serde_json::json!({
-        "id": "remote-paid-order-meta",
+        "id": "remote-paid-order-meta", "created_at": "2026-03-20T11:00:00Z",
         "client_order_id": "ord-paid-meta-local",
         "order_number": "ORD-REMOTE-META-1",
         "items": [{ "name": "Toast", "quantity": 1, "price": 6.7 }],
@@ -7609,6 +8322,33 @@ fn test_reconcile_applied_payment_queue_rows_clears_stale_failed_rows() {
 }
 
 #[test]
+fn equal_gross_with_different_tip_or_reference_is_not_an_exact_copy() {
+    let db = test_db();
+    insert_minimal_order(&db, "receipt-order", "pending");
+    let conn = db.conn.lock().unwrap();
+    conn.execute_batch("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,remote_payment_id,sync_status,sync_state,created_at,updated_at)
+        VALUES ('original','receipt-order','card',6,600,'EUR','completed','remote','synced','applied',datetime('now'),datetime('now')),
+               ('taken','receipt-order','card',6,600,'EUR','completed',NULL,'failed','failed',datetime('now'),datetime('now'));").unwrap();
+    for change in [
+        "tip_amount=1,tip_amount_cents=100",
+        "tip_amount=0,tip_amount_cents=0,transaction_ref='another'",
+        "transaction_ref=NULL,currency='CHF'",
+    ] {
+        conn.execute(
+            &format!("UPDATE order_payments SET {change} WHERE id='taken'"),
+            [],
+        )
+        .unwrap();
+        assert!(
+            find_canonical_duplicate_payment_target_with_conn(&conn, "taken", None)
+                .unwrap()
+                .is_none(),
+            "{change}"
+        );
+    }
+}
+
+#[test]
 fn test_resolve_duplicate_payment_total_conflict_voids_stale_duplicate_and_clears_queue_rows() {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
@@ -7669,13 +8409,19 @@ fn test_resolve_duplicate_payment_total_conflict_voids_stale_duplicate_and_clear
         [],
     )
     .unwrap();
+    conn.execute("UPDATE order_payments SET metadata=json_object('local_payment_id','pay-duplicate') WHERE id='pay-canonical'", []).unwrap();
     drop(conn);
 
     let resolved_at = "2026-03-25T11:39:00Z";
     let canonical_payment_id = {
         let conn = db.conn.lock().unwrap();
-        resolve_duplicate_payment_total_conflict_with_conn(&conn, "pay-duplicate", resolved_at)
-            .expect("resolve duplicate conflict")
+        resolve_duplicate_payment_total_conflict_with_conn(
+            &conn,
+            "pay-duplicate",
+            resolved_at,
+            None,
+        )
+        .expect("resolve duplicate conflict")
     };
 
     assert_eq!(canonical_payment_id.as_deref(), Some("pay-canonical"));
@@ -7731,7 +8477,7 @@ fn test_resolve_duplicate_payment_total_conflict_voids_stale_duplicate_and_clear
 }
 
 #[test]
-fn test_resolve_stale_local_payment_total_conflict_voids_unsynced_overpay_and_preserves_other_payments(
+fn test_resolve_stale_local_payment_total_conflict_reviews_unsynced_overpay_and_preserves_other_payments(
 ) {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
@@ -7828,7 +8574,7 @@ fn test_resolve_stale_local_payment_total_conflict_voids_unsynced_overpay_and_pr
     let resolution = resolution.expect("stale local overpay should resolve");
     assert_eq!(resolution.order_id, "ord-payment-stale");
     assert!((resolution.amount - 7.4).abs() < 0.001);
-    assert!((resolution.outstanding_before - 4.9).abs() < 0.001);
+    assert!((resolution.outstanding_before.unwrap() - 4.9).abs() < 0.001);
 
     let conn = db.conn.lock().unwrap();
     let (status, sync_status, sync_state, void_reason): (String, String, String, Option<String>) =
@@ -7840,13 +8586,19 @@ fn test_resolve_stale_local_payment_total_conflict_voids_unsynced_overpay_and_pr
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .unwrap();
-    assert_eq!(status, "voided");
+    assert_eq!(status, "duplicate_review");
+    let reviews =
+        crate::payment_review::load_unresolved_set_aside_payments(&conn, "", None).unwrap();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].reason, "exceeds_amount_due");
+    assert_eq!(reviews[0].amount_cents, 740);
+    let blockers =
+        crate::payment_integrity::load_payments_need_review_blockers(&conn, "", None).unwrap();
+    assert_eq!(blockers[0].reason_code, "payments_need_review");
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM recovery_action_log WHERE entity_id='pay-stale' AND action_id='payment_set_aside'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     assert_eq!(sync_status, "synced");
     assert_eq!(sync_state, "applied");
-    assert!(void_reason
-        .as_deref()
-        .unwrap_or_default()
-        .contains("no canonical remote payment found"));
+    assert!(void_reason.is_none());
 
     let synced_queue_rows: i64 = conn
         .query_row(
@@ -7871,7 +8623,7 @@ fn test_resolve_stale_local_payment_total_conflict_voids_unsynced_overpay_and_pr
         )
         .unwrap();
     assert_eq!(order_payment_status, "partially_paid");
-    // W6: after the stale overpay is voided, the remaining valid
+    // W6: after the overpayment is set aside, the remaining valid
     // payment is a single cash row → derive returns "cash".
     let order_payment_method =
         crate::payments::derive_payment_method(&conn, "ord-payment-stale").expect("derive method");
@@ -7892,7 +8644,32 @@ fn test_resolve_stale_local_payment_total_conflict_voids_unsynced_overpay_and_pr
 }
 
 #[test]
-fn test_resolve_payment_total_conflict_with_server_hint_with_conn_voids_when_local_order_snapshot_is_stale(
+fn excess_payment_without_a_server_breakdown_is_still_money_taken() {
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    conn.execute_batch("INSERT INTO orders(id,supabase_id,items,total_amount,total_amount_cents,status,payment_status,sync_status,created_at,updated_at)
+      VALUES('ord-bare','remote-bare','[]',10,1000,'completed','paid','synced',datetime('now'),datetime('now'));
+      INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,sync_status,sync_state,created_at,updated_at)
+      VALUES('pay-bare','ord-bare','cash',10,1000,'EUR','completed','failed','failed',datetime('now'),datetime('now'));").unwrap();
+    resolve_payment_total_conflict_with_server_hint_with_conn(
+        &conn,
+        "pay-bare",
+        "HTTP 422: Payment exceeds order total",
+        "2026-04-18T04:20:00Z",
+    )
+    .unwrap();
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM order_payments WHERE id='pay-bare'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "duplicate_review");
+}
+
+#[test]
+fn test_resolve_payment_total_conflict_with_server_hint_with_conn_reviews_when_local_order_snapshot_is_stale(
 ) {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
@@ -7958,7 +8735,7 @@ fn test_resolve_payment_total_conflict_with_server_hint_with_conn_voids_when_loc
     let resolution = resolution.expect("server hint should resolve stale payment");
     assert_eq!(resolution.order_id, "ord-payment-server-hint");
     assert!((resolution.amount - 0.55).abs() < 0.001);
-    assert!(resolution.outstanding_before.abs() < 0.001);
+    assert!(resolution.outstanding_before.unwrap().abs() < 0.001);
 
     let conn = db.conn.lock().unwrap();
     let (status, sync_status, sync_state, void_reason): (String, String, String, Option<String>) =
@@ -7970,13 +8747,10 @@ fn test_resolve_payment_total_conflict_with_server_hint_with_conn_voids_when_loc
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .unwrap();
-    assert_eq!(status, "voided");
+    assert_eq!(status, "duplicate_review");
     assert_eq!(sync_status, "synced");
     assert_eq!(sync_state, "applied");
-    assert!(void_reason
-        .as_deref()
-        .unwrap_or_default()
-        .contains("already fully paid"));
+    assert!(void_reason.is_none());
 }
 
 #[test]
@@ -8347,7 +9121,7 @@ fn test_payment_total_conflict_defers_when_remote_order_total_lags_local_deliver
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn test_recover_payment_total_conflicts_refreshes_remote_order_snapshot_before_voiding_stale_local_payment(
+async fn test_recover_payment_total_conflicts_refreshes_remote_order_snapshot_before_reviewing_stale_local_payment(
 ) {
     let _keyring =
         crate::tests::fake_keyring::install_seeded([("terminal_id", "terminal-payment-refresh")]);
@@ -8432,7 +9206,7 @@ async fn test_recover_payment_total_conflicts_refreshes_remote_order_snapshot_be
             "/api/pos/orders?limit=25&search=remote-order-refresh".to_string(),
             serde_json::json!({
                 "orders": [{
-                    "id": "remote-order-refresh",
+                    "id": "remote-order-refresh", "created_at": "2026-04-16T09:00:00Z",
                     "order_number": "ORD-REFRESH-1",
                     "total_amount": 9.7,
                     "payment_status": "paid",
@@ -8472,7 +9246,7 @@ async fn test_recover_payment_total_conflicts_refreshes_remote_order_snapshot_be
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(status, "voided");
+    assert_eq!(status, "duplicate_review");
     assert_eq!(sync_status, "synced");
     assert_eq!(sync_state, "applied");
     assert!(!payment_has_unsynced_queue_rows(&conn, "pay-refresh-stale")
@@ -8480,8 +9254,7 @@ async fn test_recover_payment_total_conflicts_refreshes_remote_order_snapshot_be
 }
 
 #[test]
-fn test_recover_payment_total_conflicts_does_not_count_remote_mirror_without_clearing_queue_blocker(
-) {
+fn recovery_keeps_the_remote_cash_and_reviews_the_refused_card_separately() {
     let _keyring =
         crate::tests::fake_keyring::install_seeded([("terminal_id", "terminal-sync-test")]);
     let db = test_db();
@@ -8553,7 +9326,7 @@ fn test_recover_payment_total_conflicts_does_not_count_remote_mirror_without_cle
             "/api/pos/orders?limit=25&search=remote-order-mirror-only".to_string(),
             serde_json::json!({
                 "orders": [{
-                    "id": "remote-order-mirror-only",
+                    "id": "remote-order-mirror-only", "created_at": "2026-04-16T09:00:00Z",
                     "order_number": "ORD-MIRROR-1",
                     "total_amount": 15.0,
                     "payment_status": "partially_paid",
@@ -8571,7 +9344,7 @@ fn test_recover_payment_total_conflicts_does_not_count_remote_mirror_without_cle
         "test-api-key",
     ))
     .expect("recover mirror-only payment conflicts");
-    assert_eq!(recovered, 0);
+    assert_eq!(recovered, 1);
     server_handle.join().expect("join mock sequence server");
 
     let conn = db.conn.lock().unwrap();
@@ -8586,8 +9359,21 @@ fn test_recover_payment_total_conflicts_does_not_count_remote_mirror_without_cle
         )
         .unwrap();
     assert_eq!(mirrored_payment_count, 1);
-    assert!(payment_has_unsynced_queue_rows(&conn, "pay-mirror-blocked")
-        .expect("mirror-only blocker should remain unresolved"));
+    assert!(!payment_has_unsynced_queue_rows(&conn, "pay-mirror-blocked").unwrap());
+    let review =
+        crate::payment_review::load_unresolved_set_aside_payments(&conn, "", None).unwrap();
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].amount_cents, 500);
+    assert_eq!(review[0].reason, "exceeds_amount_due");
+    assert_eq!(
+        conn.query_row(
+            "SELECT status FROM order_payments WHERE remote_payment_id='remote-pay-mirror-only'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "completed"
+    );
 }
 
 #[test]
@@ -8708,7 +9494,7 @@ fn test_should_emit_deduped_warn_respects_fingerprint_and_cooldown() {
 
 #[test]
 fn test_ensure_sync_bootstrap_mode_initializes_empty_db_without_cursor() {
-    let db = test_db();
+    let db = fresh_test_db();
 
     let mode = ensure_sync_bootstrap_mode(&db).expect("bootstrap mode");
 
@@ -9156,6 +9942,28 @@ fn test_cleanup_keeps_latest_invalid_cancelled_row_failed() {
         )
         .unwrap();
     assert_eq!(status, "failed");
+}
+
+#[test]
+fn cleanup_preserves_untyped_manual_lines_with_a_copied_status() {
+    let db = test_db();
+    insert_minimal_order(&db, "ord-edit", "pending");
+    update_order_status(&db, "ord-edit", "completed", "pending");
+    let queue =
+        insert_order_update_queue_row(&db, "ord-edit", "failed", None, None, Some("HTTP 500"));
+    let edit=json!({"orderId":"ord-edit","status":"pending","items":[{"name":"Manual item","quantity":2}]}).to_string();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE sync_queue SET payload=?1 WHERE id=?2",
+            params![edit, queue],
+        )
+        .unwrap();
+    assert_eq!(
+        cleanup_order_update_queue_rows_for_order(&db, Some("ord-edit")).unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -9717,6 +10525,7 @@ fn seed_vat_order(conn: &Connection, id: &str, remote: &str) {
 fn remote_vat_row(remote: &str, total_cents: i64) -> Value {
     serde_json::json!({
         "id": remote, "status": "completed", "payment_status": "pending",
+        "created_at": "2026-10-07T08:00:00Z",
         "order_type": "pickup", "total_amount": total_cents as f64 / 100.0,
         "total_amount_cents": total_cents, "subtotal": 13.0,
         "tax_amount": 2.51, "tax_amount_cents": 251,
@@ -9888,7 +10697,7 @@ fn order_json_shows_the_printed_vat_never_the_stored_vat() {
             }
         }
     };
-    // No owner rate (Le Petit Paris) and Tomikro's 0: nothing shown.
+    // No owner rate (a live shop) and the shop's 0: nothing shown.
     assert_eq!(shown(&db), Value::Null);
     set_rate(&db, Some("0"));
     assert_eq!(shown(&db), Value::Null);
@@ -10060,7 +10869,7 @@ fn test_sync_order_batch_via_direct_api_creates_orphaned_update_rows_before_patc
     conn.execute(
             "INSERT INTO orders (
                  id, items, total_amount, total_amount_cents, subtotal, subtotal_cents, status, payment_status, order_type,
-                 sync_status, created_at, updated_at
+                 sync_status, branch_id, created_at, updated_at
              ) VALUES (
                  'ord-orphan-update',
                  ?1,
@@ -10068,11 +10877,11 @@ fn test_sync_order_batch_via_direct_api_creates_orphaned_update_rows_before_patc
                  'completed',
                  'paid',
                  'pickup',
-                 'pending',
-                 datetime('now'),
+                 'pending', ?2,
+                 '2026-06-12 16:22:33',
                  datetime('now')
              )",
-            params![r#"[{"name":"Coffee","quantity":1,"price":12.0}]"#],
+            params![r#"[{"name":"Coffee","quantity":1,"price":12.0}]"#, fallback_branch_id],
         )
         .unwrap();
     conn.execute(
@@ -10119,6 +10928,7 @@ fn test_sync_order_batch_via_direct_api_creates_orphaned_update_rows_before_patc
         move |request| {
             assert!(request.starts_with("POST /api/pos/orders HTTP/1.1"));
             assert!(request.contains("\"client_order_id\":\"ord-orphan-update\""));
+            assert!(request.contains(r#""created_at":"2026-06-12T16:22:33.000Z""#));
             assert!(request.contains("\"status\":\"completed\""));
             assert!(request.contains("\"payment_method\":\"cash\""));
             assert!(request.contains("\"items\""));
@@ -11342,6 +12152,7 @@ async fn test_auto_heal_rebinds_waiting_adjustment_from_duplicate_parent_to_cano
                                  WHEN 'pay-adj-canonical-parent' THEN ?1
                                  ELSE remote_payment_id
                              END,
+                             metadata=CASE WHEN id='pay-adj-canonical-parent' THEN json_object('local_payment_id','pay-adj-stale-parent') ELSE metadata END,
                              updated_at = datetime('now')
                              WHERE order_id = 'ord-adj-duplicate-parent'",
                     params![canonical_remote_payment_id],
@@ -12045,7 +12856,7 @@ fn test_closeout_sync_drain_handles_post_submission_z_report_and_child_adjustmen
 // -----------------------------------------------------------------------
 // Pre-Z closeout gate vs customer-directory rows.
 //
-// Incident 2026-09-28 (Tomikro, desktop 1.4.118). Symptom: "Cannot close
+// Incident 2026-09-28 (field incident, desktop 1.4.118). Symptom: "Cannot close
 // day: pre-Z-report sync failed: PARITY_SYNC_PARTIAL" while closeout
 // readiness showed 0 blockers. Root cause: the closeout drain turned any
 // failed parity row into PARITY_SYNC_PARTIAL, and one customers INSERT
@@ -12204,6 +13015,7 @@ async fn closeout_parity_pass(
         "force_sync",
         scope,
         &result,
+        sync_state.remote_auth_revision(),
     ))
 }
 
@@ -12252,7 +13064,6 @@ fn top_level_fn_body<'a>(source: &'a str, signature: &str) -> &'a str {
 
 #[test]
 fn order_notice_parked_only_background_is_quiet_but_new_failures_remain_partial() {
-    let db = crate::tests::harness::TestDb::open();
     let state = SyncState::new();
     let status = sync_queue::QueueStatus {
         total: 1,
@@ -12267,17 +13078,35 @@ fn order_notice_parked_only_background_is_quiet_but_new_failures_remain_partial(
     let summary = || SafeParitySyncSummary::empty(status.clone());
     let events = NoopTerminalEventSink;
     assert!(matches!(
-        classify_safe_parity_summary(&db.state, &state, &events, "sync_loop", summary()),
+        classify_safe_parity_summary(
+            state.remote_auth_revision(),
+            &state,
+            &events,
+            "sync_loop",
+            summary()
+        ),
         ParitySyncExecutionOutcome::Partial(_, "PARITY_ROWS_PARKED")
     ));
     let mut new_conflict = summary();
     new_conflict.conflicts = 1;
     assert!(matches!(
-        classify_safe_parity_summary(&db.state, &state, &events, "sync_loop", new_conflict),
+        classify_safe_parity_summary(
+            state.remote_auth_revision(),
+            &state,
+            &events,
+            "sync_loop",
+            new_conflict
+        ),
         ParitySyncExecutionOutcome::Partial(_, "PARITY_SYNC_PARTIAL")
     ));
     assert!(matches!(
-        classify_safe_parity_summary(&db.state, &state, &events, "force_sync", summary()),
+        classify_safe_parity_summary(
+            state.remote_auth_revision(),
+            &state,
+            &events,
+            "force_sync",
+            summary()
+        ),
         ParitySyncExecutionOutcome::Partial(_, "PARITY_SYNC_PARTIAL")
     ));
 }
@@ -12286,7 +13115,7 @@ fn order_notice_parked_only_background_is_quiet_but_new_failures_remain_partial(
 fn z_closeout_and_background_paths_keep_their_parity_scopes() {
     // Review 2026-09-29: the regressions below pin the classification,
     // this pins the wiring. Reverting force_sync_until_closeout_stable to
-    // the queue-wide scope (the 1.4.118 behaviour that blocked Tomikro's
+    // the queue-wide scope (the 1.4.118 behaviour that blocked the shop's
     // Z) or leaking the closeout scope into the background tick fails here.
     assert_eq!(
         Z_CLOSEOUT_PARITY_SCOPE,
@@ -12403,8 +13232,15 @@ async fn a_platform_held_refusal_never_blocks_the_z_sync_and_the_settlement_is_m
         ParityFailureScope::AllRows,
         ParityFailureScope::CloseoutBlocking,
     ] {
-        let outcome =
-            classify_finished_parity_pass(&db, &sync_state, &sink, "force_sync", scope, &pass);
+        let outcome = classify_finished_parity_pass(
+            &db,
+            &sync_state,
+            &sink,
+            "force_sync",
+            scope,
+            &pass,
+            sync_state.remote_auth_revision(),
+        );
         assert!(
             matches!(outcome, ParitySyncExecutionOutcome::Complete(_)),
             "{scope:?}"
@@ -12784,6 +13620,7 @@ async fn closeout_drain_is_not_blocked_by_a_customer_row_the_server_rejected() {
         "sync_loop",
         ParityFailureScope::AllRows,
         &replay,
+        sync_state.remote_auth_revision(),
     );
     assert!(
         is_parity_partial(&background),
@@ -12797,6 +13634,7 @@ async fn closeout_drain_is_not_blocked_by_a_customer_row_the_server_rejected() {
         "force_sync",
         ParityFailureScope::CloseoutBlocking,
         &replay,
+        sync_state.remote_auth_revision(),
     );
     assert!(matches!(closeout, ParitySyncExecutionOutcome::Complete(_)));
 
@@ -12882,6 +13720,7 @@ async fn closeout_view_only_subtracts_customer_directory_failures_of_a_pass() {
             "force_sync",
             ParityFailureScope::CloseoutBlocking,
             result,
+            sync_state.remote_auth_revision(),
         )
     };
 
@@ -13570,6 +14409,43 @@ fn seed_gift_opening_for_shift(conn: &Connection, shift_id: &str) {
         ],
     )
     .expect("seed the persisted gift opening");
+}
+
+#[test]
+fn w6_legacy_parent_recovery_never_overtakes_a_drawer_revision() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    let shift = "ordinary-correction";
+    seed_legacy_shift(&conn, shift, "closed", "pending");
+    let at = "2026-10-01T14:30:00Z";
+    conn.execute(
+        "UPDATE staff_shifts SET closing_cash_amount=30,closing_cash_amount_cents=3000,
+        updated_at=?1 WHERE id=?2",
+        params![at, shift],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO cash_drawer_sessions(id, staff_shift_id, cashier_id, branch_id, terminal_id, opening_amount,
+        closing_amount, total_cash_sales, total_refunds, opened_at, closed_at, created_at, updated_at)
+        VALUES('ordinary-drawer',?1,'cashier-1','branch-1','term-1',30,30,7,7,?2,?2,?2,?2)", params![shift,at]).unwrap();
+    crate::sync_queue::enqueue_payload_item(&conn, "staff_shifts", shift, "UPDATE",
+        &serde_json::json!({"shiftId":shift,"updatedAt":"2026-10-01T14:00:00Z","closingCash":30,
+            "checkOutTime":"2026-10-01T13:00:00Z","cashDrawer":{"totalCashSales":5,"totalRefunds":5}}),
+        Some(1), Some("shifts"), Some("manual"), Some(1)).unwrap();
+    assert_eq!(
+        enqueue_reconstructed_shift_sync_row(&conn, shift, at).unwrap(),
+        None,
+        "reconstructed 700/700 overtook queued 500/500"
+    );
+    conn.execute("DELETE FROM parity_sync_queue WHERE record_id=?1", [shift])
+        .unwrap();
+    let raw = build_shift_requeue_payload(&conn, shift, "update").unwrap();
+    let parent: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parent["cashDrawer"]["totalCashSales"].as_f64(), Some(7.0));
+    assert!(
+        parent.get("updatedAt").is_none(),
+        "queue maintenance minted a revision"
+    );
 }
 
 fn seed_legacy_shift(conn: &Connection, shift_id: &str, status: &str, sync_status: &str) {
@@ -14693,9 +15569,479 @@ fn queue_row_status(db: &DbState, queue_id: i64) -> String {
 
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial]
+async fn counted_history_finishes_before_import_and_upgrades_once() {
+    for mode in ["shared", "upgrade", "separate", "older"] {
+        let db = fresh_test_db();
+        let floor = "2026-02-16T16:00:00Z";
+        let close = "2026-02-16T21:00:00Z";
+        if mode == "upgrade" {
+            let c = db.conn.lock().unwrap();
+            db::set_setting(&c, "sync", "orders_open_from", floor).unwrap();
+            db::set_setting(&c, "sync", "orders_closed_until", close).unwrap();
+            assert!(order_import_floor(&c).is_none());
+        }
+        let mut first = serde_json::json!({
+            "success":true, "open_day_from":floor, "open_day_closed_at":close,
+            "total":1, "reports":[{"id":"own","branch_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "terminal_id":"terminal-cycle-test","report_data":{"closedOrderClientIds":["mine"]}}]
+        });
+        if mode != "older" {
+            first["counted_total"] = (if mode == "separate" { 1 } else { 12 }).into();
+            first["counted_orders"] = serde_json::json!({"closedOrderClientIds":["mine"],"closedOrderServerIds":["first"]});
+        }
+        let mut script = vec![("counted_offset=0".into(), first.to_string())];
+        let shared = matches!(mode, "shared" | "upgrade");
+        if shared {
+            let mut second = first.clone();
+            second["reports"] = serde_json::json!([]);
+            second["counted_orders"] = serde_json::json!({"closedOrderClientIds":["peer"],"closedOrderServerIds":["uploaded"]});
+            script.push(("counted_offset=10".into(), second.to_string()));
+        }
+        script.push((
+            "/api/pos/terminal-recovery".into(),
+            r#"{"success":true,"shifts":[]}"#.into(),
+        ));
+        let (url, server) = spawn_json_sequence_server(script);
+        let _keys = cycle_test_keyring(&url);
+        for _ in 0..2 {
+            recover_order_close(&db, &url, "cycle-test-api-key")
+                .await
+                .unwrap();
+        }
+        server.join().unwrap();
+        let c = db.conn.lock().unwrap();
+        let sale = |id: &str, client: &str, amount: i64| {
+            serde_json::json!({
+                "id":id,"client_order_id":client,"status":"completed","items":[],"is_closed":false,
+                "created_at":"2026-02-16T20:30:00Z","total_amount":amount
+            })
+        };
+        assert!(remote_order_import_z_closed(
+            &c,
+            "own-id",
+            &sale("own-id", "mine", 5)
+        ));
+        assert_eq!(
+            remote_order_import_z_closed(&c, "uploaded", &sale("uploaded", "other", 12)),
+            shared
+        );
+        for _ in 0..2 {
+            assert!(
+                apply_remote_orders_page(&c, vec![sale("a", "peer", 12), sale("b", "new", 9)])
+                    .error
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            c.query_row("SELECT SUM(total_amount) FROM orders", [], |r| r
+                .get::<_, f64>(0))
+                .unwrap(),
+            if shared { 9.0 } else { 21.0 }
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn counted_history_retries_failed_or_changed_peer_only_pages() {
+    let db = fresh_test_db();
+    let first = serde_json::json!({"success":true,"total":0,"reports":[],
+        "open_day_from":"2026-02-16T16:00:00Z","counted_total":12,
+        "counted_orders":{"closedOrderClientIds":[],"closedOrderServerIds":["first"]}});
+    let mut second = first.clone();
+    second["counted_orders"]["closedOrderClientIds"] = serde_json::json!(["peer"]);
+    let mut script = Vec::new();
+    for (key, value) in [
+        ("success", Value::Bool(false)),
+        ("counted_total", 13.into()),
+        ("total", 1.into()),
+        ("open_day_from", "2026-02-16T17:00:00Z".into()),
+        ("counted_orders", Value::Null),
+        ("success", Value::Bool(true)),
+    ] {
+        let mut next = second.clone();
+        next[key] = value;
+        script.push(("counted_offset=0".into(), first.to_string()));
+        script.push(("counted_offset=10".into(), next.to_string()));
+    }
+    script.push((
+        "/api/pos/terminal-recovery".into(),
+        r#"{"success":true,"shifts":[]}"#.into(),
+    ));
+    let (url, server) = spawn_json_sequence_server(script);
+    let _keys = cycle_test_keyring(&url);
+    for _ in 0..5 {
+        assert!(recover_order_close(&db, &url, "cycle-test-api-key")
+            .await
+            .is_err());
+        assert!(order_import_floor(&db.conn.lock().unwrap()).is_none());
+    }
+    recover_order_close(&db, &url, "cycle-test-api-key")
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let c = db.conn.lock().unwrap();
+    assert!(order_import_floor(&c).is_some());
+    assert!(counted_order(&c, "first", &Value::Null).unwrap());
+    assert!(counted_order(&c, "peer", &Value::Null).unwrap());
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn w6x_reset_recovers_unmarked_membership_from_older_pages() {
+    let db = fresh_test_db();
+    let pages = [
+        ("z2", serde_json::json!({})),
+        (
+            "z1",
+            serde_json::json!({
+        "closedOrderClientIds":["offline"],"closedOrderServerIds":["uploaded"]}),
+        ),
+    ];
+    let (url, server) = spawn_json_sequence_server(
+        pages
+            .into_iter()
+            .map(|(id, data)| {
+                (
+                    "/api/pos/z-report/history?".into(),
+                    serde_json::json!({"success":true,"total":2,
+            "open_day_from":"2026-02-16T16:00:00Z","open_day_closed_at":"2026-02-16T21:00:00Z",
+            "reports":[{"id":id,"terminal_id":"terminal-cycle-test",
+            "branch_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","report_data":data}]})
+                    .to_string(),
+                )
+            })
+            .chain(std::iter::once((
+                "/api/pos/terminal-recovery".into(),
+                r#"{"success":true,"shifts":[]}"#.into(),
+            )))
+            .collect(),
+    );
+    let _keys = cycle_test_keyring(&url);
+    recover_order_close(&db, &url, "cycle-test-api-key")
+        .await
+        .unwrap();
+    let c = db.conn.lock().unwrap();
+    for (id, client, skip) in [
+        ("new-id", "offline", true),
+        ("uploaded", "other", true),
+        ("new", "sale", false),
+    ] {
+        let order = serde_json::json!({"id":id,"client_order_id":client,"is_closed":false,"created_at":"2026-02-17T09:00:00Z"});
+        assert_eq!(remote_order_import_z_closed(&c, id, &order), skip, "{id}");
+    }
+    server.join().unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn w6x_reset_restores_active_repair_counters_once() {
+    let db = fresh_test_db();
+    set_sync_bootstrap_mode(&db, SYNC_BOOTSTRAP_MODE_REMOTE_REBUILD).unwrap();
+    let terminal = "terminal-cycle-test";
+    let branch = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let org = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let shift = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let at = "2026-02-17T09:00:00Z";
+    let active = serde_json::json!({"success":true,
+        "terminal_unit":{"source_terminal_id":terminal,"owner_terminal_id":terminal,"owner_terminal_db_id":"owner"},
+        "shifts":[{"id":shift,"staff_id":"cashier","role_type":"cashier","status":"active",
+            "check_in_time":at,"organization_id":org,"branch_id":branch,"terminal_id":terminal,
+            "owner_terminal_id":"owner","currency":"EUR","opening_cash_amount":100,
+            "total_cash_sales":14,"total_card_sales":15,"total_sales_amount":29,"total_orders_count":2,
+            "repair_projection_version":7,"repair_projection_updated_at":at,"repair_cash_sales":14,
+            "repair_card_sales":15,"repair_tender_sales":29,"repair_orders_count":2}],
+        "cash_drawer_sessions":[{"id":"active-drawer","staff_shift_id":shift,"cashier_id":"cashier",
+            "organization_id":org,"branch_id":branch,"terminal_id":terminal,"owner_terminal_id":"owner",
+            "opening_amount":100,"opened_at":at,"currency":"EUR","gift_funding_currency":null}]});
+    let (url, server) = spawn_json_sequence_server(vec![
+        (
+            "/api/pos/z-report/history?".into(),
+            serde_json::json!({"success":true,"total":0,"reports":[],
+            "open_day_from":"2026-02-16T21:00:00Z","open_day_basis":"registration"})
+            .to_string(),
+        ),
+        ("/api/pos/terminal-recovery".into(), active.to_string()),
+    ]);
+    let _keys = cycle_test_keyring(&url);
+    for _ in 0..2 {
+        recover_order_close(&db, &url, "cycle-test-api-key")
+            .await
+            .unwrap();
+    }
+    let c = db.conn.lock().unwrap();
+    let totals: (i64,i64,f64,f64,f64,i64) = c.query_row("SELECT repair_projection_version,repair_orders_count,
+        repair_tender_sales,repair_cash_sales,repair_card_sales,d.opening_amount_cents FROM staff_shifts s
+        JOIN cash_drawer_sessions d ON d.staff_shift_id=s.id WHERE s.id=?1", [shift],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
+    assert_eq!(totals, (7, 2, 29.0, 14.0, 15.0, 10000));
+    server.join().unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn w6_shared_history_separates_position_from_close_after_reset() {
+    let db = fresh_test_db();
+    set_sync_bootstrap_mode(&db, SYNC_BOOTSTRAP_MODE_REMOTE_REBUILD).unwrap();
+    let history = serde_json::json!({"success":true,"total":0,"reports":[],
+        "open_day_from":"2026-02-16T16:00:00.000001Z","open_day_basis":"report",
+        "open_day_closed_at":"2026-02-16T21:00:00Z"});
+    let (url, server) = spawn_json_sequence_server(vec![
+        ("/api/pos/z-report/history?".into(), history.to_string()),
+        (
+            "/api/pos/terminal-recovery".into(),
+            r#"{"success":true,"shifts":[]}"#.into(),
+        ),
+    ]);
+    let _keys = cycle_test_keyring(&url);
+    recover_order_close(&db, &url, "cycle-test-api-key")
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let c = db.conn.lock().unwrap();
+    let mut orders = Vec::new();
+    for (id, stamp) in [
+        ("old", "16:00:00.000001"),
+        ("late", "16:00:00.000002"),
+        ("new", "21:00:01"),
+        ("counted", "22:00:00"),
+    ] {
+        let mut order = serde_json::json!({"id":id,"client_order_id":id,"status":"completed","items":[],
+            "created_at":format!("2026-02-16T{stamp}Z"),"total_amount":12,"is_closed":false});
+        if id == "counted" {
+            order["z_report_id"] = "earlier".into();
+            order["z_report_terminal_id"] = "terminal-cycle-test".into();
+        }
+        orders.push(order);
+    }
+    for _ in 0..2 {
+        assert!(apply_remote_orders_page(&c, orders.clone()).error.is_none());
+    }
+    assert_eq!(
+        c.query_row("SELECT SUM(total_amount) FROM orders", [], |r| r
+            .get::<_, f64>(0))
+            .unwrap(),
+        24.0
+    );
+    assert_eq!(
+        db::get_setting(&c, "late_order", "late").as_deref(),
+        Some("2026-02-16T16:00:00.000002Z")
+    );
+    assert!(db::get_setting(&c, "late_order", "new").is_none());
+}
+
+#[test]
+fn w6_unknown_history_before_bootstrap_defers_an_unmarked_sale() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = fresh_test_db();
+    let c = db.conn.lock().unwrap();
+    let order = serde_json::json!({"id":"old","is_closed":false,"total_amount":12,
+        "created_at":"2026-02-16T12:00:00Z"});
+    assert!(materialize_remote_order(&c, &order).unwrap().is_none());
+}
+
+#[test]
+fn w6_unknown_history_defers_direct_import_even_in_live_mode() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = fresh_test_db();
+    let c = db.conn.lock().unwrap();
+    db::set_setting(&c, "terminal", "terminal_id", "here").unwrap();
+    db::set_setting(&c, "terminal", "branch_id", "branch-1").unwrap();
+    db::set_setting(&c, "sync", "bootstrap_mode", SYNC_BOOTSTRAP_MODE_LIVE).unwrap();
+    let row = serde_json::json!({"id":"old","is_closed":false,"total_amount":12,"created_at":"2026-02-16T12:00:00Z"});
+    assert!(remote_order_import_z_closed(&c, "old", &row));
+    assert!(materialize_remote_order(&c, &row).unwrap().is_none());
+}
+
+#[test]
+fn w6x_returned_table_still_follows_a_move() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let c = db.conn.lock().unwrap();
+    db::set_setting(&c, "sync", "orders_open_from", "2026-02-16T21:00:00Z").unwrap();
+    db::set_setting(&c, "sync", "orders_closed_until", "2026-02-16T21:00:00Z").unwrap();
+    c.execute_batch("INSERT INTO orders(id,supabase_id,items,total_amount,status,order_type,table_number,
+        payment_status,sync_status,remote_version,created_at,updated_at)
+        VALUES('local','remote','[]',12,'completed','dine-in','5','paid','synced',3,'2026-02-16T19:00:00Z','2026-02-17T10:00:00Z');
+        INSERT INTO order_payments(id,order_id,method,amount,status,created_at,updated_at)
+        VALUES('receipt','local','card',12,'completed','2026-02-17T10:00:00Z','2026-02-17T10:00:00Z');").unwrap();
+    c.execute_batch("UPDATE order_payments SET status='refunded';
+        INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,reason,created_at,updated_at)
+        VALUES('return','receipt','local','refund',12,'','2026-02-17T10:00:30Z','2026-02-17T10:00:30Z');").unwrap();
+    let row = serde_json::json!({"id":"remote","version":4,"status":"completed","order_type":"dine-in",
+        "table_number":"4","payment_status":"paid","total_amount":12,"created_at":"2026-02-16T19:00:00Z",
+        "updated_at":"2026-02-17T10:01:00Z"});
+    assert!(apply_remote_orders_page(&c, vec![row]).error.is_none());
+    assert_eq!(
+        c.query_row(
+            "SELECT table_number FROM orders WHERE id='local'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "4"
+    );
+}
+
+#[test]
+fn w6x_moved_table_keeps_discount_through_partial_replay() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let c = db.conn.lock().unwrap();
+    db::set_setting(&c, "sync", "orders_open_from", "2026-02-16T21:00:00Z").unwrap();
+    db::set_setting(&c, "sync", "orders_closed_until", "2026-02-16T21:00:00Z").unwrap();
+    c.execute_batch("INSERT INTO orders(id,supabase_id,items,total_amount,status,order_type,table_number,
+        payment_status,sync_status,remote_version,created_at,updated_at)
+        VALUES('local','remote','[]',12,'completed','dine-in','5','paid','synced',3,'2026-02-16T19:00:00Z','2026-02-17T10:00:00Z');
+        INSERT INTO order_payments(id,order_id,method,amount,status,created_at,updated_at)
+        VALUES('receipt','local','card',12,'completed','2026-02-17T10:00:00Z','2026-02-17T10:00:00Z');").unwrap();
+    let row = serde_json::json!({"id":"remote","version":4,"discount_amount":2,"discount_percentage":10,"status":"completed","order_type":"dine-in",
+        "table_number":"4","payment_status":"paid","total_amount":12,"created_at":"2026-02-16T19:00:00Z",
+        "updated_at":"2026-02-17T10:01:00Z"});
+    assert!(apply_remote_orders_page(&c, vec![row.clone()])
+        .error
+        .is_none());
+    assert_eq!(
+        c.query_row(
+            "SELECT table_number FROM orders WHERE id='local'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "4"
+    );
+    let mut replay = row;
+    replay.as_object_mut().unwrap().remove("discount_amount");
+    replay
+        .as_object_mut()
+        .unwrap()
+        .remove("discount_percentage");
+    replay["version"] = 5.into();
+    assert!(apply_remote_orders_page(&c, vec![replay]).error.is_none());
+    let amounts: (f64, i64, f64) = c
+        .query_row(
+            "SELECT discount_amount,discount_amount_cents,discount_percentage
+        FROM orders WHERE id='local'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(amounts, (2.0, 200, 10.0));
+}
+
+#[test]
+fn w6_settled_carried_table_follows_its_next_revision() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let c = db.conn.lock().unwrap();
+    db::set_setting(&c, "sync", "orders_open_from", "2026-02-16T21:00:00Z").unwrap();
+    db::set_setting(&c, "sync", "orders_closed_until", "2026-02-16T21:00:00Z").unwrap();
+    c.execute_batch("INSERT INTO orders(id,supabase_id,items,total_amount,status,order_type,table_number,
+        payment_status,sync_status,remote_version,created_at,updated_at)
+        VALUES('local','remote','[]',12,'completed','dine-in','5','paid','synced',3,'2026-02-16T19:00:00Z','2026-02-17T10:00:00Z');
+        INSERT INTO order_payments(id,order_id,method,amount,status,created_at,updated_at)
+        VALUES('receipt','local','card',12,'completed','2026-02-17T10:00:00Z','2026-02-17T10:00:00Z');").unwrap();
+    let row = serde_json::json!({"id":"remote","version":4,"status":"completed","order_type":"dine-in",
+        "table_number":"4","payment_status":"paid","total_amount":12,"created_at":"2026-02-16T19:00:00Z",
+        "updated_at":"2026-02-17T10:01:00Z"});
+    assert!(apply_remote_orders_page(&c, vec![row]).error.is_none());
+    assert_eq!(
+        c.query_row(
+            "SELECT table_number FROM orders WHERE id='local'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "4"
+    );
+}
+
+#[test]
+fn w6_nullable_platform_tip_survives_two_reads() {
+    let _keys = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let c = db.conn.lock().unwrap();
+    let mut row = b449_list_row_for_test();
+    row["tip_amount"] = Value::Null;
+    row["tip_amount_cents"] = Value::Null;
+    row["ghost_metadata"]["food_delivery"]["tip"] = 1.25.into();
+    for version in [1, 2] {
+        row["version"] = version.into();
+        assert!(apply_remote_orders_page(&c, vec![row.clone()])
+            .error
+            .is_none());
+        assert_eq!(
+            c.query_row("SELECT tip_amount_cents FROM orders", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            125
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn startup_and_realtime_pulls_after_reset_skip_unmarked_history() {
+    let db = fresh_test_db();
+    set_sync_bootstrap_mode(&db, SYNC_BOOTSTRAP_MODE_REMOTE_REBUILD).unwrap();
+    let history = serde_json::json!({"success":true,"total":1,"reports":[{
+        "terminal_id":"terminal-cycle-test","branch_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "period_end_at":"2026-02-16T20:00:00Z"
+    }]});
+    let mut script = vec![("/api/pos/z-report/history?".into(), history.to_string())];
+    for day in [17, 18] {
+        for page in 0..2 {
+            let stamp = format!("2026-02-{day}T12:0{page}:00Z");
+            let rows: Vec<_> = (0..150)
+                .map(|i| {
+                    serde_json::json!({
+                        "id":format!("old-{page}-{i}"),"created_at":"2026-02-12T11:00:00Z",
+                        "updated_at":stamp,"branch_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                        "status":"completed","payment_status":"paid","total_amount":12,
+                        "is_closed":false,"items":[]
+                    })
+                })
+                .collect();
+            script.push((
+                "/api/pos/orders/sync?".into(),
+                serde_json::json!({
+                    "orders":rows,"has_more":page==0,"sync_timestamp":stamp
+                })
+                .to_string(),
+            ));
+        }
+    }
+    let (url, server) = spawn_json_sequence_server(script);
+    let _keys = cycle_test_keyring(&url);
+    for _ in 0..2 {
+        assert!(
+            reconcile_remote_orders(&db, &url, "cycle-test-api-key", &NoopTerminalEventSink)
+                .await
+                .unwrap()
+                .history_complete
+        );
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    server.join().unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
 async fn k2b_z_closeout_force_sync_pass_rejects_successful_incomplete_order_pull() {
     let (admin_url, seen) = spawn_routed_json_server(|request| {
-        if request.starts_with("GET /api/pos/orders/sync") {
+        if request.starts_with("GET /api/pos/z-report/history?") {
+            (
+                200,
+                r#"{"success":true,"total":0,"reports":[],"open_day_from":"2026-01-01T00:00:00Z","open_day_basis":"registration"}"#,
+            )
+        } else if request.starts_with("GET /api/pos/orders/sync") {
             (
                 200,
                 r#"{"orders":[],"has_more":true,"sync_timestamp":"2026-11-11T00:00:00Z"}"#,
@@ -14707,8 +16053,10 @@ async fn k2b_z_closeout_force_sync_pass_rejects_successful_incomplete_order_pull
         }
     });
     let _keyring = cycle_test_keyring(&admin_url);
-    let db = test_db();
-    let report = run_sync_cycle(&db, &NoopTerminalEventSink).await.unwrap();
+    let db = fresh_test_db();
+    let report = run_sync_cycle(&db, &NoopTerminalEventSink, true)
+        .await
+        .unwrap();
     assert!(report.orders_pull_incomplete, "{report:?}");
     assert!(report.pull_error.is_none(), "{report:?}");
     assert_eq!(
@@ -14743,7 +16091,12 @@ async fn k2b_z_closeout_force_sync_pass_rejects_successful_incomplete_order_pull
 #[serial_test::serial]
 async fn sync_cycle_sends_queued_rows_when_the_order_pull_answers_500() {
     let (admin_url, seen) = spawn_routed_json_server(|request_line| {
-        if request_line.starts_with("GET /api/pos/orders/sync") {
+        if request_line.starts_with("GET /api/pos/z-report/history?") {
+            (
+                200,
+                r#"{"success":true,"total":0,"reports":[],"open_day_from":"2026-01-01T00:00:00Z","open_day_basis":"registration"}"#,
+            )
+        } else if request_line.starts_with("GET /api/pos/orders/sync") {
             (500, r#"{"success":false,"error":"Internal server error"}"#)
         } else if request_line.starts_with("POST /api/pos/orders ") {
             (200, r#"{"data":{"id":"remote-ord-cycle"}}"#)
@@ -14754,10 +16107,10 @@ async fn sync_cycle_sends_queued_rows_when_the_order_pull_answers_500() {
         }
     });
     let _keyring = cycle_test_keyring(&admin_url);
-    let db = test_db();
+    let db = fresh_test_db();
     let queue_id = seed_queued_order_for_cycle(&db);
 
-    let report = run_sync_cycle(&db, &NoopTerminalEventSink)
+    let report = run_sync_cycle(&db, &NoopTerminalEventSink, true)
         .await
         .expect("a failed order pull no longer fails the cycle");
 
@@ -14784,18 +16137,23 @@ async fn sync_cycle_sends_queued_rows_when_the_order_pull_answers_500() {
 #[serial_test::serial]
 async fn sync_cycle_order_pull_failure_while_bootstrapping_still_holds_the_queue() {
     let (admin_url, seen) = spawn_routed_json_server(|request_line| {
-        if request_line.starts_with("GET /api/pos/orders/sync") {
+        if request_line.starts_with("GET /api/pos/z-report/history?") {
+            (
+                200,
+                r#"{"success":true,"total":0,"reports":[],"open_day_from":"2026-01-01T00:00:00Z","open_day_basis":"registration"}"#,
+            )
+        } else if request_line.starts_with("GET /api/pos/orders/sync") {
             (500, r#"{"success":false,"error":"Internal server error"}"#)
         } else {
             (404, r#"{"success":false,"error":"Not found"}"#)
         }
     });
     let _keyring = cycle_test_keyring(&admin_url);
-    let db = test_db();
+    let db = fresh_test_db();
     let queue_id = seed_queued_order_for_cycle(&db);
     set_sync_bootstrap_mode(&db, SYNC_BOOTSTRAP_MODE_REMOTE_REBUILD).unwrap();
 
-    let error = run_sync_cycle(&db, &NoopTerminalEventSink)
+    let error = run_sync_cycle(&db, &NoopTerminalEventSink, true)
         .await
         .expect_err("the order pull still gates a bootstrapping till");
     assert!(error.contains("(HTTP 500)"), "{error}");
@@ -14809,9 +16167,142 @@ async fn sync_cycle_order_pull_failure_while_bootstrapping_still_holds_the_queue
 
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial]
-async fn pull_auth_failure_still_resets_the_terminal_without_replay() {
+async fn refusal_then_same_terminal_rekey_resumes_original_sync_and_heartbeat_tasks() {
+    static PULLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+    let (url, _) = spawn_routed_json_server(|line| {
+        if line.starts_with("GET /api/pos/orders/sync") {
+            match PULLS.fetch_add(1, Ordering::SeqCst) {
+                0 => (
+                    200,
+                    r#"{"orders":[{"id":"incoming-1","order_number":"IN-1","status":"pending",
+                    "items":[{"name":"Tea","quantity":1,"price":3}],"total_amount":3,
+                    "created_at":"2026-10-21T08:01:00Z","updated_at":"2026-10-21T08:01:00Z"}],
+                    "has_more":false,"sync_timestamp":"2026-10-21T08:01:00Z"}"#,
+                ),
+                1 => (
+                    401,
+                    r#"{"success":false,"code":"invalid_terminal_api_key","error":"Invalid terminal API key"}"#,
+                ),
+                _ => (
+                    200,
+                    r#"{"orders":[{"id":"incoming-2","order_number":"IN-2","status":"pending",
+                    "items":[{"name":"Tea","quantity":1,"price":3}],"total_amount":3,
+                    "created_at":"2026-10-21T08:02:00Z","updated_at":"2026-10-21T08:02:00Z"}],
+                    "has_more":false,"sync_timestamp":"2026-10-21T08:02:00Z"}"#,
+                ),
+            }
+        } else if line.starts_with("GET /api/pos/payments") {
+            (200, r#"{"payments":[],"has_more":false}"#)
+        } else {
+            (200, r#"{"success":true,"total":0,"reports":[]}"#)
+        }
+    });
+    let _keys = cycle_test_keyring(&url);
+    let db = test_db();
+    seed_active_cashier(
+        &db,
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "terminal-cycle-test",
+    );
+    set_terminal_setting(&db, "terminal_id", "terminal-cycle-test");
+    db::set_setting(
+        &db.conn.lock().unwrap(),
+        "sync",
+        "orders_since",
+        "2026-10-21T08:00:00Z",
+    )
+    .unwrap();
+    let state = SyncState::new();
+    let incoming = || {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM orders WHERE supabase_id IN ('incoming-1','incoming-2')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let pull = || run_sync_cycle_with_auth_guard(&db, &state, &NoopTerminalEventSink, "sync_loop");
+    assert!(matches!(
+        pull().await,
+        RemoteAuthExecutionOutcome::Success(..)
+    ));
+    assert_eq!(incoming(), 1);
+    let old_heartbeat = state.begin_remote_auth_attempt().unwrap();
+    let tick = complete_native_background_sync_tick(pull().await, |_| async {
+        panic!("a refused pull must not replay")
+    })
+    .await;
+    assert!(matches!(tick, NativeSyncTickOutcome::Paused(_)));
+    assert!(matches!(
+        pull().await,
+        RemoteAuthExecutionOutcome::Paused(_)
+    ));
+    assert!(!send_terminal_heartbeat_now(&db, &state).await.unwrap());
+    assert_eq!(PULLS.load(Ordering::SeqCst), 2);
+
+    replace_cycle_credential(&db, &url);
+    state.clear_remote_auth_pause();
+    assert!(!state.clear_remote_auth_pause_if_current(old_heartbeat));
+    let refusal = || {
+        let mut summary = empty_parity_summary();
+        summary.auth_outcome = Some(sync_queue::ParityAuthOutcome::HardTerminalAuth {
+            code: ParityTerminalAuthCode::TerminalInactive,
+            terminal_active: Some(false),
+        });
+        summary
+    };
+    assert!(matches!(
+        classify_safe_parity_summary(
+            old_heartbeat.revision,
+            &state,
+            &NoopTerminalEventSink,
+            "sync_loop",
+            refusal()
+        ),
+        ParitySyncExecutionOutcome::Failed("REMOTE_AUTH_REVISION_CHANGED")
+    ));
+    assert!(!state.is_remote_auth_paused());
+    assert!(
+        send_terminal_heartbeat_with_sender(&db, &state, true, |_| async {
+            Ok(serde_json::json!({"success":true}))
+        })
+        .await
+        .unwrap()
+    );
+    assert!(matches!(
+        pull().await,
+        RemoteAuthExecutionOutcome::Success(..)
+    ));
+    assert_eq!(incoming(), 2);
+    assert_eq!(PULLS.load(Ordering::SeqCst), 3);
+    assert!(matches!(
+        classify_safe_parity_summary(
+            state.remote_auth_revision(),
+            &state,
+            &NoopTerminalEventSink,
+            "sync_loop",
+            refusal()
+        ),
+        ParitySyncExecutionOutcome::Paused(_)
+    ));
+    assert!(state.is_remote_auth_paused());
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn refused_pull_pauses_without_replaying_the_queued_sale() {
+    let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
     let (admin_url, seen) = spawn_routed_json_server(|request_line| {
-        if request_line.starts_with("GET /api/pos/orders/sync") {
+        if request_line.starts_with("GET /api/pos/z-report/history?") {
+            (
+                200,
+                r#"{"success":true,"total":0,"reports":[],"open_day_from":"2026-01-01T00:00:00Z","open_day_basis":"registration"}"#,
+            )
+        } else if request_line.starts_with("GET /api/pos/orders/sync") {
             (
                 401,
                 r#"{"success":false,"code":"invalid_terminal_api_key","error":"Invalid terminal API key"}"#,
@@ -14823,28 +16314,13 @@ async fn pull_auth_failure_still_resets_the_terminal_without_replay() {
         }
     });
     let _keyring = cycle_test_keyring(&admin_url);
-    let db = test_db();
+    let db = fresh_test_db();
     let queue_id = seed_queued_order_for_cycle(&db);
 
-    // The pull's auth failure still ends the cycle before the claim, as
-    // the reset class `run_sync_cycle_with_auth_guard` turns into Reset.
-    // (The guard's reset itself clears the terminal and writes a recovery
-    // snapshot, so it is not run here.)
-    let error = run_sync_cycle(&db, &NoopTerminalEventSink)
-        .await
-        .expect_err("terminal auth still fails the cycle");
-    assert!(is_terminal_auth_failure(&error), "{error}");
-    assert!(terminal_auth_failure_requires_reset(&error), "{error}");
-    assert!(!seen
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|line| line.starts_with("POST /api/pos/orders ")));
-    assert_eq!(queue_row_status(&db, queue_id), "pending");
-
+    let state = SyncState::new();
     let parity_calls = std::sync::atomic::AtomicUsize::new(0);
     let outcome = complete_native_background_sync_tick(
-        RemoteAuthExecutionOutcome::Reset(error),
+        run_sync_cycle_with_auth_guard(&db, &state, &NoopTerminalEventSink, "sync_loop").await,
         |_auth_attempt| async {
             parity_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             ParitySyncExecutionOutcome::Complete(empty_parity_summary())
@@ -14852,9 +16328,16 @@ async fn pull_auth_failure_still_resets_the_terminal_without_replay() {
     )
     .await;
     assert!(
-        matches!(outcome, NativeSyncTickOutcome::Reset(_)),
+        matches!(outcome, NativeSyncTickOutcome::Paused(_)),
         "{outcome:?}"
     );
+    assert!(state.is_remote_auth_paused());
+    let requests = seen.lock().unwrap();
+    assert!(requests
+        .iter()
+        .any(|line| line.starts_with("GET /api/pos/orders/sync")));
+    assert!(!requests.iter().any(|line| line.starts_with("POST ")));
+    assert_eq!(queue_row_status(&db, queue_id), "pending");
     assert_eq!(parity_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -15947,7 +17430,7 @@ fn order_update_replay_blockers_are_requeued_without_touching_other_rows() {
 }
 
 #[test]
-fn manual_order_update_replay_blockers_are_minimized_before_retry() {
+fn manual_order_update_replay_preserves_the_stored_edit() {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
     conn.execute(
@@ -15977,8 +17460,16 @@ fn manual_order_update_replay_blockers_are_minimized_before_retry() {
         )
         .unwrap();
 
-    let minimized = minimize_item_order_update_replay_blockers(&conn).unwrap();
-    assert_eq!(minimized, 1);
+    let original: String = conn
+        .query_row(
+            "SELECT data FROM parity_sync_queue WHERE id='queue-manual-order-replay'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    requeue_order_update_replay_blockers(&db).unwrap();
+    let conn = db.conn.lock().unwrap();
 
     let (status, attempts, error, data): (String, i64, Option<String>, String) = conn
         .query_row(
@@ -15989,119 +17480,10 @@ fn manual_order_update_replay_blockers_are_minimized_before_retry() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .unwrap();
-    let payload: Value = serde_json::from_str(&data).unwrap();
-
     assert_eq!(status, "pending");
     assert_eq!(attempts, 0);
     assert!(error.is_none());
-    assert_eq!(
-        payload,
-        serde_json::json!({
-            "discountAmount": 0.0,
-            "discountAmountCents": 0,
-            "orderId": "ord-manual-replay",
-            "paymentStatus": "pending",
-            "status": "pending",
-            "subtotal": 22.0,
-            "subtotalCents": 2200,
-            "totalAmount": 22.0,
-            "totalAmountCents": 2200
-        })
-    );
-}
-
-#[test]
-fn generic_item_order_update_replay_blockers_are_minimized_before_retry() {
-    let db = test_db();
-    let conn = db.conn.lock().unwrap();
-    conn.execute(
-            "INSERT INTO orders (
-                 id, order_number, items, total_amount, total_amount_cents,
-                 subtotal, subtotal_cents, status, payment_status, sync_status,
-                 created_at, updated_at
-             ) VALUES (
-                 'ord-discounted-replay', 'ORD-DISCOUNTED-REPLAY',
-                 '[{\"menu_item_id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"Prosciutto Pizza\",\"quantity\":1,\"unit_price\":18.9,\"total_price\":18.9,\"original_unit_price\":21.0,\"is_price_overridden\":true},{\"menu_item_id\":\"00000000-0000-0000-0000-000000000002\",\"name\":\"Chocolate Fondant\",\"quantity\":1,\"unit_price\":10.5,\"total_price\":10.5}]',
-                 29.4, 2940, 31.5, 3150, 'pending', 'paid', 'synced',
-                 datetime('now'), datetime('now')
-             )",
-            [],
-        )
-        .unwrap();
-    conn.execute(
-            "INSERT INTO parity_sync_queue (
-                 id, table_name, record_id, operation, data, organization_id,
-                 created_at, attempts, retry_delay_ms, priority, module_type,
-                 conflict_strategy, version, status, error_message
-             ) VALUES (
-                 'queue-discounted-order-replay', 'orders', 'ord-discounted-replay', 'UPDATE',
-                 '{\"orderId\":\"ord-discounted-replay\",\"status\":\"pending\",\"totalAmount\":29.4,\"totalAmountCents\":2940,\"subtotal\":31.5,\"subtotalCents\":3150,\"paymentStatus\":\"paid\"}',
-                 'org-test', datetime('now'), 4, 60000, 1, 'orders', 'server-wins', 1, 'failed',
-                 'HTTP 500: {\"success\":false,\"error\":\"Failed to update order\"}'
-             )",
-            [],
-        )
-        .unwrap();
-
-    let minimized = minimize_item_order_update_replay_blockers(&conn).unwrap();
-    assert_eq!(minimized, 1);
-
-    let data: String = conn
-        .query_row(
-            "SELECT data
-                 FROM parity_sync_queue
-                 WHERE id = 'queue-discounted-order-replay'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let payload: Value = serde_json::from_str(&data).unwrap();
-
-    let items = payload
-        .get("items")
-        .and_then(Value::as_array)
-        .expect("repair should rehydrate syncable local items");
-    assert_eq!(items.len(), 2);
-    assert_eq!(
-        items[0].get("original_unit_price").and_then(Value::as_f64),
-        Some(21.0)
-    );
-    assert_eq!(
-        items[0].get("is_price_overridden").and_then(Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        payload,
-        serde_json::json!({
-            "discountAmount": 2.1,
-            "discountAmountCents": 210,
-            "items": [
-                {
-                    "is_price_overridden": true,
-                    "menu_item_id": "00000000-0000-0000-0000-000000000001",
-                    "name": "Prosciutto Pizza",
-                    "original_unit_price": 21.0,
-                    "quantity": 1,
-                    "total_price": 18.9,
-                    "unit_price": 18.9
-                },
-                {
-                    "menu_item_id": "00000000-0000-0000-0000-000000000002",
-                    "name": "Chocolate Fondant",
-                    "quantity": 1,
-                    "total_price": 10.5,
-                    "unit_price": 10.5
-                }
-            ],
-            "orderId": "ord-discounted-replay",
-            "paymentStatus": "paid",
-            "status": "pending",
-            "subtotal": 31.5,
-            "subtotalCents": 3150,
-            "totalAmount": 29.4,
-            "totalAmountCents": 2940
-        })
-    );
+    assert_eq!(data, original);
 }
 
 #[test]
@@ -16163,119 +17545,6 @@ fn settled_table_session_close_blockers_are_force_requeued_for_repair() {
     assert_eq!(retry_delay_ms, 1000);
     assert_eq!(generation, 5);
     assert_eq!(payload.get("force").and_then(Value::as_bool), Some(true));
-}
-
-#[test]
-fn malformed_order_update_replay_payload_does_not_break_minimization() {
-    let db = test_db();
-    let conn = db.conn.lock().unwrap();
-    conn.execute(
-            "INSERT INTO orders (
-                 id, order_number, items, total_amount, total_amount_cents,
-                 status, payment_status, sync_status, created_at, updated_at
-             ) VALUES (
-                 'ord-valid-replay', 'ORD-VALID-REPLAY',
-                 '[{\"menu_item_id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"Coffee\",\"quantity\":1,\"unit_price\":3,\"total_price\":3}]',
-                 3.0, 300, 'pending', 'pending', 'synced', datetime('now'), datetime('now')
-             )",
-            [],
-        )
-        .unwrap();
-    conn.execute(
-        "INSERT INTO parity_sync_queue (
-                 id, table_name, record_id, operation, data, organization_id,
-                 created_at, attempts, retry_delay_ms, priority, module_type,
-                 conflict_strategy, version, status, error_message
-             ) VALUES (
-                 'queue-malformed-order-replay', 'orders', 'ord-malformed-replay', 'UPDATE',
-                 '{bad-json', 'org-test', datetime('now'), 2, 60000, 1,
-                 'orders', 'server-wins', 1, 'failed',
-                 'HTTP 500: {\"success\":false,\"error\":\"Failed to update order\"}'
-             )",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-            "INSERT INTO parity_sync_queue (
-                 id, table_name, record_id, operation, data, organization_id,
-                 created_at, attempts, retry_delay_ms, priority, module_type,
-                 conflict_strategy, version, status, error_message
-             ) VALUES (
-                 'queue-valid-order-replay', 'orders', 'ord-valid-replay', 'UPDATE',
-                 '{\"orderId\":\"ord-valid-replay\",\"items\":[{\"menu_item_id\":\"00000000-0000-0000-0000-000000000001\",\"quantity\":1,\"unit_price\":3}]}',
-                 'org-test', datetime('now'), 2, 60000, 1,
-                 'orders', 'server-wins', 1, 'failed',
-                 'HTTP 500: {\"success\":false,\"error\":\"Failed to update order\"}'
-             )",
-            [],
-        )
-        .unwrap();
-
-    let minimized = minimize_item_order_update_replay_blockers(&conn).unwrap();
-    assert_eq!(minimized, 1);
-}
-
-#[test]
-fn minimized_payment_status_order_update_replay_rows_are_renormalized() {
-    let db = test_db();
-    let conn = db.conn.lock().unwrap();
-    conn.execute(
-            "INSERT INTO orders (
-                 id, order_number, items, total_amount, total_amount_cents,
-                 subtotal, subtotal_cents, status, payment_status, sync_status,
-                 created_at, updated_at
-             ) VALUES (
-                 'ord-minimized-payment-replay', 'ORD-MINIMIZED-PAYMENT-REPLAY',
-                 '[{\"menu_item_id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"Pizza\",\"quantity\":1,\"unit_price\":29.4,\"total_price\":29.4}]',
-                 29.4, 2940, 31.5, NULL, 'pending', 'paid', 'synced',
-                 datetime('now'), datetime('now')
-             )",
-            [],
-        )
-        .unwrap();
-    conn.execute(
-            "INSERT INTO parity_sync_queue (
-                 id, table_name, record_id, operation, data, organization_id,
-                 created_at, attempts, retry_delay_ms, priority, module_type,
-                 conflict_strategy, version, status, error_message
-             ) VALUES (
-                 'queue-minimized-payment-replay', 'orders', 'ord-minimized-payment-replay', 'UPDATE',
-                 '{\"orderId\":\"ord-minimized-payment-replay\",\"status\":\"pending\",\"totalAmount\":29.4,\"totalAmountCents\":2940,\"subtotal\":31.5,\"subtotalCents\":2940,\"paymentStatus\":\"paid\"}',
-                 'org-test', datetime('now'), 7, 60000, 1, 'orders', 'server-wins', 1, 'failed',
-                 'HTTP 500: {\"success\":false,\"error\":\"Failed to update order\"}'
-             )",
-            [],
-        )
-        .unwrap();
-
-    let minimized = minimize_item_order_update_replay_blockers(&conn).unwrap();
-    assert_eq!(minimized, 1);
-
-    let data: String = conn
-        .query_row(
-            "SELECT data
-                 FROM parity_sync_queue
-                 WHERE id = 'queue-minimized-payment-replay'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let payload: Value = serde_json::from_str(&data).unwrap();
-
-    assert_eq!(
-        payload,
-        serde_json::json!({
-            "discountAmount": 2.1,
-            "discountAmountCents": 210,
-            "orderId": "ord-minimized-payment-replay",
-            "paymentStatus": "paid",
-            "status": "pending",
-            "subtotal": 31.5,
-            "subtotalCents": 3150,
-            "totalAmount": 29.4,
-            "totalAmountCents": 2940
-        })
-    );
 }
 
 #[test]
@@ -17079,7 +18348,26 @@ fn stale_order_parent_wait_repair_keeps_live_local_parent_rows_blocked() {
 
 #[test]
 fn missing_parent_order_insert_repair_recreates_parent_from_local_order_once() {
+    check_missing_parent_identity(&test_db(), None);
+}
+
+#[test]
+fn missing_parent_reuses_checkout_identity() {
+    check_missing_parent_identity(&test_db(), Some("original-checkout"));
+}
+
+#[test]
+fn missing_parent_replays_at_the_conflict_limit_with_original_opening() {
     let db = test_db();
+    {
+        let conn = db.conn.lock().unwrap();
+        sync_queue::tests::insert_raw_queue_rows(&conn, sync_queue::MAX_CONFLICT_ROWS, "conflict");
+        assert!(sync_queue::ensure_enqueue_capacity(&conn, 1).is_err());
+    }
+    check_missing_parent_identity(&db, Some("original-checkout"));
+}
+
+fn check_missing_parent_identity(db: &DbState, request_id: Option<&str>) {
     let conn = db.conn.lock().unwrap();
     db::set_setting(&conn, "terminal", "organization_id", "org-test").expect("set org setting");
     db::set_setting(
@@ -17123,6 +18411,11 @@ fn missing_parent_order_insert_repair_recreates_parent_from_local_order_once() {
         )
         .unwrap();
 
+    conn.execute(
+        "UPDATE orders SET client_request_id=?1 WHERE id='ord-missing-parent-insert'",
+        params![request_id],
+    )
+    .unwrap();
     let recreated =
         requeue_missing_parent_order_insert_rows(&conn).expect("recreate missing parent insert");
     let recreated_again =
@@ -17162,6 +18455,13 @@ fn missing_parent_order_insert_repair_recreates_parent_from_local_order_once() {
         )
         .unwrap();
     let payload: Value = serde_json::from_str(&payload_raw).expect("parse parent payload");
+    let body =
+        sync_queue::build_order_insert_body(&conn, "ord-missing-parent-insert", &payload).unwrap();
+    assert_eq!(
+        body["client_order_id"],
+        request_id.unwrap_or("ord-missing-parent-insert")
+    );
+    assert_eq!(body["created_at"], "2026-05-20T18:00:00.000Z");
 
     assert_eq!(parent_count, 1);
     assert_eq!(parent_operation, "INSERT");
@@ -18481,7 +19781,8 @@ fn a_set_aside_payment_is_never_auto_voided_as_a_stale_duplicate_or_overpay() {
         .unwrap();
         let now = "2026-09-30T11:00:00Z";
         assert_eq!(
-            resolve_duplicate_payment_total_conflict_with_conn(&conn, "pay-sa-cash", now).unwrap(),
+            resolve_duplicate_payment_total_conflict_with_conn(&conn, "pay-sa-cash", now, None)
+                .unwrap(),
             None,
             "the duplicate resolver never voids a set-aside payment"
         );
@@ -18489,7 +19790,7 @@ fn a_set_aside_payment_is_never_auto_voided_as_a_stale_duplicate_or_overpay() {
             resolve_stale_local_payment_total_conflict_with_conn(&conn, "pay-sa-cash", now)
                 .unwrap()
                 .is_none(),
-            "the stale-overpay auto-void never sees it"
+            "the stale-overpayment review never sees it"
         );
         assert!(
                 resolve_payment_total_conflict_with_server_hint_with_conn(
@@ -18504,7 +19805,8 @@ fn a_set_aside_payment_is_never_auto_voided_as_a_stale_duplicate_or_overpay() {
             );
         // Nor is it anyone's canonical representative.
         assert_eq!(
-            find_canonical_duplicate_payment_target_with_conn(&conn, "pay-canonical-cash").unwrap(),
+            find_canonical_duplicate_payment_target_with_conn(&conn, "pay-canonical-cash", None)
+                .unwrap(),
             None
         );
     }
@@ -19115,7 +20417,7 @@ mod money_sync_regressions {
         let db = test_db();
         let conn = db.conn.lock().unwrap();
         let remote_order = serde_json::json!({
-            "id": "remote-total-moves",
+            "id": "remote-total-moves", "created_at": "2026-10-06T09:00:00Z",
             "order_number": "ORD-TOTAL-MOVES",
             "items": [{ "name": "Espresso", "quantity": 1, "price": 4.5 }],
             "total_amount": 4.5,
@@ -19156,4 +20458,357 @@ mod money_sync_regressions {
             .unwrap();
         assert_eq!(money, (7.25, 725, 645, 80));
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn idle_sync_skips_both_pulls_but_shift_open_and_forced_sync_pull_now() {
+    let (url, seen) = spawn_routed_json_server(|request| {
+        if request.starts_with("GET /api/pos/orders/sync") {
+            (
+                200,
+                r#"{"orders":[],"has_more":false,"sync_timestamp":"2026-11-11T00:00:00Z"}"#,
+            )
+        } else if request.starts_with("GET /api/pos/payments") {
+            (200, r#"{"payments":[],"has_more":false}"#)
+        } else {
+            (200, r#"{"success":true,"total":0,"reports":[]}"#)
+        }
+    });
+    let _keyring = cycle_test_keyring(&url);
+    let db = test_db();
+    let state = SyncState::new();
+    for (source, expected) in [
+        ("sync_loop", 1),
+        ("sync_loop", 1),
+        ("force_sync", 2),
+        ("sync_loop", 3),
+    ] {
+        if expected == 3 {
+            db.conn.lock().unwrap().execute("INSERT INTO staff_shifts(id,staff_id,role_type,status,check_in_time,created_at,updated_at,branch_id,terminal_id,currency) VALUES('s','staff','cashier','active',datetime('now'),datetime('now'),datetime('now'),'branch','terminal','EUR')",[]).unwrap();
+        }
+        let _ = run_sync_cycle_with_auth_guard(&db, &state, &NoopTerminalEventSink, source).await;
+        for path in ["GET /api/pos/orders/sync", "GET /api/pos/payments"] {
+            assert_eq!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|line| line.starts_with(path))
+                    .count(),
+                expected,
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn idle_periodic_pull_is_due_at_sixty_seconds() {
+    let db = test_db();
+    let state = SyncState::new();
+    let at = std::time::Instant::now();
+    assert!(periodic_pull_due(&db, &state, at));
+    assert!(!periodic_pull_due(
+        &db,
+        &state,
+        at + Duration::from_secs(59)
+    ));
+    assert!(periodic_pull_due(&db, &state, at + Duration::from_secs(60)));
+}
+
+#[test]
+fn distinct_cash_receipts_are_reviewed_even_when_both_references_are_empty() {
+    let db = test_db();
+    insert_minimal_order(&db, "sale", "synced");
+    let conn = db.conn.lock().unwrap();
+    conn.execute_batch("UPDATE orders SET total_amount=10,total_amount_cents=1000 WHERE id='sale';
+        INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,remote_payment_id,idempotency_key,sync_status,sync_state,created_at,updated_at)
+        VALUES ('first','sale','cash',6,600,'EUR','completed','server-first','key-a','synced','applied',datetime('now'),datetime('now')),
+               ('second','sale','cash',6,600,'EUR','completed',NULL,'key-b','failed','failed',datetime('now'),datetime('now'));").unwrap();
+    let at = Utc::now().to_rfc3339();
+    assert!(
+        resolve_duplicate_payment_total_conflict_with_conn(&conn, "second", &at, None)
+            .unwrap()
+            .is_none()
+    );
+    conn.execute(
+        "UPDATE order_payments SET transaction_ref='cash' WHERE order_id='sale'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        resolve_duplicate_payment_total_conflict_with_conn(&conn, "second", &at, None)
+            .unwrap()
+            .is_none()
+    );
+    resolve_stale_local_payment_total_conflict_with_conn(&conn, "second", &at)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT status FROM order_payments WHERE id='second'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "duplicate_review"
+    );
+}
+
+#[test]
+fn remote_void_leaves_room_for_the_replacement_receipt() {
+    let db = test_db();
+    insert_minimal_order(&db, "sale", "synced");
+    let conn = db.conn.lock().unwrap();
+    conn.execute_batch("UPDATE orders SET total_amount=10,total_amount_cents=1000 WHERE id='sale';
+        INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,metadata,sync_status,sync_state,created_at,updated_at)
+        VALUES ('old','sale','cash',10,1000,'EUR','completed',json_object('canonical_return_status','voided'),'synced','applied',datetime('now'),datetime('now')),
+               ('replacement','sale','cash',10,1000,'EUR','completed',NULL,'pending','pending',datetime('now'),datetime('now'));").unwrap();
+    assert!(resolve_stale_local_payment_total_conflict_with_conn(
+        &conn,
+        "replacement",
+        &Utc::now().to_rfc3339()
+    )
+    .unwrap()
+    .is_none());
+}
+
+#[test]
+fn legacy_cancellation_is_not_claimed_until_its_return_is_sent() {
+    let db = test_db();
+    insert_minimal_order(&db, "sale", "pending");
+    let id = insert_order_sync_queue_row(&db, "sale", 10);
+    let conn = db.conn.lock().unwrap();
+    conn.execute("UPDATE sync_queue SET operation='update',payload=json_object('status','cancelled'),retry_count=9 WHERE id=?1",[id]).unwrap();
+    conn.execute("INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status)
+        VALUES('payment_adjustment','refund','insert',json_object('orderId','sale'),'return','pending')",[]).unwrap();
+    let batch = claim_pending_sync_items(&conn, 25).unwrap();
+    assert!(batch.iter().all(|row| row.0 != id));
+    conn.execute(
+        "UPDATE sync_queue SET status='synced' WHERE entity_id='refund'",
+        [],
+    )
+    .unwrap();
+    let next = claim_pending_sync_items(&conn, 25).unwrap();
+    assert!(next.iter().any(|row| row.0 == id && row.6 == 9));
+}
+
+#[test]
+fn legacy_create_500_survives_the_attempt_limit_but_not_a_day() {
+    let db = test_db();
+    let id = insert_order_sync_queue_row(&db, "legacy", 1);
+    let item = load_sync_item(&db, id);
+    mark_batch_failed(&db, &[&item], "HTTP_500_SERVER_ERROR").unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            conn.query_row("SELECT status FROM sync_queue WHERE id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "pending"
+        );
+        conn.execute("UPDATE sync_queue SET next_retry_at=NULL WHERE id=?1", [id])
+            .unwrap();
+        assert!(claim_pending_sync_items(&conn, 25)
+            .unwrap()
+            .iter()
+            .any(|row| row.0 == id));
+        conn.execute("UPDATE sync_queue SET last_error='HTTP_500_SERVER_ERROR:SINCE_20200101T000000Z' WHERE id=?1",[id]).unwrap();
+    }
+    let item = load_sync_item(&db, id);
+    mark_batch_failed(&db, &[&item], "HTTP_500_SERVER_ERROR").unwrap();
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(
+        conn.query_row("SELECT status FROM sync_queue WHERE id=?1", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "failed"
+    );
+}
+
+#[test]
+fn ignored_status_adopts_legacy_reply_only_after_sending_a_marked_patch() {
+    let _keyring =
+        crate::tests::fake_keyring::install_seeded([("terminal_id", "terminal-sync-test")]);
+    let db = test_db();
+    insert_minimal_order(&db, "sale", "pending");
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE orders SET supabase_id='remote',status='ready' WHERE id='sale'",
+            [],
+        )
+        .unwrap();
+    let queue_id =
+        insert_order_update_queue_row(&db, "sale", "in_progress", Some("ready"), None, None);
+    let item = load_sync_item(&db, queue_id);
+    let (url, server) = spawn_timed_single_json_response_server(
+        serde_json::json!({"data":{"id":"remote","status":"completed","status_replay_ignored":true}}).to_string(),
+        |request| {
+            assert!(request.starts_with("PATCH /api/pos/orders HTTP/1.1"));
+            assert!(request.to_ascii_lowercase().contains("x-pos-replay: 1"));
+        },
+    );
+    let outcome = tauri::async_runtime::block_on(sync_order_batch_via_direct_api(
+        &db,
+        &url,
+        "test-api-key",
+        "branch",
+        &[&item],
+    ))
+    .unwrap();
+    server.join().unwrap();
+    assert!(outcome.synced_queue_ids.contains(&queue_id));
+}
+
+#[test]
+fn queued_cancellation_fields_clear_on_a_legacy_reset() {
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    let body = build_legacy_order_update_patch_body(
+        &conn,
+        "sale",
+        "remote",
+        "pending",
+        &serde_json::json!({"status":"pending","resetToActive":true,"cancelled_at":null,"cancellationReason":null}),
+    );
+    for key in [
+        "cancelled_at",
+        "cancellation_reason",
+        "driver_id",
+        "driver_name",
+    ] {
+        assert_eq!(body.get(key), Some(&Value::Null), "{key}");
+    }
+}
+
+#[test]
+fn order_edit_keeps_every_malformed_neighbour_out_of_automatic_replay() {
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    for (id, data) in [
+        ("valid", r#"{"items":[{"quantity":2,"unit_price":11}]}"#),
+        ("broken", "{"),
+    ] {
+        conn.execute("INSERT INTO parity_sync_queue(id,table_name,record_id,operation,data,organization_id,status,error_message)
+            VALUES(?1,'orders',?1,'UPDATE',?2,'org','failed','Failed to update order')", params![id,data]).unwrap();
+    }
+    drop(conn);
+    assert_eq!(requeue_order_update_replay_blockers(&db).unwrap(), 1);
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT status FROM parity_sync_queue WHERE id='valid'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "pending"
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT status FROM parity_sync_queue WHERE id='broken' AND data='{'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "failed"
+    );
+}
+
+#[test]
+fn distinct_cash_receipts_keep_their_own_waiting_returns() {
+    let db = test_db();
+    insert_minimal_order(&db, "sale", "synced");
+    let conn = db.conn.lock().unwrap();
+    conn.execute_batch("INSERT INTO order_payments(id,order_id,method,amount,amount_cents,currency,status,remote_payment_id,sync_status,sync_state,created_at,updated_at)
+        VALUES ('first','sale','cash',6,600,'EUR','completed','11111111-1111-4111-8111-111111111111','synced','applied',datetime('now'),datetime('now')),
+               ('second','sale','cash',6,600,'EUR','completed',NULL,'failed','applied',datetime('now'),datetime('now'));
+        INSERT INTO payment_adjustments(id,payment_id,order_id,adjustment_type,amount,amount_cents,reason,sync_state,created_at,updated_at)
+        VALUES('return','second','sale','refund',1,100,'return','waiting_parent',datetime('now'),datetime('now'));").unwrap();
+    drop(conn);
+    assert_eq!(
+        rebind_waiting_adjustments_to_canonical_duplicate_payments(&db, None).unwrap(),
+        0
+    );
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT payment_id FROM payment_adjustments WHERE id='return'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "second"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn legacy_empty_history_cannot_admit_old_sales() {
+    let db = fresh_test_db();
+    let (url, _seen) =
+        spawn_routed_json_server(|_| (200, r#"{"success":true,"total":0,"reports":[]}"#));
+    let _keys = cycle_test_keyring(&url);
+    for _ in 0..2 {
+        assert!(recover_order_close(&db, &url, "cycle-test-api-key")
+            .await
+            .is_err());
+        let c = db.conn.lock().unwrap();
+        let old = serde_json::json!({"id":"old","created_at":"2025-01-01T20:00:00Z","is_closed":false,"total_amount":12});
+        assert!(remote_order_import_z_closed(&c, "old", &old));
+        assert!(db::get_setting(&c, "sync", "orders_open_from").is_none());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn legacy_history_keeps_late_sales_after_the_seen_position() {
+    let db = fresh_test_db();
+    db::set_setting(&db.conn.lock().unwrap(), "sync", "orders_open_from", "").unwrap();
+    let (url, _seen) = spawn_routed_json_server(|_| {
+        (
+            200,
+            r#"{"success":true,"total":1,"reports":[{"terminal_id":"terminal-cycle-test","branch_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","period_end_at":"2026-02-16T21:00:00Z","report_data":{"serverOrdersSeenUntil":"2026-02-16T20:00:00Z"}}]}"#,
+        )
+    });
+    let _keys = cycle_test_keyring(&url);
+    recover_order_close(&db, &url, "cycle-test-api-key")
+        .await
+        .unwrap();
+    let c = db.conn.lock().unwrap();
+    assert_eq!(
+        order_import_floor(&c).as_deref(),
+        Some("2026-02-16T20:00:00Z")
+    );
+    let late = serde_json::json!({"id":"late","created_at":"2026-02-16T20:30:00Z","is_closed":false,"total_amount":12});
+    assert!(!remote_order_import_z_closed(&c, "late", &late));
+    assert!(before_closed_day(&c, "2026-02-16T20:30:00Z"));
+}
+
+#[test]
+fn closed_payout_without_its_parent_keeps_the_original_for_review() {
+    let db = fresh_test_db();
+    let c = db.conn.lock().unwrap();
+    db::set_setting(&c, "terminal", "terminal_id", "here").unwrap();
+    let proof = serde_json::json!({"id":"old","is_closed":true});
+    remember_closed_payment_parent(&c, &proof).unwrap();
+    let payment = serde_json::json!({"id":"bank","order_id":"old","payment_method":"card","amount":12,"currency":"EUR","status":"completed","created_at":"2026-02-15T12:00:00Z",
+        "adjustments":[{"id":"return","adjustment_type":"refund","amount_cents":300,"currency":"EUR","refund_method":"cash","terminal_id":"here","staff_shift_id":"today","cash_handler":"cashier_drawer","client_occurred_at":"2026-02-16T12:00:00Z","created_at":"2026-02-16T12:00:00Z"}]});
+    for _ in 0..2 {
+        apply_or_retain_remote_payment(&c, &payment).unwrap();
+        remember_closed_payment_parent(&c, &proof).unwrap();
+    }
+    assert_eq!(
+        c.query_row(
+            "SELECT payload FROM unresolved_remote_payments WHERE id='bank'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        payment.to_string()
+    );
 }

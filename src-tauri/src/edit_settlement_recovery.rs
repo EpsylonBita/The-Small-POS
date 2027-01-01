@@ -243,7 +243,7 @@ pub(crate) fn same_canonical_header(left: &Value, right: &Value) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Canonical drift (Tomikro 25–26/10/2026, ORD-26102026-00072)
+// Canonical drift (field incident, ORD-26102026-00072)
 // ---------------------------------------------------------------------------
 //
 // A delivery paid cash at creation could take a customer correction, but every
@@ -503,7 +503,7 @@ pub(crate) fn refusal_code(error: &str) -> &str {
     if is_edit_approval_code(code) {
         code
     } else {
-        // Recognize the historic Tomikro refusals as well as new source codes.
+        // Recognize the historic field incident refusals as well as new source codes.
         if error.starts_with("Requested cashier shift ") && error.contains("does not exist") {
             "EDIT_PAYMENT_COLLECTOR_UNAVAILABLE"
         } else if error.starts_with("Requested shift ")
@@ -615,7 +615,7 @@ mod refusal_contract_tests {
     }
 
     #[test]
-    fn normalize_edit_error_recognizes_the_tomikro_collector_refusals() {
+    fn normalize_edit_error_recognizes_the_field_collector_refusals() {
         for (raw, expected) in [
             (
                 "Requested shift PRIVATE_CANARY is not a cashier or manager drawer",

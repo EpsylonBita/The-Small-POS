@@ -35,6 +35,7 @@ const h = vi.hoisted(() => {
     returnedCustomer: null as any,
     menuProps: null as any,
     showFreshCardCheckout: false,
+    freshCardTip: 0,
     menuCreateId: undefined as string | undefined,
     menuSubmission: null as any,
     restoreContext: null as any,
@@ -497,7 +498,8 @@ vi.mock('../modals/MenuModal', () => ({
   MenuModal: (props: any) => { if (props.isOpen) h.state.menuProps = props; const { isOpen, onOrderComplete, onEditComplete, onClose, onDraftRestore, editMode } = props;
     if (isOpen && h.state.showFreshCardCheckout) {
       const order = h.orderData();
-      return <PaymentModal isOpen onClose={onClose} orderTotal={order.total} allowTips={false}
+      return <PaymentModal isOpen onClose={onClose} orderTotal={order.total}
+        initialTipSelection={h.state.freshCardTip ? { amount: h.state.freshCardTip, recipientRole: 'staff', recipientStaffId: 'staff-1' } : null}
         onPaymentComplete={paymentData => onOrderComplete({ ...order, clientRequestId: 'fresh-card-checkout', paymentData })} />;
     }
     return (
@@ -685,12 +687,13 @@ describe('OrderDashboard gift receipt kept across an early Close (mounted host)'
     vi.useRealTimers();
   });
 
-  it.each(['unknown', 'none'])('creates a fresh sale with one card payment and no provider reads with the %s mark', async mark => {
+  it.each([['unknown', 0], ['none', 0], ['unknown', 1], ['none', 1]] as const)('creates a fresh card sale without provider reads with the %s mark and tip %s', async (mark, tip) => {
     const { ecr, adminApi } = h.bridge;
     const reads = [adminApi.fetchFromAdmin, ecr.getDefaultTerminal, ecr.getDeviceStatus, ecr.getDeviceAdmission, ecr.processPayment];
     reads.forEach(read => read.mockImplementation(() => new Promise(() => {})));
     h.state.orderId = 'fresh-card-order';
     h.state.showFreshCardCheckout = true;
+    h.state.freshCardTip = tip;
     clearCardProviderMark();
     if (mark === 'none') {
       applyCardProviderSnapshot({ success: true, cardTerminal: {
@@ -707,7 +710,7 @@ describe('OrderDashboard gift receipt kept across an early Close (mounted host)'
       await waitFor(() => expect(h.store.createOrder).toHaveBeenCalledOnce());
 
       expect(h.store.createOrder).toHaveBeenCalledWith(expect.objectContaining({
-        initialPayment: expect.objectContaining({ method: 'card', amount: 12.5 }),
+        initialPayment: expect.objectContaining({ method: 'card', amount: 12.5 + tip, ...(tip ? { tipAmount: tip } : {}) }),
       }));
       expect(h.native.recordPayment).not.toHaveBeenCalled();
       reads.forEach(read => expect(read).not.toHaveBeenCalled());
@@ -747,7 +750,7 @@ describe('OrderDashboard gift receipt kept across an early Close (mounted host)'
     expect(h.native.recordPayment).not.toHaveBeenCalled();
   });
 
-  // Tomikro #19 (02/11/2026): a stored correction reopened on every new order.
+  // field incident #19 (02/11/2026): a stored correction reopened on every new order.
   // An edit draft now returns only through its own order's edit; the till, not
   // the screen, names who collects its money (edit-money-drawer-owner.test.ts).
   /**

@@ -51,3 +51,15 @@ describe('Manual TWINT QR cashier confirmation',()=>{
   mocks.scope='new-org|branch|terminal';fireEvent.click(screen.getByRole('button',{name:'Confirm payment received'}));expect(onConfirm).toHaveBeenCalledTimes(2);
  });
 });
+
+it('withdraws a replaced QR from both screens but keeps receipt confirmation', async () => {
+  const confirm = vi.fn().mockResolvedValue(true);
+  const props = { configuration, amount: 12, externalEnabled: true, onConfirm: confirm, onCancel: vi.fn() };
+  const view = render(<TwintManualQrTender {...props} />);
+  await screen.findByAltText('Official shop TWINT QR');
+  view.rerender(<TwintManualQrTender {...props} retired />);
+  expect(screen.queryByAltText('Official shop TWINT QR')).toBeNull();
+  await waitFor(() => expect(mocks.release).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm payment received' }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+});

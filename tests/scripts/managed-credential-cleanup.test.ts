@@ -214,6 +214,40 @@ test('the NSIS smoke defers only on explicit opt-in when the pinned compiler is 
   }
 });
 
+test('the NSIS smoke uses the newest compiler the Tauri CLI unpacked', { skip: process.platform !== 'win32' }, () => {
+  const script = path.resolve(process.cwd(), 'scripts/check-managed-credential-nsis-smoke.mjs');
+  const localAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'nsis-smoke-versions-'));
+  try {
+    for (const folder of ['NSIS', 'NSIS-3.9', 'NSIS-3.13']) {
+      fs.mkdirSync(path.join(localAppData, 'tauri', folder), { recursive: true });
+      // Not a program: the failure names the compiler that was chosen.
+      fs.writeFileSync(path.join(localAppData, 'tauri', folder, 'makensis.exe'), '');
+    }
+    const run = spawnSync(process.execPath, [script], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: { ...process.env, THE_SMALL_POS_NSIS_SMOKE_ALLOW_DEFER: '', LOCALAPPDATA: localAppData },
+    });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /compile smoke failed \(null, NSIS-3\.13\\makensis\.exe\)/);
+  } finally {
+    fs.rmSync(localAppData, { recursive: true, force: true });
+  }
+});
+
+test('warns_before_data_removal_and_defaults_to_keep', () => {
+  const beforeChoice = hooks.match(/Function un\.settings\.uninstall\.unsentSales([\s\S]*?)FunctionEnd/)?.[1];
+  assert.ok(beforeChoice);
+  assert.match(hooks, /!define MUI_CUSTOMFUNCTION_UNGUIINIT un\.settings\.uninstall\.unsentSales/);
+  assert.match(beforeChoice, /IfSilent/);
+  assert.match(beforeChoice, /\$UpdateMode <> 1/);
+  assert.match(beforeChoice, /\$PassiveMode <> 1/);
+  assert.match(beforeChoice, /ExecWait '"\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe" --uninstall-summary'/);
+  assert.match(beforeChoice, /\$\{If\} \$\{Errors\}[\s\S]*\$0 <> 0[\s\S]*!insertmacro settings\.uninstall\.unreadable/);
+  assert.doesNotMatch(beforeChoice, /DeleteAppDataCheckboxState|THE_SMALL_POS_DELETE_MANAGED_CREDENTIALS/);
+  assert.doesNotMatch(hooks, /StrCpy \$DeleteAppDataCheckboxState 1/);
+});
+
 test('managed credential deletion remains inside delete-app-data and non-update guards', () => {
   const postUninstall = hooks.slice(hooks.indexOf('!macro NSIS_HOOK_POSTUNINSTALL'));
   const deleteAppDataGuard = postUninstall.indexOf('${If} $DeleteAppDataCheckboxState = 1');

@@ -352,6 +352,15 @@ fn named_payment_of_a_closed_shift_books_into_that_shift() {
         "{}",
         done["effect"]
     );
+    assert_eq!(
+        scalar::<i64>(
+            &f,
+            "SELECT json_extract(setting_value,'$.totalCents')
+            FROM local_settings WHERE setting_category='shift_net_collections_v1'
+            AND setting_key='cashier'"
+        ),
+        1200
+    );
     // The closed drawer is recomputed, not added to: the money counts once.
     assert_eq!(
         scalar::<i64>(
@@ -367,6 +376,20 @@ fn named_payment_of_a_closed_shift_books_into_that_shift() {
         ),
         1200
     );
+}
+
+#[test]
+fn w6_closed_payment_cannot_change_unrelated_settings() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let f = setup();
+    seed_payment(&f);
+    sql(&f, "UPDATE staff_shifts SET status='closed',check_out_time='2026-12-05T20:00:00Z' WHERE id='cashier';
+         UPDATE cash_drawer_sessions SET closed_at='2026-12-05T20:00:00Z' WHERE id='drawer';
+         CREATE TRIGGER unrelated_after_payment AFTER INSERT ON order_payments BEGIN
+         UPDATE local_settings SET setting_value='CHF'
+         WHERE setting_category='restaurant' AND setting_key='currency'; END");
+    refusal::<RecordPayment>(&f, args_for(RecordPayment::NAME), business::NAMED_ONLY);
 }
 
 #[test]
@@ -850,4 +873,53 @@ fn named_order_and_expense_guards_refuse_held_edits_checkout_and_scope_drift() {
     refusal::<SetDriver>(&f, args_for(SetDriver::NAME), BUSY);
     refusal::<SetStatus>(&f, args_for(SetStatus::NAME), BUSY);
     refusal::<RecordExpense>(&f, args_for(RecordExpense::NAME), BUSY);
+}
+
+#[test]
+fn hidden_ledger_never_proves_no_payment() {
+    let hidden = (Vec::<Value>::new(), true);
+    assert_eq!(
+        record_payment::require_empty_ledger(Ok(hidden)),
+        Err(NOT_PROVEN.into())
+    );
+}
+
+#[test]
+fn payment_record_requires_an_empty_server_ledger() {
+    let _keys = fake_keyring::install_empty();
+    let _gate = critical_op::install_test_gate();
+    let f = setup();
+    seed_payment(&f);
+    let remote = "10000000-0000-4000-8000-000000000042";
+    let mut args = args_for(RecordPayment::NAME);
+    args["order_id"] = json!(remote);
+    let c = command(RecordPayment::NAME, "preview", args, 1);
+    let conn = f.db.state.conn.lock().unwrap();
+    conn.execute(
+        "UPDATE orders SET supabase_id=?1 WHERE id=?2",
+        [remote, LOCAL],
+    )
+    .unwrap();
+    assert_eq!(
+        record_payment::server_order(&conn, &f.scope, &c)
+            .unwrap()
+            .as_deref(),
+        Some(remote)
+    );
+    let order = business::resolve_order(&conn, &f.scope, &c).unwrap();
+    conn.execute_batch("INSERT INTO ecr_devices(id,name,device_type,brand,protocol,connection_type,connection_details)
+        VALUES('reg','Register','cash_register','test','test','network','{}');").unwrap();
+    crate::db::ecr_insert_transaction(&conn,&json!({"id":"print","orderId":LOCAL,"deviceId":"reg",
+        "transactionType":"fiscal_receipt","status":"not_sent","amount":0,
+        "receiptData":{"dispatchProof":"not_sent","notSentReason":"orderDashboard.registerCardAlreadyTaken"}})).unwrap();
+    order.require_no_fiscal_evidence(&conn, &f.scope).unwrap();
+    conn.execute_batch("UPDATE ecr_transactions SET status='timeout' WHERE id='print'")
+        .unwrap();
+    assert!(order.require_no_fiscal_evidence(&conn, &f.scope).is_err());
+    assert!(record_payment::require_empty_ledger(Ok((vec![], false))).is_ok());
+    assert_eq!(
+        record_payment::require_empty_ledger(Ok((vec![json!({"id":"other"})], false))),
+        Err(NOT_PROVEN.into())
+    );
+    assert!(record_payment::require_empty_ledger(Err("offline".into())).is_err());
 }

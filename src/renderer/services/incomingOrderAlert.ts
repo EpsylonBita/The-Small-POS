@@ -4,7 +4,7 @@
  * web and kiosk orders; the rule is root shared/order-approval.ts).
  *
  * Why it lives at the App level (IncomingOrderAlertManager, mounted in App.tsx
- * outside every route) and not inside the Orders screen — Tomikro, desktop
+ * outside every route) and not inside the Orders screen — field incident, desktop
  * 1.4.119, 30/09/2026: efood orders arrive through our server-side plugin, the
  * POS pulls them into its local cache about ten seconds later, and the alert
  * used to live only in OrderDashboard. OrderDashboard is mounted on the Orders

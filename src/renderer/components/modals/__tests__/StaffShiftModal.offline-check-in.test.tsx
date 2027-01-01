@@ -441,10 +441,12 @@ describe('StaffShiftModal check-in without a connection', () => {
     ['offline_waiter_terminal', 'A waiter phone checks staff in through the server. Try again once the connection is back.'],
     ['staff_not_available_offline', "This till holds no PIN for this person, so they can't check in without a connection."],
     ['pin_locked', 'This PIN is locked for now. Try again later.'],
+    ['terminal_auth_invalid', 'modals.staffShift.terminalAuthInvalid'],
+    ['server_refused', 'modals.staffShift.verifyPinFailed'],
   ])('words the %s refusal instead of showing native text', async (reasonCode, message) => {
     staff(['cashier']);
     bridge.staffAuth.verifyCheckInPin.mockResolvedValue({
-      success: false, reasonCode, source: reasonCode === 'pin_locked' ? 'server' : 'offline', error: 'NATIVE_TEXT',
+      success: false, reasonCode, source: ['pin_locked', 'terminal_auth_invalid', 'server_refused'].includes(reasonCode) ? 'server' : 'offline', error: 'NATIVE_TEXT',
     });
     render(<StaffShiftModal {...props} />);
     await enterPin();

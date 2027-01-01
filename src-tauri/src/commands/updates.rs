@@ -360,6 +360,13 @@ fn set_download_ready_state(
     set_state_value(state, "installingVersion", serde_json::Value::Null);
 }
 
+fn mark_download_retry(state: &mut serde_json::Value) {
+    state["ready"] = serde_json::json!(false);
+    state["available"] = serde_json::json!(true);
+    state["progress"] = serde_json::json!(0);
+    state["error"] = serde_json::json!("The update could not be downloaded. Try again.");
+}
+
 fn set_installing_state(state: &mut serde_json::Value, version: &str) {
     set_state_value(state, "checking", serde_json::json!(false));
     set_state_value(state, "available", serde_json::json!(false));
@@ -478,7 +485,8 @@ fn should_clear_state_for_current_version(
         || artifact_path.is_some();
 
     if has_persisted_session && !artifact_exists(artifact_path.as_deref()) {
-        return true;
+        // A rejected file is removed before its replacement can be downloaded.
+        return downloaded_version.is_none() || artifact_path.is_none();
     }
 
     ready && downloaded_version.is_none() && !has_update_info_version
@@ -498,9 +506,53 @@ fn reconcile_persisted_update_state(db: &db::DbState) -> Result<serde_json::Valu
     Ok(state)
 }
 
+fn verified_artifact(bytes: &[u8], key: &str, signature: &str) -> bool {
+    use base64::Engine;
+    use minisign_verify::{PublicKey, Signature};
+    let decode = |value: &str| {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(value)
+            .ok()?;
+        String::from_utf8(raw).ok()
+    };
+    let Some(public_key) = decode(key).and_then(|key| PublicKey::decode(&key).ok()) else {
+        return false;
+    };
+    let Some(signature) = decode(signature).and_then(|sig| Signature::decode(&sig).ok()) else {
+        return false;
+    };
+    public_key.verify(bytes, &signature, true).is_ok()
+}
+
+async fn restore_update_bytes(
+    app: &AppHandle,
+    update: &tauri_plugin_updater::Update,
+    artifact_path: &Path,
+) -> Result<Vec<u8>, String> {
+    if updater_artifact_path(app, update)? != artifact_path {
+        return Err("Unexpected update artifact path".into());
+    }
+    let runtime = app.state::<UpdaterRuntimeState>();
+    let key = configured_updater_pubkey().ok_or("Missing updater public key")?;
+    match rehydrate_downloaded_bytes(&runtime, artifact_path, &key, &update.signature) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) if !artifact_path.exists() => {
+            let bytes = update
+                .download(|_, _| {}, || {})
+                .await
+                .map_err(|error| error.to_string())?;
+            std::fs::write(artifact_path, &bytes).map_err(|error| error.to_string())?;
+            Ok(bytes)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn rehydrate_downloaded_bytes(
     updater_runtime: &UpdaterRuntimeState,
     artifact_path: &Path,
+    key: &str,
+    signature: &str,
 ) -> Result<Vec<u8>, String> {
     {
         let downloaded = updater_runtime
@@ -515,6 +567,10 @@ fn rehydrate_downloaded_bytes(
     let bytes = std::fs::read(artifact_path)
         .map_err(|e| format!("Failed to read downloaded update artifact: {e}"))?;
 
+    if !verified_artifact(&bytes, key, signature) {
+        std::fs::remove_file(artifact_path).map_err(|error| error.to_string())?;
+        return Err("Invalid cached update signature".into());
+    }
     let mut downloaded = updater_runtime
         .downloaded_bytes
         .lock()
@@ -565,7 +621,10 @@ async fn ensure_pending_update_loaded(
             .pending_update
             .lock()
             .map_err(|e| format!("updater state lock failed: {e}"))?;
-        if let Some(update) = pending.as_ref() {
+        if let Some(update) = pending
+            .as_ref()
+            .filter(|update| update.version == target_version)
+        {
             return Ok(Some(update.clone()));
         }
     }
@@ -605,10 +664,6 @@ pub async fn reconcile_update_state_on_startup() {
         return;
     };
 
-    if !artifact_path.exists() {
-        return;
-    }
-
     let matching_update = match ensure_pending_update_loaded(app, &version).await {
         Ok(update) => update,
         Err(error) => {
@@ -631,32 +686,40 @@ pub async fn reconcile_update_state_on_startup() {
         enrich_update_info_with_release_notes(crate::update_info_from_release(&update)).await;
 
     {
-        let updater_runtime = app.state::<UpdaterRuntimeState>();
-        if let Ok(bytes) = rehydrate_downloaded_bytes(&updater_runtime, &artifact_path) {
-            if install_pending {
-                set_installing_state(&mut state, &version);
+        let bytes = match restore_update_bytes(app, &update, &artifact_path).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("[updates] Could not restore the verified update: {error}");
                 let db = app.state::<db::DbState>();
+                mark_download_retry(&mut state);
                 let _ = crate::write_update_state(&db, &state);
-                if let Err(error) = update.install(bytes) {
-                    let message = format!("Failed to install update: {error}");
-                    set_download_ready_state(
-                        &mut state,
-                        update_info.clone(),
-                        &version,
-                        &artifact_path,
-                    );
-                    set_state_value(&mut state, "error", serde_json::json!(message.clone()));
-                    let _ = crate::write_update_state(&db, &state);
-                    let _ = crate::main_thread::emit(
-                        "update_error",
-                        serde_json::json!({ "message": message }),
-                    );
-                }
-            } else {
-                set_download_ready_state(&mut state, update_info, &version, &artifact_path);
-                let db = app.state::<db::DbState>();
-                let _ = crate::write_update_state(&db, &state);
+                let _ = crate::main_thread::emit(
+                    "update_error",
+                    serde_json::json!({
+                        "message": state["error"], "errorKey": "updates.downloadFailed"
+                    }),
+                );
+                return;
             }
+        };
+        if install_pending {
+            set_installing_state(&mut state, &version);
+            let db = app.state::<db::DbState>();
+            let _ = crate::write_update_state(&db, &state);
+            if let Err(error) = update.install(bytes) {
+                let message = format!("Failed to install update: {error}");
+                set_download_ready_state(&mut state, update_info.clone(), &version, &artifact_path);
+                set_state_value(&mut state, "error", serde_json::json!(message.clone()));
+                let _ = crate::write_update_state(&db, &state);
+                let _ = crate::main_thread::emit(
+                    "update_error",
+                    serde_json::json!({ "message": message }),
+                );
+            }
+        } else {
+            set_download_ready_state(&mut state, update_info, &version, &artifact_path);
+            let db = app.state::<db::DbState>();
+            let _ = crate::write_update_state(&db, &state);
         }
     }
 }
@@ -987,7 +1050,6 @@ pub async fn update_schedule_install(app: tauri::AppHandle) -> Result<serde_json
 pub async fn update_install(
     db: tauri::State<'_, db::DbState>,
     app: tauri::AppHandle,
-    updater_runtime: tauri::State<'_, UpdaterRuntimeState>,
 ) -> Result<serde_json::Value, String> {
     if let Err(message) = ensure_updater_is_available() {
         let _ = app.emit(
@@ -1010,15 +1072,6 @@ pub async fn update_install(
         return Ok(serde_json::json!({ "success": false, "error": message }));
     };
 
-    if !artifact_path.exists() {
-        let message = "Update payload is missing. Download the update again.".to_string();
-        let _ = app.emit(
-            "update_error",
-            serde_json::json!({ "message": message.clone() }),
-        );
-        return Ok(serde_json::json!({ "success": false, "error": message }));
-    }
-
     let pending_update = ensure_pending_update_loaded(&app, &version).await?;
 
     let Some(update) = pending_update else {
@@ -1030,7 +1083,23 @@ pub async fn update_install(
         return Ok(serde_json::json!({ "success": false, "error": message }));
     };
 
-    let bytes = rehydrate_downloaded_bytes(&updater_runtime, &artifact_path)?;
+    let bytes = match restore_update_bytes(&app, &update, &artifact_path).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("[updates] Could not restore the verified update: {error}");
+            mark_download_retry(&mut state);
+            crate::write_update_state(&db, &state)?;
+            let _ = app.emit(
+                "update_error",
+                serde_json::json!({
+                    "message": state["error"], "errorKey": "updates.downloadFailed"
+                }),
+            );
+            return Ok(
+                serde_json::json!({"success":false,"error":state["error"],"errorKey":"updates.downloadFailed"}),
+            );
+        }
+    };
 
     set_installing_state(&mut state, &version);
     crate::write_update_state(&db, &state)?;
@@ -1084,6 +1153,45 @@ pub async fn update_set_channel(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+
+    #[test]
+    fn disk_update_verifies_the_release_bytes() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        // Public test vector from minisign-verify.
+        let key=STANDARD.encode("untrusted comment: public key\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3");
+        let sig=STANDARD.encode("untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1633700835\tfile:test\tprehashed\nwLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJAgAooBQ==");
+        assert!(verified_artifact(b"test", &key, &sig));
+        assert!(!verified_artifact(b"changed", &key, &sig));
+    }
+
+    #[test]
+    fn failed_replacement_keeps_pending_version_for_restart() {
+        let mut state = serde_json::json!({});
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        set_download_ready_state(
+            &mut state,
+            serde_json::json!({"version":"2.0.0"}),
+            "2.0.0",
+            &path,
+        );
+        state["installPending"] = serde_json::json!(true);
+        mark_download_retry(&mut state);
+        assert_eq!(state["ready"], false);
+        assert_eq!(state["installPending"], true);
+        assert!(state["error"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(!should_clear_state_for_current_version(&state, "1.0.0"));
+        assert!(should_clear_state_for_current_version(&state, "2.0.0"));
+    }
+
+    #[test]
+    fn disk_update_rejects_and_removes_unsigned_bytes() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::write(&path, b"changed").unwrap();
+        let runtime = UpdaterRuntimeState::default();
+        assert!(rehydrate_downloaded_bytes(&runtime, &path, "", "").is_err());
+        assert!(!path.exists());
+        assert!(runtime.downloaded_bytes.lock().unwrap().is_none());
+    }
 
     #[test]
     fn parse_update_channel_payload_supports_string_and_object() {

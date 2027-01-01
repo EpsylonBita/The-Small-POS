@@ -39,7 +39,7 @@ test('Round 309: Save/Cancel live in a fixed, visible footer (not inside the scr
 
   assert.match(footer, /className="pos-service-footer"/);
   assert.match(footer, /onClick=\{handleClose\}\s+className="pos-service-action"/);
-  assert.match(footer, /onClick=\{handleSave\}\s+disabled=\{isSaving \|\| isValidatingDelivery\}\s+className="pos-service-action pos-service-primary"/);
+  assert.match(footer, /onClick=\{handleSave\}\s+disabled=\{isSaving \|\| isValidatingDelivery \|\| \(orderCount > 1 && !selectedAddressDetails &&\s+!hasCustomerEditChanges\(customerInfo, initialCustomerInfo\)\)\}\s+className="pos-service-action pos-service-primary"/);
   assert.doesNotMatch(footer, /backdrop-blur|bg-white/);
 });
 

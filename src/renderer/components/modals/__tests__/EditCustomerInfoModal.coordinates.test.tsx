@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  localDestination: vi.fn(),
   deliveryPro: true,
   validateAddressForDelivery: vi.fn(),
   resolveAddressSuggestion: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('../../../services/address-workflow', async (importOriginal) => {
     createAddressSessionToken: () => 'addr_session_test',
     ensureAddressOfflineRuntime: vi.fn(async () => undefined),
     getSuggestionStreetLabel: () => 'Suggested street',
+    resolveLocalEditDestination: mocks.localDestination,
     locateTypedAddress: mocks.locateTypedAddress,
     resolveAddressSuggestion: mocks.resolveAddressSuggestion,
     searchAddressSuggestions: mocks.searchAddressSuggestions,
@@ -151,6 +153,92 @@ describe('EditCustomerInfoModal order coordinates', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(mocks.validateAddressForDelivery).not.toHaveBeenCalled()
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ coordinates: point }))
+  })
+
+  it('saves notes without sending an absent contact or unchanged address', async () => {
+    const { customerEditSelection, customerInfoEditUpdate } = await import('../../../utils/orderCustomerEdit')
+    const pickup = { ...baseInfo, orderType: 'pickup', phone: '', address: '' }
+    const initial = customerEditSelection([pickup, { ...pickup, phone: '111' }])
+    const onSave = vi.fn()
+    render(<EditCustomerInfoModal isOpen orderCount={2} initialCustomerInfo={initial} onSave={onSave} onClose={vi.fn()} />)
+    fireEvent.change(document.querySelector('[id$="-notes"]')!, { target: { value: 'Call' } })
+    fireEvent.click(screen.getByText('modals.editCustomer.saveChanges'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    const patch = customerInfoEditUpdate(onSave.mock.calls[0][0], pickup, initial)
+    expect(patch).toEqual({ deliveryNotes: 'Call' })
+  })
+
+  it('shows mixed cities and resolves postal changes separately for the two streets', async () => {
+    const { customerEditSelection, customerInfoEditUpdate } = await import('../../../utils/orderCustomerEdit')
+    const rows = [
+      { ...baseInfo, orderType: 'delivery', address: 'North 1', city: 'North', postal_code: '100' },
+      { ...baseInfo, orderType: 'delivery', address: 'South 2', city: 'South', postal_code: '100' },
+    ]
+    const initial = customerEditSelection(rows)
+    const onSave = vi.fn()
+    mocks.localDestination.mockImplementation(async ({ address }: any) => ({
+      success: true, validation_status: 'in_zone', coordinates: { lat: address === 'North 1' ? 40 : 41, lng: 22 },
+      address_fingerprint: address,
+    }))
+    render(<EditCustomerInfoModal isOpen orderCount={2} initialCustomerInfo={initial} onSave={onSave} onClose={vi.fn()} />)
+    expect(document.querySelector('input[id$="-city"]')).toHaveAttribute('placeholder', 'Different values')
+    fireEvent.change(document.querySelector('input[id$="-postal_code"]')!, { target: { value: '101' } })
+    fireEvent.click(screen.getByText('modals.editCustomer.saveChanges'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    rows.forEach((row, i) => {
+      const patch = customerInfoEditUpdate(onSave.mock.calls[0][0], row, initial)
+      expect(patch).toMatchObject({ deliveryPostalCode: '101', deliveryLatitude: 40 + i, deliveryAddressFingerprint: row.address })
+      expect(patch).not.toHaveProperty('deliveryCity')
+      expect(patch).not.toHaveProperty('deliveryAddress')
+    })
+    expect(mocks.validateAddressForDelivery).not.toHaveBeenCalled()
+  })
+
+  it('preserves the order already at the new postcode and clears stale proof only on the changed order', async () => {
+    const { customerEditSelection, customerInfoEditUpdate } = await import('../../../utils/orderCustomerEdit')
+    const a = { ...baseInfo, address: 'North 1', postal_code: '100', coordinates: { lat: 40, lng: 22 }, addressId: 'old' }
+    const b = { ...a, address: 'South 2', postal_code: '101', addressId: 'current' }
+    const selection = customerEditSelection([a, b])
+    const form = { ...selection, postal_code: '101', destinationChanged: true, coordinates: { lat: 45, lng: 24 } }
+    expect(customerInfoEditUpdate(form, a, selection)).toMatchObject({
+      deliveryLatitude: null, deliveryLongitude: null, deliveryAddressId: null, deliveryPostalCode: '101',
+    })
+    const unchanged = customerInfoEditUpdate(form, b, selection)
+    expect(unchanged).not.toHaveProperty('deliveryLatitude')
+    expect(unchanged).not.toHaveProperty('deliveryAddressId')
+    expect(unchanged).not.toHaveProperty('deliveryPostalCode')
+  })
+
+  it('does not resend the linked customer just to save a bulk note', async () => {
+    const { customerEditSelection, customerInfoEditUpdate } = await import('../../../utils/orderCustomerEdit')
+    const row = { ...baseInfo, customerId: '81ecd4e9-1738-4835-acc4-b9c8f4bbc069' }
+    const selection = customerEditSelection([row, baseInfo])
+    const changes = customerInfoEditUpdate({ ...selection, notes: 'Call' }, row, selection)
+    expect(changes).toEqual({ deliveryNotes: 'Call' })
+  })
+
+  it('shows mixed fields and changes only the chosen field per order', async () => {
+    const { customerEditSelection, customerInfoEditUpdate } = await import('../../../utils/orderCustomerEdit')
+    const other = { ...baseInfo, address: 'Other Street 32', phone: '123456', name: 'Other', notes: 'Back', name_on_ringer: 'Other', delivery_floor: '8' }
+    const initial = customerEditSelection([baseInfo, other])
+    const onSave = vi.fn()
+    render(<EditCustomerInfoModal isOpen orderCount={2} initialCustomerInfo={initial} onSave={onSave} onClose={vi.fn()} />)
+    expect(screen.queryByDisplayValue(baseInfo.name)).toBeNull()
+    expect(screen.getByText('modals.editCustomer.saveChanges').closest('button')).toBeDisabled()
+    expect(screen.getAllByPlaceholderText('Different values').length).toBeGreaterThanOrEqual(5)
+    fireEvent.change(document.querySelector('input[id$="-delivery_floor"]')!, { target: { value: '4' } })
+    fireEvent.click(screen.getByText('modals.editCustomer.saveChanges'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    for (const row of [baseInfo, other]) {
+      const changes = customerInfoEditUpdate(onSave.mock.calls[0][0], row, initial)
+      expect(changes).toMatchObject({ deliveryFloor: '4' })
+      expect(changes).not.toHaveProperty('customerName')
+      expect(changes).not.toHaveProperty('customerPhone')
+      expect(changes).not.toHaveProperty('deliveryAddress')
+      expect(changes).not.toHaveProperty('deliveryNotes')
+      expect(changes).not.toHaveProperty('nameOnRinger')
+      expect(changes).not.toHaveProperty('deliveryLatitude')
+    }
   })
 
   it('saves only the floor of an unchanged legacy destination without requiring a geocoder point', async () => {

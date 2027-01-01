@@ -23,7 +23,7 @@
 //! day back ([`one_day_passes`]), so each day keeps its own report date and
 //! its own Z window.
 //!
-//! Size: `OFFLINE_WEEK_ORDERS_PER_DAY` (default 40, Tomikro is 110). The
+//! Size: `OFFLINE_WEEK_ORDERS_PER_DAY` (default 40, field incident is 110). The
 //! catch-up harness measured about 20 ms per queue row at 3,600 rows in a
 //! debug build (`desktop-catchup-7x110.log`), so 7 × 110 orders (about 2,700
 //! rows, plus the week itself) would not finish in the 60 s a blocking test
@@ -61,7 +61,7 @@ const API_KEY: &str = "offline-week-api-key";
 
 const DAYS: u32 = 7;
 const DEFAULT_ORDERS_PER_DAY: u32 = 40;
-const TOMIKRO_ORDERS_PER_DAY: u32 = 110;
+const FIELD_ORDERS_PER_DAY: u32 = 110;
 /// Orders of day 8, taken after the 7th Z and before the connection is back.
 const MORNING_ORDERS: u32 = 3;
 /// The server refuses one payment for good: day 2, order 7 (a pickup).
@@ -116,7 +116,7 @@ async fn seven_offline_days_then_one_z_per_day() {
     let db = &fixture.state;
     seed_till(db);
     let per_day = orders_per_day();
-    let scale = f64::from(TOMIKRO_ORDERS_PER_DAY) / f64::from(per_day);
+    let scale = f64::from(FIELD_ORDERS_PER_DAY) / f64::from(per_day);
     let start = footprint(db);
     let line = DeadLine::start().await;
     let mut week = Week::default();
@@ -243,7 +243,7 @@ async fn run_offline_day(db: &DbState, day: u32, per_day: u32, line: &DeadLine, 
         .await;
 }
 
-/// The till as Tomikro's main register: identity, store currency, the staff
+/// The till as the shop's main register: identity, store currency, the staff
 /// directory it cached while online, and the PIN hashes in the credential
 /// store (the vault).
 fn seed_till(db: &DbState) {

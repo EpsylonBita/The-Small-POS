@@ -36,18 +36,7 @@ const TOTAL_RETENTION_DAYS: i64 = 7;
 const DEFAULT_SNAPSHOT_INTERVAL_SECS: u64 = 15 * 60;
 const RESTORED_ATTEMPT_UNKNOWN_OUTCOME_ERROR: &str =
     "Recovery cancelled an orphaned attempt; previous print outcome is unknown";
-// Wave 5 C18: `parity_sync_queue` (added in migration v44) and
-// `conflict_audit_log` were absent from both `POINT_TABLES` and
-// `FINGERPRINT_TABLES`. Snapshots taken while items were queued in those
-// tables under-reported sync backlog, so an operator evaluating a
-// recovery point might wrongly conclude the queue was drained. Adding
-// them here means recovery-point metadata and table-count fingerprints
-// reflect the full durable queue surface.
-//
-// Wave 5 Session 7 PR 2: `sync_queue` dropped in migration v56 and
-// removed from both arrays below. `parity_sync_queue` is now the sole
-// durable queue surface; `conflict_audit_log` stays for conflict-history
-// coverage.
+// Older tills can still have work exclusively in the legacy outbox.
 const POINT_TABLES: &[&str] = &[
     "orders",
     "staff_shifts",
@@ -57,8 +46,11 @@ const POINT_TABLES: &[&str] = &[
     "shift_expenses",
     "driver_earnings",
     "z_reports",
+    "sync_queue",
     "parity_sync_queue",
     "conflict_audit_log",
+    "repair_cache",
+    "repair_attachment_staging",
 ];
 const FINGERPRINT_TABLES: &[(&str, &[&str])] = &[
     ("orders", &["updated_at", "created_at"]),
@@ -75,8 +67,13 @@ const FINGERPRINT_TABLES: &[(&str, &[&str])] = &[
     ("shift_expenses", &["updated_at", "created_at"]),
     ("driver_earnings", &["updated_at", "created_at"]),
     ("z_reports", &["updated_at", "generated_at", "created_at"]),
+    ("sync_queue", &["updated_at", "created_at"]),
     ("parity_sync_queue", &["updated_at", "created_at"]),
     ("conflict_audit_log", &["created_at"]),
+    ("repair_cache", &["updated_at", "created_at"]),
+    ("repair_alias_cache", &["updated_at", "created_at"]),
+    ("repair_attachment_staging", &["updated_at", "created_at"]),
+    ("repair_conflicts", &["updated_at", "created_at"]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,10 +161,7 @@ pub struct RecoveryPointMetadata {
     pub error: Option<String>,
 }
 
-/// Internal preflight outcome for destructive operations that also own native
-/// repair state. Generic recovery points cannot represent that encrypted
-/// state, so callers must distinguish a real generic snapshot from an
-/// intentional native-state skip before they are allowed to purge anything.
+/// Only the separate emergency recovery flow may skip native repair state.
 #[derive(Debug, Clone)]
 pub(crate) enum DestructiveSnapshotDecision {
     Created,
@@ -208,6 +202,8 @@ pub struct RecoveryRestoreResponse {
 #[serde(rename_all = "camelCase")]
 struct PendingRestoreMetadata {
     point_id: String,
+    #[serde(default)]
+    private_repairs: bool,
     created_at: String,
     staged_snapshot_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1171,6 +1167,28 @@ fn maybe_apply_support_restore<H: PendingRestoreApplyHooks>(
             return Err("RESTORE_WOULD_LOSE_SALES".into());
         }
         snapshot::verify(&intent.snapshot)?;
+        // The support action itself can record a payment or close a drawer.
+        // Its post-change watermark already includes that unsent work.
+        let before = &intent.snapshot.full;
+        let after = &intent.post_change_watermark;
+        if before["orders"]["count"] != after["orders"]["count"]
+            || [
+                "staff_shifts",
+                "cash_drawer_sessions",
+                "order_payments",
+                "payment_adjustments",
+                "staff_payments",
+                "shift_expenses",
+                "driver_earnings",
+                "staff_order_cash_returns",
+                "z_reports",
+            ]
+            .iter()
+            .any(|&table| before[table] != after[table])
+        {
+            crate::core_helpers::ensure_no_unsent_money(&live)
+                .map_err(|_| "RESTORE_WOULD_LOSE_SALES")?;
+        }
         hooks.after_staged_validation(&pending.join("pos.db"))?;
         Ok(())
     })();
@@ -1252,6 +1270,108 @@ pub(crate) fn maybe_apply_pending_restore(app_data_dir: &Path) -> Result<Option<
     maybe_apply_pending_restore_with_hooks(app_data_dir, &mut hooks)
 }
 
+fn verify_restore_material(
+    conn: &Connection,
+    path: &Path,
+    point_id: &str,
+    subject: &str,
+) -> Result<Option<crate::repairs::RepairRecoveryMaterial>, String> {
+    if !connection_contains_native_repair_data(conn)?
+        && !path
+            .with_file_name(crate::repairs::RECOVERY_MATERIAL_FILE)
+            .is_file()
+    {
+        return Ok(None);
+    }
+    crate::repairs::verify_recovery_material(path, point_id)
+        .map(Some)
+        .map_err(|_| format!("REPAIR_RECOVERY_RESTORE_BLOCKED: {subject}"))
+}
+
+fn protect_live_data(
+    conn: &Connection,
+    material: Option<&crate::repairs::RepairRecoveryMaterial>,
+) -> Result<(), String> {
+    if connection_contains_native_repair_data(conn)? {
+        // A reconnected till can have a fresh clean cache under a new key.
+        // It gets its own protected pre-restore copy before replacement.
+        if material.is_none()
+            || !crate::repairs::recovery_material_available()?
+            || crate::repairs::has_quarantined_repair_work(conn)?
+        {
+            return Err("REPAIR_RECOVERY_RESTORE_BLOCKED: current database".into());
+        }
+    }
+    if crate::commands::settings::read_terminal_connection_rebind_markers(conn)?
+        || crate::storage::read_repair_transition_journal()?.is_some()
+        || crate::repairs::operational_clear_transition_pending()?
+    {
+        return Err("TERMINAL_TRANSITION_CONFLICT".into());
+    }
+    crate::core_helpers::ensure_no_unsent_money(conn)
+        .map_err(|_| "RESTORE_WOULD_LOSE_SALES".to_string())
+}
+
+fn verify_snapshot_binding(conn: &Connection, point: &RecoveryPointMetadata) -> Result<(), String> {
+    if crate::commands::settings::read_terminal_connection_rebind_markers(conn)? {
+        return crate::commands::settings::validate_restored_clear(conn);
+    }
+    let ids = [
+        ("organization_id", point.organization_id.as_deref()),
+        ("branch_id", point.branch_id.as_deref()),
+        ("terminal_id", point.terminal_id.as_deref()),
+    ];
+    if point.kind == RecoveryPointKind::PreClearOperationalData
+        || ids.iter().all(|(_, value)| value.is_some())
+        || db::read_setting_strict(conn, "terminal", "organization_id")?.is_some()
+        || db::read_setting_strict(conn, "terminal", "branch_id")?.is_some()
+    {
+        if crate::commands::settings::current_access_binding_digest()?.is_none() {
+            return Err("TERMINAL_MANAGED_TUPLE_MISSING".into());
+        }
+        for (key, recorded) in ids {
+            let current =
+                storage::get_credential_strict(key)?.ok_or("TERMINAL_MANAGED_TUPLE_MISSING")?;
+            let mirror = db::read_setting_strict(conn, "terminal", key)?;
+            if current.trim().is_empty()
+                || recorded != Some(current.trim())
+                || mirror
+                    .as_deref()
+                    .is_some_and(|value| value.trim() != current.trim())
+            {
+                return Err("TERMINAL_TRANSITION_CONFLICT".into());
+            }
+        }
+        if let Some(url) = db::read_setting_strict(conn, "terminal", "admin_dashboard_url")? {
+            let current = storage::get_credential_strict("admin_dashboard_url")?
+                .ok_or("TERMINAL_MANAGED_TUPLE_MISSING")?;
+            if crate::api::normalize_admin_url(&url) != crate::api::normalize_admin_url(&current) {
+                return Err("TERMINAL_TRANSITION_CONFLICT".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// The database swap is already committed. A keyring failure must retry only
+// publication of the protected material, never replacement of newer sales.
+fn finish_private_restore(
+    pending_dir: &Path,
+    app_data_dir: &Path,
+    pending: &PendingRestoreMetadata,
+) -> Result<(), String> {
+    let path = validate_exact_pending_restore_file(
+        pending_dir,
+        &pending.staged_snapshot_path,
+        SNAPSHOT_FILE_NAME,
+        "snapshot",
+    )?;
+    crate::repairs::verify_recovery_material(&path, &pending.point_id)?
+        .install(pending_dir, app_data_dir)?;
+    fs::remove_file(pending_dir.join(APPLIED_RESTORE_FILE_NAME))
+        .map_err(|e| format!("finish private restore: {e}"))
+}
+
 fn maybe_apply_pending_restore_with_hooks<H: PendingRestoreApplyHooks>(
     app_data_dir: &Path,
     hooks: &mut H,
@@ -1269,6 +1389,19 @@ fn maybe_apply_pending_restore_with_hooks<H: PendingRestoreApplyHooks>(
     }
     let restore_file = pending_dir.join(RESTORE_FILE_NAME);
     if !restore_file.exists() {
+        let applied = pending_dir.join(APPLIED_RESTORE_FILE_NAME);
+        if applied.is_file() {
+            let raw = fs::read(&applied).map_err(|e| format!("read applied restore: {e}"))?;
+            let pending: PendingRestoreMetadata =
+                serde_json::from_slice(&raw).map_err(|e| format!("parse applied restore: {e}"))?;
+            if pending.private_repairs {
+                finish_private_restore(&pending_dir, app_data_dir, &pending).inspect_err(|_| {
+                    crate::repairs::latch_startup_repair_maintenance_failure();
+                })?;
+                fs::remove_dir_all(&pending_dir)
+                    .map_err(|e| format!("clean applied restore: {e}"))?;
+            }
+        }
         return Ok(None);
     }
 
@@ -1301,29 +1434,32 @@ fn maybe_apply_pending_restore_with_hooks<H: PendingRestoreApplyHooks>(
     let shm_path = app_data_dir.join("pos.db-shm");
     let rollback_dir = pending_dir.join("rollback");
 
+    let staged_conn = open_snapshot_connection(&staged_snapshot)
+        .map_err(|_| "REPAIR_RECOVERY_RESTORE_BLOCKED: staged database".to_string())?;
+    let material = verify_restore_material(
+        &staged_conn,
+        &staged_snapshot,
+        &staged.point_id,
+        "staged database",
+    )?;
+    if material.is_some() != staged.private_repairs {
+        return Err("REPAIR_RECOVERY_RESTORE_BLOCKED: staged database".into());
+    }
+    verify_snapshot_binding(&staged_conn, &staged.metadata)?;
+    drop(staged_conn);
     if db_path.exists() {
         let current_conn = open_snapshot_connection(&db_path).map_err(|error| {
             format!(
                 "REPAIR_RECOVERY_RESTORE_BLOCKED: could not open current database for native repair verification: {error}"
             )
         })?;
-        ensure_no_native_repair_data(
-            &current_conn,
-            "REPAIR_RECOVERY_RESTORE_BLOCKED",
-            "current database",
-        )?;
+        if let Err(error) = protect_live_data(&current_conn, material.as_ref()) {
+            // A later sync must never silently re-authorize a refused replacement.
+            fs::rename(&restore_file, pending_dir.join("restore.cancelled.json"))
+                .map_err(|e| format!("cancel refused restore: {e}"))?;
+            return Err(error);
+        }
     }
-    let staged_conn = open_snapshot_connection(&staged_snapshot).map_err(|error| {
-        format!(
-            "REPAIR_RECOVERY_RESTORE_BLOCKED: could not open staged database for native repair verification: {error}"
-        )
-    })?;
-    ensure_no_native_repair_data(
-        &staged_conn,
-        "REPAIR_RECOVERY_RESTORE_BLOCKED",
-        "staged database",
-    )?;
-    drop(staged_conn);
     hooks.after_staged_validation(&staged_snapshot)?;
 
     if rollback_dir.exists() {
@@ -1371,12 +1507,24 @@ fn maybe_apply_pending_restore_with_hooks<H: PendingRestoreApplyHooks>(
                 "REPAIR_RECOVERY_RESTORE_BLOCKED: could not open final restored database for native repair verification: {error}"
             )
         })?;
-        ensure_no_native_repair_data(
-            &final_conn,
-            "REPAIR_RECOVERY_RESTORE_BLOCKED",
-            "final restored database",
-        )?;
+        if let Some(saved) = material.as_ref() {
+            saved.verify_database(&db_path)?;
+        } else {
+            ensure_no_native_repair_data(
+                &final_conn,
+                "REPAIR_RECOVERY_RESTORE_BLOCKED",
+                "final restored database",
+            )?;
+        }
+        verify_snapshot_binding(&final_conn, &staged.metadata)?;
+        let historical_clear =
+            crate::commands::settings::read_terminal_connection_rebind_markers(&final_conn)?;
         drop(final_conn);
+        if historical_clear {
+            let restored = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(|e| format!("open restored database: {e}"))?;
+            crate::commands::settings::reconcile_restored_clear(&restored)?;
+        }
 
         let cancelled_jobs = cancel_replayable_restored_print_jobs(&db_path)?;
         if cancelled_jobs > 0 {
@@ -1409,6 +1557,11 @@ fn maybe_apply_pending_restore_with_hooks<H: PendingRestoreApplyHooks>(
         ));
     }
 
+    if staged.private_repairs {
+        finish_private_restore(&pending_dir, app_data_dir, &staged).inspect_err(|_| {
+            crate::repairs::latch_startup_repair_maintenance_failure();
+        })?;
+    }
     hooks
         .before_committed_cleanup(&pending_dir)
         .map_err(|error| format!("RECOVERY_RESTORE_APPLIED_CLEANUP_FAILED: {error}"))?;
@@ -1424,13 +1577,13 @@ fn maybe_apply_pending_restore_with_hooks<H: PendingRestoreApplyHooks>(
 }
 
 pub(crate) fn create_manual_snapshot(db: &db::DbState) -> Result<RecoveryPointMetadata, String> {
-    create_snapshot_for_db(db, RecoveryPointKind::Manual, None)
+    create_snapshot_for_db(db, RecoveryPointKind::Manual)
 }
 
 pub(crate) fn create_pre_recovery_action_snapshot(
     db: &db::DbState,
 ) -> Result<RecoveryPointMetadata, String> {
-    create_snapshot_for_db(db, RecoveryPointKind::PreRecoveryAction, None)
+    create_snapshot_for_db(db, RecoveryPointKind::PreRecoveryAction)
 }
 
 /// Copy the WAL through its own read connection so a whole-database snapshot
@@ -1465,31 +1618,28 @@ pub(crate) fn snapshot_before_destructive_action(
     db: &db::DbState,
     kind: RecoveryPointKind,
 ) -> Result<RecoveryPointMetadata, String> {
-    create_snapshot_for_db(db, kind, None)
+    if kind == RecoveryPointKind::PreClearOperationalData {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        crate::core_helpers::ensure_no_unsent_money(&conn)?;
+    }
+    create_snapshot_for_db(db, kind)
 }
 
 pub(crate) fn preflight_snapshot_before_destructive_action(
     db: &db::DbState,
     kind: RecoveryPointKind,
 ) -> Result<DestructiveSnapshotDecision, String> {
-    let contains_native_repair_state = {
+    if kind == RecoveryPointKind::PreEmergencyReset {
         let conn = db.conn.lock().map_err(|error| {
             format!("REPAIR_RECOVERY_PREFLIGHT_FAILED: could not lock current database: {error}")
         })?;
-        connection_contains_native_repair_data(&conn).map_err(|error| {
+        if connection_contains_native_repair_data(&conn).map_err(|error| {
             format!(
                 "REPAIR_RECOVERY_PREFLIGHT_FAILED: could not verify native repair data in current database: {error}"
             )
-        })?
-    };
-
-    if contains_native_repair_state {
-        info!(
-            recovery_kind = %kind.as_str(),
-            decision = "skipped_native_repair_state",
-            "Skipped generic destructive snapshot because native repair state is present"
-        );
-        return Ok(DestructiveSnapshotDecision::SkippedNativeRepairState);
+        })? {
+            return Ok(DestructiveSnapshotDecision::SkippedNativeRepairState);
+        }
     }
 
     snapshot_before_destructive_action(db, kind).map(|_| DestructiveSnapshotDecision::Created)
@@ -1498,15 +1648,8 @@ pub(crate) fn preflight_snapshot_before_destructive_action(
 pub(crate) fn maybe_create_scheduled_snapshot(
     db: &db::DbState,
 ) -> Result<Option<RecoveryPointMetadata>, String> {
-    let current_fingerprint = {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        ensure_no_native_repair_data(
-            &conn,
-            "REPAIR_RECOVERY_SNAPSHOT_BLOCKED",
-            "current database",
-        )?;
-        compute_operational_fingerprint(&conn)?
-    };
+    let reader = open_snapshot_connection(&db.db_path)?;
+    let current_fingerprint = compute_operational_fingerprint(&reader)?;
 
     let points = list_recovery_points(db)?;
     if let Some(latest) = points.first() {
@@ -1515,8 +1658,7 @@ pub(crate) fn maybe_create_scheduled_snapshot(
         }
     }
 
-    let point =
-        create_snapshot_for_db(db, RecoveryPointKind::Scheduled, Some(current_fingerprint))?;
+    let point = create_snapshot_for_db(db, RecoveryPointKind::Scheduled)?;
     Ok(Some(point))
 }
 
@@ -1528,16 +1670,9 @@ pub(crate) fn create_pre_migration_snapshot(
         return Ok(None);
     }
 
-    ensure_no_native_repair_data(
-        conn,
-        "REPAIR_RECOVERY_SNAPSHOT_BLOCKED",
-        "pre-migration database",
-    )?;
-
     let app_data_dir = db_path
         .parent()
         .ok_or_else(|| "database path does not have a parent directory".to_string())?;
-    ensure_recovery_dirs(app_data_dir)?;
     let root = recovery_root_for_app_data(app_data_dir);
 
     let point = create_snapshot_from_connection(
@@ -1545,7 +1680,6 @@ pub(crate) fn create_pre_migration_snapshot(
         db_path,
         RecoveryPointKind::PreMigration,
         points_dir(&root),
-        None,
         None,
     )?;
 
@@ -1560,7 +1694,13 @@ pub(crate) fn quarantine_database_files(
 ) -> Result<Option<RecoveryPointMetadata>, String> {
     let wal_path = app_data_dir.join("pos.db-wal");
     let shm_path = app_data_dir.join("pos.db-shm");
-    if !db_path.exists() && !wal_path.exists() && !shm_path.exists() {
+    let has_wal = wal_path
+        .try_exists()
+        .map_err(|e| format!("inspect database WAL: {e}"))?;
+    let has_shm = shm_path
+        .try_exists()
+        .map_err(|e| format!("inspect database SHM: {e}"))?;
+    if !db_path.try_exists().map_err(|e| e.to_string())? && !has_wal && !has_shm {
         return Ok(None);
     }
 
@@ -1574,79 +1714,50 @@ pub(crate) fn quarantine_database_files(
         RecoveryPointKind::QuarantinedOpenFailure.as_str(),
         &id
     );
-    let temp_dir = quarantine_dir(&root).join(format!(".tmp-{dir_name}"));
+    // A corrupt database cannot prove that all its receipts were sent.
     let final_dir = quarantine_dir(&root).join(dir_name);
-    fs::create_dir_all(&temp_dir).map_err(|e| format!("create quarantine temp dir: {e}"))?;
-
-    let snapshot_path = temp_dir.join(SNAPSHOT_FILE_NAME);
-    let snapshot_wal_path = temp_dir.join(SNAPSHOT_WAL_FILE_NAME);
-    let snapshot_shm_path = temp_dir.join(SNAPSHOT_SHM_FILE_NAME);
-    let final_snapshot_wal_path = final_dir.join(SNAPSHOT_WAL_FILE_NAME);
-    let final_snapshot_shm_path = final_dir.join(SNAPSHOT_SHM_FILE_NAME);
-
-    if db_path.exists() {
-        fs::rename(db_path, &snapshot_path)
-            .map_err(|e| format!("move primary database into quarantine: {e}"))?;
+    fs::create_dir(&final_dir).map_err(|e| format!("create quarantine directory: {e}"))?;
+    let snapshot = final_dir.join(SNAPSHOT_FILE_NAME);
+    let wal = final_dir.join(SNAPSHOT_WAL_FILE_NAME);
+    let shm = final_dir.join(SNAPSHOT_SHM_FILE_NAME);
+    let metadata = build_storage_only_metadata(
+        db_path,
+        RecoveryPointKind::QuarantinedOpenFailure,
+        &id,
+        &created_at,
+        &final_dir,
+        &snapshot,
+        has_wal.then_some(wal.as_path()),
+        has_shm.then_some(shm.as_path()),
+        Some(reason.to_string()),
+        fs::metadata(db_path).map(|m| m.len()).unwrap_or(0),
+    );
+    let manifest = final_dir.join(METADATA_FILE_NAME);
+    write_json_file(&manifest, &metadata)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&manifest)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("save quarantine metadata: {e}"))?;
+    // Move the primary last, so an inaccessible sidecar cannot leave an empty till.
+    let mut moved = Vec::new();
+    for (source, target, present) in [
+        (wal_path.as_path(), &wal, has_wal),
+        (shm_path.as_path(), &shm, has_shm),
+        (db_path, &snapshot, true),
+    ] {
+        if !present {
+            continue;
+        }
+        if let Err(error) = fs::rename(source, target) {
+            for (original, saved) in moved.into_iter().rev() {
+                fs::rename(saved, original)
+                    .map_err(|e| format!("restore quarantine sidecar: {e}"))?;
+            }
+            return Err(format!("move database into quarantine: {error}"));
+        }
+        moved.push((source, target));
     }
-    if wal_path.exists() {
-        fs::rename(&wal_path, &snapshot_wal_path)
-            .map_err(|e| format!("move wal database into quarantine: {e}"))?;
-    }
-    if shm_path.exists() {
-        fs::rename(&shm_path, &snapshot_shm_path)
-            .map_err(|e| format!("move shm database into quarantine: {e}"))?;
-    }
-
-    let metadata = match open_snapshot_connection(&snapshot_path) {
-        Ok(conn) => build_metadata_from_connection(
-            &conn,
-            db_path,
-            RecoveryPointKind::QuarantinedOpenFailure,
-            &id,
-            &final_dir,
-            &final_dir.join(SNAPSHOT_FILE_NAME),
-            if snapshot_wal_path.exists() {
-                Some(&final_snapshot_wal_path)
-            } else {
-                None
-            },
-            if snapshot_shm_path.exists() {
-                Some(&final_snapshot_shm_path)
-            } else {
-                None
-            },
-            Some(reason.to_string()),
-            fs::metadata(&snapshot_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0),
-        )?,
-        Err(_) => build_storage_only_metadata(
-            db_path,
-            RecoveryPointKind::QuarantinedOpenFailure,
-            &id,
-            &created_at,
-            &final_dir,
-            &final_dir.join(SNAPSHOT_FILE_NAME),
-            if snapshot_wal_path.exists() {
-                Some(&final_snapshot_wal_path)
-            } else {
-                None
-            },
-            if snapshot_shm_path.exists() {
-                Some(&final_snapshot_shm_path)
-            } else {
-                None
-            },
-            Some(reason.to_string()),
-            fs::metadata(&snapshot_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0),
-        ),
-    };
-
-    write_json_file(&temp_dir.join(METADATA_FILE_NAME), &metadata)?;
-    fs::rename(&temp_dir, &final_dir).map_err(|e| format!("finalize quarantine dir: {e}"))?;
-    prune_recovery_points(&root)?;
 
     Ok(Some(metadata))
 }
@@ -1727,6 +1838,12 @@ pub(crate) fn export_recovery_point(
     fs::create_dir_all(&exports_root).map_err(|e| format!("create recovery exports dir: {e}"))?;
 
     let snapshot_path = PathBuf::from(&point.snapshot_path);
+    if snapshot_path
+        .with_file_name(crate::repairs::RECOVERY_MATERIAL_FILE)
+        .is_file()
+    {
+        return Err("REPAIR_RECOVERY_EXPORT_BLOCKED".into());
+    }
     let snapshot_conn = open_snapshot_connection(&snapshot_path)?;
     match connection_contains_native_repair_data(&snapshot_conn) {
         Ok(false) => {}
@@ -1779,24 +1896,22 @@ where
     let point = load_recovery_point_by_id(&root, point_id)?
         .ok_or_else(|| format!("Recovery point not found: {point_id}"))?;
 
-    validate_restore_point(db, &point)?;
     let target_snapshot_path = PathBuf::from(&point.snapshot_path);
     let target_snapshot_conn = open_snapshot_connection(&target_snapshot_path)?;
-    ensure_no_native_repair_data(
+    let material = verify_restore_material(
         &target_snapshot_conn,
-        "REPAIR_RECOVERY_RESTORE_BLOCKED",
+        &target_snapshot_path,
+        &point.id,
         "target database",
     )?;
+    verify_snapshot_binding(&target_snapshot_conn, &point)?;
     drop(target_snapshot_conn);
-    after_target_validation();
+    validate_restore_point(db, &point)?;
 
-    // Keep the only writable connection locked from the authoritative current-data
-    // check through the pre-restore snapshot and durable pending metadata commit.
-    // A repair enqueue can therefore happen either before the check (and block the
-    // generic restore) or after the complete staging transaction, never in between.
-    let (pre_restore, mut artifacts) = {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        ensure_no_native_repair_data(&conn, "REPAIR_RECOVERY_RESTORE_BLOCKED", "current database")?;
+    // Keep file copies and attachment verification off the checkout connection.
+    let pre_restore = {
+        let conn = open_snapshot_connection(&db.db_path)?;
+        protect_live_data(&conn, material.as_ref())?;
 
         let app_data_dir = db
             .db_path
@@ -1809,19 +1924,17 @@ where
             RecoveryPointKind::PreRestore,
             points_dir(&root),
             None,
-            None,
         )?;
 
-        let pending_dir = pending_restore_dir(&root);
+        drop(conn);
+        let destination = pending_restore_dir(&root);
+        let pending_dir = points_dir(&root).join(format!(".tmp-restore-{}", Uuid::new_v4()));
         let mut artifacts = PendingRestoreStagingArtifacts::new(
             pending_dir.clone(),
             PathBuf::from(&pre_restore.path),
         );
-        if pending_dir.exists() {
-            fs::remove_dir_all(&pending_dir)
-                .map_err(|e| format!("remove existing pending restore dir: {e}"))?;
-        }
-        fs::create_dir_all(&pending_dir).map_err(|e| format!("create pending restore dir: {e}"))?;
+        after_target_validation();
+        fs::create_dir(&pending_dir).map_err(|e| format!("create pending restore dir: {e}"))?;
         artifacts.mark_pending_dir_owned();
 
         let staged_snapshot_path = pending_dir.join(SNAPSHOT_FILE_NAME);
@@ -1833,7 +1946,12 @@ where
             if source.exists() {
                 let staged = pending_dir.join(SNAPSHOT_WAL_FILE_NAME);
                 fs::copy(&source, &staged).map_err(|e| format!("stage restore wal: {e}"))?;
-                Some(staged.to_string_lossy().to_string())
+                Some(
+                    destination
+                        .join(SNAPSHOT_WAL_FILE_NAME)
+                        .to_string_lossy()
+                        .to_string(),
+                )
             } else {
                 None
             }
@@ -1846,7 +1964,12 @@ where
             if source.exists() {
                 let staged = pending_dir.join(SNAPSHOT_SHM_FILE_NAME);
                 fs::copy(&source, &staged).map_err(|e| format!("stage restore shm: {e}"))?;
-                Some(staged.to_string_lossy().to_string())
+                Some(
+                    destination
+                        .join(SNAPSHOT_SHM_FILE_NAME)
+                        .to_string_lossy()
+                        .to_string(),
+                )
             } else {
                 None
             }
@@ -1859,26 +1982,62 @@ where
                 "REPAIR_RECOVERY_RESTORE_BLOCKED: could not open exact staged database for native repair verification: {error}"
             )
         })?;
-        ensure_no_native_repair_data(
-            &staged_snapshot_conn,
-            "REPAIR_RECOVERY_RESTORE_BLOCKED",
-            "exact staged database",
-        )?;
+        if let Some(saved) = material.as_ref() {
+            saved.stage(
+                target_snapshot_path
+                    .parent()
+                    .ok_or("Invalid recovery path")?,
+                &pending_dir,
+            )?;
+            saved.verify_database(&staged_snapshot_path)?;
+            crate::repairs::verify_recovery_material(&staged_snapshot_path, &point.id)?;
+        } else {
+            ensure_no_native_repair_data(
+                &staged_snapshot_conn,
+                "REPAIR_RECOVERY_RESTORE_BLOCKED",
+                "exact staged database",
+            )?;
+        }
+        verify_snapshot_binding(&staged_snapshot_conn, &point)?;
         drop(staged_snapshot_conn);
 
         let pending = PendingRestoreMetadata {
             point_id: point.id.clone(),
+            private_repairs: material.is_some(),
             created_at: Utc::now().to_rfc3339(),
-            staged_snapshot_path: staged_snapshot_path.to_string_lossy().to_string(),
+            staged_snapshot_path: destination
+                .join(SNAPSHOT_FILE_NAME)
+                .to_string_lossy()
+                .to_string(),
             staged_wal_path,
             staged_shm_path,
             metadata: point.clone(),
         };
         write_json_file(&pending_dir.join(RESTORE_FILE_NAME), &pending)?;
-        (pre_restore, artifacts)
+        prune_recovery_points(&root)?;
+
+        // Serialize only the final live check and publication. A later sale is
+        // checked again at startup before any live file moves.
+        let live = db.conn.lock().map_err(|e| e.to_string())?;
+        protect_live_data(&live, material.as_ref())?;
+        if destination.exists() {
+            if destination.join(APPLIED_RESTORE_FILE_NAME).exists()
+                || destination.join(SUPPORT_RESTORE_FILE).exists()
+                || destination.join(SUPPORT_APPLIED_FILE).exists()
+                || destination.join("rollback").exists()
+                || !(destination.join(RESTORE_FILE_NAME).is_file()
+                    || destination.join("restore.cancelled.json").is_file())
+            {
+                return Err("RECOVERY_RESTORE_ROLLBACK_PENDING".into());
+            }
+            fs::remove_dir_all(&destination)
+                .map_err(|e| format!("remove existing pending restore dir: {e}"))?;
+        }
+        fs::rename(&pending_dir, &destination)
+            .map_err(|e| format!("publish pending restore: {e}"))?;
+        artifacts.keep();
+        pre_restore
     };
-    prune_recovery_points(&root)?;
-    artifacts.keep();
 
     Ok(RecoveryRestoreResponse {
         success: true,
@@ -1893,29 +2052,26 @@ where
 fn create_snapshot_for_db(
     db: &db::DbState,
     kind: RecoveryPointKind,
-    existing_fingerprint: Option<String>,
 ) -> Result<RecoveryPointMetadata, String> {
     let app_data_dir = db
         .db_path
         .parent()
         .ok_or_else(|| "database path does not have a parent directory".to_string())?;
     let root = recovery_root_for_app_data(app_data_dir);
-    let point = {
+    let capture = |conn: &Connection| {
+        create_snapshot_from_connection(conn, &db.db_path, kind, points_dir(&root), None)
+    };
+    let point = if matches!(
+        kind,
+        RecoveryPointKind::Scheduled
+            | RecoveryPointKind::Manual
+            | RecoveryPointKind::PreClearOperationalData
+    ) {
+        // VACUUM reads a consistent WAL snapshot without holding the checkout mutex.
+        capture(&open_snapshot_connection(&db.db_path)?)?
+    } else {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        ensure_no_native_repair_data(
-            &conn,
-            "REPAIR_RECOVERY_SNAPSHOT_BLOCKED",
-            "current database",
-        )?;
-        ensure_recovery_dirs(app_data_dir)?;
-        create_snapshot_from_connection(
-            &conn,
-            &db.db_path,
-            kind,
-            points_dir(&root),
-            existing_fingerprint,
-            None,
-        )?
+        capture(&conn)?
     };
     prune_recovery_points(&root)?;
     Ok(point)
@@ -1926,14 +2082,16 @@ fn create_snapshot_from_connection(
     db_path: &Path,
     kind: RecoveryPointKind,
     output_dir: PathBuf,
-    existing_fingerprint: Option<String>,
     error: Option<String>,
 ) -> Result<RecoveryPointMetadata, String> {
-    ensure_no_native_repair_data(
-        conn,
-        "REPAIR_RECOVERY_SNAPSHOT_BLOCKED",
-        "snapshot source database",
-    )?;
+    if kind != RecoveryPointKind::PreFactoryReset
+        && connection_contains_native_repair_data(conn)
+            .map_err(|error| format!("could not verify native repair data: {error}"))?
+        && (kind == RecoveryPointKind::PreEmergencyReset
+            || !crate::repairs::recovery_material_available()?)
+    {
+        return Err("REPAIR_RECOVERY_SNAPSHOT_BLOCKED".into());
+    }
     fs::create_dir_all(&output_dir).map_err(|e| format!("create recovery output dir: {e}"))?;
     let layout = build_snapshot_layout(&output_dir, kind);
     fs::create_dir_all(&layout.temp_dir).map_err(|e| format!("create recovery temp dir: {e}"))?;
@@ -1942,8 +2100,10 @@ fn create_snapshot_from_connection(
     let snapshot_size = fs::metadata(&layout.temp_snapshot_path)
         .map(|meta| meta.len())
         .unwrap_or(0);
-    let mut metadata = build_metadata_from_connection(
-        conn,
+    // Derive all evidence from the bytes copied, even if the live till kept writing.
+    let saved = open_snapshot_connection(&layout.temp_snapshot_path)?;
+    let metadata = build_metadata_from_connection(
+        &saved,
         db_path,
         kind,
         layout
@@ -1958,9 +2118,16 @@ fn create_snapshot_from_connection(
         error,
         snapshot_size,
     )?;
-    if let Some(fingerprint) = existing_fingerprint {
-        metadata.fingerprint = fingerprint;
+    if kind != RecoveryPointKind::PreFactoryReset && connection_contains_native_repair_data(&saved)?
+    {
+        crate::repairs::save_recovery_material(
+            &saved,
+            db_path,
+            &layout.temp_snapshot_path,
+            &metadata.id,
+        )?;
     }
+    drop(saved);
 
     write_json_file(&layout.temp_dir.join(METADATA_FILE_NAME), &metadata)?;
     fs::rename(
@@ -2214,10 +2381,43 @@ fn collect_sync_backlog(
 ) -> Result<BTreeMap<String, BTreeMap<String, i64>>, String> {
     let mut backlog = BTreeMap::new();
 
-    // Wave 5 Session 7 PR 2: the legacy `sync_queue` branch was removed
-    // when migration v56 dropped the table. `parity_sync_queue` is the
-    // sole queue surface aggregated here; rows key on `table_name`
-    // (parity's analogue of the legacy `entity_type`).
+    // Older copies can have ledger-only sales or work in the legacy outbox.
+    for (table, column) in [("orders", "sync_status"), ("sync_queue", "status")] {
+        if !table_has_column(conn, table, column)? {
+            continue;
+        }
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {column}, COUNT(*) FROM {table}
+             WHERE {column} NOT IN ('synced','applied','superseded') GROUP BY {column}"
+            ))
+            .map_err(|e| format!("prepare {table} backlog: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| format!("query {table} backlog: {e}"))?;
+        for row in rows {
+            let (status, count) = row.map_err(|e| format!("read {table} backlog: {e}"))?;
+            backlog
+                .entry(table.to_string())
+                .or_insert_with(BTreeMap::new)
+                .insert(status, count);
+        }
+    }
+    if table_exists(conn, "local_settings")? && crate::repairs::has_any_pending_money(conn)? {
+        let count = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_settings WHERE setting_category='repair_money_pending'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("read repair money backlog: {e}"))?;
+        backlog.insert(
+            "repair_money".to_string(),
+            BTreeMap::from([("pending".to_string(), count)]),
+        );
+    }
     if table_exists(conn, "parity_sync_queue")? {
         let mut stmt = conn
             .prepare(
@@ -2238,10 +2438,12 @@ fn collect_sync_backlog(
         for row in rows {
             let (table_name, status, count) =
                 row.map_err(|e| format!("read parity_sync_queue backlog row: {e}"))?;
-            backlog
+            let entry = backlog
                 .entry(table_name)
                 .or_insert_with(BTreeMap::new)
-                .insert(status, count);
+                .entry(status)
+                .or_default();
+            *entry = (*entry).max(count);
         }
     }
 
@@ -2287,8 +2489,13 @@ fn collect_sync_backlog(
             let (state, count) = row.map_err(|e| format!("read {table} backlog row: {e}"))?;
             table_backlog.insert(state, count);
         }
-        if !table_backlog.is_empty() {
-            backlog.insert((*table).to_string(), table_backlog);
+        for (status, count) in table_backlog {
+            let entry = backlog
+                .entry((*table).to_string())
+                .or_default()
+                .entry(status)
+                .or_default();
+            *entry = (*entry).max(count);
         }
     }
 
@@ -2322,6 +2529,18 @@ fn compute_operational_fingerprint(conn: &Connection) -> Result<String, String> 
         parts.push(format!("{table}:{count}:{max_timestamp}"));
     }
 
+    if table_exists(conn, "local_settings")? {
+        let (count, latest): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(updated_at) FROM local_settings
+             WHERE setting_category GLOB 'repair_money_*'
+                OR (setting_category = 'repairs' AND setting_key = 'settings_cache_v1')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| format!("read repair recovery fingerprint: {e}"))?;
+        parts.push(format!("repairs:{count}:{}", latest.unwrap_or_default()));
+    }
     Ok(hash_string(&parts.join("|")))
 }
 
@@ -2339,6 +2558,19 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
 }
 
 fn connection_contains_native_repair_data(conn: &Connection) -> Result<bool, String> {
+    if table_exists(conn, "local_settings")?
+        && conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_settings
+         WHERE setting_category GLOB 'repair_money_*'
+            OR (setting_category = 'repairs' AND setting_key = 'settings_cache_v1'))",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| format!("inspect private repair settings: {e}"))?
+    {
+        return Ok(true);
+    }
     for table in [
         "repair_cache",
         "repair_alias_cache",
@@ -2531,10 +2763,24 @@ fn prune_recovery_points(root: &Path) -> Result<(), String> {
     let mut hourly_buckets = HashSet::new();
 
     for point in load_recovery_points(root)? {
+        if point.kind == RecoveryPointKind::QuarantinedOpenFailure
+            || Path::new(&point.path).starts_with(quarantine_dir(root))
+        {
+            continue;
+        }
         let created_at = DateTime::parse_from_rfc3339(&point.created_at)
             .map(|timestamp| timestamp.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc.timestamp_opt(0, 0).single().unwrap_or_else(Utc::now));
         let point_path = PathBuf::from(&point.path);
+        // Only a specialist can reconcile this private journal. Keep it if unreadable too.
+        if point.kind == RecoveryPointKind::PreFactoryReset
+            && created_at < total_cutoff
+            && open_snapshot_connection(&point_path.join(SNAPSHOT_FILE_NAME))
+                .and_then(|conn| connection_contains_native_repair_data(&conn))
+                .unwrap_or(true)
+        {
+            continue;
+        }
         let keep = if created_at < total_cutoff {
             false
         } else if point.kind.is_destructive() || created_at >= dense_cutoff {
@@ -2547,10 +2793,9 @@ fn prune_recovery_points(root: &Path) -> Result<(), String> {
         }
     }
 
-    for dir in [points_dir(root), quarantine_dir(root)] {
-        if !dir.exists() {
-            continue;
-        }
+    // Old .tmp- quarantines can be the only copy, even without a manifest.
+    let dir = points_dir(root);
+    if dir.exists() {
         let entries =
             fs::read_dir(&dir).map_err(|e| format!("read recovery dir {}: {e}", dir.display()))?;
         for entry in entries {
@@ -2810,13 +3055,25 @@ fn quote_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
+// VACUUM INTO also needs room for the snapshot tree and SQLite sidecars.
+#[cfg(test)]
+pub(crate) fn snapshot_test_path(prefix: &str) -> PathBuf {
+    let label: String = prefix.chars().take(8).collect();
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join(".cache")
+        .join(format!("{label}-{}", Uuid::new_v4().simple()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::params;
 
     fn temp_app_dir(prefix: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("{}_{}", prefix, Uuid::new_v4()));
+        let dir = snapshot_test_path(prefix);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
     }
@@ -3050,6 +3307,88 @@ mod tests {
     }
 
     #[test]
+    fn non_database_open_errors_leave_the_original_in_place() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("unopenable_database");
+        let path = dir.join("pos.db");
+        fs::create_dir_all(&path).unwrap();
+        let result = db::init(&dir);
+        assert!(result.is_err() && path.is_dir());
+    }
+
+    #[test]
+    fn quarantine_survives_weekly_pruning_even_when_unreadable() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("quarantine_retention");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pos.db");
+        fs::write(&path, b"unreadable database with possible receipts").unwrap();
+        let mut point = quarantine_database_files(&dir, &path, "not a database")
+            .unwrap()
+            .unwrap();
+        point.created_at = (Utc::now() - Duration::days(10)).to_rfc3339();
+        let saved = PathBuf::from(&point.path);
+        write_json_file(&saved.join(METADATA_FILE_NAME), &point).unwrap();
+        let root = recovery_root_for_app_data(&dir);
+        let interrupted = quarantine_dir(&root).join(".tmp-interrupted");
+        fs::create_dir(&interrupted).unwrap();
+        fs::write(interrupted.join(SNAPSHOT_FILE_NAME), b"only copy").unwrap();
+        prune_recovery_points(&root).unwrap();
+        assert!(saved.join(SNAPSHOT_FILE_NAME).exists());
+        assert!(interrupted.join(SNAPSHOT_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn sqlite_notadb_is_preserved_before_a_new_database_opens() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("notadb");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pos.db"), b"not a sqlite file").unwrap();
+        let db = db::init(&dir).unwrap();
+        let saved = list_recovery_points(&db)
+            .unwrap()
+            .into_iter()
+            .find(|point| point.kind == RecoveryPointKind::QuarantinedOpenFailure)
+            .unwrap();
+        assert_eq!(
+            fs::read(Path::new(&saved.path).join(SNAPSHOT_FILE_NAME)).unwrap(),
+            b"not a sqlite file"
+        );
+    }
+
+    #[test]
+    fn private_factory_repair_copy_survives_retention() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("private_factory_repair");
+        let db = db::init(&dir).unwrap();
+        seed_native_repair_queue_row(&db.conn.lock().unwrap());
+        preflight_snapshot_before_destructive_action(&db, RecoveryPointKind::PreFactoryReset)
+            .unwrap();
+        let mut point = list_recovery_points(&db).unwrap().remove(0);
+        let path = PathBuf::from(&point.path);
+        point.created_at = "2000-01-01T00:00:00Z".into();
+        write_json_file(&path.join(METADATA_FILE_NAME), &point).unwrap();
+        prune_recovery_points(path.parent().unwrap().parent().unwrap()).unwrap();
+        assert!(path.join(SNAPSHOT_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn factory_reset_snapshot_preserves_repair_rows() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("factory_repair_snapshot");
+        let db = db::init(&dir).unwrap();
+        seed_native_repair_queue_row(&db.conn.lock().unwrap());
+        let result =
+            preflight_snapshot_before_destructive_action(&db, RecoveryPointKind::PreFactoryReset)
+                .unwrap();
+        assert!(matches!(result, DestructiveSnapshotDecision::Created));
+        let point = list_recovery_points(&db).unwrap().remove(0);
+        let saved =
+            open_snapshot_connection(&PathBuf::from(point.path).join(SNAPSHOT_FILE_NAME)).unwrap();
+        assert!(connection_contains_native_repair_data(&saved).unwrap());
+    }
+
+    #[test]
     fn manual_snapshot_is_listed_with_table_counts() {
         let app_data_dir = temp_app_dir("recovery_snapshot");
         let db_state = db::init(&app_data_dir).expect("init db");
@@ -3077,7 +3416,52 @@ mod tests {
     }
 
     #[test]
+    fn repair_money_alone_never_leaks_through_generic_export() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = db::init(&temp_app_dir("recovery_repair_money")).unwrap();
+        // A payment checked by hand leaves its evidence under other names than the waiting one.
+        for category in [
+            "repair_money_details",
+            "repair_money_checked",
+            "repair_money_pending_archive",
+            "repair_money_pending",
+        ] {
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute(
+                    "DELETE FROM local_settings WHERE setting_category GLOB 'repair_money_*'",
+                    [],
+                )
+                .unwrap();
+                db::set_setting(&conn, category, "operation", "opaque").unwrap();
+            }
+            assert!(
+                export_current_bundle(&db)
+                    .unwrap_err()
+                    .contains("REPAIR_RECOVERY_EXPORT_BLOCKED"),
+                "{category}"
+            );
+        }
+        assert!(create_manual_snapshot(&db).is_err());
+        assert!(list_recovery_points(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn private_points_use_a_separate_reader_and_include_repair_only_changes() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = db::init(&temp_app_dir("recovery_observer")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let before = compute_operational_fingerprint(&conn).unwrap();
+        db::set_setting(&conn, "repair_money_pending", "operation", "opaque").unwrap();
+        assert_ne!(before, compute_operational_fingerprint(&conn).unwrap());
+        db::delete_setting(&conn, "repair_money_pending", "operation").unwrap();
+        assert!(maybe_create_scheduled_snapshot(&db).unwrap().is_some());
+        assert!(create_manual_snapshot(&db).is_ok());
+    }
+
+    #[test]
     fn system_health_reports_that_repair_data_pauses_scheduled_backups() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("health_repair_backups_paused");
         let db_state = db::init(&app_data_dir).expect("init db");
         let health = || crate::diagnostics::get_system_health(&db_state).expect("read health");
@@ -3093,6 +3477,7 @@ mod tests {
 
     #[test]
     fn every_generic_snapshot_creator_rejects_repair_state_before_artifacts() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_snapshot_all_entrypoints_repair_block");
         let db_state = db::init(&app_data_dir).expect("init db");
         {
@@ -3112,7 +3497,7 @@ mod tests {
             ),
             (
                 "pre-destructive action",
-                snapshot_before_destructive_action(&db_state, RecoveryPointKind::PreFactoryReset)
+                snapshot_before_destructive_action(&db_state, RecoveryPointKind::PreEmergencyReset)
                     .map(Some),
             ),
             ("scheduled", maybe_create_scheduled_snapshot(&db_state)),
@@ -3145,7 +3530,6 @@ mod tests {
                 RecoveryPointKind::Manual,
                 direct_output.clone(),
                 None,
-                None,
             )
             .expect_err("internal snapshot creator");
             assert!(
@@ -3160,6 +3544,7 @@ mod tests {
 
     #[test]
     fn normalized_repair_ownership_values_block_generic_snapshots() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         for case in ["module", "table", "order_context", "entity_type"] {
             let app_data_dir = temp_app_dir(&format!("recovery_normalized_{case}"));
             let db_state = db::init(&app_data_dir).expect("init normalized detector db");
@@ -3377,6 +3762,7 @@ mod tests {
 
     #[test]
     fn repair_data_in_current_or_target_db_blocks_restore_without_mutation() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let current_dir = temp_app_dir("recovery_restore_current_repair_block");
         let current_db = db::init(&current_dir).expect("init current-data db");
         let clean_point = create_manual_snapshot(&current_db).expect("create clean point");
@@ -3426,6 +3812,7 @@ mod tests {
 
     #[test]
     fn concurrent_repair_enqueue_after_target_check_blocks_stage_without_artifacts() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_restore_concurrent_repair_enqueue");
         let db_state = Arc::new(db::init(&app_data_dir).expect("init db"));
         let clean_point = create_manual_snapshot(&db_state).expect("create clean point");
@@ -3442,6 +3829,7 @@ mod tests {
         let stage_target_validated = Arc::clone(&target_validated);
         let stage_repair_inserted = Arc::clone(&repair_inserted);
         let stage = std::thread::spawn(move || {
+            let _keys = crate::tests::fake_keyring::install_empty();
             stage_restore_from_point_with_target_validated_hook(
                 &stage_db,
                 &stage_point_id,
@@ -3486,6 +3874,7 @@ mod tests {
 
     #[test]
     fn target_swap_after_validation_blocks_stage_and_cleans_partial_artifacts() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_restore_target_swap");
         let db_state = db::init(&app_data_dir).expect("init clean target db");
         let clean_point = create_manual_snapshot(&db_state).expect("create clean point");
@@ -3536,6 +3925,7 @@ mod tests {
 
     #[test]
     fn repair_settlement_only_target_blocks_restore_before_staging() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_restore_settlement_only");
         let db_state = db::init(&app_data_dir).expect("init db");
         let point = create_manual_snapshot(&db_state).expect("create clean target point");
@@ -3556,6 +3946,7 @@ mod tests {
 
     #[test]
     fn repair_conflict_audit_only_target_blocks_restore_before_staging() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_restore_repair_audit_only");
         let db_state = db::init(&app_data_dir).expect("init db");
         let point = create_manual_snapshot(&db_state).expect("create clean target point");
@@ -3575,7 +3966,230 @@ mod tests {
     }
 
     #[test]
+    fn support_restore_keeps_the_unsent_close_made_by_the_support_action() {
+        use crate::support::{critical_op, db::SupportDb, snapshot};
+
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let _gate = critical_op::install_test_gate();
+        let dir = temp_app_dir("support_unsent_close");
+        let state = db::init(&dir).unwrap();
+        let store = SupportDb::open(&dir).unwrap();
+        let path = dir.join("pos.db");
+        let cap = crate::support::clock::iso(Utc::now().timestamp_millis() + 60_000);
+        store.conn.execute(
+            "INSERT INTO support_session_state(session_id,status,tier_ceiling,max_expires_at,absolute_cap_at,updated_at)
+             VALUES('session','active',3,?1,?1,?1)",
+            [&cap],
+        ).unwrap();
+        let live = state.conn.lock().unwrap();
+        live.execute_batch(
+            "INSERT INTO staff_shifts(id,staff_id,role_type,check_in_time,sync_status,created_at,updated_at)
+             VALUES('shift','staff','cashier',datetime('now'),'synced',datetime('now'),datetime('now'))",
+        ).unwrap();
+        let gate = critical_op::CriticalOpGate::new();
+        let permit = gate.try_begin_support(false, None).unwrap();
+        let snap =
+            snapshot::take(&store.conn, &path, "session", None, "pre_command", &permit).unwrap();
+        live.execute_batch(
+            "UPDATE staff_shifts SET status='closed', closing_cash_amount=10, sync_status='pending';
+             INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key)
+             VALUES('staff_shift','shift','UPDATE','{}','close')",
+        ).unwrap();
+        snapshot::post_change(&store.conn, &live, &snap.id).unwrap();
+        drop(permit);
+        drop(live);
+        drop(state);
+        crate::support::restore::stage_restore(&store.conn, &path, &snap.id, "session", None)
+            .unwrap();
+
+        let result = maybe_apply_pending_restore(&dir).unwrap().unwrap();
+        assert_eq!(result["status"], "refused");
+        assert_eq!(result["error_code"], "RESTORE_WOULD_LOSE_SALES");
+        let live = Connection::open(&path).unwrap();
+        let retained: i64 = live
+            .query_row(
+                "SELECT COUNT(*) FROM staff_shifts s JOIN sync_queue q ON q.entity_id=s.id
+             WHERE s.status='closed' AND s.closing_cash_amount=10 AND q.status='pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, 1);
+        drop(live);
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preclear_and_restore_refuse_unsent_money_before_writing_artifacts() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("preclear_unsent");
+        let db = db::init(&dir).unwrap();
+        let point = create_manual_snapshot(&db).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO orders(id,items,total_amount,total_amount_cents,status,sync_status)
+             VALUES ('newer-sale','[]',5,500,'pending','pending')",
+                [],
+            )
+            .unwrap();
+        let error =
+            snapshot_before_destructive_action(&db, RecoveryPointKind::PreClearOperationalData)
+                .unwrap_err();
+        assert_eq!(error, "UNSYNCED_QUEUE");
+        assert_eq!(
+            stage_restore_from_point(&db, &point.id).unwrap_err(),
+            "RESTORE_WOULD_LOSE_SALES"
+        );
+        assert_eq!(list_recovery_points(&db).unwrap().len(), 1);
+        assert!(!pending_restore_dir(&recovery_root_for_db(&db)).exists());
+        assert_eq!(count_orders(&dir), 1);
+    }
+
+    #[test]
+    fn restore_staging_leaves_checkout_free_and_rechecks_before_publication() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = db::init(&temp_app_dir("restore_sale_during_copy")).unwrap();
+        let point = create_manual_snapshot(&db).unwrap();
+        let result = stage_restore_from_point_with_target_validated_hook(&db, &point.id, || {
+            assert!(list_recovery_points(&db)
+                .unwrap()
+                .iter()
+                .any(|copy| copy.kind == RecoveryPointKind::PreRestore));
+            db.conn.try_lock().expect("checkout remains available").execute(
+                "INSERT INTO orders(id,items,total_amount,total_amount_cents,status,sync_status)
+                 VALUES ('sale-during-copy','[]',5,500,'pending','pending')", [],
+            ).unwrap();
+        });
+        assert_eq!(result.unwrap_err(), "RESTORE_WOULD_LOSE_SALES");
+        assert!(!pending_restore_dir(&recovery_root_for_db(&db)).exists());
+        assert_eq!(list_recovery_points(&db).unwrap().len(), 1);
+        assert_eq!(db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM orders WHERE id='sale-during-copy' AND sync_status='pending'",
+            [], |row| row.get::<_, i64>(0),
+        ).unwrap(), 1);
+    }
+
+    #[test]
+    fn restore_rechecks_a_late_sale_and_cannot_apply_on_a_later_boot() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("restore_late_order");
+        let db = db::init(&dir).unwrap();
+        let point = create_manual_snapshot(&db).unwrap();
+        stage_restore_from_point(&db, &point.id).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO orders(id,items,total_amount,total_amount_cents,status,sync_status)
+             VALUES ('late-sale','[]',5,500,'pending','pending')",
+                [],
+            )
+            .unwrap();
+        drop(db);
+        assert_eq!(
+            maybe_apply_pending_restore(&dir).unwrap_err(),
+            "RESTORE_WOULD_LOSE_SALES"
+        );
+        let live = db::init(&dir).unwrap();
+        live.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE orders SET sync_status='synced'", [])
+            .unwrap();
+        drop(live);
+        assert!(maybe_apply_pending_restore(&dir).unwrap().is_none());
+        assert_eq!(count_orders(&dir), 1);
+    }
+
+    #[test]
+    fn staged_legacy_clear_is_reconciled_only_in_the_installed_copy() {
+        use crate::commands::settings::{
+            read_terminal_connection_rebind_markers, TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY,
+            TERMINAL_CONNECTION_REBIND_PENDING_KEY,
+        };
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("legacy_clear_publication");
+        let db = db::init(&dir).unwrap();
+        let point = create_manual_snapshot(&db).unwrap();
+        let org = "11111111-1111-4111-8111-111111111111";
+        let branch = "22222222-2222-4222-8222-222222222222";
+        let journal = json!({
+            "version":2, "operation":"clear", "phase":"mirrors_committed",
+            "organization_id":"", "branch_id":"", "terminal_id":"", "admin_dashboard_url":"",
+            "api_key_digest":crate::support::contracts::sha256(b""),
+            "old_organization_id":org, "old_branch_id":branch,
+            "old_terminal_id":"same-till", "old_admin_dashboard_url":"https://old.example.com",
+            "old_api_key_present":true, "old_api_key_digest":crate::support::contracts::sha256(b"old")
+        });
+        mutate_snapshot(&point, |conn| {
+            db::set_setting(conn, "sync", TERMINAL_CONNECTION_REBIND_PENDING_KEY, "1").unwrap();
+            db::set_setting(
+                conn,
+                "sync",
+                TERMINAL_CONNECTION_REBIND_CANDIDATE_KEY,
+                &journal.to_string(),
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO orders(id,items,total_amount,total_amount_cents,status,sync_status)
+                 VALUES ('original','[]',5,500,'completed','pending');
+                 INSERT INTO sync_queue(entity_type,entity_id,operation,payload,idempotency_key,status)
+                 VALUES ('order','original','INSERT','{}','first-attempt','pending');"
+            ).unwrap();
+        });
+        assert!(stage_restore_from_point(&db, &point.id).is_err());
+        for (key, value) in [
+            ("organization_id", org),
+            ("branch_id", branch),
+            ("terminal_id", "same-till"),
+            ("admin_dashboard_url", "https://old.example.com"),
+            ("pos_api_key", "replacement"),
+        ] {
+            crate::tests::fake_keyring::set(key, value);
+        }
+        stage_restore_from_point(&db, &point.id).unwrap();
+        drop(db);
+        maybe_apply_pending_restore(&dir).unwrap().unwrap();
+        let original = open_snapshot_connection(Path::new(&point.snapshot_path)).unwrap();
+        assert!(read_terminal_connection_rebind_markers(&original).unwrap());
+        let restored = db::init(&dir).unwrap();
+        crate::commands::settings::reconcile_startup_terminal_binding(&restored).unwrap();
+        let conn = restored.conn.lock().unwrap();
+        assert!(!read_terminal_connection_rebind_markers(&conn).unwrap());
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM orders o JOIN sync_queue q ON q.entity_id=o.id
+             WHERE o.id='original' AND q.idempotency_key='first-attempt' AND q.status='pending'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn restore_never_retires_a_live_binding_journal() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let dir = temp_app_dir("restore_live_journal");
+        let db = db::init(&dir).unwrap();
+        let point = create_manual_snapshot(&db).unwrap();
+        let key = crate::commands::settings::TERMINAL_CONNECTION_REBIND_PENDING_KEY;
+        db::set_setting(&db.conn.lock().unwrap(), "sync", key, "1").unwrap();
+        assert!(stage_restore_from_point(&db, &point.id).is_err());
+        assert_eq!(
+            db::get_setting(&db.conn.lock().unwrap(), "sync", key).as_deref(),
+            Some("1")
+        );
+    }
+
+    #[test]
     fn pending_restore_rechecks_live_database_before_moving_files() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_live_repair_toctou");
         let db_state = db::init(&app_data_dir).expect("init db");
         let clean_point = create_manual_snapshot(&db_state).expect("create clean point");
@@ -3614,6 +4228,7 @@ mod tests {
 
     #[test]
     fn pending_restore_rechecks_exact_staged_snapshot_before_moving_current_db() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_staged_repair_toctou");
         let db_state = db::init(&app_data_dir).expect("init current db");
         {
@@ -3623,7 +4238,7 @@ mod tests {
                      id, items, total_amount, total_amount_cents, status, sync_status,
                      created_at, updated_at
                  ) VALUES (
-                     'current-order-must-survive', '[]', 7.0, 700, 'pending', 'pending',
+                     'current-order-must-survive', '[]', 7.0, 700, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -3678,6 +4293,7 @@ mod tests {
 
     #[test]
     fn pending_restore_rejects_metadata_controlled_snapshot_path_before_live_mutation() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_metadata_path_escape");
         let db_state = db::init(&app_data_dir).expect("init current db");
         let point = create_manual_snapshot(&db_state).expect("create canonical restore point");
@@ -3688,7 +4304,7 @@ mod tests {
                      id, items, total_amount, total_amount_cents, status, sync_status,
                      created_at, updated_at
                  ) VALUES (
-                     'current-order-must-remain', '[]', 4.0, 400, 'pending', 'pending',
+                     'current-order-must-remain', '[]', 4.0, 400, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -3738,6 +4354,7 @@ mod tests {
 
     #[test]
     fn partial_live_move_failure_restores_moved_files_without_deleting_unmoved_sidecars() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_partial_move_rollback");
         let db_state = db::init(&app_data_dir).expect("init current db");
         {
@@ -3747,7 +4364,7 @@ mod tests {
                      id, items, total_amount, total_amount_cents, status, sync_status,
                      created_at, updated_at
                  ) VALUES (
-                     'partial-move-current-order', '[]', 6.0, 600, 'pending', 'pending',
+                     'partial-move-current-order', '[]', 6.0, 600, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -3792,6 +4409,7 @@ mod tests {
 
     #[test]
     fn rollback_failure_is_reported_together_with_the_original_move_failure() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_rollback_error_observable");
         let db_state = db::init(&app_data_dir).expect("init current db");
         let point = create_manual_snapshot(&db_state).expect("create restore point");
@@ -3825,6 +4443,7 @@ mod tests {
 
     #[test]
     fn staged_bytes_swapped_after_validation_are_rejected_by_final_database_verification() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_post_validation_swap");
         let db_state = db::init(&app_data_dir).expect("init current db");
         let point = create_manual_snapshot(&db_state).expect("create clean target point");
@@ -3835,7 +4454,7 @@ mod tests {
                      id, items, total_amount, total_amount_cents, status, sync_status,
                      created_at, updated_at
                  ) VALUES (
-                     'post-copy-current-order', '[]', 8.0, 800, 'pending', 'pending',
+                     'post-copy-current-order', '[]', 8.0, 800, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -3885,6 +4504,7 @@ mod tests {
 
     #[test]
     fn marker_commit_failure_rolls_back_and_leaves_restore_retryable() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_marker_commit_failure");
         let db_state = db::init(&app_data_dir).expect("init current db");
         let point = create_manual_snapshot(&db_state).expect("create target point");
@@ -3895,7 +4515,7 @@ mod tests {
                      id, items, total_amount, total_amount_cents, status, sync_status,
                      created_at, updated_at
                  ) VALUES (
-                     'marker-current-order', '[]', 9.0, 900, 'pending', 'pending',
+                     'marker-current-order', '[]', 9.0, 900, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -3932,6 +4552,7 @@ mod tests {
 
     #[test]
     fn cleanup_failure_after_marker_commit_is_observable_and_cannot_replay() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_apply_committed_cleanup_failure");
         let db_state = db::init(&app_data_dir).expect("init current db");
         let point = create_manual_snapshot(&db_state).expect("create target point");
@@ -3942,7 +4563,7 @@ mod tests {
                      id, items, total_amount, total_amount_cents, status, sync_status,
                      created_at, updated_at
                  ) VALUES (
-                     'cleanup-current-order', '[]', 10.0, 1000, 'pending', 'pending',
+                     'cleanup-current-order', '[]', 10.0, 1000, 'pending', 'synced',
                      datetime('now'), datetime('now')
                  )",
                 [],
@@ -4002,6 +4623,7 @@ mod tests {
 
     #[test]
     fn staged_v73_restore_cancels_replayable_jobs_with_history_timestamps() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         let app_data_dir = temp_app_dir("recovery_restore");
         {
             let db_state = db::init(&app_data_dir).expect("init db");
@@ -4013,7 +4635,7 @@ mod tests {
                 conn.execute(
                     "INSERT INTO orders (
                         id, items, total_amount, total_amount_cents, status, order_type, sync_status, created_at, updated_at
-                     ) VALUES (?1, '[]', 8.5, 850, 'completed', 'pickup', 'pending', datetime('now'), datetime('now'))",
+                     ) VALUES (?1, '[]', 8.5, 850, 'completed', 'pickup', 'synced', datetime('now'), datetime('now'))",
                     params!["order-before"],
                 )
                 .expect("insert original order");
@@ -4039,7 +4661,7 @@ mod tests {
                 conn.execute(
                     "INSERT INTO orders (
                         id, items, total_amount, total_amount_cents, status, order_type, sync_status, created_at, updated_at
-                     ) VALUES (?1, '[]', 9.5, 950, 'completed', 'pickup', 'pending', datetime('now'), datetime('now'))",
+                     ) VALUES (?1, '[]', 9.5, 950, 'completed', 'pickup', 'synced', datetime('now'), datetime('now'))",
                     params!["order-after"],
                 )
                 .expect("insert later order");
@@ -4134,6 +4756,7 @@ mod tests {
 
     #[test]
     fn staged_v73_restore_releases_orphan_lanes_but_preserves_owned_windows_attempt() {
+        let _keys = crate::tests::fake_keyring::install_empty();
         use crate::print_dispatch::{
             DispatchError, DispatchManager, DispatchState, PrinterTargetKey,
         };
@@ -4743,6 +5366,29 @@ mod tests {
     // ----------------------------------------------------------------------
     // Wave 5 C18 â€” collect_sync_backlog covers parity_sync_queue too
     // ----------------------------------------------------------------------
+
+    #[test]
+    fn point_marks_unsent_ledger_and_legacy_only_sales() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = db::init(&temp_app_dir("recovery_unsent_contents")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO orders (id, items, total_amount, total_amount_cents, status, sync_status)
+             VALUES ('waiting','[]',4,400,'completed','pending'),
+                    ('sent','[]',4,400,'completed','synced');",
+        )
+        .unwrap();
+        let before = compute_operational_fingerprint(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sync_queue(entity_type, entity_id, operation, payload, idempotency_key, status)
+             VALUES ('order', 'legacy', 'INSERT', '{}', 'legacy', 'failed');"
+        ).unwrap();
+        assert_ne!(before, compute_operational_fingerprint(&conn).unwrap());
+        assert_eq!(collect_table_counts(&conn).unwrap()["sync_queue"], 1);
+        let backlog = collect_sync_backlog(&conn).unwrap();
+        assert_eq!(backlog["orders"]["pending"], 1);
+        assert_eq!(backlog["sync_queue"]["failed"], 1);
+    }
 
     #[test]
     fn collect_sync_backlog_includes_parity_sync_queue_rows() {

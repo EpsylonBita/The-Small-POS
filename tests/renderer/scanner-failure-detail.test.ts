@@ -1,5 +1,5 @@
 /**
- * Live 06/09/2026 at Το Μικρό Παρίσι (HP DeskJet Ink Advantage 3788, LAN): the
+ * Live 06/09/2026 at a live shop (HP DeskJet Ink Advantage 3788, LAN): the
  * scanner scanned, the POS said «Ο σαρωτής δεν απάντησε», and the log alone
  * knew why — "decode scanned page: The image format Bmp is not supported" and,
  * for the WSD twin entry, "the scanner produced no page". Three things keep

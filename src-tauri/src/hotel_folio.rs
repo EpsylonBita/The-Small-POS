@@ -95,6 +95,14 @@ fn import_scoped(conn: &Connection, order: &Value) -> Result<String, String> {
         .get("total_amount_cents")
         .and_then(Value::as_i64)
         .ok_or("FOLIO_SETTLEMENT_AMOUNT_REQUIRED")?;
+    let subtotal = order
+        .get("subtotal_cents")
+        .and_then(Value::as_i64)
+        .unwrap_or(cents);
+    let discount = order
+        .get("discount_amount_cents")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let tax = order
         .get("tax_amount_cents")
         .and_then(Value::as_i64)
@@ -135,15 +143,25 @@ fn import_scoped(conn: &Connection, order: &Value) -> Result<String, String> {
         return Ok(id);
     }
     let now = chrono::Utc::now().to_rfc3339();
+    let original = order
+        .get("created_at")
+        .and_then(Value::as_str)
+        .unwrap_or(&now);
+    let created = if crate::sync::before_closed_day(conn, original) {
+        crate::db::set_setting(conn, "late_order", local, original)?;
+        &now
+    } else {
+        original
+    };
     conn.execute("INSERT INTO orders(id,supabase_id,client_request_id,organization_id,branch_id,terminal_id,order_context,
-      items,total_amount,total_amount_cents,subtotal,subtotal_cents,tax_amount,tax_amount_cents,currency,
+      items,total_amount,total_amount_cents,subtotal,subtotal_cents,discount_amount,discount_amount_cents,tax_amount,tax_amount_cents,currency,
       status,payment_status,sync_status,order_type,order_number,staff_id,staff_shift_id,ghost_metadata,created_at,updated_at)
-      VALUES(?1,?2,?1,?3,?4,?5,'folio_settlement',?6,?7,?8,?7,?8,?9,?10,?11,?12,'pending','synced','room_service',?13,?14,?15,?16,?17,?17)",
+      VALUES(?1,?2,?1,?3,?4,?5,'folio_settlement',?6,?7,?8,?18,?19,?20,?21,?9,?10,?11,?12,'pending','synced','room_service',?13,?14,?15,?16,?17,?17)",
       params![local,remote,text("organization_id")?,text("branch_id")?,order.get("terminal_id").and_then(Value::as_str),
       serde_json::to_string(items).map_err(|e|e.to_string())?,Cents::new(cents).to_f64_dp2(),cents,Cents::new(tax).to_f64_dp2(),tax,currency,
       order.get("status").and_then(Value::as_str).unwrap_or("completed"),order.get("order_number").and_then(Value::as_str),
       order.get("staff_id").and_then(Value::as_str),order.get("staff_shift_id").and_then(Value::as_str),metadata.to_string(),
-      order.get("created_at").and_then(Value::as_str).unwrap_or(&now)]).map_err(|e|format!("import folio settlement: {e}"))?;
+      created,Cents::new(subtotal).to_f64_dp2(),subtotal,Cents::new(discount).to_f64_dp2(),discount]).map_err(|e|format!("import folio settlement: {e}"))?;
     crate::fiscal::greece_vat::adopt_server_order_vat(conn, local, order);
     Ok(local.into())
 }
@@ -185,6 +203,44 @@ mod tests {
        "items":[{"folio_line_kind":"revenue","total_price":100.0},{"folio_line_kind":"transfer","total_price":50.0}],
        "fiscal_line_snapshot":[{"id":"room","grossAmount":100.0,"netAmount":87.0,"vatAmount":13.0,"grossUnitPrice":100.0,"quantity":1,"vatRate":13.0}]})
     }
+    #[test]
+    fn folio_pull_obeys_the_same_close_and_keeps_the_server_time() {
+        let _keys = crate::tests::fake_keyring::install_seeded([
+            ("organization_id", "org"),
+            ("branch_id", "branch"),
+        ]);
+        let c = conn();
+        let mut row = order();
+        let close = "2026-02-16T20:00:00Z";
+        crate::db::set_setting(&c, "system", "last_z_report_timestamp", close).unwrap();
+        c.execute_batch(r#"PRAGMA foreign_keys=OFF;
+          INSERT INTO z_reports(id,shift_id,branch_id,terminal_id,report_date,generated_at,report_json,window_cutoff,created_at,updated_at)
+          VALUES('z','s','branch','t','2026-02-16','now','{"serverOrdersSeenUntil":"2026-02-16T19:58:00Z"}','2026-02-16T20:00:00Z','now','now');"#).unwrap();
+        let local = row["client_order_id"].as_str().unwrap().to_string();
+        row["created_at"] = json!("2026-02-16T19:00:00Z");
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(&c, vec![row.clone()]),
+            None
+        );
+        assert!(!is_local(&c, &local).unwrap());
+        row["created_at"] = json!("2026-02-16T19:59:00Z");
+        assert_eq!(
+            crate::sync::apply_remote_orders_page_for_test(&c, vec![row]),
+            None
+        );
+        assert!(is_local(&c, &local).unwrap());
+        assert_eq!(
+            crate::db::get_setting(&c, "late_order", &local).as_deref(),
+            Some("2026-02-16T19:59:00Z")
+        );
+        let time: String = c
+            .query_row("SELECT created_at FROM orders WHERE id=?1", [local], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!crate::sync::before_closed_day(&c, &time));
+    }
+
     #[test]
     fn generic_refresh_leaves_an_imported_settlement_alone() {
         // Hotel simulation #54: the payment-mirror repair refreshed the settlement through the
@@ -357,7 +413,7 @@ mod tests {
         assert!(
             crate::ecr::fiscal::build_folio_fiscal_data(&lines, &tenders, 15000, &[], None)
                 .unwrap_err()
-                .contains("TAX_MAPPING_REQUIRED")
+                .contains("registerVatMissing:13")
         );
         assert_eq!(fiscal.items.len(), 1);
         assert_eq!(fiscal.items[0].unit_price, 10000);
@@ -373,6 +429,67 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn hotel_coupon_receipt_keeps_server_discount_and_net_total() {
+        let conn = conn();
+        let mut row = order();
+        row["fiscal_line_snapshot"] = json!([
+            {"description":"Room","originalGrossAmount":100,"discountAmount":10,"grossAmount":90,"grossUnitPrice":90,"netAmount":80,"vatAmount":10,"vatRate":13},
+            {"description":"Service","originalGrossAmount":20,"discountAmount":2,"grossAmount":18,"grossUnitPrice":18,"netAmount":15,"vatAmount":3,"vatRate":13},
+            {"description":"Tax","originalGrossAmount":7,"discountAmount":0,"grossAmount":7,"grossUnitPrice":7,"netAmount":7,"vatAmount":0,"vatRate":0}
+        ]);
+        row["subtotal_cents"] = json!(12700);
+        row["discount_amount_cents"] = json!(1200);
+        row["total_amount_cents"] = json!(11500);
+        row["items"] = json!([
+            {"folio_line_kind":"revenue","total_price":90.0},
+            {"folio_line_kind":"revenue","total_price":18.0},
+            {"folio_line_kind":"revenue","total_price":7.0}
+        ]);
+        let id = import_scoped(&conn, &row).unwrap();
+        let amounts: (i64, i64, i64) = conn.query_row(
+            "SELECT subtotal_cents,discount_amount_cents,total_amount_cents FROM orders WHERE id=?1",
+            [&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(amounts, (12700, 1200, 11500));
+        let lines = crate::fiscal::payload_builder::folio_fiscal_lines(&conn, &id)
+            .unwrap()
+            .unwrap();
+        let rates = [13.0, 0.0].map(|rate| crate::ecr::protocol::TaxRateConfig {
+            rate,
+            code: rate.to_string(),
+            label: rate.to_string(),
+            department: Some(1),
+        });
+        let register = crate::ecr::fiscal::build_folio_fiscal_data(
+            &lines,
+            &[json!({"status":"completed","method":"cash","amount":115})],
+            11500,
+            &rates,
+            None,
+        )
+        .unwrap();
+        assert_eq!(register.payments[0].amount, 11500);
+        assert_eq!(
+            register
+                .items
+                .iter()
+                .map(|i| (i.unit_price, i.discount))
+                .collect::<Vec<_>>(),
+            vec![(10000, Some(1000)), (2000, Some(200)), (700, None)]
+        );
+
+        let db = crate::db::DbState {
+            conn: std::sync::Mutex::new(conn),
+            db_path: std::path::PathBuf::from(":memory:"),
+        };
+        let receipt = crate::print::build_order_receipt_doc(&db, &id).unwrap();
+        assert!(receipt
+            .totals
+            .iter()
+            .any(|line| line.label == "Discount" && line.amount == -12.0));
     }
 
     #[test]

@@ -4,7 +4,7 @@ import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Symptom (Tomikro desktop, founder report 29/09/2026): editing a saved
+// Symptom (field incident desktop, founder report 29/09/2026): editing a saved
 // address — only the floor or the bell name — answered «Address is outside
 // delivery area». Root cause: about two thirds of the store's saved addresses
 // have no coordinates, and `Number(null) === 0` turned them into the point

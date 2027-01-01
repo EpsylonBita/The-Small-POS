@@ -268,7 +268,53 @@ async fn a_held_checkout_booked_under_another_key_is_saved_not_booked_again() {
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM orders"), 1, "one order");
 }
 
-/// Tomikro 21/10/2026: the till closed during a card checkout and the
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn proven_receipt_refusal_saves_cash_once_without_approval() {
+    let _keys =
+        fake_keyring::install_seeded([("terminal_id", TERMINAL_ID), ("branch_id", BRANCH_ID)]);
+    let td = TestDb::open();
+    {
+        let conn = td.state.conn.lock().unwrap();
+        seed_terminal(&conn);
+        for (key, value) in [
+            ("currency", "EUR"),
+            ("store_currency_branch_id", BRANCH_ID),
+            ("store_currency_available", "true"),
+            ("store_currency_source", "branch_country"),
+        ] {
+            crate::db::set_setting(&conn, "restaurant", key, value).unwrap();
+        }
+        open_cashier_shift(&conn);
+        conn.execute("UPDATE staff_shifts SET currency='EUR'", [])
+            .unwrap();
+    }
+    let mut payload = checkout(1);
+    payload["initialPayment"]["method"] = json!("cash");
+    let answer = press_pay(&td, payload.clone()).await;
+    assert_eq!(answer["success"], true, "{answer}");
+    assert_eq!(answer["fiscalCheckout"]["approved"], false);
+    assert_eq!(answer["fiscalCheckout"]["requiresReconciliation"], false);
+    assert_eq!(press_pay(&td, payload).await["success"], true);
+    let conn = td.state.conn.lock().unwrap();
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM orders WHERE payment_status='paid'"
+        ),
+        1
+    );
+    assert_eq!(count(&conn, "SELECT SUM(amount_cents) FROM order_payments WHERE method='cash' AND status='completed'"),1300);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM ecr_transactions WHERE status='not_sent'"
+        ),
+        1
+    );
+}
+
+/// field incident: the till closed during a card checkout and the
 /// cashier saw the card charged on a separate bank POS. The answer carries
 /// the original request with the cashier's confirmation.
 fn cashier_confirmed_card(mut payload: Value) -> Value {

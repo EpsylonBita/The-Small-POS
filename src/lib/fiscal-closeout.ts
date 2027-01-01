@@ -4,7 +4,7 @@ import type { TFunction } from "i18next";
  * The Z close-day guard's typed refusal (native
  * `fiscal::close_day_guard::FISCAL_CLOSE_BLOCKED_ERROR_CODE`).
  *
- * Field incident 29/09/2026 (Le Petit Paris): a Z was refused over queued
+ * Field incident 29/09/2026 (a live shop): a Z was refused over queued
  * fiscal receipts with an English-only sentence built in native code. The
  * refusal now carries a code and parameters; the operator reads it in the
  * store's configured language (`modals.zReport.fiscalCloseBlocked`), never

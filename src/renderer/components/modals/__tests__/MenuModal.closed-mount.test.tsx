@@ -118,7 +118,7 @@ vi.mock('../../../services/MenuService', () => ({
 }));
 
 vi.mock('../../../services/terminal-credentials', () => ({
-  getCachedTerminalCredentials: vi.fn(() => null),
+  getCachedTerminalCredentials: vi.fn(() => ({ branchId: '', organizationId: '', terminalId: '' })),
   refreshTerminalCredentialCache: vi.fn(async () => ({ branchId: 'branch-1', organizationId: 'org-1', terminalId: 'terminal-1' })),
 }));
 
@@ -474,7 +474,7 @@ describe('MenuModal durable checkout recovery', () => {
   });
   // A failure whose press may still write its order is ambiguous: it is
   // retained. A plain refusal with nothing written returns the editable cart
-  // (Tomikro 21/10/2026, MenuModal.money-settings).
+  // (field incident, MenuModal.money-settings).
   it('retains an ambiguous checkout (its press still running) across reopening and blocks another collection', async () => {
     draftStorage.inspection = { success: true, outcome: 'not_found', canCollect: false, checkoutInProgress: true };
     const complete = vi.fn(async () => false);

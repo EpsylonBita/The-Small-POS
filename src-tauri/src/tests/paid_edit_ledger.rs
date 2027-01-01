@@ -1076,7 +1076,7 @@ fn edit_preview_refund_action_spreads_exact_cents_in_renderer_order() {
 }
 
 #[test]
-fn tomikro_nineteen_card_preview_proves_both_methods_with_a_driver_on_screen() {
+fn field_nineteen_card_preview_proves_both_methods_with_a_driver_on_screen() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let db = test_db();
     let conn = db.conn.lock().unwrap();
@@ -1097,12 +1097,12 @@ fn tomikro_nineteen_card_preview_proves_both_methods_with_a_driver_on_screen() {
     assert_eq!(preview_database_snapshot(&conn), before);
 }
 
-/// Tomikro #00055 (27/10/2026) and #19 (02/11/2026): the screen named a
+/// field incident #00055 (27/10/2026) and #19 (02/11/2026): the screen named a
 /// collector shift this till could not use, and the card difference was
 /// refused on every retry. The till now names its own drawer owner, so the
 /// same request saves once and exact retries replay it without new money.
 #[test]
-fn tomikro_card_edit_with_an_unusable_screen_collector_saves_once_on_the_drawer_owner() {
+fn field_card_edit_with_an_unusable_screen_collector_saves_once_on_the_drawer_owner() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let db = test_db();
     let conn = db.conn.lock().unwrap();
@@ -1150,7 +1150,7 @@ fn tomikro_card_edit_with_an_unusable_screen_collector_saves_once_on_the_drawer_
 }
 
 #[test]
-fn tomikro_00055_card_delta_after_two_round_preview() {
+fn field_00055_card_delta_after_two_round_preview() {
     for stale_order_shift in [false, true] {
         let _keyring = crate::tests::fake_keyring::install_empty();
         let db = test_db();
@@ -1429,6 +1429,52 @@ fn header_test_proof(conn: &Connection, version: i64) -> Value {
         &header_snapshot_answer(&before, version),
     )
     .unwrap()
+}
+
+#[test]
+fn till_screen_bulk_customer_failure_rolls_back_the_first_edit() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    journaled_edit_fixture(&conn, false);
+    let proof = header_test_proof(&conn, 1);
+    let request = serde_json::json!({"orderId":"legacy-edit","customerName":"First",
+        "customerPhone":"123","deliveryAddress":"Main 1","deliveryNotes":"Call"});
+    let error = crate::db::with_immediate_admission(&conn, || {
+        update_customer_headers_in_connection(&conn, request.clone(), Some(&proof))?;
+        update_customer_headers_in_connection(&conn, request, Some(&proof))
+    })
+    .unwrap_err();
+    assert_eq!(error, "ORDER_HEADER_SYNC_REQUIRED");
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM recovery_action_log WHERE action_id='order_customer_header_edit'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn till_screen_notes_only_patch_preserves_absent_contact() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    journaled_edit_fixture(&conn, false);
+    conn.execute(
+        "UPDATE orders SET customer_phone=NULL,customer_id='77777777-7777-4777-8777-777777777777' WHERE id='legacy-edit'",
+        [],
+    ).unwrap();
+    let request =
+        serde_json::json!({"orderId":"legacy-edit","deliveryNotes":"Call","expectedVersion":1});
+    let proof = header_test_proof(&conn, 1);
+    update_customer_headers_in_connection(&conn, request, Some(&proof)).unwrap();
+    let queue = queued_order_push(&conn, "legacy-edit");
+    assert_eq!(queue["delivery_notes"], "Call");
+    assert!(queue.get("customer_phone").is_none());
+    assert!(queue.get("customer_name").is_none());
+    assert!(queue.get("customer_id").is_none());
 }
 
 #[test]
@@ -2068,6 +2114,63 @@ fn canonical_preflight_ignores_a_different_server_derived_tax() {
 }
 
 #[test]
+fn delivery_cash_edit_drawer_delta_becomes_driver_delta_once() {
+    let _keyring = crate::tests::fake_keyring::install_empty();
+    let db = test_db();
+    let conn = db.conn.lock().unwrap();
+    let request = journaled_edit_fixture(&conn, false);
+    conn.execute_batch(
+        "INSERT INTO staff_shifts(id,staff_id,role_type,branch_id,terminal_id,check_in_time,status,currency,created_at,updated_at)
+         VALUES('courier-shift','courier','driver','edit-branch','11111111-1111-4111-8111-111111111111',
+                'now','active','EUR','now','now');
+         UPDATE orders SET order_type='delivery',driver_id='courier',staff_id='courier',
+            staff_shift_id='courier-shift',currency='EUR' WHERE id='legacy-edit';
+         INSERT INTO driver_earnings(id,driver_id,staff_shift_id,order_id,branch_id,total_earning,
+            payment_method,card_amount,card_amount_cents,currency,created_at,updated_at)
+         VALUES('earning','courier','courier-shift','legacy-edit','edit-branch',0,'card',6,600,'EUR','now','now');"
+    ).unwrap();
+    let saved = run_journaled_edit(&conn, &request).unwrap();
+    assert_eq!(saved["success"], true);
+    assert_eq!(run_journaled_edit(&conn, &request).unwrap(), saved);
+    let (owner, cents, receipts): (String, i64, i64) = conn
+        .query_row(
+            "SELECT staff_shift_id,amount_cents,(SELECT COUNT(*) FROM order_payments)
+         FROM order_payments WHERE idempotency_key='edit:edit-event:payment:0'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((owner.as_str(), cents, receipts), ("courier-shift", 450, 2));
+    let tender = crate::order_ownership::courier_order_tender_cents(&conn, "legacy-edit").unwrap();
+    assert_eq!((tender.cash_cents, tender.card_cents), (450, 600));
+    let push = queued_order_push(&conn, "legacy-edit");
+    let receipt = &push["settlement_context"]["payments"][0];
+    assert_eq!(receipt["idempotency_key"], "edit:edit-event:payment:0");
+    assert_eq!(receipt["amount_cents"], 450);
+    assert_eq!(receipt["metadata"]["staff_id"], "courier");
+    assert_eq!(receipt["metadata"]["staff_shift_id"], "courier-shift");
+    assert_eq!(receipt["metadata"]["collected_by"], "driver_shift");
+    let raw: String = conn
+        .query_row(
+            "SELECT setting_value FROM local_settings WHERE setting_category='local'
+         AND setting_key GLOB 'delivery_cash_custody:*'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let correction: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        correction["body"]["idempotency_key"],
+        receipt["idempotency_key"]
+    );
+    assert_eq!(correction["body"]["amount_cents"], 450);
+    assert_eq!(
+        correction["body"]["metadata"]["staff_shift_id"],
+        "courier-shift"
+    );
+}
+
+#[test]
 fn journaled_edit_legacy_order_collects_only_delta_and_exact_retry_never_duplicates() {
     let _keyring = crate::tests::fake_keyring::install_empty();
     let db = test_db();
@@ -2089,6 +2192,9 @@ fn journaled_edit_legacy_order_collects_only_delta_and_exact_retry_never_duplica
     let push = queued_order_push(&conn, "legacy-edit");
     assert_eq!(push["client_event_id"], "edit-event");
     assert_eq!(push["expected_version"], 1);
+    let metadata = &push["settlement_context"]["payments"][0]["metadata"];
+    assert_eq!(metadata["staff_shift_id"], "edit-shift");
+    assert_eq!(metadata["collected_by"], "cashier_drawer");
 }
 
 #[test]
@@ -2804,7 +2910,7 @@ fn a_pending_status_the_edit_did_not_change_is_never_pushed() {
 }
 
 #[test]
-fn an_explicit_void_against_a_complete_ledger_still_changes_and_pushes_the_status() {
+fn a_reviewed_overpayment_no_longer_backs_the_payment_status() {
     let db = test_db();
     let conn = db.conn.lock().unwrap();
     seed_order(
@@ -2815,7 +2921,7 @@ fn an_explicit_void_against_a_complete_ledger_still_changes_and_pushes_the_statu
         Some("remote-order-void"),
     );
     // The 7.40 row was never accepted by the server (it exceeded the
-    // total); the financial update voids it as a stale overpayment.
+    // total); the financial update sets it aside.
     conn.execute(
             "INSERT INTO order_payments (
                  id, order_id, method, amount, amount_cents, status, sync_status, sync_state,
@@ -2836,15 +2942,16 @@ fn an_explicit_void_against_a_complete_ledger_still_changes_and_pushes_the_statu
         update_order_financials_in_connection(&conn, &payload, "2026-09-29T13:10:00Z")
             .expect("update financials");
 
+    assert_eq!(response["stalePaymentIdsVoided"], serde_json::json!([]));
     assert_eq!(
-        response["stalePaymentIdsVoided"],
+        response["stalePaymentIdsForReview"],
         serde_json::json!(["payment-void"])
     );
     assert_eq!(response["paymentStatus"], "pending", "{response}");
     assert_eq!(
         queued_order_push(&conn, "order-void")["paymentStatus"],
         "pending",
-        "an explicit void is a real change and is pushed"
+        "review money no longer counts toward coverage"
     );
 }
 
@@ -3454,7 +3561,7 @@ mod corrections_20261006 {
         conn.query_row(sql, [], |row| row.get(0)).unwrap()
     }
 
-    /// The real Tomikro case (06/10/2026, desktop 1.4.122), customer data
+    /// The real field incident case (06/10/2026, desktop 1.4.122), customer data
     /// omitted: a delivered delivery order of 7.20 with one 7.20 cash
     /// receipt, edited at 23:41:32Z to add a 4.70 line (11.90, VAT 2.30)
     /// with 4.70 collected in cash. The identity-less `orders` UPDATE was
@@ -3744,7 +3851,7 @@ mod corrections_20261006 {
         );
     }
 
-    // 06/10/2026 (Tomikro): a contact correction of a linked delivery
+    // 06/10/2026 (field incident): a contact correction of a linked delivery
     // order queued the name and phone without the customer id; the server
     // refused to create a second customer for that phone ("select it
     // explicitly") every two minutes, and the queued row held the Z.
@@ -4743,7 +4850,7 @@ mod corrections_20261006 {
         }
     }
 
-    /// Tomikro #00055 (28/10/2026): refused card collections of an order
+    /// field incident #00055 (28/10/2026): refused card collections of an order
     /// cancelled afterwards held every Z, and the editor that offers the
     /// manager's close could no longer be opened.
     #[test]

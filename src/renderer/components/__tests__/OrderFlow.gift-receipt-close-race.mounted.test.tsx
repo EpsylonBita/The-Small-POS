@@ -6,6 +6,8 @@ import { serviceSaleLine } from '../../pages/verticals/salon/salon-sale';
 // The real OrderFlow host, Outstanding/Payment modals, gift card Tender,
 // checkout service and ordinary collection controller; only the native
 // bridge, store hook, contexts and unrelated child surfaces are replaced.
+const redeemOrQueue = vi.hoisted(() => vi.fn(async () => ({ applied: false, queued: true })));
+vi.mock('../../services/CouponRedemptionService', () => ({ couponRedemptionService: { redeemOrQueue } }));
 const h = vi.hoisted(() => {
   interface Held<T> {
     promise: Promise<T>;
@@ -773,6 +775,51 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
     expect(h.store.updateOrderStatusDetailed).not.toHaveBeenCalled();
   });
 
+  it('omits a coupon that gave no discount from the order and redemption', async () => {
+    h.state.orderId = 'salon-order';
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ ...h.orderData(), items: [item], subtotal: 50, total: 50,
+        coupon_id: 'c', coupon_discount_amount: 0, paymentData: { method: 'cash', amount: 50 } });
+    });
+    expect(h.store.createOrder.mock.calls.at(-1)?.[0]).not.toHaveProperty('coupon_id');
+    expect(redeemOrQueue).not.toHaveBeenCalled();
+  });
+
+  it('records and queues a salon coupon under the saved sale reference', async () => {
+    h.state.orderId = 'salon-order';
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ ...h.orderData(), clientRequestId: 'service-sale', items: [item],
+        subtotal: 50, total: 43, coupon_id: 'c', coupon_code: 'SAVE', coupon_discount_amount: 5,
+        discountAmount: 2, total_discount_amount: 7, paymentData: { method: 'cash', amount: 43 } });
+    });
+    expect(h.store.createOrder.mock.calls.at(-1)?.[0]).toMatchObject({ coupon_id: 'c', coupon_code: null,
+      coupon_discount_amount: 5, discount_amount: 7, manual_discount_mode: 'fixed', manual_discount_value: 2 });
+    expect(redeemOrQueue).toHaveBeenCalledWith({ couponId: 'c', couponCode: 'SAVE', orderId: 'service-sale', discountAmount: 5 });
+  });
+
+  it('sends an offer on a service as a fixed discount even without a coupon', async () => {
+    h.state.orderId = 'offer-order';
+    const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
+      vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
+    render(<OrderFlow restoreDraftOnMount={false} salonSale={{ items: [item], customer: { id: '', name: 'Guest', phone: '' } }} />);
+    await screen.findByTestId('menu-complete');
+    await act(async () => {
+      await h.state.menuProps.onOrderComplete({ ...h.orderData(), items: [item], total: 45,
+        discountAmount: 0, total_discount_amount: 5, paymentData: { method: 'cash', amount: 45 } });
+    });
+    expect(h.store.createOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+      subtotal: 50, discount_amount: 5, manual_discount_mode: 'fixed', manual_discount_value: 5 });
+    expect(redeemOrQueue).not.toHaveBeenCalled();
+  });
+
   it('never names a tip staff member the lines do not carry', async () => {
     const item = serviceSaleLine({ id: '10000000-0000-4000-8000-000000000001', name: 'Haircut', price: 50,
       vatCategoryCode: 'gr_standard_24', priceIncludesVat: true, fiscalDocumentProfile: 'service' } as any);
@@ -828,7 +875,7 @@ describe('OrderFlow gift receipt kept across an early Close (mounted host)', () 
     expect(h.native.recordPayment).not.toHaveBeenCalled();
   });
 
-  // Tomikro #19 (02/11/2026): a stored correction reopened on every new order.
+  // field incident #19 (02/11/2026): a stored correction reopened on every new order.
   // An edit draft now returns only through its own order's edit; the till, not
   // the screen, names who collects its money (edit-money-drawer-owner.test.ts).
   it('never reopens a stored delivery edit by itself', async () => {

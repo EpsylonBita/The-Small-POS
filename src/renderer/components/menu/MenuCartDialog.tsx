@@ -1,3 +1,4 @@
+import { Loader2, ScanLine } from 'lucide-react';
 import React from 'react';
 import { LayoutGroup } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -153,6 +154,75 @@ export function CartDiscountDialog({
             {t('menu.cart.discountExceeded', { max: maxPercentage })}
           </p>
         )}
+      </div>
+    </MenuCartDialog>
+  );
+}
+
+export function CouponDialog({ heading, onClose, couponInput, setCouponInput, onApplyCoupon, isValidatingCoupon,
+  couponError, startLoyaltyReader }: {
+  heading: string;
+  onClose: () => void;
+  couponInput: string;
+  setCouponInput: (code: string) => void;
+  onApplyCoupon: (code: string) => void;
+  isValidatingCoupon: boolean;
+  couponError?: string | null;
+  startLoyaltyReader?: () => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  const couponInputRef = React.useRef<HTMLInputElement | null>(null);
+  const applyCouponFromModal = React.useCallback(() => {
+    const normalizedCode = couponInput.trim().toUpperCase();
+    if (!normalizedCode) {
+      return;
+    }
+    setCouponInput(normalizedCode);
+    onApplyCoupon(normalizedCode);
+  }, [couponInput, onApplyCoupon, setCouponInput]);
+
+  return (
+    <MenuCartDialog
+      heading={heading}
+      onClose={onClose}
+      onApply={applyCouponFromModal}
+      disabled={!couponInput.trim() || isValidatingCoupon}
+      applyLabel={isValidatingCoupon
+        ? <Loader2 className="w-5 h-5 animate-spin" aria-label={t('menu.cart.applyCoupon', 'Apply')} />
+        : t('menu.cart.applyCoupon', 'Apply')}
+      inputRef={couponInputRef}
+    >
+      <div>
+        <div className="cart-coupon-entry">
+          <input
+            ref={couponInputRef}
+            type="text"
+            autoComplete="off"
+            value={couponInput}
+            onChange={(event) => setCouponInput(event.target.value.toUpperCase())}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && couponInput.trim() && !isValidatingCoupon) {
+                event.preventDefault();
+                applyCouponFromModal();
+              }
+            }}
+            aria-label={t('menu.cart.couponPlaceholder', 'Coupon code')}
+            placeholder={t('menu.cart.couponPlaceholder', 'Coupon code')}
+            className="cart-tool-input"
+          />
+          <button
+            type="button"
+            className="cart-tool-action"
+            onClick={() => {
+              startLoyaltyReader?.().catch(() => undefined);
+              couponInputRef.current?.focus();
+            }}
+          >
+            <ScanLine className="w-5 h-5" aria-hidden="true" />
+            {t('menu.cart.scanCoupon', 'Scan')}
+          </button>
+        </div>
+        {couponError && <p role="alert" className="mt-2 text-sm liquid-glass-modal-text">{couponError}</p>}
       </div>
     </MenuCartDialog>
   );

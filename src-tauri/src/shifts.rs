@@ -1230,6 +1230,9 @@ fn prepare_shift_close(
     let shift_id = str_field(payload, "shiftId")
         .or_else(|| str_field(payload, "shift_id"))
         .ok_or("Missing shiftId")?;
+    if crate::repairs::shift_has_pending_money(conn, &shift_id)? {
+        return Err("REPAIR_REPORTING_EVIDENCE_REQUIRED".into());
+    }
     let closing_cash = num_field(payload, "closingCash")
         .or_else(|| num_field(payload, "closing_cash"))
         .ok_or("Missing closingCash")?;
@@ -2570,7 +2573,7 @@ fn admit_gift_close(
             "The financial opening lacks its terminal proof",
         ));
     }
-    if intent.drawer.as_ref() != Some(&preparation.confirmed_drawer) {
+    if !opening::closing_drawer_matches(conn, &intent, &preparation.confirmed_drawer) {
         return Err((
             "GIFT_CLOSING_DRAWER_CHANGED",
             "The hosted drawer changed since the approval; prepare the close again",
@@ -3037,6 +3040,22 @@ pub(crate) fn repair_drawer_cash_cents(conn: &Connection, shift_id: &str) -> Res
     .map_err(|error| format!("read repair drawer cash: {error}"))
 }
 
+// A replacement drawer receives the driver's cash after the original sale.
+const DELIVERY_CASH_RETURNED_AT: &str = "CASE
+    WHEN op.method='cash' AND op.staff_shift_id=?1 AND json_valid(op.metadata)
+    THEN CASE WHEN julianday(json_extract(op.metadata,'$.delivery_cash_returned_at')) IS NOT NULL
+         THEN json_extract(op.metadata,'$.delivery_cash_returned_at') END END";
+
+// A captured support receipt belongs to its named drawer even after checkout.
+fn shift_receipt_window() -> String {
+    format!("
+    (?2 IS NULL OR julianday(COALESCE({DELIVERY_CASH_RETURNED_AT},op.created_at))>=julianday(?2))
+    AND (?3 IS NULL OR julianday(COALESCE({DELIVERY_CASH_RETURNED_AT},op.created_at))<=julianday(?3)
+        OR (op.staff_shift_id=?1 AND json_valid(op.metadata) AND json_extract(op.metadata,'$.support_actor') IS NOT NULL))
+    AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND json_valid(op.metadata)
+             AND json_extract(op.metadata,'$.server_created_at') IS NOT NULL)")
+}
+
 /// Drawer custody is independent of recognized sales. Cancellation cannot erase
 /// received cash, and a card receipt returned as cash is a real drawer payout.
 /// Reuse this exact read for preview, close, and authorized close corrections.
@@ -3049,7 +3068,11 @@ fn cashier_cash_totals(
     let currency = recorded_operating_currency(conn, "staff_shifts", shift_id)?;
     let unit = currency.as_deref().unwrap_or_default();
     let (collections_cents, unknown_collection): (i64, bool) = conn.query_row(
-        "SELECT COALESCE(SUM(COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER))),0),
+        &format!("SELECT COALESCE(SUM(COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER))
+                  - CASE WHEN json_valid(op.metadata)
+                         THEN MAX(0, MIN(COALESCE(op.amount_cents,CAST(ROUND(op.amount*100) AS INTEGER)),
+                             CAST(COALESCE(json_extract(op.metadata,'$.delivery_driver_refund_cents'),0) AS INTEGER)))
+                         ELSE 0 END),0),
                 COALESCE(MAX(op.currency IS NULL OR op.currency<>?4),0)
          FROM order_payments op JOIN orders o ON o.id=op.order_id
          WHERE COALESCE(op.staff_shift_id,o.staff_shift_id)=?1
@@ -3058,7 +3081,7 @@ fn cashier_cash_totals(
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id,''))='')
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0
            AND COALESCE(o.order_context,'') <> 'repair_settlement'
-           AND op.created_at>=?2 AND (?3 IS NULL OR op.created_at<=?3)",
+           AND {}", shift_receipt_window()),
         params![shift_id,window_start,window_end,unit], |row|Ok((row.get(0)?,row.get(1)?))
     ).map_err(|error|format!("read cashier cash collections: {error}"))?;
     let refund_is_cash = crate::refunds::refund_counts_as_cash_sql("pa", "op");
@@ -3073,7 +3096,10 @@ fn cashier_cash_totals(
            AND COALESCE(o.order_context,'') <> 'repair_settlement'
            AND ((LOWER(TRIM(COALESCE(pa.cash_handler,'')))='cashier_drawer' AND pa.staff_shift_id=?1)
                 OR (TRIM(COALESCE(pa.cash_handler,''))='' AND COALESCE(pa.staff_shift_id,op.staff_shift_id,o.staff_shift_id)=?1))
-           AND pa.created_at>=?2 AND (?3 IS NULL OR pa.created_at<=?3)"),
+           AND julianday(pa.created_at)>=julianday(?2)
+           AND (?3 IS NULL OR julianday(pa.created_at)<=julianday(?3)
+             OR (pa.staff_shift_id=?1 AND pa.sync_state='applied' AND pa.imported_remote=0
+                 AND (pa.adjustment_context='edit_settlement' OR pa.idempotency_key LIKE 'table-cancel:%')))"),
         params![shift_id,window_start,window_end,unit], |row|Ok((row.get(0)?,row.get(1)?))
     ).map_err(|error|format!("read cashier cash refunds: {error}"))?;
     // A legacy sale header is not a cash movement. Keep the all-sales aggregate
@@ -3230,8 +3256,8 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
            AND COALESCE(o.is_ghost, 0) = 0
            AND o.status NOT IN ('cancelled', 'canceled')
            {}
-           AND (?4 = 'driver' OR {order_financial_expr} >= ?2)
-           AND (?3 IS NULL OR {order_financial_expr} <= ?3)
+           AND (?4 = 'driver' OR COALESCE({DELIVERY_CASH_RETURNED_AT}, {order_financial_expr}) >= ?2)
+           AND (?3 IS NULL OR COALESCE({DELIVERY_CASH_RETURNED_AT}, {order_financial_expr}) <= ?3)
          GROUP BY COALESCE(o.order_type, 'dine-in'), op.method",
         role_order_type_filter_sql(&role_type, "o")
     );
@@ -3657,6 +3683,8 @@ pub fn get_shift_summary(db: &DbState, shift_id: &str) -> Result<Value, String> 
         let checkout_deliveries = take_driver_checkout_deliveries(&conn, shift_id, &mut kept_tips)?;
         if checkout_deliveries.is_empty() {
             driver_tally.add_payments_without_deliveries(&conn, shift_id)?;
+        } else {
+            driver_tally.add_reviewed(&conn, shift_id)?;
         }
         // Whether the customer paid the platform online is read from the
         // order each time, live or closed: it is not part of the frozen
@@ -4245,6 +4273,17 @@ fn clear_unfinished_sync_queue_rows(
     parity_table_name: &str,
     entity_id: &str,
 ) -> Result<(), String> {
+    clear_unfinished_legacy_rows(conn, legacy_entity_type, entity_id)?;
+    sync_queue::clear_unsynced_items(conn, parity_table_name, entity_id)
+        .map_err(|e| format!("clear unfinished {parity_table_name} parity queue rows: {e}"))?;
+    Ok(())
+}
+
+fn clear_unfinished_legacy_rows(
+    conn: &Connection,
+    legacy_entity_type: &str,
+    entity_id: &str,
+) -> Result<(), String> {
     if legacy_entity_type == "shift" {
         refuse_gift_bound_shift_rewrite(conn, entity_id)?;
     }
@@ -4256,8 +4295,6 @@ fn clear_unfinished_sync_queue_rows(
         params![legacy_entity_type, entity_id],
     )
     .map_err(|e| format!("clear unfinished {legacy_entity_type} legacy queue rows: {e}"))?;
-    sync_queue::clear_unsynced_items(conn, parity_table_name, entity_id)
-        .map_err(|e| format!("clear unfinished {parity_table_name} parity queue rows: {e}"))?;
     Ok(())
 }
 
@@ -4292,6 +4329,137 @@ fn recompute_active_cashier_staff_payment_total(
     }
 
     Ok(total_staff_payments)
+}
+
+// The receipt transition and this local entry commit together. A refusal can
+// also come after a receipt was counted during the original shift.
+pub(crate) fn refresh_reviewed_collection(
+    conn: &Connection,
+    payment_id: &str,
+    at: &str,
+) -> Result<(), String> {
+    let row = conn.query_row(
+        "SELECT s.id,s.branch_id,s.check_out_time,s.status,p.status,p.method,p.amount_cents,
+                COALESCE(p.tip_amount_cents,CAST(ROUND(p.tip_amount*100) AS INTEGER),0),
+                EXISTS(SELECT 1 FROM cash_drawer_sessions d WHERE d.staff_shift_id=s.id AND d.closed_at IS NOT NULL)
+         FROM order_payments p JOIN staff_shifts s ON s.id=p.staff_shift_id
+         JOIN orders o ON o.id=p.order_id AND o.branch_id=s.branch_id WHERE p.id=?1",
+        [payment_id],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,
+            r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,
+            r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,bool>(8)?)),
+    ).optional().map_err(|e|e.to_string())?;
+    let Some((shift, branch, end, status, receipt, method, cents, tips, drawer)) = row else {
+        return Ok(());
+    };
+    let refused = receipt == crate::payment_review::DUPLICATE_REVIEW_PAYMENT_STATUS;
+    if status != "closed" {
+        if refused {
+            crate::payments::record_drawer_collection(
+                conn,
+                &shift,
+                None,
+                &method,
+                Cents::new(-cents).to_f64_dp2(),
+                -cents,
+                at,
+            )?;
+        }
+        return Ok(());
+    }
+    let Some(end) = end else { return Ok(()) };
+    if crate::business_day::issued_z_cutoff(conn, &branch)
+        .or_else(|| crate::business_day::last_z_anchor_utc(conn))
+        .is_some_and(|cutoff| crate::business_day::instant_at_or_after(&cutoff, &end))
+    {
+        return Ok(());
+    }
+
+    let direction: i64 = if refused { -1 } else { 1 };
+    let entry = json!({"tender":method,"amount":cents*direction,"tips":tips*direction,"direction":direction});
+    let inserted = conn
+        .execute(
+            "INSERT INTO local_settings(setting_category,setting_key,setting_value,updated_at)
+         VALUES('shift_review_collection',?1,?2,?3)
+         ON CONFLICT(setting_category,setting_key) DO NOTHING",
+            params![
+                format!("{shift}:{payment_id}:{direction}"),
+                entry.to_string(),
+                at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if inserted == 1 && drawer {
+        // The review itself belongs only to the slip. Later changes start here.
+        let ledger = ReviewedShiftLedger::read(conn, &shift)?;
+        ledger.save(conn, &shift)?;
+        if method == "cash" {
+            refresh_drawer_after_receipt(conn, &shift, at)?;
+        }
+    }
+    Ok(())
+}
+
+/// Run in the receipt transaction so a closed Z leaves the receipt pending.
+pub(crate) fn refresh_drawer_after_receipt(
+    conn: &Connection,
+    shift: &str,
+    at: &str,
+) -> Result<(), String> {
+    let closed: Option<(String,String)> = conn
+        .query_row(
+            "SELECT check_out_time,COALESCE(branch_id,'') FROM staff_shifts WHERE id=?1 AND status='closed'
+         AND role_type IN ('cashier','manager')",
+            [shift],
+            |row| Ok((row.get(0)?,row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((end, branch)) = closed {
+        if crate::business_day::issued_z_cutoff(conn, &branch)
+            .or_else(|| crate::business_day::last_z_anchor_utc(conn))
+            .is_some_and(|cutoff| crate::business_day::instant_at_or_after(&cutoff, &end))
+        {
+            return Err("PAID_EDIT_DRAWER_UNAVAILABLE".into());
+        }
+        if let Some(key) = gift_opening_key_for_shift(conn, shift)? {
+            let original = crate::gift_financial_closing::load_original_for_opening(conn, &key)?
+                .ok_or(GIFT_BOUND_SHIFT_REWRITE_REFUSED)?;
+            let start: String = conn
+                .query_row(
+                    "SELECT check_in_time FROM staff_shifts WHERE id=?1",
+                    [shift],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let cash = cashier_cash_totals(conn, shift, &start, Some(&end))?;
+            let (_, posted) = crate::gift_financial_closing::repair_component(conn, shift)?;
+            let sales = cash.collections_cents - cash.repair_cash_cents + posted;
+            conn.execute("UPDATE cash_drawer_sessions SET total_cash_sales_cents=?1,total_cash_sales=?1/100.0,
+                total_refunds_cents=?2,total_refunds=?2/100.0 WHERE id=?3 AND staff_shift_id=?4",
+                params![sales,cash.refunds_cents,original.drawer_id,shift]).map_err(|e|e.to_string())?;
+            let revision = drawer_revision(conn, shift, at, &end)?;
+            let body = crate::gift_financial_closing::correction_body(conn, &original, &revision)?;
+            let expected = body["expected_cash_cents"]
+                .as_i64()
+                .ok_or(GIFT_BOUND_SHIFT_REWRITE_REFUSED)?;
+            let variance = original.counted_cents - expected;
+            conn.execute(
+                "UPDATE cash_drawer_sessions SET expected_amount_cents=?1,expected_amount=?1/100.0,
+                variance_amount_cents=?2,variance_amount=?2/100.0,updated_at=?3 WHERE id=?4",
+                params![expected, variance, at, original.drawer_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute("UPDATE staff_shifts SET expected_cash_amount_cents=?1,expected_cash_amount=?1/100.0,
+                cash_variance_cents=?2,cash_variance=?2/100.0,updated_at=?3,sync_status='pending' WHERE id=?4",
+                params![expected,variance,at,shift]).map_err(|e|e.to_string())?;
+            refresh_after_review(conn, shift, true)?;
+            return sync_queue::queue_gift_close_correction(conn, &original, &body);
+        }
+        recompute_closed_cashier_shift_financial_snapshot(conn, shift, at)?;
+        replace_unfinished_shift_sync_rows_with_current_snapshot(conn, shift, at)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn recompute_closed_cashier_shift_financial_snapshot(
@@ -4342,19 +4510,6 @@ pub(crate) fn recompute_closed_cashier_shift_financial_snapshot(
         return Err(format!("Closed shift {shift_id} is missing check_out_time"));
     }
 
-    let (
-        reconciled_order_count,
-        reported_cash_sales,
-        reconciled_card_sales,
-        reconciled_total_sales,
-    ) = compute_shift_close_totals(
-        conn,
-        shift_id,
-        &role_type,
-        check_in_time.as_str(),
-        check_out_time.as_str(),
-    )?;
-
     let cashier_cash = cashier_cash_totals(conn, shift_id, &check_in_time, Some(&check_out_time))?;
     let reconciled_cash_sales = Cents::new(cashier_cash.collections_cents).to_f64_dp2();
     let reconciled_refunds = Cents::new(cashier_cash.refunds_cents).to_f64_dp2();
@@ -4373,44 +4528,10 @@ pub(crate) fn recompute_closed_cashier_shift_financial_snapshot(
 
     // W4c dual-write: reconciled drawer totals mirror onto cents siblings.
     let reconciled_cash_sales_cents = Cents::round_half_even(reconciled_cash_sales).as_i64();
-    let reconciled_card_sales_cents = Cents::round_half_even(reconciled_card_sales).as_i64();
     let reconciled_refunds_cents = Cents::round_half_even(reconciled_refunds).as_i64();
     let reconciled_expenses_cents = Cents::round_half_even(reconciled_expenses).as_i64();
     let reconciled_staff_payments_cents =
         Cents::round_half_even(reconciled_staff_payments).as_i64();
-    let drawer_updated = conn
-        .execute(
-            "UPDATE cash_drawer_sessions SET
-                total_cash_sales = ?1, total_cash_sales_cents = ?2,
-                total_card_sales = ?3, total_card_sales_cents = ?4,
-                total_refunds = ?5, total_refunds_cents = ?6,
-                total_expenses = ?7, total_expenses_cents = ?8,
-                total_staff_payments = ?9, total_staff_payments_cents = ?10,
-                updated_at = ?11
-             WHERE staff_shift_id = ?12",
-            params![
-                reconciled_cash_sales,
-                reconciled_cash_sales_cents,
-                reconciled_card_sales,
-                reconciled_card_sales_cents,
-                reconciled_refunds,
-                reconciled_refunds_cents,
-                reconciled_expenses,
-                reconciled_expenses_cents,
-                reconciled_staff_payments,
-                reconciled_staff_payments_cents,
-                written_at,
-                shift_id,
-            ],
-        )
-        .map_err(|e| format!("recompute closed drawer totals: {e}"))?;
-
-    if drawer_updated == 0 {
-        return Err(format!(
-            "No cash drawer session found for closed cashier shift {shift_id}"
-        ));
-    }
-
     // W4b-ii: cents-with-real-fallback shim (removed in 4e).
     let (cash_drops, driver_cash_given, driver_cash_returned): (f64, f64, f64) = conn
         .query_row(
@@ -4451,23 +4572,79 @@ pub(crate) fn recompute_closed_cashier_shift_financial_snapshot(
     // W4c dual-write: corrected expected/variance and shift snapshot mirror.
     let expected_cents_corrected = Cents::round_half_even(expected).as_i64();
     let variance_cents_corrected = Cents::round_half_even(variance).as_i64();
+    let drawer_updated = conn
+        .execute(
+            "UPDATE cash_drawer_sessions SET
+                total_cash_sales = ?1, total_cash_sales_cents = ?2,
+                total_refunds = ?3, total_refunds_cents = ?4,
+                total_expenses = ?5, total_expenses_cents = ?6,
+                total_staff_payments = ?7, total_staff_payments_cents = ?8,
+                expected_amount = ?9, expected_amount_cents = ?10,
+                variance_amount = ?11, variance_amount_cents = ?12,
+                updated_at = ?13
+             WHERE staff_shift_id = ?14",
+            params![
+                reconciled_cash_sales,
+                reconciled_cash_sales_cents,
+                reconciled_refunds,
+                reconciled_refunds_cents,
+                reconciled_expenses,
+                reconciled_expenses_cents,
+                reconciled_staff_payments,
+                reconciled_staff_payments_cents,
+                expected,
+                expected_cents_corrected,
+                variance,
+                variance_cents_corrected,
+                written_at,
+                shift_id,
+            ],
+        )
+        .map_err(|e| format!("update corrected closed drawer snapshot: {e}"))?;
+    if drawer_updated == 0 {
+        return Err(format!(
+            "No cash drawer session found for closed cashier shift {shift_id}"
+        ));
+    }
+
+    if refresh_after_review(conn, shift_id, false)? {
+        conn.execute("UPDATE staff_shifts SET expected_cash_amount=?1,expected_cash_amount_cents=?2,
+            cash_variance=?3,cash_variance_cents=?4,sync_status='pending',updated_at=?5 WHERE id=?6",
+            params![expected,expected_cents_corrected,variance,variance_cents_corrected,written_at,shift_id])
+            .map_err(|e|e.to_string())?;
+        return Ok((expected, variance));
+    }
+
+    let (
+        reconciled_order_count,
+        reported_cash_sales,
+        reconciled_card_sales,
+        reconciled_total_sales,
+    ) = compute_shift_close_totals(
+        conn,
+        shift_id,
+        &role_type,
+        check_in_time.as_str(),
+        check_out_time.as_str(),
+    )?;
+
+    let (repair_orders,repair_sales,repair_cash,repair_card):(i64,f64,f64,f64)=conn.query_row(
+        "SELECT COALESCE(repair_orders_count,0),COALESCE(repair_tender_sales,0),
+                COALESCE(repair_cash_sales,0),COALESCE(repair_card_sales,0) FROM staff_shifts WHERE id=?1",
+        [shift_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+    ).map_err(|e|e.to_string())?;
+    let reconciled_order_count = reconciled_order_count + repair_orders;
+    let reported_cash_sales = reported_cash_sales + repair_cash;
+    let reconciled_card_sales = reconciled_card_sales + repair_card;
+    let reconciled_total_sales = reconciled_total_sales + repair_sales;
+    let reconciled_card_sales_cents = Cents::round_half_even(reconciled_card_sales).as_i64();
     let reconciled_total_sales_cents = Cents::round_half_even(reconciled_total_sales).as_i64();
     conn.execute(
-        "UPDATE cash_drawer_sessions SET
-            expected_amount = ?1, expected_amount_cents = ?2,
-            variance_amount = ?3, variance_amount_cents = ?4,
-            updated_at = ?5
-         WHERE staff_shift_id = ?6",
-        params![
-            expected,
-            expected_cents_corrected,
-            variance,
-            variance_cents_corrected,
-            written_at,
-            shift_id
-        ],
+        "UPDATE cash_drawer_sessions SET total_card_sales = ?1, total_card_sales_cents = ?2
+         WHERE staff_shift_id = ?3",
+        params![reconciled_card_sales, reconciled_card_sales_cents, shift_id],
     )
-    .map_err(|e| format!("update corrected closed drawer snapshot: {e}"))?;
+    .map_err(|e| format!("recompute closed drawer card sales: {e}"))?;
 
     conn.execute(
         "UPDATE staff_shifts SET
@@ -4498,6 +4675,16 @@ pub(crate) fn recompute_closed_cashier_shift_financial_snapshot(
     )
     .map_err(|e| format!("update corrected closed shift snapshot: {e}"))?;
 
+    if let Some(collections) =
+        compute_shift_net_collections(conn, shift_id, &role_type, &check_in_time, &check_out_time)?
+    {
+        crate::db::set_setting(
+            conn,
+            "shift_net_collections_v1",
+            shift_id,
+            &collections.to_string(),
+        )?;
+    }
     Ok((expected, variance))
 }
 
@@ -4634,7 +4821,7 @@ fn build_shift_update_sync_payload_from_db(
     }
 
     append_recorded_operating_currency(conn, "staff_shifts", shift_id, &mut payload)?;
-    if let Some(collections) = load_frozen_net_collections(conn, shift_id)? {
+    if let Some(collections) = stored_net_collections(conn, shift_id)? {
         payload["netCollections"] = collections;
     }
     add_support_opening_to_shift_payload(conn, shift_id, &mut payload)?;
@@ -4658,10 +4845,52 @@ fn build_shift_update_sync_payload_from_db(
     Ok(payload.to_string())
 }
 
+// PostgreSQL stores microseconds. Two local writes may share a clock tick.
+fn drawer_revision(
+    conn: &Connection,
+    shift: &str,
+    at: &str,
+    checkout: &str,
+) -> Result<String, String> {
+    let previous: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(data,'$.updatedAt') FROM parity_sync_queue
+         WHERE table_name='staff_shifts' AND operation='UPDATE' AND record_id=?1
+           AND json_type(CASE WHEN json_valid(data) THEN data END,'$.updatedAt')='text'
+         ORDER BY rowid DESC LIMIT 1",
+            [shift],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Ok(instant) = chrono::DateTime::parse_from_rfc3339(at) else {
+        return Ok(at.to_owned());
+    };
+    let allocated = crate::db::read_setting_strict(conn, "drawer_revision", shift)?;
+    let prior = [Some(checkout), previous.as_deref(), allocated.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .max();
+    let revision = if let Some(last) =
+        prior.filter(|prev| prev.timestamp_micros() >= instant.timestamp_micros())
+    {
+        (last + chrono::Duration::milliseconds(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    } else if instant.timestamp_subsec_nanos() % 1000 != 0 {
+        instant.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    } else {
+        at.to_owned()
+    };
+    // The acknowledged queue row disappears, but its revision must survive.
+    crate::db::set_setting(conn, "drawer_revision", shift, &revision)?;
+    Ok(revision)
+}
+
 pub(crate) fn replace_unfinished_shift_sync_rows_with_current_snapshot(
     conn: &Connection,
     shift_id: &str,
-    _written_at: &str,
+    written_at: &str,
 ) -> Result<(), String> {
     refuse_gift_bound_shift_rewrite(conn, shift_id)?;
     // Wave 5 Session 6: corrected-snapshot shift UPDATE flows through the
@@ -4671,6 +4900,32 @@ pub(crate) fn replace_unfinished_shift_sync_rows_with_current_snapshot(
     let sync_payload_str = build_shift_update_sync_payload_from_db(conn, shift_id)?;
     let mut sync_payload: Value = serde_json::from_str(&sync_payload_str)
         .map_err(|e| format!("parse corrected shift snapshot payload: {e}"))?;
+    if sync_payload["checkOutTime"].is_string() {
+        sync_payload["updatedAt"] = Value::String(written_at.to_owned());
+    }
+    let drawer_correction = sync_payload["checkOutTime"].is_string()
+        && sync_payload["closingCash"].is_number()
+        && sync_payload["cashDrawer"].is_object();
+    if drawer_correction {
+        sync_payload["updatedAt"] = Value::from(drawer_revision(
+            conn,
+            shift_id,
+            written_at,
+            sync_payload["checkOutTime"].as_str().unwrap_or_default(),
+        )?);
+        let version: i64 = conn
+            .query_row(
+                "SELECT COALESCE(repair_projection_version,0) FROM staff_shifts WHERE id=?1",
+                [shift_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if version > 0 {
+            sync_payload["repair_projection_version"] = Value::from(version);
+            sync_payload["repair_cash_sales_cents"] =
+                Value::from(repair_drawer_cash_cents(conn, shift_id)?);
+        }
+    }
     if sync_payload["roleType"]
         .as_str()
         .is_some_and(is_waiter_role)
@@ -4678,7 +4933,12 @@ pub(crate) fn replace_unfinished_shift_sync_rows_with_current_snapshot(
     {
         preserve_queued_waiter_kept_tips(conn, shift_id, &mut sync_payload)?;
     }
-    clear_unfinished_sync_queue_rows(conn, "shift", "staff_shifts", shift_id)?;
+    // Retire stale legacy snapshots, keeping each revision on the parity queue.
+    if drawer_correction {
+        clear_unfinished_legacy_rows(conn, "shift", shift_id)?;
+    } else {
+        clear_unfinished_sync_queue_rows(conn, "shift", "staff_shifts", shift_id)?;
+    }
 
     sync_queue::enqueue_payload_item(
         conn,
@@ -5677,6 +5937,14 @@ impl DriverDeliveriesTally {
         self.collections.add("other", 1, money.other_cents, 0);
     }
 
+    // Closed delivery earnings stay frozen. A payment-only tally already reads the receipt.
+    fn add_reviewed(&mut self, conn: &Connection, shift_id: &str) -> Result<(), String> {
+        for (method, amount, _, _) in reviewed_collections(conn, shift_id)? {
+            self.collections.add(&method, 0, amount, 0);
+        }
+        Ok(())
+    }
+
     /// A shift with no delivery rows returns the cash its payments name
     /// (`compute_shift_cash_collected`), so the same payments show here.
     fn add_payments_without_deliveries(
@@ -5760,6 +6028,8 @@ pub(crate) fn driver_shift_collections(
     let mut tally = DriverDeliveriesTally::default();
     if deliveries.is_empty() {
         tally.add_payments_without_deliveries(conn, shift_id)?;
+    } else {
+        tally.add_reviewed(conn, shift_id)?;
     }
     for delivery in &deliveries {
         tally.add(
@@ -6091,10 +6361,174 @@ fn role_order_type_filter_sql(role_type: &str, order_alias: &str) -> String {
     }
 }
 
+// The frozen close can contain receipts no longer present in the local ledger.
+// Keep the last live figures separately so only independent changes enter the close.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct ReviewedShiftLedger {
+    orders: i64,
+    sales: i64,
+    cash: i64,
+    card: i64,
+    collections: Value,
+}
+
+impl ReviewedShiftLedger {
+    fn read(conn: &Connection, shift: &str) -> Result<Self, String> {
+        let (role, start, end): (String, String, String) = conn
+            .query_row(
+                "SELECT role_type,check_in_time,check_out_time FROM staff_shifts WHERE id=?1",
+                [shift],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        let (orders, cash, card, sales) =
+            compute_shift_close_totals(conn, shift, &role, &start, &end)?;
+        let collections = compute_shift_net_collections(conn, shift, &role, &start, &end)?
+            .ok_or("Missing drawer collections")?;
+        Ok(Self {
+            orders,
+            sales: Cents::round_half_even(sales).as_i64(),
+            cash: Cents::round_half_even(cash).as_i64(),
+            card: Cents::round_half_even(card).as_i64(),
+            collections,
+        })
+    }
+
+    fn save(&self, conn: &Connection, shift: &str) -> Result<(), String> {
+        let value = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        crate::db::set_setting(conn, "shift_review_ledger", shift, &value)
+    }
+}
+
+fn refresh_after_review(conn: &Connection, shift: &str, gift: bool) -> Result<bool, String> {
+    let Some(saved) = crate::db::read_setting_strict(conn, "shift_review_ledger", shift)? else {
+        return Ok(false);
+    };
+    let before: ReviewedShiftLedger = serde_json::from_str(&saved).map_err(|e| e.to_string())?;
+    let now = ReviewedShiftLedger::read(conn, shift)?;
+    if before == now {
+        return Ok(true);
+    }
+    if let Some(mut block) = stored_net_collections(conn, shift)? {
+        let mut changes = BTreeMap::<&str, (i64, i64)>::new();
+        for (ledger, sign) in [(&before.collections, -1), (&now.collections, 1)] {
+            for row in ledger["tenders"]
+                .as_array()
+                .ok_or("Missing shift tenders")?
+            {
+                let change = changes
+                    .entry(row["tender"].as_str().ok_or("Missing tender")?)
+                    .or_default();
+                change.0 += sign * row["receivedCents"].as_i64().unwrap_or(0);
+                change.1 += sign * row["refundedCents"].as_i64().unwrap_or(0);
+            }
+        }
+        for (method, (received, refunded)) in changes {
+            if received != 0 || refunded != 0 {
+                adjust_collection(&mut block, method, received, refunded)?;
+            }
+        }
+        let delta = |key: &str| {
+            now.collections[key].as_i64().unwrap_or(0)
+                - before.collections[key].as_i64().unwrap_or(0)
+        };
+        add_collection_cents(&mut block, "tips", delta("tipsCents"));
+        for key in ["paymentCount", "refundCount"] {
+            block[key] = json!(block[key].as_i64().unwrap_or(0) + delta(key));
+        }
+        crate::db::set_setting(conn, "shift_net_collections_v1", shift, &block.to_string())?;
+    }
+    // A gift close keeps its original sales snapshot and correction format.
+    if !gift {
+        conn.execute("UPDATE staff_shifts SET
+            total_orders_count=COALESCE(total_orders_count,0)+?1,
+            total_sales_amount_cents=COALESCE(total_sales_amount_cents,ROUND(total_sales_amount*100),0)+?2,
+            total_sales_amount=(COALESCE(total_sales_amount_cents,ROUND(total_sales_amount*100),0)+?2)/100.0,
+            total_cash_sales_cents=COALESCE(total_cash_sales_cents,ROUND(total_cash_sales*100),0)+?3,
+            total_cash_sales=(COALESCE(total_cash_sales_cents,ROUND(total_cash_sales*100),0)+?3)/100.0,
+            total_card_sales_cents=COALESCE(total_card_sales_cents,ROUND(total_card_sales*100),0)+?4,
+            total_card_sales=(COALESCE(total_card_sales_cents,ROUND(total_card_sales*100),0)+?4)/100.0 WHERE id=?5",
+            params![now.orders-before.orders, now.sales-before.sales, now.cash-before.cash, now.card-before.card, shift])
+            .map_err(|e| e.to_string())?;
+        conn.execute("UPDATE cash_drawer_sessions SET
+            total_card_sales_cents=COALESCE(total_card_sales_cents,ROUND(total_card_sales*100),0)+?1,
+            total_card_sales=(COALESCE(total_card_sales_cents,ROUND(total_card_sales*100),0)+?1)/100.0 WHERE staff_shift_id=?2",
+            params![now.card-before.card, shift]).map_err(|e| e.to_string())?;
+    }
+    now.save(conn, shift)?;
+    Ok(true)
+}
+
+fn reviewed_collections(
+    conn: &Connection,
+    shift_id: &str,
+) -> Result<Vec<(String, i64, i64, i64)>, String> {
+    let mut stmt=conn.prepare(
+        "SELECT json_extract(setting_value,'$.tender'),SUM(json_extract(setting_value,'$.amount')),
+                SUM(json_extract(setting_value,'$.tips')),SUM(json_extract(setting_value,'$.direction'))
+         FROM local_settings WHERE setting_category='shift_review_collection'
+           AND substr(setting_key,1,length(?1)+1)=?1 || ':' GROUP BY 1"
+    ).map_err(|e|e.to_string())?;
+    let rows = stmt
+        .query_map([shift_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+fn add_collection_cents(value: &mut Value, key: &str, delta: i64) {
+    let cents_key = format!("{key}Cents");
+    let cents = value[cents_key.as_str()].as_i64().unwrap_or(0) + delta;
+    value[cents_key] = json!(cents);
+    value[key] = json!(Cents::new(cents).to_f64_dp2());
+}
+
+fn adjust_collection(
+    block: &mut Value,
+    method: &str,
+    received: i64,
+    refunded: i64,
+) -> Result<(), String> {
+    let tenders = block["tenders"]
+        .as_array_mut()
+        .ok_or("Missing shift tenders")?;
+    let index = tenders
+        .iter()
+        .position(|row| row["tender"] == method)
+        .unwrap_or_else(|| {
+            tenders.push(json!({"tender":method}));
+            tenders.len() - 1
+        });
+    let row = &mut tenders[index];
+    add_collection_cents(row, "received", received);
+    add_collection_cents(row, "refunded", refunded);
+    add_collection_cents(row, "kept", received - refunded);
+    add_collection_cents(block, "received", received);
+    add_collection_cents(block, "refunded", refunded);
+    add_collection_cents(block, "total", received - refunded);
+    Ok(())
+}
+
+// The till adds the reviewed amounts only when reading the slip or day report.
+// Rebuilding a queued close always reads the original block.
 pub(crate) fn load_frozen_net_collections(
     conn: &Connection,
     shift_id: &str,
 ) -> Result<Option<Value>, String> {
+    let Some(mut block) = stored_net_collections(conn, shift_id)? else {
+        return Ok(None);
+    };
+    for (method, amount, tips, direction) in reviewed_collections(conn, shift_id)? {
+        adjust_collection(&mut block, &method, amount, 0)?;
+        add_collection_cents(&mut block, "tips", tips);
+        block["paymentCount"] = json!(block["paymentCount"].as_i64().unwrap_or(0) + direction);
+    }
+    Ok(Some(block))
+}
+
+fn stored_net_collections(conn: &Connection, shift_id: &str) -> Result<Option<Value>, String> {
     crate::db::get_setting(conn, "shift_net_collections_v1", shift_id)
         .map(|saved| {
             serde_json::from_str(&saved).map_err(|e| format!("read frozen shift collections: {e}"))
@@ -6132,8 +6566,9 @@ pub(crate) fn compute_shift_net_collections(
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id,''))='')
            AND NOT {platform} AND NOT {set_aside}
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0 {role_filter}
-           AND (?4='driver' OR julianday(op.created_at)>=julianday(?2))
-           AND julianday(op.created_at)<=julianday(?3)"
+           AND (?4='driver' OR julianday(COALESCE({DELIVERY_CASH_RETURNED_AT},op.created_at))>=julianday(?2))
+           AND (julianday(COALESCE({DELIVERY_CASH_RETURNED_AT},op.created_at))<=julianday(?3)
+                OR (op.staff_shift_id=?1 AND json_valid(op.metadata) AND json_extract(op.metadata,'$.support_actor') IS NOT NULL))"
     );
     let mut buckets = BTreeMap::<String, [i64; 2]>::new();
     let tender_key = |method: &str| match method {
@@ -6176,12 +6611,15 @@ pub(crate) fn compute_shift_net_collections(
          JOIN order_payments op ON op.id=pa.payment_id AND op.order_id=o.id
          JOIN staff_shifts ss ON ss.id=?1 AND ss.branch_id=o.branch_id
          WHERE COALESCE(NULLIF(TRIM(pa.staff_shift_id),''),NULLIF(TRIM(op.staff_shift_id),''),o.staff_shift_id)=?1
-           AND pa.adjustment_type IN ('refund','void') AND COALESCE(pa.imported_remote,0)=0
+           AND pa.adjustment_type IN ('refund','void')
+           AND (COALESCE(pa.imported_remote,0)=0 OR (pa.staff_shift_id=?1 AND pa.cash_handler='cashier_drawer'))
            AND NOT (COALESCE(op.payment_origin,'')='sync_reconstructed' AND TRIM(COALESCE(op.remote_payment_id,''))='')
            AND NOT {platform} AND NOT {set_aside}
            AND COALESCE(o.is_ghost,0)=0 AND COALESCE(o.is_test,0)=0 {role_filter}
            AND (?4='driver' OR julianday(pa.created_at)>=julianday(?2))
-           AND julianday(pa.created_at)<=julianday(?3)"
+           AND (julianday(pa.created_at)<=julianday(?3)
+                OR (pa.staff_shift_id=?1 AND pa.sync_state='applied'
+                    AND (pa.adjustment_context='edit_settlement' OR pa.idempotency_key LIKE 'table-cancel:%')))"
     );
     let mut refund_count = 0;
     let mut stmt = conn
@@ -6248,14 +6686,21 @@ fn compute_shift_close_totals(
                  AND COALESCE(o.is_ghost, 0) = 0 AND COALESCE(o.is_test, 0) = 0
                  AND o.status NOT IN ('cancelled', 'canceled')
                  {}
-                 AND (?4 = 'driver' OR {financial_expr} >= ?2) AND {financial_expr} <= ?3
+                 AND ((op.id IS NOT NULL AND {}) OR
+                      (op.id IS NULL AND (?2 IS NULL OR julianday({financial_expr})>=julianday(?2))
+                        AND julianday({financial_expr})<=julianday(?3)))
              GROUP BY o.id
          )",
-        role_order_type_filter_sql(role_type, "o")
+        role_order_type_filter_sql(role_type, "o"),
+        shift_receipt_window()
     );
     conn.query_row(
         &sql,
-        params![shift_id, window_start, window_end, role_type],
+        params![
+            shift_id,
+            (role_type != "driver").then_some(window_start),
+            window_end
+        ],
         |row| {
             Ok((
                 row.get(0)?,
@@ -6291,9 +6736,11 @@ fn compute_shift_payment_totals_in_window(
            AND COALESCE(o.is_ghost, 0) = 0
            AND o.status NOT IN ('cancelled', 'canceled', 'refunded')
            {}
-           AND (?2 IS NULL OR {financial_expr} >= ?2)
-           AND (?3 IS NULL OR {financial_expr} <= ?3)",
-        role_order_type_filter_sql(role_type, "o")
+           AND ((op.id IS NOT NULL AND {}) OR
+                (op.id IS NULL AND (?2 IS NULL OR julianday({financial_expr})>=julianday(?2))
+                 AND (?3 IS NULL OR julianday({financial_expr})<=julianday(?3))))",
+        role_order_type_filter_sql(role_type, "o"),
+        shift_receipt_window()
     );
     conn.query_row(&sql, params![shift_id, window_start, window_end], |row| {
         Ok((
@@ -6329,7 +6776,7 @@ pub(crate) fn driver_earning_tender_cents(
              JOIN staff_shifts ss ON ss.id = de.staff_shift_id
              JOIN orders o ON o.id = de.order_id
              WHERE de.id = ?1 AND ss.status = 'active' AND ss.check_out_time IS NULL
-               AND COALESCE(de.settled, 0) = 0 AND COALESCE(de.is_transferred, 0) = 0
+               AND COALESCE(de.settled, 0) = 0 AND de.settled_at IS NULL AND COALESCE(de.is_transferred, 0) = 0
                AND ss.role_type = 'driver' AND ss.staff_id = de.driver_id
                AND ss.branch_id = de.branch_id AND o.branch_id = de.branch_id
                AND o.driver_id = de.driver_id AND o.order_type = 'delivery'
@@ -6708,6 +7155,8 @@ fn transfer_active_cash_staff(
 
     for (driver_shift_id, opening_cash) in &drivers {
         require_same_recorded_shift_currency(conn, driver_shift_id, closing_cashier_shift_id)?;
+        // During transfer the driver's preview reads the saved amounts.
+        freeze_driver_earning_tenders(conn, driver_shift_id, now)?;
         conn.execute(
             "UPDATE staff_shifts SET
                 is_transfer_pending = 1,
@@ -7065,8 +7514,10 @@ fn build_cashier_order_history(
          FROM orders o
          WHERE o.staff_shift_id = ?1
            AND COALESCE(o.is_ghost, 0) = 0
-           AND {order_financial_expr} >= ?2
-           AND (?3 IS NULL OR {order_financial_expr} <= ?3)
+           AND (({order_financial_expr} >= ?2 AND (?3 IS NULL OR {order_financial_expr} <= ?3))
+             OR EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id=o.id
+                AND julianday({DELIVERY_CASH_RETURNED_AT})>=julianday(?2)
+                AND (?3 IS NULL OR julianday({DELIVERY_CASH_RETURNED_AT})<=julianday(?3))))
          ORDER BY {order_financial_expr} DESC, o.created_at DESC"
     );
 
@@ -9512,6 +9963,41 @@ mod tests {
     }
 
     #[test]
+    fn w6x_restored_cash_payout_uses_its_own_shift_and_time() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let db = test_db();
+        let c = db.conn.lock().unwrap();
+        crate::db::set_setting(&c, "terminal", "terminal_id", "here").unwrap();
+        let at = "2026-02-16T11:00:00Z";
+        c.execute("INSERT INTO staff_shifts(id,staff_id,terminal_id,role_type,check_in_time,created_at,updated_at)
+            VALUES('drawer','person','here','cashier',?1,?1,?1)", [at]).unwrap();
+        c.execute("INSERT INTO orders(id,items,total_amount,created_at,updated_at) VALUES('sale','[]',12,?1,?1)", [at]).unwrap();
+        c.execute("INSERT INTO order_payments(id,order_id,method,amount,currency,status,created_at,updated_at)
+            VALUES('card','sale','card',12,'EUR','completed',?1,?1)", [at]).unwrap();
+        for terminal in ["here", "away"] {
+            let mut p = serde_json::json!({"adjustments":[{"id":terminal,"adjustment_type":"refund",
+                "amount_cents":300,"currency":"EUR","refund_method":"cash","created_at":"2026-02-16T14:00:00Z"}]});
+            crate::sync::import_canonical_payment_adjustments(&c, "sale", "card", &p).unwrap();
+            let a = &mut p["adjustments"][0];
+            a["client_occurred_at"] = "2026-02-16T12:00:00Z".into();
+            a["terminal_id"] = terminal.into();
+            a["staff_shift_id"] = "drawer".into();
+            a["cash_handler"] = "cashier_drawer".into();
+            for _ in 0..2 {
+                crate::sync::import_canonical_payment_adjustments(&c, "sale", "card", &p).unwrap();
+            }
+        }
+        let totals = cashier_cash_totals(&c, "drawer", at, Some("2026-02-16T13:00:00Z")).unwrap();
+        assert_eq!(totals.refunds_cents, 300);
+        assert_eq!(
+            cashier_cash_totals(&c, "drawer", at, None)
+                .unwrap()
+                .refunds_cents,
+            300
+        );
+    }
+
+    #[test]
     fn cancellation_cashier_cash_return_preview_matches_close() {
         let _fake = crate::tests::fake_keyring::install_empty();
         let (db, shift, at) = cashier_cancellation_ledger_fixture();
@@ -11744,7 +12230,7 @@ mod tests {
     }
 
     #[test]
-    fn tomikro_19_10_driver_float_stays_with_issuing_drawer_and_z() {
+    fn field_19_10_driver_float_stays_with_issuing_drawer_and_z() {
         let _fake = crate::tests::fake_keyring::install_empty();
         let db = handover_test_db();
         let first = handover_open(&db, "Angeliki", "cashier", 15858, "2026-10-19T16:58:00Z");
@@ -11813,6 +12299,67 @@ mod tests {
             .map(|row| Cents::round_half_even(row["variance"].as_f64().unwrap()).as_i64())
             .collect();
         assert_eq!(variances, vec![-445, 101]);
+    }
+
+    #[test]
+    fn delivery_cash_pickup_after_drawer_transfer_counts_the_handback_once() {
+        let _fake = crate::tests::fake_keyring::install_empty();
+        let db = handover_test_db();
+        let first = handover_open(&db, "first", "cashier", 10000, "2026-10-19T08:00:00Z");
+        let driver = handover_open(&db, "driver", "driver", 0, "2026-10-19T09:00:00Z");
+        let sold = "2026-10-19T09:30:00Z";
+        handover_cash_sale(&db, &driver, "delivery", 1500, sold, true);
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "UPDATE orders SET staff_id='driver',driver_id='driver',terminal_id='t1' WHERE id='delivery';
+                 UPDATE order_payments SET staff_id='driver' WHERE id='delivery';
+                 UPDATE driver_earnings SET driver_id='driver' WHERE order_id='delivery';",
+            )
+            .unwrap();
+        }
+        let closed = handover_close(&db, &first, 10000, "2026-10-19T10:00:00Z");
+        assert_eq!(closed["expected"], 100.0);
+        let second = handover_open(&db, "second", "cashier", 10000, "2026-10-19T10:00:00Z");
+        assert_eq!(
+            get_shift_summary(&db, &driver).unwrap()["amountToReturn"],
+            15.0
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            order_ownership::assign_order_to_cashier_pickup(
+                &conn,
+                "delivery",
+                Some("t1"),
+                "2026-10-19T10:30:00Z",
+            )
+            .unwrap();
+            order_ownership::remove_driver_earning_for_order(&conn, "delivery").unwrap();
+            let receipt: (String, String) = conn
+                .query_row(
+                    "SELECT staff_shift_id,created_at FROM order_payments WHERE id='delivery'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(receipt, (second.clone(), sold.to_string()));
+        }
+        let summary = get_shift_summary(&db, &second).unwrap();
+        assert_eq!(summary["cashierCash"]["cashCollectionsCents"], 1500);
+        assert_eq!(summary["netCollections"]["receivedCents"], 1500);
+        assert_eq!(summary["breakdown"]["overall"]["cashTotal"], 15.0);
+        assert_eq!(summary["cashierOrders"][0]["order_id"], "delivery");
+        assert_eq!(
+            handover_close(&db, &driver, 0, "2026-10-19T11:00:00Z")["expected"],
+            0.0
+        );
+        assert_eq!(handover_drawer_movements(&db, &second), (0, 0));
+        let closed = handover_close(&db, &second, 11500, "2026-10-19T12:00:00Z");
+        assert_eq!(closed["expected"], 115.0);
+        let z = crate::zreport::preview_z_report_for_date(&db, &json!({"branchId":"b1"})).unwrap();
+        let drawer = &z["report"]["reportJson"]["cashDrawer"];
+        assert_eq!(drawer["expected_cents"], 11500);
+        assert_eq!(drawer["totalVariance"], 0.0);
     }
 
     #[test]
@@ -13704,6 +14251,11 @@ mod tests {
             "expectedCash": 73.0,
             "variance": 1.5,
             "idempotencyKey": CLOSING_KEY,
+            "cashDrawer": {
+                "total_cash_sales_cents": 0,
+                "total_refunds_cents": 0,
+                "driver_cash_returned_cents": 0,
+            },
         });
         sync_queue::enqueue_payload_item(
             conn,
@@ -13790,6 +14342,98 @@ mod tests {
             |row| row.get(0),
         )
         .expect("fingerprint the gift close")
+    }
+
+    #[test]
+    fn reviewed_gift_close_matches_every_late_cash_message_and_keeps_the_count() {
+        let run = |method: &str, review: bool| {
+            let db = test_db();
+            let conn = db.conn.lock().unwrap();
+            ensure_staff_payments_table(&conn).unwrap();
+            seed_gift_closed_shift(&conn, "pending");
+            conn.execute_batch("UPDATE staff_shifts SET total_orders_count=0,total_card_sales_cents=0,total_cash_sales_cents=0,total_sales_amount_cents=0;
+            INSERT INTO orders(id,order_number,items,total_amount,total_amount_cents,status,payment_status,
+                sync_status,branch_id,staff_shift_id,created_at,updated_at,currency)
+            SELECT 'ord','R1','[]',6.9,690,'completed','pending','synced',branch_id,id,
+                '2026-09-30T10:00:00Z','2026-09-30T10:00:00Z','EUR' FROM staff_shifts;
+            INSERT INTO order_payments(id,order_id,method,amount,amount_cents,status,staff_shift_id,staff_id,created_at,updated_at,currency,metadata)
+            SELECT 'extra','ord','card',7.4,740,'duplicate_review',id,staff_id,'2026-09-30T10:05:00Z',
+                '2026-09-30T10:05:00Z','EUR',json_object('duplicate_review',json_object('reason','exceeds_amount_due')) FROM staff_shifts;").unwrap();
+            crate::db::set_setting(
+                &conn,
+                "shift_net_collections_v1",
+                GIFT_SHIFT,
+                r#"{"version":1,"receivedCents":0,"totalCents":0,"tenders":[]}"#,
+            )
+            .unwrap();
+            conn.execute("UPDATE order_payments SET method=?1", [method])
+                .unwrap();
+            if review {
+                crate::payment_review::resolve_review(
+                    &conn,
+                    "extra",
+                    Some("manager"),
+                    "2026-09-30T19:00:00Z",
+                    Some(690),
+                )
+                .unwrap();
+                assert_eq!(
+                    load_frozen_net_collections(&conn, GIFT_SHIFT)
+                        .unwrap()
+                        .unwrap()["receivedCents"],
+                    690
+                );
+                let id: String = conn
+                    .query_row(
+                        "SELECT id FROM order_payments WHERE status='completed'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                crate::payment_review::set_aside_already_paid_payment(
+                    &conn,
+                    &id,
+                    None,
+                    "2026-09-30T19:01:00Z",
+                )
+                .unwrap();
+                assert_eq!(
+                    load_frozen_net_collections(&conn, GIFT_SHIFT)
+                        .unwrap()
+                        .unwrap()["receivedCents"],
+                    0
+                );
+            } else {
+                conn.execute_batch("UPDATE order_payments SET status='completed',amount=6.9,amount_cents=690,metadata=NULL").unwrap();
+                refresh_drawer_after_receipt(&conn, GIFT_SHIFT, "2026-09-30T19:00:00Z").unwrap();
+                conn.execute_batch("UPDATE order_payments SET status='duplicate_review'")
+                    .unwrap();
+                refresh_drawer_after_receipt(&conn, GIFT_SHIFT, "2026-09-30T19:01:00Z").unwrap();
+            }
+            let totals: (i64, i64, i64, i64) = conn
+                .query_row(
+                    "SELECT total_orders_count,total_sales_amount_cents,
+            total_card_sales_cents,closing_cash_amount_cents FROM staff_shifts WHERE id=?1",
+                    [GIFT_SHIFT],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(totals, (0, 0, 0, 7450));
+            let rows = conn
+                .prepare("SELECT data FROM parity_sync_queue WHERE record_id=?1 ORDER BY rowid")
+                .unwrap()
+                .query_map([GIFT_SHIFT], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|row| serde_json::from_str::<Value>(&row.unwrap()).unwrap())
+                .collect::<Vec<_>>();
+            rows
+        };
+        let late = run("cash", false);
+        assert_eq!(late.len(), 3);
+        assert_eq!(late[1]["expected_cash_cents"], 7990);
+        assert_eq!(late[2]["expected_cash_cents"], 7300);
+        assert_eq!(run("cash", true), late);
+        assert_eq!(run("card", true), late[..1]);
     }
 
     #[test]
@@ -14111,6 +14755,20 @@ mod tests {
                 "pending".to_string()
             )],
             "closed shift corrections should replace unfinished shift sync rows with one fresh snapshot"
+        );
+    }
+
+    #[test]
+    fn drawer_revision_survives_queue_removal_and_clock_rollback() {
+        let db = crate::tests::harness::TestDb::open();
+        let c = db.state.conn.lock().unwrap();
+        let end = "2026-10-20T15:00:00Z";
+        let first = drawer_revision(&c, "one", "2026-10-20T16:10:00.000000Z", end).unwrap();
+        let next = drawer_revision(&c, "one", "2026-10-20T15:15:00.000000Z", end).unwrap();
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&next).unwrap()
+                > chrono::DateTime::parse_from_rfc3339(&first).unwrap(),
+            "{next} after {first}"
         );
     }
 

@@ -32,7 +32,7 @@ const HIGH_SUPPRESS_MINUTES: i64 = 30;
 // (shared/pos/health/__fixtures__/network-outage-vectors.json) so both POS apps
 // decide the same way.
 //
-// Tomikro, 14/10/2026: this till paged HIGH network.offline_with_backlog
+// field incident: this till paged HIGH network.offline_with_backlog
 // (2 items waiting) while the server answered its order sync every 16 seconds;
 // the report itself reached the server. Any two failed `/api/health` probes,
 // even days apart (the consecutive counter never reset), were enough, and the
@@ -405,7 +405,7 @@ pub fn classify_incidents(health: &Value) -> Vec<PosIncidentCandidate> {
     // `networkOutage`) is HIGH, a shorter one a warning. Both stay on the till
     // while the outage lasts: a report that reached the server would prove it
     // over. A real one is reported once, after it (`recovered_outage_candidate`).
-    // `backlog_total` already counts `pendingOrders`.
+    // The support backlog already includes orders waiting in the queues.
     let is_online = bool_path(health, &["isOnline"]);
     let offline_ms = i64_path(health, &["networkOutage", "offlineMs"]);
     let offline_evidence = json!({
@@ -1463,26 +1463,23 @@ fn array_len_path(value: &Value, path: &[&str]) -> i64 {
 }
 
 fn backlog_total(health: &Value) -> i64 {
-    let mut total = i64_path(health, &["syncStatusSummary", "pendingItems"])
-        .max(i64_path(health, &["syncStatusSummary", "pendingChanges"]))
-        .max(i64_path(health, &["pendingOrders"]));
-
-    if let Some(map) = health.get("syncBacklog").and_then(Value::as_object) {
-        for entity in map.values() {
-            if let Some(status_counts) = entity.as_object() {
-                for (status, count) in status_counts {
-                    if matches!(
-                        status.as_str(),
-                        "pending" | "in_progress" | "queued_remote" | "deferred"
-                    ) {
-                        total += count.as_i64().unwrap_or(0);
-                    }
-                }
-            }
+    // Diagnostics already grouped both queues and the ledger by business record.
+    if health["syncBacklogStatus"] != "unavailable" {
+        if let Some(map) = health.get("syncBacklog").and_then(Value::as_object) {
+            return map
+                .values()
+                .filter_map(Value::as_object)
+                .flat_map(|statuses| statuses.iter())
+                .filter(|(status, _)| {
+                    !matches!(status.as_str(), "synced" | "applied" | "superseded")
+                })
+                .filter_map(|(_, count)| count.as_i64())
+                .sum();
         }
     }
-
-    total
+    i64_path(health, &["syncStatusSummary", "pendingItems"])
+        .max(i64_path(health, &["syncStatusSummary", "pendingChanges"]))
+        .max(i64_path(health, &["pendingOrders"]))
 }
 
 /// How long a receipt may sit unprinted before it is worth an alert.
@@ -2088,6 +2085,25 @@ mod tests {
     }
 
     #[test]
+    fn incident_backlog_uses_the_same_business_records_as_support() {
+        let mut health = json!({
+            "syncStatusSummary": { "pendingItems": 51, "pendingChanges": 51 },
+            "pendingOrders": 2,
+            "syncBacklogStatus": "ok",
+            "syncBacklog": {
+                "orders": {"pending": 2, "synced": 8, "superseded": 1},
+                "order_payments": {"processing": 1, "failed": 1, "applied": 4},
+                "staff_shifts": {"set_aside": 1}
+            }
+        });
+        assert_eq!(backlog_total(&health), 5);
+        health["syncBacklog"] = json!({});
+        assert_eq!(backlog_total(&health), 0);
+        health["syncBacklogStatus"] = json!("unavailable");
+        assert_eq!(backlog_total(&health), 51);
+    }
+
+    #[test]
     fn classifier_pages_offline_only_after_a_measured_outage() {
         let mut health = json!({
             "terminalContext": { "terminalId": "term-2" },
@@ -2295,21 +2311,25 @@ mod tests {
         }
     }
 
-    /// Tomikro, 14/10/2026 (terminal-d80762ac, 1.4.130): two failed probes at
+    /// field incident (terminal-d80762ac, 1.4.130): two failed probes at
     /// 22:17:45 and 22:18:30 while the order sync was answered every 16 s.
     /// The old rule paged HIGH on the second; now nothing is even a candidate
     /// to send, before or after.
     #[test]
-    fn the_tomikro_blip_never_becomes_a_page() {
+    fn the_field_blip_never_becomes_a_page() {
         let vectors = outage_vectors();
-        let tomikro = vectors["episodes"]
+        let field = vectors["episodes"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|episode| episode["name"] == "tomikro_blip_14_10_2026")
+            .find(|episode| {
+                episode["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with("_blip_14_10_2026"))
+            })
             .unwrap();
         let db = test_db();
-        for step in tomikro["steps"].as_array().unwrap() {
+        for step in field["steps"].as_array().unwrap() {
             let now = vector_time(&vectors, step["atSec"].as_i64().unwrap());
             let mut health = till_health(step["online"].as_bool().unwrap(), 2);
             track_network_outage(

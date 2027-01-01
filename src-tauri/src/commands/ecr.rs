@@ -33,6 +33,9 @@ pub(crate) struct UnresolvedDirectSale {
     pub card_type: Option<String>,
     pub card_last_four: Option<String>,
     pub recoverable_original: bool,
+    pub tip_allocation: Value,
+    pub table_session_id: Option<String>,
+    pub table_allocation: Value,
 }
 
 pub(crate) fn unresolved_direct_sales(
@@ -62,15 +65,11 @@ pub(crate) fn unresolved_direct_sales(
     let rows = stmt
         .query_map(rusqlite::params![order_id, aliases.0, aliases.1], |row| {
             let receipt_data: Option<String> = row.get(9)?;
-            let marker = receipt_data
+            let receipt = receipt_data
                 .as_deref()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-                .and_then(|value| {
-                    value
-                        .get("directSaleAdmissionVersion")
-                        .and_then(|v| v.as_i64())
-                })
-                == Some(1);
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or_default();
+            let marker = receipt["directSaleAdmissionVersion"].as_i64() == Some(1);
             Ok(UnresolvedDirectSale {
                 id: row.get(0)?,
                 device_id: row.get(1)?,
@@ -81,7 +80,13 @@ pub(crate) fn unresolved_direct_sales(
                 authorization_code: row.get(6)?,
                 card_type: row.get(7)?,
                 card_last_four: row.get(8)?,
-                recoverable_original: marker,
+                recoverable_original: marker
+                    && (receipt["tableSessionId"].is_null()
+                        || (receipt["tableAllocation"]["items"].is_array()
+                            && receipt["tableAllocation"].get("seatNumber").is_some())),
+                table_allocation: receipt["tableAllocation"].clone(),
+                tip_allocation: receipt["tipAllocation"].clone(),
+                table_session_id: receipt["tableSessionId"].as_str().map(str::to_owned),
             })
         })
         .map_err(|error| format!("query direct-sale admission: {error}"))?;
@@ -154,6 +159,12 @@ pub(crate) fn direct_sale_admission(
         let cents = crate::money::Cents::round_half_even(input.amount).as_i64();
         if sale.recoverable_original
             && sale.status.eq_ignore_ascii_case("approved")
+            && (sale.table_session_id.is_none()
+                || (input.table_session_id == sale.table_session_id
+                    && input.table_allocation() == sale.table_allocation
+                    && sale.tip_allocation["tipAmount"].as_f64() == Some(input.tip_amount)
+                    && sale.tip_allocation["tipRecipientStaffShiftId"].as_str()
+                        == input.table_collector_shift_id.as_deref()))
             && input.method == "card"
             && input.payment_origin == "terminal"
             && input.transaction_ref.as_deref() == Some(sale.id.as_str())
@@ -177,6 +188,8 @@ pub(crate) fn direct_sale_projection(
         [sale] if sale.recoverable_original && sale.status.eq_ignore_ascii_case("approved") => {
             serde_json::json!({
                 "recoverable": true, "id": sale.id, "deviceId": sale.device_id,
+                "tipAllocation": sale.tip_allocation, "tableSessionId": sale.table_session_id,
+                "tableAllocation": sale.table_allocation,
                 "amount": sale.amount_cents as f64 / 100.0, "amountCents": sale.amount_cents,
                 "currency": sale.currency, "status": sale.status,
                 "terminalReference": sale.terminal_reference,
@@ -224,15 +237,11 @@ pub(crate) fn unresolved_checkout_direct_sales(
     let rows = stmt
         .query_map([checkout_request_id], |row| {
             let receipt_data: Option<String> = row.get(9)?;
-            let marker = receipt_data
+            let receipt = receipt_data
                 .as_deref()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-                .and_then(|value| {
-                    value
-                        .get("directSaleAdmissionVersion")
-                        .and_then(|v| v.as_i64())
-                })
-                == Some(1);
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or_default();
+            let marker = receipt["directSaleAdmissionVersion"].as_i64() == Some(1);
             Ok(UnresolvedDirectSale {
                 id: row.get(0)?,
                 device_id: row.get(1)?,
@@ -244,6 +253,9 @@ pub(crate) fn unresolved_checkout_direct_sales(
                 card_type: row.get(7)?,
                 card_last_four: row.get(8)?,
                 recoverable_original: marker,
+                table_allocation: Value::Null,
+                tip_allocation: receipt["tipAllocation"].clone(),
+                table_session_id: receipt["tableSessionId"].as_str().map(str::to_owned),
             })
         })
         .map_err(|error| format!("query checkout direct sales: {error}"))?;
@@ -276,6 +288,7 @@ pub(crate) fn checkout_direct_sale_projection(
         [sale] if sale.recoverable_original && sale.status.eq_ignore_ascii_case("approved") => {
             serde_json::json!({
                 "recoverable": true, "id": sale.id, "deviceId": sale.device_id,
+                "tipAllocation": sale.tip_allocation, "tableSessionId": sale.table_session_id,
                 "amount": sale.amount_cents as f64 / 100.0, "amountCents": sale.amount_cents,
                 "currency": sale.currency, "status": sale.status,
                 "terminalReference": sale.terminal_reference,
@@ -360,6 +373,7 @@ fn reserve_direct_sale(
     order_id: Option<&str>,
 ) -> Result<(), String> {
     let conn = db.conn.lock().map_err(|error| error.to_string())?;
+    let mut bound_attempt = attempt.clone();
     db::with_full_sync(&conn, |conn| {
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|error| format!("begin direct-sale reservation: {error}"))?;
@@ -390,8 +404,27 @@ fn reserve_direct_sale(
                 let balance = crate::payments::load_order_payment_balance_snapshot(conn, order_id)?;
                 let remaining_cents =
                     crate::money::Cents::round_half_even(balance.outstanding_amount).as_i64();
-                if requested_cents <= 0 || requested_cents > remaining_cents {
+                // A table tip is on top of the check. Only its principal uses the balance.
+                let outside_tip = if attempt["receiptData"]["tableSessionId"].is_string() {
+                    let tip = attempt["receiptData"]["tipAllocation"]["tipAmount"]
+                        .as_f64()
+                        .unwrap_or_default();
+                    let capacity = crate::payments::load_order_tip_capacity_cents(conn, order_id)?;
+                    (crate::money::Cents::round_half_even(tip).as_i64() - capacity).max(0)
+                } else {
+                    0
+                };
+                if requested_cents <= outside_tip || requested_cents - outside_tip > remaining_cents
+                {
                     return Err("The order balance changed before the direct card SALE".to_string());
+                }
+                if attempt["receiptData"]["requestReference"].as_str()
+                    == Some(format!("{order_id}:single-payment").as_str())
+                    && attempt["receiptData"]["tipAllocation"].is_null()
+                {
+                    let tip = crate::payments::load_order_tip_capacity_cents(conn, order_id)?;
+                    bound_attempt["receiptData"]["tipAllocation"] =
+                        serde_json::json!({"tipAmount":tip.min(requested_cents) as f64/100.0});
                 }
                 let outstanding_prefix = format!("{order_id}:collect-outstanding:");
                 let prior_fiscal: i64 = conn
@@ -413,7 +446,7 @@ fn reserve_direct_sale(
                     return Err("An earlier fiscal collection needs reconciliation before a direct card SALE".to_string());
                 }
             }
-            db::ecr_insert_transaction(conn, attempt)
+            db::ecr_insert_transaction(conn, &bound_attempt)
         })();
         match reserved {
             Ok(()) => conn
@@ -1499,16 +1532,46 @@ fn parse_optional_order_id(arg0: Option<serde_json::Value>) -> Option<String> {
     payload_arg0_as_string(arg0, &["orderId", "order_id", "id"])
 }
 
-fn persist_fiscal_receipt_transaction_and_enqueue_backfill(
+/// Save the register's answer on the attempt reserved before it was asked, and
+/// queue the receipt number for the server's copy of the order.
+fn save_register_receipt_outcome(
     conn: &mut rusqlite::Connection,
-    insert_payload: &serde_json::Value,
+    transaction_id: &str,
+    status: &str,
+    response: Option<&ecr::protocol::TransactionResponse>,
+    error: Option<&str>,
     order_id: &str,
     fiscal_receipt_number: Option<&str>,
 ) -> Result<(), String> {
     let tx = crate::db::immediate_transaction(&conn)
         .map_err(|e| format!("begin fiscal receipt transaction: {e}"))?;
 
-    db::ecr_insert_transaction(&tx, insert_payload)?;
+    let raw_response = response
+        .and_then(|response| response.raw_response.as_ref())
+        .map(serde_json::Value::to_string);
+    let completed_at = response
+        .map(|response| response.completed_at.clone())
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let updated = tx
+        .execute(
+            "UPDATE ecr_transactions
+             SET status = ?2, fiscal_receipt_number = ?3, terminal_reference = ?4,
+                 error_message = ?5, raw_response = ?6, completed_at = ?7
+             WHERE id = ?1 AND status = 'processing'",
+            rusqlite::params![
+                transaction_id,
+                status,
+                fiscal_receipt_number,
+                response.and_then(|response| response.terminal_reference.as_deref()),
+                error,
+                raw_response,
+                completed_at,
+            ],
+        )
+        .map_err(|e| format!("save register receipt result: {e}"))?;
+    if updated != 1 {
+        return Err("The reserved register receipt was not found".into());
+    }
 
     if let Some(fiscal_receipt_number) = fiscal_receipt_number
         .map(str::trim)
@@ -1920,9 +1983,14 @@ pub async fn ecr_get_device_admission(
     } else {
         false
     };
+    let binding = crate::repairs::acquire_terminal_binding_lease();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let view = device_admission::snapshot(&conn);
     drop(conn);
+    if binding.is_err() {
+        // The terminal is changing. This answer may belong to the previous one.
+        device_admission::forget_register();
+    }
     if refreshed {
         device_admission::publish_snapshot(&app, &view);
     }
@@ -1953,6 +2021,75 @@ mod device_admission_gate_tests {
                 "brand": "RBS", "connectionType": "network", "isDefault": true, "enabled": true }),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn plugin_free_card_sale_and_outstanding_skip_register_reads() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let db = state();
+        static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        {
+            let mut conn = db.conn.lock().unwrap();
+            crate::device_admission::snapshot(&conn);
+            use rusqlite::trace::{TraceEvent, TraceEventCodes};
+            conn.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(|event: TraceEvent<'_>| {
+                    if let TraceEvent::Stmt(stmt, _) = event {
+                        let sql = stmt.expanded_sql().unwrap_or_default();
+                        if sql.contains("device_admission") || sql.contains("ecr_devices") {
+                            READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+            db::ecr_get_default_device(&conn, Some(CASH_REGISTER));
+            assert!(READS.swap(0, std::sync::atomic::Ordering::Relaxed) > 0);
+        }
+        let mut reads = Vec::new();
+        for prior in [None, Some(&[][..])] {
+            let result = fiscal_checkout_for_order_payload(
+                &db,
+                &ecr::DeviceManager::new(),
+                "order",
+                &json!({}),
+                &json!({"method":"card","amount":24.65,"tipAmount":1}),
+                prior,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["skipped"], true);
+            reads.push(READS.swap(0, std::sync::atomic::Ordering::Relaxed));
+        }
+        assert_eq!(reads, [0, 0]);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_unknown_register_is_read_and_only_a_known_absence_skips_it() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        let db = state();
+        // Nothing read since the start of the application.
+        assert!(!device_admission::register_absent());
+        device_admission::snapshot(&db.conn.lock().unwrap());
+        assert!(device_admission::register_absent());
+        admit_for_test(&db.conn.lock().unwrap(), &[CASH_REGISTER]);
+        assert!(!device_admission::register_absent());
+
+        let other = state();
+        device_admission::snapshot(&other.conn.lock().unwrap());
+        assert!(device_admission::register_absent());
+        let reading = crate::repairs::acquire_terminal_binding_lease().unwrap();
+        crate::repairs::close_terminal_binding_for_test();
+        assert!(!device_admission::register_absent());
+        // An old snapshot can finish while the binding writer drains readers.
+        device_admission::snapshot(&other.conn.lock().unwrap());
+        drop(reading);
+        assert!(!device_admission::register_absent());
     }
 
     #[test]
@@ -2703,6 +2840,7 @@ pub async fn ecr_process_payment(
                     "status": "processing",
                     "startedAt": started,
                     "receiptData": { "directSaleAdmissionVersion": 1, "checkoutRequestId": checkout,
+                        "tipAllocation": options.get("tipAllocation"),
                         "requestReference": options.get("reference").and_then(|v| v.as_str()) },
                 });
                 let dispatched =
@@ -2752,6 +2890,8 @@ pub async fn ecr_process_payment(
                 "status": "processing",
                 "startedAt": started,
                 "receiptData": { "directSaleAdmissionVersion": 1,
+                    "tipAllocation": options.get("tipAllocation"), "tableSessionId": options.get("tableSessionId"),
+                    "tableAllocation": options.get("tableAllocation"),
                     "requestReference": options.get("reference").and_then(|v| v.as_str()) },
             });
             // The row and its order binding survive before the hardware can
@@ -3424,13 +3564,15 @@ fn find_definite_failed_fiscal_transaction(
     order_reference: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     conn.query_row(
-        "SELECT id, device_id, status, error_message, receipt_data
+        &format!(
+            "SELECT id, device_id, status, error_message, receipt_data
          FROM ecr_transactions
          WHERE order_id = ?1
            AND transaction_type = 'fiscal_receipt'
            AND status IN ('declined', 'error', 'cancelled', 'not_sent')
-         ORDER BY created_at DESC
-         LIMIT 1",
+           AND NOT {UNSENT_PRINT_SQL}
+         ORDER BY created_at DESC LIMIT 1"
+        ),
         rusqlite::params![order_reference],
         |row| {
             let receipt_data = row
@@ -3441,6 +3583,9 @@ fn find_definite_failed_fiscal_transaction(
                 "deviceId": row.get::<_, String>(1)?,
                 "status": row.get::<_, String>(2)?,
                 "errorMessage": row.get::<_, Option<String>>(3)?,
+                "notSentReason":receipt_data.as_ref()
+                    .filter(|value| value["dispatchProof"] == "not_sent")
+                    .and_then(|value|value.get("notSentReason")),
                 "intendedMethod": receipt_data
                     .as_ref()
                     .and_then(|value| value.get("intendedMethod"))
@@ -3456,6 +3601,13 @@ fn find_definite_failed_fiscal_transaction(
 fn outstanding_definite_failure_retry_response(
     transaction: serde_json::Value,
 ) -> serde_json::Value {
+    if let Some(mut refusal) = transaction["notSentReason"]
+        .as_str()
+        .and_then(fiscal_refusal)
+    {
+        refusal["deduplicated"] = serde_json::json!(true);
+        return refusal;
+    }
     let error = transaction
         .get("errorMessage")
         .cloned()
@@ -3530,6 +3682,100 @@ fn outstanding_approval_retry_response(
             "transaction": existing,
         }),
     }
+}
+
+pub(crate) fn fiscal_refusal(reason: &str) -> Option<Value> {
+    use ecr::fiscal::{MANUAL_ISSUE, RECORDED_CARD, VAT_MISSING, VAT_UNREADABLE};
+    let (key, rate) = reason
+        .split_once(':')
+        .map_or((reason, None), |(k, r)| (k, Some(r)));
+    let error = match (key, rate) {
+        (ecr::fiscal::CARD_TIP,None) => "The register did not charge the card. Charge the total including the tip once on the terminal and issue the receipt without the tip.".to_string(),
+        (RECORDED_CARD, None) => "The card payment is already recorded. Issue the receipt on the cash register.".to_string(),
+        (VAT_UNREADABLE, None) => "The VAT table could not be read. Check the cash register settings.".to_string(),
+        (MANUAL_ISSUE, None) => "The receipt was not sent. Issue it on the cash register.".to_string(),
+        (VAT_MISSING, Some(rate)) if rate.parse::<f64>().is_ok_and(|n|
+            (0.0..=100.0).contains(&n) && n.to_string() == rate) =>
+            format!("The cash register has no {rate}% VAT rate. Add it to the VAT table in the cash register settings."),
+        _ => return None,
+    };
+    Some(
+        serde_json::json!({"success":false,"approved":false,"requiresReconciliation":false,
+        "error":error,"errorKey":key,"rate":rate}),
+    )
+}
+
+pub(crate) fn proven_unsent_reason(reason: Option<&str>) -> bool {
+    matches!(reason, Some("disconnected" | "invalid_print_mode"))
+        || reason.and_then(fiscal_refusal).is_some()
+}
+
+fn unsent_checkout(reason: &str, method: &str) -> Value {
+    let mut refusal = fiscal_refusal(reason)
+        .unwrap_or_else(|| fiscal_refusal(ecr::fiscal::MANUAL_ISSUE).unwrap());
+    // The cashier collects a tipped card manually when the register cannot.
+    refusal["skipped"] = serde_json::json!(method == "cash" || reason == ecr::fiscal::CARD_TIP);
+    refusal
+}
+
+// A split or table collection has no register dispatch. Never start one just for the tip.
+pub(super) fn split_tip_instruction(
+    conn: &rusqlite::Connection,
+    mgr: &ecr::DeviceManager,
+) -> Option<Value> {
+    if mgr.connected_device_ids().is_empty() {
+        return None;
+    }
+    let register = db::ecr_get_default_device(conn, Some("cash_register"))?;
+    mgr.is_connected(register["id"].as_str()?)
+        .then(|| unsent_checkout(ecr::fiscal::CARD_TIP, "card"))
+}
+
+// Older print-only attempts have no purpose field or initial checkout identity.
+pub(crate) const UNSENT_PRINT_SQL: &str = "(status='not_sent' AND amount=0
+    AND transaction_type='fiscal_receipt' AND fiscal_receipt_number IS NULL
+    AND instr(order_id,':collect-outstanding:')=0
+    AND CASE WHEN json_valid(receipt_data) THEN
+        json_extract(receipt_data,'$.dispatchProof') IS 'not_sent'
+        AND json_type(receipt_data,'$.initialFiscalAttempt') IS NULL
+        AND json_type(receipt_data,'$.intendedMethod') IS NULL
+        AND COALESCE(json_extract(receipt_data,'$.purpose'),'print')='print'
+        ELSE 0 END)";
+
+fn save_unsent_receipt(
+    conn: &rusqlite::Connection,
+    device_id: &str,
+    order_id: &str,
+    reason: &str,
+    generation: &str,
+) -> Result<(), String> {
+    let purpose = if order_id.contains(":collect-outstanding:") {
+        "collection"
+    } else {
+        "print"
+    };
+    let id =
+        outstanding_fiscal_transaction_id(&format!("{purpose}:{order_id}:{generation}:{reason}"));
+    if conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ecr_transactions WHERE id=?1)",
+            [&id],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    db::ecr_insert_transaction(
+        conn,
+        &serde_json::json!({
+            "id":id,"deviceId":device_id,"orderId":order_id,
+            "transactionType":"fiscal_receipt","status":"not_sent","amount":0,
+            "errorMessage":reason,"startedAt":now,"completedAt":now,
+            "receiptData":{"dispatchProof":"not_sent","notSentReason":reason,"purpose":purpose,"ledgerGeneration":generation}
+        }),
+    )
 }
 
 fn outstanding_fiscal_build_failure(error: String) -> serde_json::Value {
@@ -3738,8 +3984,11 @@ pub(crate) fn outstanding_fiscal_payload_fingerprint(
                     .find_map(|key| item.get(key).and_then(serde_json::Value::as_f64))
                     .map(|value| value / quantity)
             })
-            .filter(|value| value.is_finite() && *value > 0.0)
+            .filter(|value| value.is_finite() && *value >= 0.0)
             .ok_or_else(|| format!("Fiscal item {index} has no valid price"))?;
+        if price == 0.0 {
+            continue;
+        }
         let tax_rate = item
             .get("taxRate")
             .and_then(serde_json::Value::as_f64)
@@ -3818,7 +4067,7 @@ pub(crate) fn load_authoritative_outstanding_fiscal_order(
     conn.query_row(
         "SELECT items,
                 COALESCE(total_amount_cents, CAST(ROUND(total_amount * 100) AS INTEGER), 0),
-                discount_amount, discount_percentage, delivery_fee, subtotal
+                discount_amount, discount_percentage, delivery_fee, subtotal, tip_amount
          FROM orders WHERE id = ?1",
         rusqlite::params![order_id],
         |row| {
@@ -3833,6 +4082,7 @@ pub(crate) fn load_authoritative_outstanding_fiscal_order(
                 "discountPercentage": row.get::<_, Option<f64>>(3)?,
                 "deliveryFee": row.get::<_, Option<f64>>(4)?,
                 "subtotal": row.get::<_, Option<f64>>(5)?,
+                "tipAmount": row.get::<_, Option<f64>>(6)?,
             }))
         },
     )
@@ -4138,9 +4388,8 @@ fn reserve_initial_fiscal_attempt(
                     || !(attempt["status"] == "processing"
                         || (attempt["status"] == "not_sent"
                             && attempt["receiptData"]["dispatchProof"] == "not_sent"
-                            && matches!(
+                            && proven_unsent_reason(
                                 attempt["receiptData"]["notSentReason"].as_str(),
-                                Some("disconnected" | "invalid_print_mode")
                             )))
                     || attempt["transactionType"] != "fiscal_receipt"
                 {
@@ -4148,7 +4397,7 @@ fn reserve_initial_fiscal_attempt(
                 }
                 verify_initial_fiscal_identity(conn, identity)?;
                 let exists: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ecr_transactions WHERE order_id=?1 AND transaction_type='fiscal_receipt')",
+                    &format!("SELECT EXISTS(SELECT 1 FROM ecr_transactions WHERE order_id=?1 AND transaction_type='fiscal_receipt' AND NOT {UNSENT_PRINT_SQL})"),
                     [identity["orderReference"].as_str().unwrap_or_default()],|row|row.get(0))
                     .map_err(|error|error.to_string())?;
                 if exists {
@@ -4300,7 +4549,6 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
     intended_payment: &serde_json::Value,
     prior_completed_payments: Option<&[serde_json::Value]>,
 ) -> Result<serde_json::Value, String> {
-    let _binding_lease = crate::repairs::acquire_terminal_binding_lease()?;
     let intended_method = intended_payment
         .get("method")
         .or_else(|| intended_payment.get("paymentMethod"))
@@ -4308,6 +4556,12 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    let register = intended_method != "card" || !device_admission::register_absent();
+    let _binding_lease = if register {
+        Some(crate::repairs::acquire_terminal_binding_lease()?)
+    } else {
+        None
+    };
     if let Some(prior) = prior_completed_payments {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         let order_id = order_reference
@@ -4362,7 +4616,12 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
         initial_identity,
     ) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let device = db::ecr_get_default_device(&conn, Some("cash_register"));
+        // Previous charges still belong to this checkout even after disconnection.
+        let device = if register {
+            db::ecr_get_default_device(&conn, Some("cash_register"))
+        } else {
+            None
+        };
         let existing = find_approved_fiscal_transaction(&conn, order_reference)?;
         let ambiguous = find_ambiguous_fiscal_transaction(&conn, order_reference)?;
         let definite_failure = find_definite_failed_fiscal_transaction(&conn, order_reference)?;
@@ -4423,6 +4682,16 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
     }
 
     if let Some(existing) = existing_definite_failure {
+        if existing["status"] == "not_sent"
+            && proven_unsent_reason(existing["notSentReason"].as_str())
+        {
+            let mut refusal = unsent_checkout(
+                existing["notSentReason"].as_str().unwrap(),
+                &intended_method,
+            );
+            refusal["deduplicated"] = serde_json::json!(true);
+            return Ok(refusal);
+        }
         return Ok(outstanding_definite_failure_retry_response(existing));
     }
 
@@ -4444,31 +4713,18 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
         .get("printMode")
         .and_then(|value| value.as_str())
         .unwrap_or("register_prints");
-    if print_mode != "register_prints" {
+    let preflight = if print_mode != "register_prints" {
+        Some("invalid_print_mode")
+    } else if !mgr.is_connected(&device_id) {
+        Some("disconnected")
+    } else {
+        None
+    };
+    if let Some(reason) = preflight {
         if let Some(identity) = initial_identity.as_ref() {
-            persist_initial_not_sent(
-                db,
-                identity,
-                &device_id,
-                &intended_method,
-                "invalid_print_mode",
-            )?;
+            persist_initial_not_sent(db, identity, &device_id, &intended_method, reason)?;
         }
-        return Ok(serde_json::json!({
-            "success": false,
-            "approved": false,
-            "error": "Fiscal checkout requires register_prints mode and a verified fiscal protocol"
-        }));
-    }
-    if !mgr.is_connected(&device_id) {
-        if let Some(identity) = initial_identity.as_ref() {
-            persist_initial_not_sent(db, identity, &device_id, &intended_method, "disconnected")?;
-        }
-        return Ok(serde_json::json!({
-            "success": false,
-            "approved": false,
-            "error": "Cash register not connected"
-        }));
+        return Ok(unsent_checkout(reason, &intended_method));
     }
 
     let (currency, line_context) = {
@@ -4486,34 +4742,46 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
             ecr::fiscal::FiscalLineContext::load(&conn),
         )
     };
-    let tax_rates: Vec<ecr::protocol::TaxRateConfig> = serde_json::from_value(
-        device
-            .get("taxRates")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!([])),
-    )
-    .unwrap_or_default();
     let operator_id = device.get("operatorId").and_then(|value| value.as_str());
-    let fiscal_data = match prior_completed_payments {
-        Some(completed) => match ecr::fiscal::build_fiscal_data_for_outstanding_checkout(
-            order,
-            completed,
-            intended_payment,
-            &tax_rates,
-            operator_id,
-            &line_context,
-        ) {
-            Ok(data) => data,
-            Err(error) => return Ok(outstanding_fiscal_build_failure(error)),
-        },
-        None => ecr::fiscal::build_fiscal_data_for_checkout(
-            order,
-            intended_payment,
-            &tax_rates,
-            operator_id,
-            &line_context,
-        )?,
+    let tax_rates = ecr::fiscal::register_tax_rates(&device);
+    let built =
+        tax_rates
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|rates| match prior_completed_payments {
+                Some(completed) => ecr::fiscal::build_fiscal_data_for_outstanding_checkout(
+                    order,
+                    completed,
+                    intended_payment,
+                    rates,
+                    operator_id,
+                    &line_context,
+                ),
+                None => ecr::fiscal::build_fiscal_data_for_checkout(
+                    order,
+                    intended_payment,
+                    rates,
+                    operator_id,
+                    &line_context,
+                ),
+            });
+    let fiscal_data = match built {
+        Ok(data) => data,
+        Err(reason) if fiscal_refusal(&reason).is_some() => {
+            if let Some(identity) = initial_identity.as_ref() {
+                persist_initial_not_sent(db, identity, &device_id, &intended_method, &reason)?;
+            } else {
+                let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                save_unsent_receipt(&conn, &device_id, order_reference, &reason, order_reference)?;
+            }
+            return Ok(unsent_checkout(&reason, &intended_method));
+        }
+        Err(error) if prior_completed_payments.is_some() => {
+            return Ok(outstanding_fiscal_build_failure(error))
+        }
+        Err(error) => return Err(error),
     };
+    let tax_rates = tax_rates?;
     let amount = fiscal_data
         .payments
         .iter()
@@ -4587,11 +4855,20 @@ pub(crate) async fn fiscal_checkout_for_order_payload(
         let identity = initial_identity
             .as_ref()
             .ok_or("Initial fiscal scope is unavailable")?;
+        let collected_cents = (intended_method == "cash")
+            .then(|| {
+                ["amount", "amountPaid", "amount_paid", "total"]
+                    .iter()
+                    .find_map(|key| intended_payment[*key].as_f64())
+                    .map(|amount| (amount * 100.0).round() as i64)
+            })
+            .flatten();
         let attempt = serde_json::json!({
             "id":tx_id,"deviceId":device_id,"orderId":order_reference,
             "transactionType":"fiscal_receipt","amount":amount,"currency":currency,
             "status":"processing","startedAt":started,
-            "receiptData":{"intendedMethod":intended_method,"initialFiscalAttempt":identity},
+            "receiptData":{"intendedMethod":intended_method,"initialFiscalAttempt":identity,
+                "collectedCents":collected_cents},
         });
         dispatch_after_durable_initial_attempt(db, &attempt, identity, || {
             mgr.process_transaction_offloaded(&device_id, request)
@@ -4794,6 +5071,17 @@ pub async fn ecr_fiscal_print(
         crate::support::critical_op::CriticalKind::Fiscal,
     );
     let order_id = parse_required_order_id(arg0)?;
+
+    // A till without an admitted cash register (no myDATA plugin in device
+    // mode, or a disabled register) checks nothing about the order's receipt.
+    let device = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        db::ecr_get_default_device(&conn, Some("cash_register"))
+    };
+    let Some(device) = device.filter(device_enabled) else {
+        return Ok(serde_json::json!({ "success": true, "skipped": true }));
+    };
+
     let folio_lines = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         crate::fiscal::payload_builder::folio_fiscal_lines(&conn, &order_id)?
@@ -4825,39 +5113,15 @@ pub async fn ecr_fiscal_print(
         }
     }
 
-    // Phase 1 — load device + order + payments under the DB lock.
+    // Phase 1 — load what the receipt needs under the DB lock.
     //
     // The inner block holds `db.conn` only for the duration of these fast
     // queries and drops it before the (potentially multi-second) device I/O
     // in Phase 3. Previously the lock was held across the entire function,
     // which froze every other SQLite write in the POS for the duration of
     // each fiscal print.
-    let (device, client_request_id, line_context) = {
+    let (client_request_id, line_context) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-
-        let device = match db::ecr_get_default_device(&conn, Some("cash_register")) {
-            Some(d) => d,
-            None => {
-                // No cash register configured — skip silently
-                return Ok(serde_json::json!({ "success": true, "skipped": true }));
-            }
-        };
-
-        // Check `enabled` before loading the order to avoid a spurious
-        // "Order not found" on a disabled terminal.
-        let enabled = device
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .or_else(|| {
-                device
-                    .get("enabled")
-                    .and_then(|v| v.as_i64())
-                    .map(|i| i != 0)
-            })
-            .unwrap_or(true);
-        if !enabled {
-            return Ok(serde_json::json!({ "success": true, "skipped": true }));
-        }
 
         let client_request_id: Option<String> = conn
             .query_row(
@@ -4870,7 +5134,6 @@ pub async fn ecr_fiscal_print(
             .flatten();
 
         (
-            device,
             client_request_id,
             ecr::fiscal::FiscalLineContext::load(&conn),
         )
@@ -4902,20 +5165,17 @@ pub async fn ecr_fiscal_print(
                 .is_some_and(|value| value.starts_with("fiscal-"))
                 && payment.get("status").and_then(|value| value.as_str()) == Some("completed")
         });
-        let already_issued = payment_has_fiscal_checkout_reference
-            || find_approved_fiscal_transaction(&conn, &order_id)?.is_some()
-            || client_request_id
-                .as_deref()
-                .map(|reference| find_approved_fiscal_transaction(&conn, reference))
-                .transpose()?
-                .flatten()
-                .is_some();
-        if already_issued {
+        if payment_has_fiscal_checkout_reference {
             return Ok(serde_json::json!({
                 "success": true,
                 "skipped": true,
                 "alreadyIssued": true
             }));
+        }
+        if let Some(earlier) =
+            earlier_register_receipt(&conn, &order_id, client_request_id.as_deref())?
+        {
+            return Ok(earlier);
         }
         // A settled gift card order gets its one receipt from its own durable
         // operation: never printed twice, an unresolved one blocks every other
@@ -4935,13 +5195,6 @@ pub async fn ecr_fiscal_print(
         }
     }
 
-    let tax_rates_json = device
-        .get("taxRates")
-        .cloned()
-        .unwrap_or(serde_json::json!([]));
-    let tax_rates: Vec<ecr::protocol::TaxRateConfig> =
-        serde_json::from_value(tax_rates_json).unwrap_or_default();
-
     let operator_id = device
         .get("operatorId")
         .and_then(|v| v.as_str())
@@ -4951,26 +5204,66 @@ pub async fn ecr_fiscal_print(
         .and_then(|v| v.as_str())
         .unwrap_or("register_prints");
 
-    let fiscal_data = if let Some(lines) = folio_lines {
-        let total = order
-            .get("totalAmount")
-            .and_then(serde_json::Value::as_f64)
-            .ok_or("Order total required")?;
-        ecr::fiscal::build_folio_fiscal_data(
-            &lines,
-            &payments,
-            crate::money::Cents::round_half_even(total).as_i64(),
-            &tax_rates,
-            operator_id.as_deref(),
-        )?
-    } else {
-        ecr::fiscal::build_fiscal_data(
-            &order,
-            &payments,
-            &tax_rates,
-            operator_id.as_deref(),
-            &line_context,
-        )?
+    let built = ecr::fiscal::register_tax_rates(&device).and_then(|tax_rates| {
+        if let Some(lines) = folio_lines {
+            let total = order
+                .get("totalAmount")
+                .and_then(serde_json::Value::as_f64)
+                .ok_or("Order total required")?;
+            ecr::fiscal::build_folio_fiscal_data(
+                &lines,
+                &payments,
+                crate::money::Cents::round_half_even(total).as_i64(),
+                &tax_rates,
+                operator_id.as_deref(),
+            )
+        } else {
+            ecr::fiscal::build_fiscal_data(
+                &order,
+                &payments,
+                &tax_rates,
+                operator_id.as_deref(),
+                &line_context,
+            )
+        }
+    });
+
+    let fiscal_data = match built.and_then(|data| {
+        if data.payments.iter().any(|p| {
+            matches!(
+                p.method.trim().to_ascii_lowercase().as_str(),
+                "card" | "credit" | "debit"
+            ) && p.amount > 0
+        }) {
+            Err(ecr::fiscal::RECORDED_CARD.into())
+        } else if matches!(
+            device["protocol"].as_str(),
+            Some("cap_driver" | "rbs_cap_driver" | "mat_cap_driver")
+        ) && data.payments.iter().any(|p| {
+            ecr::protocols::cap_driver::normalize_payment_method(&p.method) == "unsupported"
+        }) {
+            Err(ecr::fiscal::MANUAL_ISSUE.into())
+        } else {
+            Ok(data)
+        }
+    }) {
+        Ok(data) => data,
+        Err(reason) => {
+            let Some(refusal) = fiscal_refusal(&reason) else {
+                return Err(reason);
+            };
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            if let Some(earlier) =
+                earlier_register_receipt(&conn, &order_id, client_request_id.as_deref())?
+            {
+                return Ok(earlier);
+            }
+            let balance = crate::payments::load_order_payment_balance_snapshot(&conn, &order_id)?;
+            let generation =
+                crate::payments::settlement_generation_token(&balance.ledger_generation);
+            save_unsent_receipt(&conn, &device_id, &order_id, &reason, &generation)?;
+            return Ok(refusal);
+        }
     };
 
     if !mgr.is_connected(&device_id) {
@@ -5018,106 +5311,198 @@ pub async fn ecr_fiscal_print(
         _ => {
             // register_prints mode: send structured fiscal receipt via protocol.
             let tx_id = format!("fiscal-{}", uuid::Uuid::new_v4());
-            let started = chrono::Utc::now().to_rfc3339();
+            let amount: i64 = fiscal_data.payments.iter().map(|p| p.amount).sum();
+            let attempt = serde_json::json!({
+                "id": tx_id,
+                "deviceId": device_id,
+                "orderId": order_id,
+                "transactionType": "fiscal_receipt",
+                "amount": amount,
+                "currency": currency,
+                "status": "processing",
+                "startedAt": chrono::Utc::now().to_rfc3339(),
+            });
             let request = ecr::protocol::TransactionRequest {
-                transaction_id: tx_id.clone(),
+                transaction_id: tx_id,
                 transaction_type: ecr::protocol::TransactionType::FiscalReceipt,
-                amount: fiscal_data.payments.iter().map(|p| p.amount).sum(),
-                currency: currency.clone(),
+                amount,
+                currency,
                 order_id: Some(order_id.clone()),
                 tip_amount: None,
                 original_transaction_id: None,
                 fiscal_data: Some(fiscal_data),
             };
-
-            // Capture before the request is moved into the offloaded call.
-            let request_amount = request.amount;
-            let device_result = mgr.process_transaction_offloaded(&device_id, request).await;
-
-            // Phase 4 — persist result and enqueue remote fiscal receipt backfill.
-            // Re-acquire DB lock; these writes are fast.
-            match device_result {
-                Ok(resp) => {
-                    let mut conn = db.conn.lock().map_err(|e| e.to_string())?;
-                    let insert_payload = serde_json::json!({
-                        "id": resp.transaction_id,
-                        "deviceId": device_id,
-                        "orderId": order_id,
-                        "transactionType": "fiscal_receipt",
-                        "amount": request_amount,
-                        "currency": currency,
-                        "status": format!("{:?}", resp.status).to_lowercase(),
-                        "fiscalReceiptNumber": resp.fiscal_receipt_number,
-                        "startedAt": resp.started_at,
-                        "completedAt": resp.completed_at,
-                        "rawResponse": resp.raw_response,
-                    });
-                    if let Err(insert_err) = persist_fiscal_receipt_transaction_and_enqueue_backfill(
-                        &mut conn,
-                        &insert_payload,
-                        &order_id,
-                        resp.fiscal_receipt_number.as_deref(),
-                    ) {
-                        // The device has ALREADY committed the fiscal receipt to its
-                        // hardware fiscal memory. The local DB write failed — this is
-                        // a reconciliation event. Log loudly so the diagnostics export
-                        // captures it and an operator can manually reconcile. Surface
-                        // the orphan flag to the caller so the UI can show a warning
-                        // instead of silently treating the situation as normal success.
-                        let fiscal_num =
-                            resp.fiscal_receipt_number.as_deref().unwrap_or("<unknown>");
-                        tracing::error!(
-                            target: "ecr.orphaned_receipt",
-                            order_id = %order_id,
-                            device_id = %device_id,
-                            transaction_id = %resp.transaction_id,
-                            fiscal_receipt_number = %fiscal_num,
-                            error = %insert_err,
-                            "Fiscal receipt committed at device but local DB INSERT failed \u{2014} manual reconciliation required"
-                        );
-                        return Ok(serde_json::json!({
-                            "success": true,
-                            "orphanedLocally": true,
-                            "fiscalReceiptNumber": fiscal_num,
-                            "message": "Fiscal receipt issued by device but local DB write failed \u{2014} see ecr.orphaned_receipt logs for reconciliation"
-                        }));
-                    }
-                }
-                Err(e) => {
-                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-                    let insert_payload = serde_json::json!({
-                        "id": tx_id,
-                        "deviceId": device_id,
-                        "orderId": order_id,
-                        "transactionType": "fiscal_receipt",
-                        "amount": 0,
-                        "currency": currency,
-                        "status": "error",
-                        "errorMessage": e,
-                        "startedAt": started,
-                        "completedAt": chrono::Utc::now().to_rfc3339(),
-                    });
-                    if let Err(insert_err) = db::ecr_insert_transaction(&conn, &insert_payload) {
-                        tracing::warn!(
-                            target: "ecr",
-                            order_id = %order_id,
-                            device_id = %device_id,
-                            transaction_id = %tx_id,
-                            error = %insert_err,
-                            "Failed to record fiscal error transaction"
-                        );
-                    }
-                    tracing::warn!("Fiscal print failed for order {order_id}: {e}");
-                    return Ok(serde_json::json!({
-                        "success": false,
-                        "error": e
-                    }));
-                }
-            }
+            return print_register_receipt_once(
+                &db,
+                &order_id,
+                client_request_id.as_deref(),
+                &attempt,
+                || mgr.process_transaction_offloaded(&device_id, request),
+            )
+            .await;
         }
     }
 
     Ok(serde_json::json!({ "success": true }))
+}
+
+/// What an earlier register receipt of this order says about printing now:
+/// `None` prints. An approved receipt is never printed again. One whose result
+/// is unknown may already be on paper, so somebody checks the register first.
+/// A refusal the register itself gave (`declined`, `cancelled`) printed
+/// nothing and does not hold a new attempt.
+fn earlier_register_receipt(
+    conn: &rusqlite::Connection,
+    order_id: &str,
+    client_request_id: Option<&str>,
+) -> Result<Option<serde_json::Value>, String> {
+    let references = || std::iter::once(order_id).chain(client_request_id);
+    for reference in references() {
+        if find_approved_fiscal_transaction(conn, reference)?.is_some() {
+            return Ok(Some(serde_json::json!({
+                "success": true,
+                "skipped": true,
+                "alreadyIssued": true
+            })));
+        }
+    }
+    for reference in references() {
+        let unknown: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ecr_transactions
+                 WHERE order_id = ?1 AND transaction_type = 'fiscal_receipt'
+                   AND status IN ('pending', 'processing', 'timeout', 'error'))",
+                [reference],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("read earlier register receipt: {error}"))?;
+        if unknown {
+            return Ok(Some(register_receipt_needs_review(
+                "An earlier receipt of this order has an unknown result. Check the cash register before printing it again.",
+            )));
+        }
+    }
+    Ok(None)
+}
+
+fn register_receipt_needs_review(error: &str) -> serde_json::Value {
+    serde_json::json!({
+        "success": false,
+        "errorCode": "FISCAL_RECONCILIATION_REQUIRED",
+        "requiresReconciliation": true,
+        "error": error,
+    })
+}
+
+/// Print one register receipt per order. The attempt is on disk before the
+/// register is asked, so an unclear answer, a crash or a second call never
+/// sends the same receipt twice. The database is not locked during `dispatch`.
+async fn print_register_receipt_once<Dispatch, DispatchFuture>(
+    db: &db::DbState,
+    order_id: &str,
+    client_request_id: Option<&str>,
+    attempt: &serde_json::Value,
+    dispatch: Dispatch,
+) -> Result<serde_json::Value, String>
+where
+    Dispatch: FnOnce() -> DispatchFuture,
+    DispatchFuture:
+        std::future::Future<Output = Result<ecr::protocol::TransactionResponse, String>>,
+{
+    use ecr::protocol::TransactionStatus;
+
+    let earlier = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        db::with_full_sync(&conn, |conn| {
+            let tx = db::immediate_transaction(conn)
+                .map_err(|e| format!("begin register receipt attempt: {e}"))?;
+            let earlier = earlier_register_receipt(&tx, order_id, client_request_id)?;
+            if earlier.is_none() {
+                db::ecr_insert_transaction(&tx, attempt)?;
+            }
+            tx.commit()
+                .map_err(|e| format!("commit register receipt attempt: {e}"))?;
+            Ok(earlier)
+        })?
+    };
+    if let Some(earlier) = earlier {
+        return Ok(earlier);
+    }
+
+    let tx_id = attempt["id"].as_str().unwrap_or_default();
+    let (status, response, error) = match dispatch().await {
+        Ok(response) => {
+            let status = match response.status {
+                // An answer about another receipt says nothing about this one.
+                _ if response.transaction_id != tx_id => "timeout",
+                TransactionStatus::Approved => "approved",
+                TransactionStatus::Declined => "declined",
+                TransactionStatus::Cancelled => "cancelled",
+                TransactionStatus::Error => "error",
+                TransactionStatus::Pending
+                | TransactionStatus::Processing
+                | TransactionStatus::Timeout => "timeout",
+            };
+            let error = response.error_message.clone();
+            (status, Some(response), error)
+        }
+        Err(error) => ("timeout", None, Some(error)),
+    };
+    let approved = status == "approved";
+    let receipt_number = response
+        .as_ref()
+        .filter(|_| approved)
+        .and_then(|response| response.fiscal_receipt_number.as_deref());
+    let saved = {
+        let mut conn = db.conn.lock().map_err(|e| e.to_string())?;
+        save_register_receipt_outcome(
+            &mut conn,
+            tx_id,
+            status,
+            response.as_ref(),
+            error.as_deref(),
+            order_id,
+            receipt_number,
+        )
+    };
+
+    if let Err(save_error) = &saved {
+        // The reserved attempt stays `processing` and keeps holding the order.
+        // When the register approved, its receipt is already in fiscal memory:
+        // log loudly so an operator can reconcile it.
+        tracing::error!(
+            target: "ecr.orphaned_receipt",
+            order_id = %order_id,
+            transaction_id = %tx_id,
+            register_status = %status,
+            fiscal_receipt_number = %receipt_number.unwrap_or("<unknown>"),
+            error = %save_error,
+            "Register receipt result could not be saved \u{2014} manual reconciliation required"
+        );
+    }
+    match status {
+        "approved" if saved.is_err() => Ok(serde_json::json!({
+            "success": true,
+            "orphanedLocally": true,
+            "fiscalReceiptNumber": receipt_number.unwrap_or("<unknown>"),
+            "message": "Fiscal receipt issued by device but local DB write failed \u{2014} see ecr.orphaned_receipt logs for reconciliation"
+        })),
+        "approved" => Ok(serde_json::json!({ "success": true })),
+        "declined" | "cancelled" => {
+            tracing::warn!("Fiscal print refused for order {order_id}: {error:?}");
+            Ok(serde_json::json!({
+                "success": false,
+                "error": error.unwrap_or_else(|| "The cash register refused the receipt".to_string()),
+            }))
+        }
+        _ => {
+            tracing::warn!("Fiscal print result unknown for order {order_id}: {error:?}");
+            Ok(register_receipt_needs_review(&error.unwrap_or_else(|| {
+                "The cash register did not confirm the receipt. Check it before printing again."
+                    .to_string()
+            })))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -6631,7 +7016,12 @@ mod dto_tests {
             {"name": "Tea", "quantity": 1, "price": 10.00}
         ]);
         let intended = serde_json::json!({"method": "cash", "amount": 10.00});
-        let tax_rates = Vec::<ecr::protocol::TaxRateConfig>::new();
+        let tax_rates = vec![ecr::protocol::TaxRateConfig {
+            code: "A".into(),
+            rate: 24.0,
+            label: "Standard".into(),
+            department: Some(1),
+        }];
         let expected_order_fingerprint = outstanding_fiscal_payload_fingerprint(&original)
             .expect("fingerprint original fiscal order");
         let expected_fiscal = ecr::fiscal::build_fiscal_data_for_outstanding_checkout(
@@ -6781,6 +7171,16 @@ mod dto_tests {
             object.updates.get("name").and_then(|v| v.as_str()),
             Some("Counter Terminal")
         );
+    }
+
+    #[test]
+    fn paired_card_tip_is_an_unsent_manual_step_after_restart() {
+        let response = unsent_checkout("orderDashboard.registerCardTip", "card");
+        assert_eq!(response["skipped"], true);
+        assert_eq!(response["approved"], false);
+        assert_eq!(response["requiresReconciliation"], false);
+        assert!(proven_unsent_reason(response["errorKey"].as_str()));
+        assert_eq!(unsent_checkout("disconnected", "card")["skipped"], false);
     }
 
     #[test]
@@ -7078,8 +7478,7 @@ mod dto_tests {
     #[test]
     fn outstanding_receipt_build_failure_is_a_reconciliation_result() {
         let result = outstanding_fiscal_build_failure(
-            "Outstanding fiscal checkout cannot replay a previously approved card tender"
-                .to_string(),
+            "The payment ledger has an invalid net amount".to_string(),
         );
 
         assert_eq!(result["success"], false);
@@ -7088,7 +7487,7 @@ mod dto_tests {
         assert!(result["error"]
             .as_str()
             .expect("error message")
-            .contains("previously approved card"));
+            .contains("invalid net amount"));
     }
 
     #[test]
@@ -7187,23 +7586,19 @@ mod dto_tests {
         )
         .expect("seed synced order");
 
-        let insert_payload = serde_json::json!({
-            "id": "tx-fiscal-1",
-            "deviceId": "device-1",
-            "orderId": "order-fiscal-receipt",
-            "transactionType": "fiscal_receipt",
-            "amount": 2200,
-            "currency": "EUR",
-            "status": "approved",
-            "fiscalReceiptNumber": "FISC-000123",
-            "startedAt": "2026-05-21T19:00:00Z",
-            "completedAt": "2026-05-21T19:00:01Z",
-            "rawResponse": { "receipt": "FISC-000123" }
-        });
+        db::ecr_insert_transaction(
+            &conn,
+            &register_receipt_attempt("tx-fiscal-1", "order-fiscal-receipt"),
+        )
+        .expect("reserve fiscal transaction");
+        let response = register_answer("tx-fiscal-1", "approved");
 
-        persist_fiscal_receipt_transaction_and_enqueue_backfill(
+        save_register_receipt_outcome(
             &mut conn,
-            &insert_payload,
+            "tx-fiscal-1",
+            "approved",
+            Some(&response),
+            None,
             "order-fiscal-receipt",
             Some("FISC-000123"),
         )
@@ -7241,10 +7636,383 @@ mod dto_tests {
         );
     }
 
+    #[test]
+    fn initial_vat_refusals_are_durable_and_strict() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        for reason in [
+            "orderDashboard.registerVatMissing:17",
+            ecr::fiscal::VAT_UNREADABLE,
+        ] {
+            let (_cleanup, first, second, identity, _) = initial_fiscal_fixture();
+            persist_initial_not_sent(&first, &identity, "race-attempt-device", "cash", reason)
+                .unwrap();
+            let saved = find_definite_failed_fiscal_transaction(
+                &second.conn.lock().unwrap(),
+                "initial-original",
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(saved["notSentReason"], reason);
+        }
+        for reason in [
+            "orderDashboard.registerVatMissing:NaN",
+            "orderDashboard.registerVatMissing:",
+            "orderDashboard.registerVatUnreadable:17",
+        ] {
+            assert!(fiscal_refusal(reason).is_none());
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn proven_receipt_refusal_allows_cash_but_never_approves_paired_card() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let _lifecycle = crate::repairs::isolate_lifecycle_for_test();
+        for method in ["card", "cash"] {
+            let (_cleanup, first, second, _, _) = initial_fiscal_fixture();
+            let payment = serde_json::json!({"method":method,"amount":10});
+            let identity = initial_fiscal_identity(
+                &first.conn.lock().unwrap(),
+                "initial-original",
+                &initial_fiscal_order(),
+                &payment,
+            )
+            .unwrap();
+            let proof = serde_json::json!({"initialFiscalAttempt":identity,"intendedMethod":method,
+                "dispatchProof":"not_sent","notSentReason":"orderDashboard.registerVatMissing:17"});
+            db::ecr_insert_transaction(&second.conn.lock().unwrap(), &serde_json::json!({
+                "id":initial_fiscal_transaction_id(&identity),"orderId":"initial-original","deviceId":"race-attempt-device",
+                "status":"not_sent","transactionType":"fiscal_receipt","amount":0,"receiptData":proof})).unwrap();
+            let result = fiscal_checkout_for_order_payload(
+                &first,
+                &ecr::DeviceManager::new(),
+                "initial-original",
+                &initial_fiscal_order(),
+                &payment,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["approved"], false);
+            assert_eq!(result["rate"], "17");
+            assert_eq!(result["skipped"] == true, method == "cash");
+        }
+    }
+
+    #[test]
+    fn unsent_print_is_idempotent_and_does_not_reserve_collection() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let state = outstanding_attempt_test_db();
+        let conn = state.conn.lock().unwrap();
+        for _ in 0..2 {
+            save_unsent_receipt(
+                &conn,
+                "durable-attempt-device",
+                "order-register",
+                ecr::fiscal::RECORDED_CARD,
+                "first",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM ecr_transactions WHERE order_id='order-register'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert!(
+            find_definite_failed_fiscal_transaction(&conn, "order-register")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unsent_receipt_is_a_definite_refusal_and_can_be_retried() {
+        let _keys = crate::tests::fake_keyring::install_empty();
+        let state = outstanding_attempt_test_db();
+        let conn = state.conn.lock().unwrap();
+        let reason = ecr::fiscal::RECORDED_CARD;
+        save_unsent_receipt(
+            &conn,
+            "durable-attempt-device",
+            "order-register",
+            reason,
+            "first",
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT status FROM ecr_transactions WHERE order_id='order-register'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "not_sent"
+        );
+        assert!(earlier_register_receipt(&conn, "order-register", None)
+            .unwrap()
+            .is_none());
+        assert!(
+            find_definite_failed_fiscal_transaction(&conn, "order-register")
+                .unwrap()
+                .is_none()
+        );
+        let refusal = fiscal_refusal(reason).unwrap();
+        assert_eq!(refusal["requiresReconciliation"], false);
+        assert_eq!(refusal["errorKey"], reason);
+        assert_eq!(
+            fiscal_refusal("orderDashboard.registerVatMissing:17").unwrap()["rate"],
+            "17"
+        );
+        assert!(
+            ecr::fiscal::register_tax_rates(&serde_json::json!({"taxRates":"broken"})).is_err()
+        );
+    }
+
+    fn register_receipt_attempt(id: &str, order_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "deviceId": "device-1",
+            "orderId": order_id,
+            "transactionType": "fiscal_receipt",
+            "amount": 2200,
+            "currency": "EUR",
+            "status": "processing",
+            "startedAt": "2026-05-21T19:00:00Z",
+        })
+    }
+
+    fn register_answer(id: &str, status: &str) -> ecr::protocol::TransactionResponse {
+        let status: ecr::protocol::TransactionStatus =
+            serde_json::from_value(serde_json::json!(status)).expect("register status");
+        ecr::protocol::TransactionResponse {
+            transaction_id: id.to_string(),
+            status,
+            authorization_code: None,
+            terminal_reference: None,
+            fiscal_receipt_number: Some("FISC-000123".to_string()),
+            fiscal_z_number: None,
+            card_type: None,
+            card_last_four: None,
+            entry_method: None,
+            customer_receipt_lines: None,
+            merchant_receipt_lines: None,
+            error_message: None,
+            error_code: None,
+            raw_response: None,
+            started_at: "2026-05-21T19:00:00Z".to_string(),
+            completed_at: "2026-05-21T19:00:01Z".to_string(),
+        }
+    }
+
+    /// Ask for the receipt of `order`, answering as the register would, and
+    /// count how often the register was asked.
+    async fn print_register_receipt(
+        db: &db::DbState,
+        sends: &std::sync::atomic::AtomicUsize,
+        id: &str,
+        request: Option<&str>,
+        answer: Result<ecr::protocol::TransactionResponse, String>,
+    ) -> serde_json::Value {
+        let mut attempt = register_receipt_attempt(id, "order-register");
+        attempt["deviceId"] = serde_json::json!("durable-attempt-device");
+        print_register_receipt_once(db, "order-register", request, &attempt, || {
+            // The attempt is already on record, and nothing holds the database.
+            let status: String = db
+                .conn
+                .try_lock()
+                .expect("the database is free while the register prints")
+                .query_row(
+                    "SELECT status FROM ecr_transactions WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .expect("reserved attempt");
+            assert_eq!(status, "processing");
+            sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { answer }
+        })
+        .await
+        .expect("register receipt")
+    }
+
+    #[tokio::test]
+    async fn a_register_receipt_with_an_unclear_answer_is_never_sent_again() {
+        for (case, answer) in [
+            ("lost answer", Err("Timeout waiting for reply".to_string())),
+            ("timeout", Ok(register_answer("first", "timeout"))),
+            ("error", Ok(register_answer("first", "error"))),
+            ("processing", Ok(register_answer("first", "processing"))),
+            ("another receipt", Ok(register_answer("other", "approved"))),
+        ] {
+            let db = outstanding_attempt_test_db();
+            let sends = std::sync::atomic::AtomicUsize::new(0);
+            let first = print_register_receipt(&db, &sends, "first", None, answer).await;
+            assert_eq!(first["success"], false, "{case}");
+            assert_eq!(first["requiresReconciliation"], true, "{case}");
+
+            let approved = Ok(register_answer("second", "approved"));
+            let second = print_register_receipt(&db, &sends, "second", None, approved).await;
+            assert_eq!(second["success"], false, "{case}");
+            assert_eq!(second["requiresReconciliation"], true, "{case}");
+            assert_eq!(sends.into_inner(), 1, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_register_receipt_left_by_a_crash_or_by_the_checkout_is_not_sent_again() {
+        let db = outstanding_attempt_test_db();
+        let sends = std::sync::atomic::AtomicUsize::new(0);
+        let mut left = register_receipt_attempt("crashed", "checkout-request");
+        left["deviceId"] = serde_json::json!("durable-attempt-device");
+        db::ecr_insert_transaction(&db.conn.lock().unwrap(), &left).unwrap();
+
+        let answer = Ok(register_answer("next", "approved"));
+        let next =
+            print_register_receipt(&db, &sends, "next", Some("checkout-request"), answer).await;
+        assert_eq!(next["requiresReconciliation"], true);
+        assert_eq!(sends.into_inner(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_approved_register_receipt_prints_once_and_a_refused_one_may_be_tried_again() {
+        let db = outstanding_attempt_test_db();
+        crate::sync_queue::create_tables(&db.conn.lock().unwrap()).expect("queue tables");
+        let sends = std::sync::atomic::AtomicUsize::new(0);
+        let refused = Ok(register_answer("refused", "declined"));
+        let first = print_register_receipt(&db, &sends, "refused", None, refused).await;
+        assert_eq!(first["success"], false);
+        assert!(first["requiresReconciliation"].is_null());
+
+        let approved = Ok(register_answer("approved", "approved"));
+        let second = print_register_receipt(&db, &sends, "approved", None, approved).await;
+        assert_eq!(second["success"], true);
+
+        let again = Ok(register_answer("again", "approved"));
+        let third = print_register_receipt(&db, &sends, "again", None, again).await;
+        assert_eq!(third["alreadyIssued"], true);
+        assert_eq!(sends.into_inner(), 2);
+    }
+
     // Coordinator decision (A), 01/11/2026: a split from the menu has no order until its first portion is paid, so
     // that portion's card SALE is bound to its checkout. The dispatch closure is the paused terminal: it only counts
     // the sends, and it checks that no writer is held while it runs.
     const SPLIT_CHECKOUT: &str = "checkout-split-first";
+
+    #[test]
+    fn table_card_reserves_gross_but_only_principal_consumes_the_check() {
+        let (_cleanup, first, restarted) = file_backed_outstanding_attempt_test_dbs("table-order");
+        first.conn.lock().unwrap().execute("UPDATE orders SET total_amount=23.65,total_amount_cents=2365,table_session_id='table-session'", []).unwrap();
+        let mut sale = direct_sale_attempt("table-sale", "table-order", "processing", 2465, true);
+        assert!(reserve_direct_sale(&first, &sale, Some("table-order")).is_err());
+        sale["receiptData"]["tableSessionId"] = serde_json::json!("table-session");
+        sale["receiptData"]["tipAllocation"] = serde_json::json!({"tipAmount":1});
+        let allocation = serde_json::json!({"seatNumber":1,
+            "items":[{"orderItemId":"meal","quantity":1,"amountCents":2365}]});
+        sale["receiptData"]["tableAllocation"] = allocation.clone();
+        reserve_direct_sale(&first, &sale, Some("table-order")).unwrap();
+        persist_direct_sale_outcome(&first, "table-sale", "approved", None, None).unwrap();
+        let view = direct_sale_projection(&restarted.conn.lock().unwrap(), "table-order").unwrap();
+        assert_eq!(view["amountCents"], 2465);
+        assert_eq!(view["tipAllocation"]["tipAmount"], 1);
+        assert_eq!(view["tableSessionId"], "table-session");
+        assert_eq!(view["tableAllocation"], allocation);
+        let conn = restarted.conn.lock().unwrap();
+        let mut payment = serde_json::json!({
+            "orderId":"table-order","method":"card","amount":24.65,"currency":"EUR",
+            "transactionRef":"table-sale","paymentOrigin":"terminal","terminalDeviceId":"race-attempt-device",
+            "tableSessionId":"table-session","seatNumber":1,"tipAmount":1,
+            "items":[{"order_item_id":"meal","quantity":1,"itemAmount":23.65}]
+        });
+        let admits = |payload: &Value| {
+            let input = crate::payments::build_payment_record_input(payload).unwrap();
+            direct_sale_admission(&conn, "table-order", Some(&input)).is_ok()
+        };
+        assert!(admits(&payment));
+        for (path, changed) in [
+            ("/seatNumber", serde_json::json!(2)),
+            ("/items/0/order_item_id", serde_json::json!("other")),
+            ("/items/0/quantity", serde_json::json!(2)),
+            ("/items/0/itemAmount", serde_json::json!(12)),
+            ("/tipAmount", serde_json::json!(0)),
+        ] {
+            let mut other = payment.clone();
+            *other.pointer_mut(path).unwrap() = changed;
+            assert!(!admits(&other), "{path}");
+        }
+        conn.execute_batch("UPDATE ecr_transactions SET receipt_data=json_remove(receipt_data,'$.tableAllocation')").unwrap();
+        assert!(!admits(&payment));
+        payment["items"] = serde_json::json!([]);
+        assert!(!admits(&payment));
+        assert_eq!(
+            direct_sale_projection(&conn, "table-order").unwrap()["requiresReconciliation"],
+            true
+        );
+        drop(conn);
+        assert!(reserve_direct_sale(&restarted, &sale, Some("table-order")).is_err());
+    }
+
+    #[test]
+    fn table_sale_retry_does_not_book_a_different_seat() {
+        let (_cleanup, first, restarted) = file_backed_outstanding_attempt_test_dbs("retry-order");
+        first
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE orders SET table_session_id='session'", [])
+            .unwrap();
+        let mut sale = direct_sale_attempt("table-retry", "retry-order", "processing", 1000, true);
+        sale["receiptData"]["tableSessionId"] = serde_json::json!("session");
+        sale["receiptData"]["tipAllocation"] = serde_json::json!({"tipAmount":0});
+        sale["receiptData"]["tableAllocation"] = serde_json::json!({"seatNumber":1,"items":[]});
+        reserve_direct_sale(&first, &sale, Some("retry-order")).unwrap();
+        persist_direct_sale_outcome(&first, "table-retry", "approved", None, None).unwrap();
+        let mut payload = serde_json::json!({
+            "orderId":"retry-order","method":"card","amount":10,"currency":"EUR",
+            "transactionRef":"table-retry","paymentOrigin":"terminal","terminalApproved":true,
+            "terminalDeviceId":"race-attempt-device","tableSessionId":"session","seatNumber":2
+        });
+        let retry = |payment: &Value| {
+            let entry = crate::unsaved_payments::UnsavedChargedPayment::for_payment(
+                "retry-order",
+                payment,
+                None,
+                "2026-09-30T12:00:00Z",
+            )
+            .unwrap();
+            crate::unsaved_payments::write_recorded_payment(&restarted, &entry)
+        };
+        let wrong = retry(&payload).unwrap_err();
+        assert!(wrong.contains("earlier direct card SALE"), "{wrong}");
+        payload["seatNumber"] = serde_json::json!(1);
+        retry(&payload).unwrap();
+        let conn = restarted.conn.lock().unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM order_payments", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn split_sale_keeps_the_original_tip_after_restart() {
+        let (_cleanup, first, restarted) =
+            file_backed_outstanding_attempt_test_dbs("unrelated-order");
+        let mut attempt = checkout_sale_attempt("split-tip", "processing", 400);
+        let allocation = serde_json::json!({"tipAmount":1,"tipRecipientRole":"staff","tipRecipientStaffId":"Jo"});
+        attempt["receiptData"]["tipAllocation"] = allocation.clone();
+        reserve_checkout_direct_sale(&first, &attempt, SPLIT_CHECKOUT).unwrap();
+        persist_direct_sale_outcome(&first, "split-tip", "approved", None, None).unwrap();
+        let view = checkout_direct_sale_projection(&restarted.conn.lock().unwrap(), SPLIT_CHECKOUT)
+            .unwrap();
+        assert_eq!(view["amountCents"], 400);
+        assert_eq!(view["tipAllocation"], allocation);
+    }
 
     fn checkout_sale_attempt(id: &str, status: &str, amount_cents: i64) -> serde_json::Value {
         serde_json::json!({
